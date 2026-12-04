@@ -1,33 +1,33 @@
 # docker compose up -d --build          CPU (default)
 # docker compose -f compose.yaml -f compose.gpu.yaml up -d --build   NVIDIA GPU (needs the NVIDIA container toolkit)
-# Copy .env.example to .env and set VIDMCP_TOKEN first (docker compose run --rm vidmcp token prints one).
-name: vidmcp
+# Copy .env.example to .env and set VICP_TOKEN first (docker compose run --rm vicp token prints one).
+name: vicp
 
 services:
-  vidmcp:
+  vicp:
     build:
       context: .
       target: runtime
       args:
         TORCH_BACKEND: ${TORCH_BACKEND:-cpu}
         EXTRAS: ${EXTRAS:-stt tts blender}
-    image: vidmcp:${VIDMCP_TAG:-cpu}
+    image: vicp:${VICP_TAG:-cpu}
     restart: unless-stopped
     ports:
-      # loopback only by default; set VIDMCP_BIND=0.0.0.0 to expose (put TLS in front)
-      - "${VIDMCP_BIND:-127.0.0.1}:${VIDMCP_PORT:-8765}:8765"
+      # loopback only by default; set VICP_BIND=0.0.0.0 to expose (put TLS in front)
+      - "${VICP_BIND:-127.0.0.1}:${VICP_PORT:-8765}:8765"
     environment:
-      VIDMCP_TOKEN: ${VIDMCP_TOKEN:?set VIDMCP_TOKEN in .env}
-      VIDMCP_ALLOWED_HOSTS: ${VIDMCP_ALLOWED_HOSTS:-["localhost"]}
-      VIDMCP_IMPORT_ROOTS: '["/import"]'
-      VIDMCP_MAX_UPLOAD_MB: ${VIDMCP_MAX_UPLOAD_MB:-4096}
+      VICP_TOKEN: ${VICP_TOKEN:?set VICP_TOKEN in .env}
+      VICP_ALLOWED_HOSTS: ${VICP_ALLOWED_HOSTS:-["localhost"]}
+      VICP_IMPORT_ROOTS: '["/import"]'
+      VICP_MAX_UPLOAD_MB: ${VICP_MAX_UPLOAD_MB:-4096}
     volumes:
       - data:/data                 # SQLite database, content-addressed assets, render work files
       - models:/data/models        # STT/TTS weights: survive data resets, shareable between stacks
       - hf-cache:/data/cache       # Hugging Face / torch download caches
-      - ${VIDMCP_IMPORT_DIR:-./import}:/import:ro   # files agents may import with asset_import(path=...)
+      - ${VICP_IMPORT_DIR:-./import}:/import:ro   # files agents may import with asset_import(path=...)
     tmpfs:
-      - /tmp:size=${VIDMCP_TMP_SIZE:-4g},mode=1777   # sandbox, pyo and Blender scratch space
+      - /tmp:size=${VICP_TMP_SIZE:-4g},mode=1777   # sandbox, pyo and Blender scratch space
     read_only: true
     security_opt:
       - no-new-privileges:true
@@ -36,7 +36,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: ${VIDMCP_MEMORY:-12g}
+          memory: ${VICP_MEMORY:-12g}
           pids: 1024
     stop_grace_period: 30s
     logging:

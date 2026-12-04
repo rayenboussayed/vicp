@@ -1,6 +1,6 @@
 """HTTP: the MCP endpoint (/mcp), the operator dashboard (FastAPI + daisyUI + htmx) and the asset upload API.
 
-Security model: bind to localhost by default; set ``VIDMCP_TOKEN`` before exposing the port. The token is
+Security model: bind to localhost by default; set ``VICP_TOKEN`` before exposing the port. The token is
 required as a bearer header on /mcp and /api, and as an HttpOnly SameSite=Strict cookie on the dashboard. A
 Host allowlist blocks DNS rebinding, and every dashboard POST must carry htmx's ``HX-Request`` header, which a
 cross-site form cannot send (CSRF).
@@ -8,6 +8,7 @@ cross-site form cannot send (CSRF).
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import time
 from collections.abc import AsyncIterator
@@ -23,6 +24,7 @@ from pydantic import ValidationError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from ..assets import check_name
 from ..config import Encoder, PoolName, Preset
 from ..db import NotFoundError
 from ..engines.models import Engine
@@ -30,9 +32,16 @@ from ..mcp_server import build_server
 from ..service import Service
 
 TEMPLATES = Jinja2Templates(directory=Path(__file__).with_name("templates"))
-COOKIE = "vidmcp_token"
+COOKIE = "vicp_token"
 EngineForm = Annotated[Engine, Form()]
 NameForm = Annotated[str, Form()]
+
+# M3: per-IP failure counters for the login throttle (count, last-failure time).
+# Entries older than the window simply start over; pruned opportunistically.
+_LOGIN_ATTEMPTS: dict[str, tuple[int, float]] = {}
+_LOGIN_BASE_DELAY_S = 0.5
+_LOGIN_MAX_DELAY_S = 5.0
+_LOGIN_WINDOW_S = 600.0
 
 
 def _ago(ts: float | None) -> str:
@@ -55,8 +64,13 @@ def _size(n: int) -> str:
 
 TEMPLATES.env.filters.update(ago=_ago, size=_size)
 TEMPLATES.env.globals["pool_labels"] = {
-    "render": "Rendering", "tts": "Text to speech", "stt": "Speech to text", "audio": "Audio and SFX",
-    "blender": "Blender 3D", "eval": "Custom functions", "install": "Model downloads",
+    "render": "Rendering",
+    "tts": "Text to speech",
+    "stt": "Speech to text",
+    "audio": "Audio and SFX",
+    "blender": "Blender 3D",
+    "eval": "Custom functions",
+    "install": "Model downloads",
 }
 
 
@@ -112,8 +126,9 @@ def allowed_hosts(svc: Service) -> list[str]:
 def create_app(svc: Service) -> FastAPI:
     mcp = build_server(svc)
     # The Host allowlist below guards every route, /mcp included, so the SDK's own check is not duplicated.
-    mcp_app = mcp.streamable_http_app(transport_security=TransportSecuritySettings(
-        enable_dns_rebinding_protection=False))
+    mcp_app = mcp.streamable_http_app(
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False)
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -122,7 +137,7 @@ def create_app(svc: Service) -> FastAPI:
             yield
         await svc.stop()
 
-    app = FastAPI(title="vidmcp", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title="vicp", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
     def page(request: Request, name: str, **ctx: Any) -> HTMLResponse:
         return TEMPLATES.TemplateResponse(request, name, {"rt": svc.runtime, "settings": svc.settings, **ctx})
@@ -150,7 +165,20 @@ def create_app(svc: Service) -> FastAPI:
     async def login(request: Request, token: Annotated[str, Form()]) -> Response:
         expected = svc.settings.token
         if expected and not hmac.compare_digest(token, expected.get_secret_value()):
-            return page(request, "login.html", error="That token is not valid. Use the value of VIDMCP_TOKEN.")
+            # M3: weak operator-set tokens get online guessing without a backstop.
+            # Throttle failures per client IP with a small exponential delay, but
+            # keep the message generic so success and failure stay indistinguishable.
+            key = request.client.host if request.client else "unknown"
+            now = time.monotonic()
+            if len(_LOGIN_ATTEMPTS) > 1024:
+                _LOGIN_ATTEMPTS.clear()
+            count, last = _LOGIN_ATTEMPTS.get(key, (0, 0.0))
+            if now - last > _LOGIN_WINDOW_S:
+                count = 0
+            _LOGIN_ATTEMPTS[key] = (count + 1, now)
+            await asyncio.sleep(min(_LOGIN_BASE_DELAY_S * 2**count, _LOGIN_MAX_DELAY_S))
+            return page(request, "login.html", error="That token is not valid. Use the value of VICP_TOKEN.")
+        _LOGIN_ATTEMPTS.pop(request.client.host if request.client else "unknown", None)
         response = RedirectResponse("/", status_code=303)
         response.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=request.url.scheme == "https")
         return response
@@ -169,8 +197,13 @@ def create_app(svc: Service) -> FastAPI:
     @app.get("/ui/overview", response_class=HTMLResponse)
     async def overview(request: Request) -> HTMLResponse:
         base = str(request.base_url).rstrip("/")
-        return page(request, "partials/overview.html", h=svc.health(), endpoint=f"{base}/mcp",
-                    token_set=svc.settings.token is not None)
+        return page(
+            request,
+            "partials/overview.html",
+            h=svc.health(),
+            endpoint=f"{base}/mcp",
+            token_set=svc.settings.token is not None,
+        )
 
     @app.post("/ui/mcp/toggle", response_class=HTMLResponse)
     async def toggle_mcp(request: Request) -> HTMLResponse:
@@ -196,8 +229,9 @@ def create_app(svc: Service) -> FastAPI:
         return await sessions(request)
 
     @app.post("/ui/sessions/{session_id}/upload", response_class=HTMLResponse)
-    async def session_upload(request: Request, session_id: str, file: UploadFile,
-                             name: Annotated[str, Form()] = "") -> HTMLResponse:
+    async def session_upload(
+        request: Request, session_id: str, file: UploadFile, name: Annotated[str, Form()] = ""
+    ) -> HTMLResponse:
         async def chunks() -> AsyncIterator[bytes]:
             while data := await file.read(1 << 20):
                 yield data
@@ -247,8 +281,15 @@ def create_app(svc: Service) -> FastAPI:
 
     @app.get("/ui/config", response_class=HTMLResponse)
     async def config(request: Request, saved: bool = False, error: str | None = None) -> HTMLResponse:
-        return page(request, "partials/config.html", pools=list(PoolName), encoders=get_args(Encoder),
-                    presets=get_args(Preset), saved=saved, error=error)
+        return page(
+            request,
+            "partials/config.html",
+            pools=list(PoolName),
+            encoders=get_args(Encoder),
+            presets=get_args(Preset),
+            saved=saved,
+            error=error,
+        )
 
     @app.post("/ui/config", response_class=HTMLResponse)
     async def config_save(request: Request) -> HTMLResponse:
@@ -256,8 +297,9 @@ def create_app(svc: Service) -> FastAPI:
         flags = ("eval_enabled", "auto_install_models", "coqui_tos_agreed")
         changes: dict[str, Any] = {k: str(v) for k, v in form.items() if not k.startswith("concurrency.")}
         changes |= {flag: flag in form for flag in flags}
-        changes["concurrency"] = {k.removeprefix("concurrency."): v for k, v in form.items()
-                                  if k.startswith("concurrency.")}
+        changes["concurrency"] = {
+            k.removeprefix("concurrency."): v for k, v in form.items() if k.startswith("concurrency.")
+        }
         try:
             await svc.update_runtime(changes)
         except ValidationError as exc:
@@ -279,8 +321,15 @@ def create_app(svc: Service) -> FastAPI:
             return JSONResponse({"error": str(exc)}, status_code=400)
         return JSONResponse(asset.model_dump(mode="json"), status_code=201)
 
-    @app.get("/api/sessions/{session_id}/assets/{name}")
-    async def api_download(session_id: str, name: str) -> FileResponse:
+    @app.get("/api/sessions/{session_id}/assets/{name}", response_model=None)
+    async def api_download(session_id: str, name: str) -> FileResponse | JSONResponse:
+        # L2: validate before lookup so header-quoting edge cases in
+        # FileResponse(filename=...) never see a hostile name. Legit assets
+        # already satisfy NAME_RE, so behavior is unchanged for them.
+        try:
+            check_name(name)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
         return FileResponse(svc.resolve(session_id, name), filename=name)
 
     app.mount("/", mcp_app)  # serves /mcp; mounted last so the routes above win

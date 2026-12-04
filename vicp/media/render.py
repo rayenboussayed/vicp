@@ -2,7 +2,7 @@
 
 Frames are a pure function of the frame index, so the frame range splits into contiguous segments rendered by
 separate processes (true parallelism, no GIL) and joined without re-encoding. Workers are plain
-``python -m vidmcp.media.render`` subprocesses rather than multiprocessing children: they never re-import the
+``python -m vicp.media.render`` subprocesses rather than multiprocessing children: they never re-import the
 host program's ``__main__``, a crash surfaces with its traceback instead of hanging a pool, and cancelling a job
 terminates them at once. Each segment is encoded through MoviePy's ffmpeg writer with the encoder chosen at
 start-up (a GPU encoder when one really works, else x264).
@@ -58,11 +58,27 @@ def render_segment(spec: RenderSpec, a: int, b: int, out: Path, threads: int, pr
     tl = Timeline.model_validate_json(spec.timeline_json)
     ffmpeg_writer.FFMPEG_BINARY = spec.ffmpeg  # moviepy reads its binary from a module global
     comp = Compositor(tl, _resolver(spec.assets), spec.ffmpeg)
-    params = [*ffmpeg.encoder_args(spec.encoder, spec.crf, spec.preset), "-g", str(tl.fps * 2),
-              "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
-    writer = ffmpeg_writer.FFMPEG_VideoWriter(str(out), (tl.width, tl.height), tl.fps, codec=spec.encoder,
-                                              preset=spec.preset, threads=threads, ffmpeg_params=params,
-                                              pixel_format="yuv420p")
+    params = [
+        *ffmpeg.encoder_args(spec.encoder, spec.crf, spec.preset),
+        "-g",
+        str(tl.fps * 2),
+        "-colorspace",
+        "bt709",
+        "-color_primaries",
+        "bt709",
+        "-color_trc",
+        "bt709",
+    ]
+    writer = ffmpeg_writer.FFMPEG_VideoWriter(
+        str(out),
+        (tl.width, tl.height),
+        tl.fps,
+        codec=spec.encoder,
+        preset=spec.preset,
+        threads=threads,
+        ffmpeg_params=params,
+        pixel_format="yuv420p",
+    )
     try:
         for f in range(a, b):
             writer.write_frame(comp.frame(f))
@@ -99,9 +115,23 @@ def render_video(spec: RenderSpec, start: int, end: int, work: Path, progress: P
     procs = []
     for (a, b), part, counter, log in zip(segments, parts, counters, logs, strict=True):
         with log.open("wb") as err:
-            procs.append(subprocess.Popen(
-                [sys.executable, "-m", "vidmcp.media.render", str(spec_file), str(a), str(b), str(part), str(threads),
-                 str(counter)], stdout=subprocess.DEVNULL, stderr=err))
+            procs.append(
+                subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-m",
+                        "vicp.media.render",
+                        str(spec_file),
+                        str(a),
+                        str(b),
+                        str(part),
+                        str(threads),
+                        str(counter),
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=err,
+                )
+            )
     total = end - start
     try:
         while any(p.poll() is None for p in procs):
@@ -112,8 +142,11 @@ def render_video(spec: RenderSpec, start: int, end: int, work: Path, progress: P
         for p in procs:
             p.terminate()
             p.wait()
-    failed = [log.read_text(encoding="utf-8", errors="replace") or f"exit code {p.returncode}"
-              for p, log in zip(procs, logs, strict=True) if p.returncode]
+    failed = [
+        log.read_text(encoding="utf-8", errors="replace") or f"exit code {p.returncode}"
+        for p, log in zip(procs, logs, strict=True)
+        if p.returncode
+    ]
     if failed:
         raise RuntimeError(f"render worker failed:\n{failed[0][-1500:]}")
     video = work / "video.mp4"
@@ -135,13 +168,21 @@ def render(spec: RenderSpec, out: Path, progress: Progress) -> dict[str, Any]:
     total, duration = end - start, (end - start) / tl.fps
     full = audio.mix(tl.model_copy(update={"duration_f": end}), _resolver(spec.assets), spec.ffmpeg, spec.ffprobe)
     wav = work / "mix.wav"
-    ffmpeg.write_wav(spec.ffmpeg, wav, full[round(start / tl.fps * audio.SR):])
+    ffmpeg.write_wav(spec.ffmpeg, wav, full[round(start / tl.fps * audio.SR) :])
     progress(0.95, "loudness and mux")
     target = spec.loudness_lufs if tl.loudness_lufs is None else tl.loudness_lufs
     ffmpeg.mux(spec.ffmpeg, video, wav, out, duration, target)
-    return {"frames": total, "duration_s": round(duration, 3), "fps": tl.fps, "size": [tl.width, tl.height],
-            "segments": segments, "encoder": spec.encoder, "render_s": round(render_s, 2),
-            "frames_per_s": round(total / render_s, 1), "realtime_x": round(duration / render_s, 2)}
+    return {
+        "frames": total,
+        "duration_s": round(duration, 3),
+        "fps": tl.fps,
+        "size": [tl.width, tl.height],
+        "segments": segments,
+        "encoder": spec.encoder,
+        "render_s": round(render_s, 2),
+        "frames_per_s": round(total / render_s, 1),
+        "realtime_x": round(duration / render_s, 2),
+    }
 
 
 def main(argv: list[str]) -> None:

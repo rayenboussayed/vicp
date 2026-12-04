@@ -51,7 +51,7 @@ def fade_black(img: Arr, p: float, tr: Transition, f: int) -> Arr:
 def light_streak(img: Arr, p: float, tr: Transition, f: int) -> Arr:
     h, w = img.shape[:2]
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
-    band = np.exp(-(((xx / w * 0.6 + yy / h * 0.4) - (p * 1.6 - 0.3)) / 0.08) ** 2)[..., None]
+    band = np.exp(-((((xx / w * 0.6 + yy / h * 0.4) - (p * 1.6 - 0.3)) / 0.08) ** 2))[..., None]
     out: Arr = (img * (1 - band) + _rgb(tr) * band).astype(np.uint8)
     return out
 
@@ -117,8 +117,9 @@ def shake(img: Arr, p: float, tr: Transition, f: int) -> Arr:
     return np.roll(img, (dy, dx), axis=(0, 1))
 
 
-TRANSITIONS: dict[str, Fn] = {fn.__name__: fn for fn in (
-    flash, fade_black, light_streak, wipe, whip, glitch, zoom_punch, circle, pixelate, shake)}
+TRANSITIONS: dict[str, Fn] = {
+    fn.__name__: fn for fn in (flash, fade_black, light_streak, wipe, whip, glitch, zoom_punch, circle, pixelate, shake)
+}
 
 
 def apply(img: Arr, f: int, transitions: list[Transition]) -> Arr:

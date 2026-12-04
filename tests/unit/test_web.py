@@ -10,9 +10,9 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
-from vidmcp.config import Settings
-from vidmcp.service import Service
-from vidmcp.web import app as web
+from vicp.config import Settings
+from vicp.service import Service
+from vicp.web import app as web
 
 HX = {"HX-Request": "true"}
 
@@ -38,7 +38,7 @@ def locked(settings: Settings) -> Iterator[TestClient]:
 
 def test_pages_and_partials(client: TestClient, media: dict[str, Path]) -> None:
     assert client.get("/healthz").json() == {"ok": True}
-    assert "vidmcp" in client.get("/").text and client.get("/login").status_code == 200
+    assert "vicp" in client.get("/").text and client.get("/login").status_code == 200
     overview = client.get("/ui/overview").text
     assert "Queues" in overview and "Rendering" in overview and "/mcp" in overview
     assert "No sessions yet" in client.get("/ui/sessions").text
@@ -46,8 +46,7 @@ def test_pages_and_partials(client: TestClient, media: dict[str, Path]) -> None:
     sid = client.get("/ui/sessions").text.split("/ui/sessions/")[1][:36]
     detail = client.get(f"/ui/sessions/{sid}").text
     assert "No assets yet" in detail
-    up = client.post(f"/ui/sessions/{sid}/upload", files={"file": ("head.png", media["head"].read_bytes())},
-                     headers=HX)
+    up = client.post(f"/ui/sessions/{sid}/upload", files={"file": ("head.png", media["head"].read_bytes())}, headers=HX)
     assert "head.png" in up.text and "Download" in up.text
     bad = client.post(f"/ui/sessions/{sid}/upload", files={"file": ("noext", b"x")}, headers=HX)
     assert "needs a file extension" in bad.text and bad.headers["HX-Reswap"] == "none"
@@ -56,6 +55,9 @@ def test_pages_and_partials(client: TestClient, media: dict[str, Path]) -> None:
     assert put.status_code == 201 and put.json()["kind"] == "audio"
     assert client.put(f"/api/sessions/{sid}/assets/raw", content=b"x").status_code == 400
     assert client.get(f"/api/sessions/{sid}/assets/missing.png").status_code == 404
+    # L2: hostile names are rejected before lookup (400), not passed to FileResponse.
+    # (Slash-encoded traversal never reaches the handler: the route itself 404s.)
+    assert client.get(f"/api/sessions/{sid}/assets/bad:name").status_code == 400
     assert "No jobs yet" in client.get("/ui/jobs").text
     models = client.get("/ui/models").text
     assert "Speech to text" in models and "large-v3" in models
@@ -70,9 +72,20 @@ def test_pages_and_partials(client: TestClient, media: dict[str, Path]) -> None:
     assert "Unloaded 0 idle models" in client.post("/ui/models/unload", headers=HX).text
     assert "No custom functions" in client.get("/ui/functions").text
     assert "Queue lanes" in client.get("/ui/config").text
-    form = {"concurrency.tts": "2", "render_workers": "3", "encoder": "libx264", "crf": "20", "preset": "fast",
-            "loudness_lufs": "-14", "device": "cpu", "stt_model": "base", "tts_model": "x", "eval_timeout_s": "30",
-            "eval_memory_mb": "512", "eval_enabled": "on"}
+    form = {
+        "concurrency.tts": "2",
+        "render_workers": "3",
+        "encoder": "libx264",
+        "crf": "20",
+        "preset": "fast",
+        "loudness_lufs": "-14",
+        "device": "cpu",
+        "stt_model": "base",
+        "tts_model": "x",
+        "eval_timeout_s": "30",
+        "eval_memory_mb": "512",
+        "eval_enabled": "on",
+    }
     assert "Settings saved" in client.post("/ui/config", data=form, headers=HX).text
     assert "Custom functions" in client.get("/ui/config").text
     invalid = client.post("/ui/config", data=form | {"crf": "99"}, headers=HX).text
@@ -98,6 +111,7 @@ def test_guards(locked: TestClient) -> None:
     assert locked.post("/mcp", json={}).status_code == 401
     assert locked.get("/favicon.ico").status_code == 404  # public path, not redirected to login
     assert "not valid" in locked.post("/login", data={"token": "wrong"}).text
+    web._LOGIN_ATTEMPTS.clear()  # the throttle counts the probe above; reset before the real login
     ok = locked.post("/login", data={"token": "tok"})
     assert ok.status_code == 303 and "httponly" in ok.headers["set-cookie"].lower()
     assert locked.get("/ui/overview").status_code == 200  # cookie accepted
@@ -108,6 +122,22 @@ def test_guards(locked: TestClient) -> None:
     bearer = locked.get("/ui/overview", headers={"Authorization": "Bearer tok"})
     assert bearer.status_code == 200
     assert locked.get("/", headers={"Host": "evil.example"}).status_code == 400  # DNS rebinding
+
+
+def test_login_throttle_backs_off(locked: TestClient) -> None:
+    """M3: repeated bad tokens cost time but keep the generic message; a good token resets."""
+    import time as _time
+
+    web._LOGIN_ATTEMPTS.clear()
+    t0 = _time.monotonic()
+    assert "not valid" in locked.post("/login", data={"token": "nope"}).text
+    first = _time.monotonic() - t0
+    t0 = _time.monotonic()
+    assert "not valid" in locked.post("/login", data={"token": "nope"}).text
+    second = _time.monotonic() - t0
+    assert first >= 0.4 and second >= 0.9  # 0.5 s then 1.0 s exponential backoff
+    assert locked.post("/login", data={"token": "tok"}).status_code == 303
+    assert web._LOGIN_ATTEMPTS == {}
 
 
 def test_allowed_hosts_and_filters(settings: Settings) -> None:

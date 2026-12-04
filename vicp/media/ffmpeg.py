@@ -16,14 +16,18 @@ from numpy.typing import NDArray
 # candidate is proven with a real encode before it is chosen.
 HW_ENCODERS = ("h264_nvenc", "h264_qsv", "h264_videotoolbox")
 SR = 48_000
+# Bounded so long renders with many distinct assets cannot grow it without limit.
+_PROBE_CACHE_SIZE = 256
+_PROBE_CACHE: dict[tuple[str, str, int, int], dict[str, Any]] = {}
 
 
 class FFmpegError(RuntimeError):
     pass
 
 
-def run(args: list[str], stdin: bytes | None = None,
-        timeout: float | None = None) -> subprocess.CompletedProcess[bytes]:
+def run(
+    args: list[str], stdin: bytes | None = None, timeout: float | None = None
+) -> subprocess.CompletedProcess[bytes]:
     proc = subprocess.run(args, input=stdin, capture_output=True, timeout=timeout, check=False)
     if proc.returncode:
         tail = proc.stderr.decode(errors="replace")[-800:]
@@ -32,11 +36,33 @@ def run(args: list[str], stdin: bytes | None = None,
 
 
 def probe(ffprobe: str, path: Path) -> dict[str, Any]:
-    out = subprocess.run([ffprobe, "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)],
-                         capture_output=True, text=True, check=False)
+    """ffprobe JSON for a file, memoized by (binary, resolved path, size, mtime).
+
+    Mixes, QC and previews probe the same assets repeatedly (once per layer,
+    then again per QC gate); each call used to spawn an ffprobe process.
+    Blobs are immutable and test fixtures are stable within a run, so a small
+    bounded cache is safe. Misses and failures are never cached.
+    """
+    try:
+        stat = path.stat()
+    except OSError:
+        stat = None
+    key = (ffprobe, str(path.resolve()), stat.st_size, stat.st_mtime_ns) if stat is not None else None
+    if key is not None and key in _PROBE_CACHE:
+        return _PROBE_CACHE[key]
+    out = subprocess.run(
+        [ffprobe, "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     if out.returncode:
         raise FFmpegError(f"ffprobe could not read {path.name}: {out.stderr.strip()[-400:]}")
     data: dict[str, Any] = json.loads(out.stdout)
+    if key is not None:
+        if len(_PROBE_CACHE) >= _PROBE_CACHE_SIZE:
+            _PROBE_CACHE.pop(next(iter(_PROBE_CACHE)))
+        _PROBE_CACHE[key] = data
     return data
 
 
@@ -60,8 +86,28 @@ def encoder_args(encoder: str, crf: int, preset: str) -> list[str]:
 @functools.cache
 def encoder_works(ffmpeg: str, encoder: str) -> bool:
     try:
-        run([ffmpeg, "-hide_banner", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=256x144:rate=30",
-             "-frames:v", "8", "-c:v", encoder, "-pix_fmt", "yuv420p", "-f", "null", "-"], timeout=60)
+        run(
+            [
+                ffmpeg,
+                "-hide_banner",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=256x144:rate=30",
+                "-frames:v",
+                "8",
+                "-c:v",
+                encoder,
+                "-pix_fmt",
+                "yuv420p",
+                "-f",
+                "null",
+                "-",
+            ],
+            timeout=60,
+        )
     except (FFmpegError, subprocess.TimeoutExpired):
         return False
     return True
@@ -79,8 +125,9 @@ def concat(ffmpeg: str, parts: list[Path], out: Path) -> None:
     run([ffmpeg, "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(listing), "-c", "copy", str(out)])
 
 
-def decode_audio(ffmpeg: str, path: Path, sr: int = SR, channels: int = 2, start_s: float = 0.0,
-                 duration_s: float | None = None) -> NDArray[np.float32]:
+def decode_audio(
+    ffmpeg: str, path: Path, sr: int = SR, channels: int = 2, start_s: float = 0.0, duration_s: float | None = None
+) -> NDArray[np.float32]:
     """Decode any audio (or a video's sound track) to float32 samples shaped (n, channels)."""
     args = [ffmpeg, "-v", "error", "-ss", f"{start_s:.6f}", "-i", str(path)]
     if duration_s is not None:
@@ -90,14 +137,44 @@ def decode_audio(ffmpeg: str, path: Path, sr: int = SR, channels: int = 2, start
 
 
 def write_wav(ffmpeg: str, path: Path, samples: NDArray[np.float32], sr: int = SR) -> None:
-    run([ffmpeg, "-y", "-v", "error", "-f", "f32le", "-ar", str(sr), "-ac", str(samples.shape[1]), "-i", "-",
-         "-c:a", "pcm_s16le", str(path)], stdin=np.ascontiguousarray(samples, np.float32).tobytes())
+    run(
+        [
+            ffmpeg,
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "f32le",
+            "-ar",
+            str(sr),
+            "-ac",
+            str(samples.shape[1]),
+            "-i",
+            "-",
+            "-c:a",
+            "pcm_s16le",
+            str(path),
+        ],
+        stdin=np.ascontiguousarray(samples, np.float32).tobytes(),
+    )
 
 
 def measure_loudness(ffmpeg: str, wav: Path, target: float) -> dict[str, str] | None:
     """First loudnorm pass. None for digital silence, which has no loudness to normalise."""
-    out = run([ffmpeg, "-hide_banner", "-nostats", "-i", str(wav), "-af",
-               f"loudnorm=I={target}:TP=-1.5:LRA=11:print_format=json", "-f", "null", "-"])
+    out = run(
+        [
+            ffmpeg,
+            "-hide_banner",
+            "-nostats",
+            "-i",
+            str(wav),
+            "-af",
+            f"loudnorm=I={target}:TP=-1.5:LRA=11:print_format=json",
+            "-f",
+            "null",
+            "-",
+        ]
+    )
     log = out.stderr.decode(errors="replace")
     stats: dict[str, str] = json.loads(re.findall(r"\{[^{}]+\}", log)[-1])
     return None if "inf" in stats["input_i"] else stats
@@ -106,18 +183,68 @@ def measure_loudness(ffmpeg: str, wav: Path, target: float) -> dict[str, str] | 
 def mux(ffmpeg: str, video: Path, wav: Path, out: Path, duration_s: float, target_lufs: float) -> None:
     """Join picture and sound: second loudnorm pass, AAC at 48 kHz, cut to the exact video length, faststart."""
     m = measure_loudness(ffmpeg, wav, target_lufs)
-    af = ([f"loudnorm=I={target_lufs}:TP=-1.5:LRA=11:measured_I={m['input_i']}:measured_TP={m['input_tp']}:"
-           f"measured_LRA={m['input_lra']}:measured_thresh={m['input_thresh']}:offset={m['target_offset']}:"
-           "linear=true"] if m else [])
-    run([ffmpeg, "-y", "-v", "error", "-i", str(video), "-i", str(wav), "-map", "0:v:0", "-map", "1:a:0",
-         "-c:v", "copy", *(["-af", ",".join(af)] if af else []), "-c:a", "aac", "-b:a", "192k", "-ar", str(SR),
-         "-t", f"{duration_s:.6f}", "-movflags", "+faststart", str(out)])
+    af = (
+        [
+            f"loudnorm=I={target_lufs}:TP=-1.5:LRA=11:measured_I={m['input_i']}:measured_TP={m['input_tp']}:"
+            f"measured_LRA={m['input_lra']}:measured_thresh={m['input_thresh']}:offset={m['target_offset']}:"
+            "linear=true"
+        ]
+        if m
+        else []
+    )
+    run(
+        [
+            ffmpeg,
+            "-y",
+            "-v",
+            "error",
+            "-i",
+            str(video),
+            "-i",
+            str(wav),
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            "-c:v",
+            "copy",
+            *(["-af", ",".join(af)] if af else []),
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-ar",
+            str(SR),
+            "-t",
+            f"{duration_s:.6f}",
+            "-movflags",
+            "+faststart",
+            str(out),
+        ]
+    )
 
 
 def frame_png(ffmpeg: str, video: Path, t: float, width: int | None = None) -> bytes:
     scale = ["-vf", f"scale={width}:-2"] if width else []
-    png = run([ffmpeg, "-v", "error", "-ss", f"{t:.4f}", "-i", str(video), "-frames:v", "1", *scale,
-               "-f", "image2pipe", "-c:v", "png", "-"]).stdout
+    png = run(
+        [
+            ffmpeg,
+            "-v",
+            "error",
+            "-ss",
+            f"{t:.4f}",
+            "-i",
+            str(video),
+            "-frames:v",
+            "1",
+            *scale,
+            "-f",
+            "image2pipe",
+            "-c:v",
+            "png",
+            "-",
+        ]
+    ).stdout
     if not png:
         raise FFmpegError(f"no frame at {t:.3f} s in {video.name} (past the last frame?)")
     return png

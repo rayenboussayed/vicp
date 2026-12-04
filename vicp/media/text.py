@@ -130,12 +130,20 @@ def render_text(spec: TextSource, frame_w: int, frame_h: int, font_path: str, ch
         d = ImageDraw.Draw(layer)
         for i, (line, lw) in enumerate(zip(lines, widths, strict=True)):
             x = {"left": pad, "center": (w - lw) / 2, "right": w - pad - lw}[spec.align]
-            d.text((x, pad + i * line_h), line, font=font, fill=fill, stroke_width=stroke_w, stroke_fill=stroke_fill,
-                   direction=direction)
+            d.text(
+                (x, pad + i * line_h),
+                line,
+                font=font,
+                fill=fill,
+                stroke_width=stroke_w,
+                stroke_fill=stroke_fill,
+                direction=direction,
+            )
 
     if spec.background:
-        ImageDraw.Draw(img).rounded_rectangle([glow, glow, w - 1 - glow, h - 1 - glow], radius=size // 2,
-                                              fill=rgba(spec.background))
+        ImageDraw.Draw(img).rounded_rectangle(
+            [glow, glow, w - 1 - glow, h - 1 - glow], radius=size // 2, fill=rgba(spec.background)
+        )
     if spec.glow:
         halo = Image.new("RGBA", (w, h))
         draw_lines(halo, rgba(spec.glow), stroke + max(1, glow // 3), rgba(spec.glow))

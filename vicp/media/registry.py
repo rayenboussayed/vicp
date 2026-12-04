@@ -48,5 +48,7 @@ class Registry:
         return entry, entry.params.model_validate(params)
 
     def describe(self) -> list[dict[str, Any]]:
-        return [{"name": e.name, "doc": e.doc, "engine": e.engine, "params": e.params.model_json_schema()}
-                for e in self.entries.values()]
+        return [
+            {"name": e.name, "doc": e.doc, "engine": e.engine, "params": e.params.model_json_schema()}
+            for e in self.entries.values()
+        ]

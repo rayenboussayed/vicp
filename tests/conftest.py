@@ -11,8 +11,8 @@ import numpy as np
 import pytest
 from PIL import Image, ImageDraw
 
-from vidmcp.config import Settings
-from vidmcp.service import Service
+from vicp.config import Settings
+from vicp.service import Service
 
 FF = Settings(data_dir=Path("/tmp")).ffmpeg
 FP = Settings(data_dir=Path("/tmp")).ffprobe
@@ -31,11 +31,35 @@ def ffmpeg(*args: str) -> None:
 def media(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     """Small real media files: video with and without sound, a tone, an alpha image, a font, word timings."""
     d = tmp_path_factory.mktemp("media")
-    ffmpeg("-f", "lavfi", "-i", "testsrc2=size=160x90:rate=30:duration=1", "-f", "lavfi", "-i",
-           "sine=frequency=440:duration=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
-           str(d / "clip.mp4"))
-    ffmpeg("-f", "lavfi", "-i", "testsrc2=size=160x90:rate=30:duration=1", "-c:v", "libx264", "-pix_fmt", "yuv420p",
-           str(d / "silent.mp4"))
+    ffmpeg(
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=160x90:rate=30:duration=1",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:duration=1",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-shortest",
+        str(d / "clip.mp4"),
+    )
+    ffmpeg(
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=160x90:rate=30:duration=1",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        str(d / "silent.mp4"),
+    )
     ffmpeg("-f", "lavfi", "-i", "sine=frequency=330:duration=1", "-ar", "48000", str(d / "tone.wav"))
     ffmpeg("-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "1", str(d / "silence.wav"))
     img = Image.new("RGBA", (64, 48), (0, 0, 0, 0))
@@ -43,7 +67,9 @@ def media(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     img.save(d / "head.png")
     (d / "words.json").write_text(
         '{"words": [{"w": "Guess", "start": 0.0, "end": 0.3}, {"w": "what", "start": 0.3, "end": 0.6},'
-        ' {"w": "now", "start": 1.2, "end": 1.5}]}', encoding="utf-8")
+        ' {"w": "now", "start": 1.2, "end": 1.5}]}',
+        encoding="utf-8",
+    )
     return {p.stem: p for p in d.iterdir()} | {"dir": d}
 
 

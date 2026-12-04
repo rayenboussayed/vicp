@@ -76,8 +76,10 @@ class BlobWriter:
     def __enter__(self) -> Self:
         return self
 
-    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None,
-                 tb: TracebackType | None) -> None:
+    def __exit__(
+        self, _exc_type: type[BaseException] | None, _exc: BaseException | None, _tb: TracebackType | None
+    ) -> None:
+        """Close the blob writer and clean up the temp file (exit args unused, kept for protocol)."""
         self._file.close()
         self._tmp.unlink(missing_ok=True)
 

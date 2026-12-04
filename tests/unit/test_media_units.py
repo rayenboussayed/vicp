@@ -10,9 +10,9 @@ from PIL import Image
 from pydantic import ValidationError
 
 from tests.conftest import rgba
-from vidmcp.media import captions, colors, easing, fx, text, transitions
-from vidmcp.media.fx import EFFECTS, FxTime
-from vidmcp.schemas import Ease, TextSource, Transition, Word
+from vicp.media import captions, colors, easing, fx, text, transitions
+from vicp.media.fx import EFFECTS, FxTime
+from vicp.schemas import Ease, TextSource, Transition, Word
 
 FT = FxTime(f=3, t=0.1, u=0.5)
 
@@ -115,11 +115,16 @@ def test_render_text_variants() -> None:
     font = text.find_font("Guess what? 15 لمن")
     base = TextSource(text="Guess what", size=0.1)
     plain = text.render_text(base, 640, 360, font)
-    fancy = text.render_text(base.model_copy(update={"stroke": 0.1, "glow": "#55aaff", "background": "#000000aa",
-                                                      "align": "left"}), 640, 360, font)
+    fancy = text.render_text(
+        base.model_copy(update={"stroke": 0.1, "glow": "#55aaff", "background": "#000000aa", "align": "left"}),
+        640,
+        360,
+        font,
+    )
     assert fancy.width > plain.width and fancy.mode == "RGBA"
-    wrapped = text.render_text(TextSource(text="one two three four five six", max_width=0.2, align="right"), 640,
-                               360, font)
+    wrapped = text.render_text(
+        TextSource(text="one two three four five six", max_width=0.2, align="right"), 640, 360, font
+    )
     assert wrapped.height > plain.height
     assert text.render_text(base, 640, 360, font, chars=0).size == (1, 1)
     assert text.render_text(TextSource(text="لمن 15", direction="rtl"), 640, 360, font).width > 10

@@ -2,7 +2,7 @@
 
 The scene is plain data (primitives, 3D text, imported glTF/OBJ/STL models, PBR materials, lights, a keyframed
 look-at camera, a world colour or HDRI). ``blender_worker.py`` builds and renders it headless, either inside a
-Blender binary (``VIDMCP_BLENDER``) or with the ``bpy`` module of this interpreter. The worker file imports only
+Blender binary (``VICP_BLENDER``) or with the ``bpy`` module of this interpreter. The worker file imports only
 bpy and the standard library, so it runs in Blender's bundled Python too.
 """
 
@@ -88,7 +88,8 @@ class BlenderScene(Strict):
     camera: Camera = Field(default_factory=Camera)
     world: World = Field(default_factory=World)
     engine: Literal["auto", "cycles", "eevee", "workbench"] = Field(
-        "auto", description="auto = Cycles on GPU when present, else Cycles on CPU (EEVEE is very slow without a GPU)")
+        "auto", description="auto = Cycles on GPU when present, else Cycles on CPU (EEVEE is very slow without a GPU)"
+    )
     device: Literal["auto", "cpu", "gpu"] = "auto"
     samples: int = Field(32, ge=1, le=4096)
     width: int = Field(1280, ge=16, le=7680)
@@ -109,18 +110,23 @@ class BlenderScene(Strict):
         return refs + ([self.world.hdri] if self.world.hdri else [])
 
 
-def run(scene: BlenderScene, assets: dict[str, str], out_dir: Path, blender: str | None,
-        timeout: float = 3600) -> dict[str, Any]:
+def run(
+    scene: BlenderScene, assets: dict[str, str], out_dir: Path, blender: str | None, timeout: float = 3600
+) -> dict[str, Any]:
     """Render to ``out_dir/frame_0001.png`` …; returns the worker's summary (device, seconds, frame count)."""
     out_dir.mkdir(parents=True, exist_ok=True)
     job = out_dir / "scene.json"
-    job.write_text(json.dumps({"scene": scene.model_dump(), "assets": assets, "out_dir": str(out_dir)}),
-                   encoding="utf-8")
-    cmd = ([blender, "-b", "--factory-startup", "--python-exit-code", "1", "-P", str(WORKER), "--", str(job)]
-           if blender else [sys.executable, "-m", "vidmcp.engines.blender_worker", str(job)])
+    job.write_text(
+        json.dumps({"scene": scene.model_dump(), "assets": assets, "out_dir": str(out_dir)}), encoding="utf-8"
+    )
+    cmd = (
+        [blender, "-b", "--factory-startup", "--python-exit-code", "1", "-P", str(WORKER), "--", str(job)]
+        if blender
+        else [sys.executable, "-m", "vicp.engines.blender_worker", str(job)]
+    )
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
-    lines = [ln for ln in proc.stdout.splitlines() if ln.startswith("VIDMCP_RESULT ")]
+    lines = [ln for ln in proc.stdout.splitlines() if ln.startswith("VICP_RESULT ")]
     if proc.returncode or not lines:
         raise RuntimeError(f"blender failed ({proc.returncode}): {(proc.stderr or proc.stdout)[-1500:]}")
-    result: dict[str, Any] = json.loads(lines[-1].removeprefix("VIDMCP_RESULT "))
+    result: dict[str, Any] = json.loads(lines[-1].removeprefix("VICP_RESULT "))
     return result

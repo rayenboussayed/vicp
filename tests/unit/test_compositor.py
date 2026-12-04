@@ -9,21 +9,26 @@ from typing import Any, get_args
 import numpy as np
 import pytest
 
-from vidmcp.media import compositor as comp_mod
-from vidmcp.media.compositor import Compositor, State, apply_idle, apply_motion, interpolate
-from vidmcp.schemas import IdleType, MotionType, Timeline
+from vicp.media import compositor as comp_mod
+from vicp.media.compositor import Compositor, State, apply_idle, apply_motion, interpolate
+from vicp.schemas import IdleType, MotionType, Timeline
 
 W, H = 320, 180
 
 
 def tl(layers: list[dict[str, Any]], **extra: Any) -> Timeline:
-    return Timeline.model_validate({"width": W, "height": H, "duration_f": 30, "background": "#000000",
-                                    "layers": layers, **extra})
+    return Timeline.model_validate(
+        {"width": W, "height": H, "duration_f": 30, "background": "#000000", "layers": layers, **extra}
+    )
 
 
 def square(**extra: Any) -> dict[str, Any]:
-    return {"id": "sq", "start_f": 0, "end_f": 30,
-            "source": {"kind": "shape", "shape": "rect", "width": 0.1, "height": 0.1, "color": "#ffffff"}} | extra
+    return {
+        "id": "sq",
+        "start_f": 0,
+        "end_f": 30,
+        "source": {"kind": "shape", "shape": "rect", "width": 0.1, "height": 0.1, "color": "#ffffff"},
+    } | extra
 
 
 def centroid(frame: np.ndarray) -> tuple[float, float, float]:
@@ -39,8 +44,9 @@ def no_assets(ref: str) -> Path:
 
 @pytest.mark.parametrize(("f", "x", "rot"), [(0, 0.25, 0), (15, None, None), (29, 0.75, 45)])
 def test_placement_matches_the_timeline_to_a_tenth_of_a_pixel(f: int, x: float | None, rot: float | None) -> None:
-    t = tl([square(transform={"x": 0.25, "y": 0.5},
-                   keyframes=[{"f": 29, "x": 0.75, "rotation": 45, "ease": "linear"}])])
+    t = tl(
+        [square(transform={"x": 0.25, "y": 0.5}, keyframes=[{"f": 29, "x": 0.75, "rotation": 45, "ease": "linear"}])]
+    )
     c = Compositor(t, no_assets)
     st = c.state(t.layers[0], f)
     cx, cy, area = centroid(c.frame(f))
@@ -71,33 +77,79 @@ def test_all_sources_motions_effects_and_blends_render(media: dict[str, Path]) -
     shapes = ["rect", "rounded", "circle", "ellipse", "triangle", "star", "arrow", "line", "ring"]
     layers = [
         {"id": "bg", "start_f": 0, "end_f": 30, "source": {"kind": "gradient", "colors": ["#112233", "#ffaa00"]}},
-        {"id": "bg2", "start_f": 0, "end_f": 30, "blend": "screen",
-         "source": {"kind": "gradient", "colors": ["#000000", "#ffffff", "#00ff00"], "speed": 90}},
+        {
+            "id": "bg2",
+            "start_f": 0,
+            "end_f": 30,
+            "blend": "screen",
+            "source": {"kind": "gradient", "colors": ["#000000", "#ffffff", "#00ff00"], "speed": 90},
+        },
         {"id": "col", "start_f": 0, "end_f": 5, "source": {"kind": "color", "color": "#ff000040"}},
-        {"id": "img", "start_f": 0, "end_f": 30, "source": {"kind": "image", "asset": "head"}, "blend": "add",
-         "transform": {"width": 0.2, "height": 0.4, "fit": "cover"}, "idle": {"type": "audio", "audio": "tone"}},
-        {"id": "img2", "start_f": 0, "end_f": 30, "source": {"kind": "image", "asset": "head"}, "blend": "multiply",
-         "transform": {"width": 0.2, "height": 0.4, "fit": "stretch", "opacity": 0.5}, "exit": {"type": "blur"}},
-        {"id": "img3", "start_f": 0, "end_f": 30, "source": {"kind": "image", "asset": "head"},
-         "transform": {"height": 0.3, "x": 0.8}, "enter": {"type": "wipe_down", "frames": 10},
-         "effects": [{"name": "sticker"}, {"name": "glitch"}]},
-        {"id": "vid", "start_f": 0, "end_f": 30, "source": {"kind": "video", "asset": "clip", "loop": True,
-                                                           "start_s": 0.5}, "transform": {"width": 0.3}},
+        {
+            "id": "img",
+            "start_f": 0,
+            "end_f": 30,
+            "source": {"kind": "image", "asset": "head"},
+            "blend": "add",
+            "transform": {"width": 0.2, "height": 0.4, "fit": "cover"},
+            "idle": {"type": "audio", "audio": "tone"},
+        },
+        {
+            "id": "img2",
+            "start_f": 0,
+            "end_f": 30,
+            "source": {"kind": "image", "asset": "head"},
+            "blend": "multiply",
+            "transform": {"width": 0.2, "height": 0.4, "fit": "stretch", "opacity": 0.5},
+            "exit": {"type": "blur"},
+        },
+        {
+            "id": "img3",
+            "start_f": 0,
+            "end_f": 30,
+            "source": {"kind": "image", "asset": "head"},
+            "transform": {"height": 0.3, "x": 0.8},
+            "enter": {"type": "wipe_down", "frames": 10},
+            "effects": [{"name": "sticker"}, {"name": "glitch"}],
+        },
+        {
+            "id": "vid",
+            "start_f": 0,
+            "end_f": 30,
+            "source": {"kind": "video", "asset": "clip", "loop": True, "start_s": 0.5},
+            "transform": {"width": 0.3},
+        },
         {"id": "vid2", "start_f": 0, "end_f": 30, "source": {"kind": "video", "asset": "clip", "start_s": 5}},
-        {"id": "txt", "start_f": 0, "end_f": 30,
-         "source": {"kind": "text", "text": "Typed out", "typewriter_frames": 10}},
-        {"id": "off", "start_f": 0, "end_f": 30, "source": {"kind": "text", "text": "gone"},
-         "transform": {"x": 5.0}},
-        {"id": "tiny", "start_f": 0, "end_f": 30, "source": {"kind": "text", "text": "zero"},
-         "transform": {"scale": 0.0}},
-        *[{"id": f"sh{i}", "start_f": 0, "end_f": 30, "source": {"kind": "shape", "shape": s, "outline": "#ffffff",
-                                                               "outline_width": 0.05},
-           "enter": {"type": "spin"}} for i, s in enumerate(shapes)],
-        *[{"id": f"p{m}", "start_f": 0, "end_f": 30, "source": {"kind": "particles", "mode": m, "count": 30}}
-          for m in ("drift", "rise", "snow", "burst", "sparkle")],
+        {
+            "id": "txt",
+            "start_f": 0,
+            "end_f": 30,
+            "source": {"kind": "text", "text": "Typed out", "typewriter_frames": 10},
+        },
+        {"id": "off", "start_f": 0, "end_f": 30, "source": {"kind": "text", "text": "gone"}, "transform": {"x": 5.0}},
+        {
+            "id": "tiny",
+            "start_f": 0,
+            "end_f": 30,
+            "source": {"kind": "text", "text": "zero"},
+            "transform": {"scale": 0.0},
+        },
+        *[
+            {
+                "id": f"sh{i}",
+                "start_f": 0,
+                "end_f": 30,
+                "source": {"kind": "shape", "shape": s, "outline": "#ffffff", "outline_width": 0.05},
+                "enter": {"type": "spin"},
+            }
+            for i, s in enumerate(shapes)
+        ],
+        *[
+            {"id": f"p{m}", "start_f": 0, "end_f": 30, "source": {"kind": "particles", "mode": m, "count": 30}}
+            for m in ("drift", "rise", "snow", "burst", "sparkle")
+        ],
     ]
-    t = tl(layers, captions={"words": "words", "font": "DejaVu Sans"},
-           transitions=[{"at_f": 15, "type": "whip"}])
+    t = tl(layers, captions={"words": "words", "font": "DejaVu Sans"}, transitions=[{"at_f": 15, "type": "whip"}])
     c = Compositor(t, lambda r: Path(assets[r]))
     frames = [c.frame(f) for f in (0, 3, 12, 26, 29)]
     c.close()
@@ -108,8 +160,10 @@ def test_all_sources_motions_effects_and_blends_render(media: dict[str, Path]) -
 def test_inline_rtl_captions_and_font_assets(media: dict[str, Path]) -> None:
     font = comp_mod.find_font("مرحبا بك")
     words = [{"w": "مرحبا", "start": 0, "end": 0.5}, {"w": "بك", "start": 0.5, "end": 1}]
-    t = tl([{"id": "t", "start_f": 0, "end_f": 30, "source": {"kind": "text", "text": "hi", "font": "myfont"}}],
-           captions={"words": words})
+    t = tl(
+        [{"id": "t", "start_f": 0, "end_f": 30, "source": {"kind": "text", "text": "hi", "font": "myfont"}}],
+        captions={"words": words},
+    )
     c = Compositor(t, lambda r: Path(font) if r == "myfont" else no_assets(r))
     assert c.frame(5).any() and c.font_for("myfont", "x") == font
     assert c.font_for(None, "abc").endswith((".ttf", ".otf")) and c.font_for("DejaVu Sans", "abc")
@@ -127,7 +181,15 @@ def test_layer_outside_its_frames_is_not_drawn() -> None:
     t = tl([square(start_f=10, end_f=12)])
     c = Compositor(t, no_assets)
     assert not c.frame(0).any() and c.frame(10).any()
-    assert c.place(c.frame.__self__ and __import__("PIL.Image").Image.new("RGBA", (W, H)),  # type: ignore[attr-defined]
-                   __import__("PIL.Image").Image.new("RGBA", (4, 4), (255, 255, 255, 255)), t.layers[0],
-                   State(-100, -100, 1, 0, 1), (1, 1), (2, 2)) is None
+    assert (
+        c.place(
+            c.frame.__self__ and __import__("PIL.Image").Image.new("RGBA", (W, H)),  # type: ignore[attr-defined]
+            __import__("PIL.Image").Image.new("RGBA", (4, 4), (255, 255, 255, 255)),
+            t.layers[0],
+            State(-100, -100, 1, 0, 1),
+            (1, 1),
+            (2, 2),
+        )
+        is None
+    )
     assert math.isclose(c.base_scale(t.layers[0], 32, 18)[0], 1.0)

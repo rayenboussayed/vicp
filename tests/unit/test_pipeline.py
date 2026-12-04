@@ -12,22 +12,45 @@ import pytest
 from PIL import Image
 
 from tests.conftest import FF, FP
-from vidmcp.media import ffmpeg, qc, render
-from vidmcp.schemas import Timeline
+from vicp.media import ffmpeg, qc, render
+from vicp.schemas import Timeline
 
 
 def spec(tmp_path: Path, tl: Timeline, assets: dict[str, str] | None = None, **kw: object) -> render.RenderSpec:
-    base = {"timeline_json": tl.model_dump_json(), "assets": assets or {}, "ffmpeg": FF, "ffprobe": FP,
-            "encoder": "libx264", "crf": 23, "preset": "ultrafast", "workers": 2, "work_dir": str(tmp_path / "w")}
+    base = {
+        "timeline_json": tl.model_dump_json(),
+        "assets": assets or {},
+        "ffmpeg": FF,
+        "ffprobe": FP,
+        "encoder": "libx264",
+        "crf": 23,
+        "preset": "ultrafast",
+        "workers": 2,
+        "work_dir": str(tmp_path / "w"),
+    }
     return render.RenderSpec(**(base | kw))  # type: ignore[arg-type]
 
 
-TL = Timeline.model_validate({"width": 96, "height": 54, "duration_f": 60, "fps": 30, "layers": [
-    {"id": "bg", "start_f": 0, "end_f": 60, "source": {"kind": "gradient", "colors": ["#000000", "#ffffff"],
-                                                       "speed": 180}}]})
+TL = Timeline.model_validate(
+    {
+        "width": 96,
+        "height": 54,
+        "duration_f": 60,
+        "fps": 30,
+        "layers": [
+            {
+                "id": "bg",
+                "start_f": 0,
+                "end_f": 60,
+                "source": {"kind": "gradient", "colors": ["#000000", "#ffffff"], "speed": 180},
+            }
+        ],
+    }
+)
 
 
 def test_probe_and_errors(media: dict[str, Path], tmp_path: Path) -> None:
+    ffmpeg._PROBE_CACHE.clear()
     info = ffmpeg.probe(FP, media["clip"])
     assert {s["codec_type"] for s in info["streams"]} == {"video", "audio"}
     assert ffmpeg.has_audio(FP, media["clip"]) and not ffmpeg.has_audio(FP, media["silent"])
@@ -37,6 +60,32 @@ def test_probe_and_errors(media: dict[str, Path], tmp_path: Path) -> None:
         ffmpeg.probe(FP, bad)
     with pytest.raises(ffmpeg.FFmpegError, match="failed"):
         ffmpeg.run([FF, "-v", "error", "-i", str(bad), "-f", "null", "-"])
+
+
+def test_probe_memoizes_by_content_identity(
+    media: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Repeated probes of an unchanged file spawn ffprobe once; edits re-probe."""
+    ffmpeg._PROBE_CACHE.clear()
+    calls = 0
+    real_run = subprocess.run
+
+    def counting_run(*args: object, **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        nonlocal calls
+        calls += 1
+        return real_run(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(ffmpeg.subprocess, "run", counting_run)
+    clip = tmp_path / "c.mp4"
+    clip.write_bytes(media["clip"].read_bytes())
+    assert ffmpeg.probe(FP, clip) == ffmpeg.probe(FP, clip)
+    assert ffmpeg.has_audio(FP, clip)
+    assert calls == 1, calls
+    with clip.open("ab") as fh:
+        fh.write(b"\0")
+    ffmpeg.probe(FP, clip)
+    assert calls == 2, calls
+    ffmpeg._PROBE_CACHE.clear()
 
 
 def test_encoder_args_and_selection(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -102,8 +151,14 @@ def test_render_range_uses_timeline_loudness(tmp_path: Path) -> None:
 
 
 def test_render_surfaces_worker_crash_and_cancels(tmp_path: Path) -> None:
-    broken = Timeline.model_validate({"width": 64, "height": 36, "duration_f": 30, "layers": [
-        {"id": "i", "start_f": 0, "end_f": 30, "source": {"kind": "image", "asset": "missing"}}]})
+    broken = Timeline.model_validate(
+        {
+            "width": 64,
+            "height": 36,
+            "duration_f": 30,
+            "layers": [{"id": "i", "start_f": 0, "end_f": 30, "source": {"kind": "image", "asset": "missing"}}],
+        }
+    )
     with pytest.raises(RuntimeError, match="render worker failed"):
         render.render(spec(tmp_path, broken, {"missing": "/nope.png"}), tmp_path / "o.mp4", lambda *_: None)
 
@@ -152,8 +207,23 @@ def test_qc_on_silent_and_vertical_files(tmp_path: Path, media: dict[str, Path])
     rep = qc.report(FF, FP, media["silent"])
     assert rep["integrated_lufs"] is None and not rep["gates"]["audio_aac_48k"]
     vertical = tmp_path / "v.mp4"
-    subprocess.run([FF, "-v", "error", "-f", "lavfi", "-i", "color=c=black:size=36x64:rate=30:duration=1",
-                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(vertical)], check=True)
+    subprocess.run(
+        [
+            FF,
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:size=36x64:rate=30:duration=1",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(vertical),
+        ],
+        check=True,
+    )
     vrep = qc.report(FF, FP, vertical)
     assert vrep["black_starts"] and not vrep["gates"]["no_black_over_0.5s"]
     assert qc.loudness(FF, media["tone"])["integrated_lufs"] is not None

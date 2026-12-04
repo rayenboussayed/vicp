@@ -64,8 +64,11 @@ EASES: dict[str, Callable[[float], float]] = {
     "inOutSine": lambda u: -(math.cos(math.pi * u) - 1) / 2,
     "inBack": _in_back,
     "outBack": lambda u: 1 - _in_back(1 - u),
-    "inOutBack": lambda u: ((2 * u) ** 2 * ((C2 + 1) * 2 * u - C2)) / 2 if u < 0.5
-    else ((2 * u - 2) ** 2 * ((C2 + 1) * (u * 2 - 2) + C2) + 2) / 2,
+    "inOutBack": lambda u: (
+        ((2 * u) ** 2 * ((C2 + 1) * 2 * u - C2)) / 2
+        if u < 0.5
+        else ((2 * u - 2) ** 2 * ((C2 + 1) * (u * 2 - 2) + C2) + 2) / 2
+    ),
     "outElastic": _out_elastic,
     "outBounce": _out_bounce,
     "smoothstep": lambda u: u * u * (3 - 2 * u),

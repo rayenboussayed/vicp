@@ -10,16 +10,16 @@ from pathlib import Path
 import pytest
 from pydantic import SecretStr, ValidationError
 
-from vidmcp import config
-from vidmcp.assets import AssetStore, check_name, kind_of
-from vidmcp.config import PoolName, RuntimeConfig, Settings
-from vidmcp.db import JobStatus, NotFoundError, Store
-from vidmcp.jobs import JobContext, JobManager, Limiter, ModelCache
+from vicp import config
+from vicp.assets import AssetStore, check_name, kind_of
+from vicp.config import PoolName, RuntimeConfig, Settings
+from vicp.db import JobStatus, NotFoundError, Store
+from vicp.jobs import JobContext, JobManager, Limiter, ModelCache
 
 
 def test_settings_paths_and_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("VIDMCP_TOKEN", "s3cret")
-    monkeypatch.setenv("VIDMCP_DATA_DIR", str(tmp_path / "x"))
+    monkeypatch.setenv("VICP_TOKEN", "s3cret")
+    monkeypatch.setenv("VICP_DATA_DIR", str(tmp_path / "x"))
     s = Settings()
     assert s.token == SecretStr("s3cret") and s.data_dir == (tmp_path / "x").resolve()
     s.ensure_dirs()
@@ -57,6 +57,8 @@ def test_store_round_trips(tmp_path: Path) -> None:
     job = store.create_job(s.id, "render", "render", {"p": 1})
     store.update_job(job.id, status=JobStatus.RUNNING, result={"ok": True})
     assert store.get_job(job.id).result == {"ok": True}
+    with pytest.raises(ValueError, match="unknown job columns"):
+        store.update_job(job.id, **{"status": JobStatus.DONE, "1=1; --": 1})  # type: ignore[arg-type]
     assert store.list_jobs(session_id=s.id)[0].id == job.id and store.list_jobs()[0].id == job.id
     assert store.fail_unfinished_jobs("restart") == 1 and store.get_job(job.id).status is JobStatus.FAILED
     fn = store.save_function("fx_one", "data", "desc", "src", "h1")
@@ -70,9 +72,16 @@ def test_store_round_trips(tmp_path: Path) -> None:
     store.delete_session(s.id)
     assert [b.sha256 for b in store.orphan_blobs()] == ["ab" * 32]
     store.delete_blob("ab" * 32)
-    for call in (lambda: store.get_session("x"), lambda: store.delete_session("x"), lambda: store.get_blob("x"),
-                 lambda: store.get_asset(s.id, "x"), lambda: store.get_timeline(s.id, "x"),
-                 lambda: store.get_job("x"), lambda: store.get_function("x"), lambda: store.delete_function("x")):
+    for call in (
+        lambda: store.get_session("x"),
+        lambda: store.delete_session("x"),
+        lambda: store.get_blob("x"),
+        lambda: store.get_asset(s.id, "x"),
+        lambda: store.get_timeline(s.id, "x"),
+        lambda: store.get_job("x"),
+        lambda: store.get_function("x"),
+        lambda: store.delete_function("x"),
+    ):
         with pytest.raises(NotFoundError):
             call()
     store.close()
@@ -155,8 +164,10 @@ async def test_job_manager_lifecycle(tmp_path: Path) -> None:
     await asyncio.sleep(0.3)
     jm.cancel(running.id)
     for _ in range(50):
-        if all(store.get_job(j.id).status in (JobStatus.DONE, JobStatus.FAILED, JobStatus.CANCELLED)
-               for j in (first, failing, running)):
+        if all(
+            store.get_job(j.id).status in (JobStatus.DONE, JobStatus.FAILED, JobStatus.CANCELLED)
+            for j in (first, failing, running)
+        ):
             break
         await asyncio.sleep(0.1)
     assert store.get_job(first.id).result == {"n": 1}

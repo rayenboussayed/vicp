@@ -3,7 +3,7 @@
 Two layers, on purpose:
 
 * :class:`Settings` are fixed for the life of the process and come from the environment
-  (``VIDMCP_*`` variables or a ``.env`` file): paths, network binding, secrets, binaries.
+  (``VICP_*`` variables or a ``.env`` file): paths, network binding, secrets, binaries.
 * :class:`RuntimeConfig` is live. It is stored in SQLite, edited from the dashboard and re-read by every
   process that shares the data directory (an HTTP server and a stdio server can run side by side).
 """
@@ -48,9 +48,9 @@ def _ffmpeg() -> str:
 class Settings(BaseSettings):
     """Process settings, read once at start-up."""
 
-    model_config = SettingsConfigDict(env_prefix="VIDMCP_", env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_prefix="VICP_", env_file=".env", extra="ignore")
 
-    data_dir: Path = Field(default_factory=lambda: Path.home() / ".vidmcp")
+    data_dir: Path = Field(default_factory=lambda: Path.home() / ".vicp")
     host: str = "127.0.0.1"
     port: int = Field(default=8765, ge=1, le=65535)
     token: SecretStr | None = None
@@ -65,11 +65,12 @@ class Settings(BaseSettings):
     @field_validator("data_dir", mode="after")
     @classmethod
     def _expand(cls, value: Path) -> Path:
+        """Expand user home and resolve symlinks for the data directory."""
         return value.expanduser().resolve()
 
     @property
     def db_path(self) -> Path:
-        return self.data_dir / "vidmcp.sqlite3"
+        return self.data_dir / "vicp.sqlite3"
 
     @property
     def blobs_dir(self) -> Path:
@@ -121,6 +122,7 @@ class RuntimeConfig(BaseModel):
     @field_validator("concurrency", mode="after")
     @classmethod
     def _complete(cls, value: dict[PoolName, int]) -> dict[PoolName, int]:
+        """Merge user concurrency with defaults and validate the 1-64 range."""
         merged = _default_concurrency() | value
         if any(not 1 <= n <= 64 for n in merged.values()):
             raise ValueError("concurrency must be between 1 and 64")

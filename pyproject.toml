@@ -3,7 +3,7 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
-name = "vidmcp"
+name = "vicp"
 version = "0.1.0"
 description = "Battery-included MCP server that lets any AI agent edit, animate, voice and render videos."
 readme = "README.md"
@@ -14,6 +14,7 @@ dependencies = [
     "moviepy>=2.2.1,<3",
     # moviepy 2.2.1 declares pillow<12; raise this cap when moviepy does.
     "pillow>=11.3,<12",
+    "imageio-ffmpeg>=0.4,<1",
     "numpy>=2.3,<3",
     "scipy>=1.16,<2",
     "pyo>=1.1,<2",
@@ -25,6 +26,9 @@ dependencies = [
     "pydantic-settings>=2.16,<3",
     "psutil>=7.2,<8",
     "fonttools>=4.69,<5",
+    # fastapi 0.165 calls otel get_logger positionally; otel-api 1.46 made
+    # version/logger_provider keyword-only. Pin transitive api <1.46 until fastapi fixes.
+    "opentelemetry-api>=1.26,<1.46",
 ]
 
 [project.optional-dependencies]
@@ -33,9 +37,9 @@ stt = ["faster-whisper>=1.2.1,<2"]
 # (uv pip install torch torchaudio torchcodec --torch-backend=auto). coqui-tts 0.28.0 imports six
 # without declaring it, hence the explicit pin.
 tts = ["coqui-tts>=0.28,<0.30", "six>=1.17"]
-# bpy wheels exist for CPython 3.13 only; on other versions point VIDMCP_BLENDER at a Blender binary.
+# bpy wheels exist for CPython 3.13 only; on other versions point VICP_BLENDER at a Blender binary.
 blender = ["bpy==5.3.0; python_version == '3.13'"]
-all = ["vidmcp[stt,tts,blender]"]
+all = ["vicp[stt,tts,blender]"]
 dev = [
     "pytest>=9.2",
     "pytest-cov>=7.1",
@@ -43,13 +47,15 @@ dev = [
     "httpx>=0.29",
     "ruff>=0.17",
     "mypy>=2.4",
+    "vulture>=2.14",
+    "deptry>=0.20",
 ]
 
 [project.scripts]
-vidmcp = "vidmcp.__main__:main"
+vicp = "vicp.__main__:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/vidmcp"]
+packages = ["vicp"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -60,7 +66,7 @@ markers = [
     "models: needs downloaded STT/TTS weights and network on first run",
 ]
 filterwarnings = [
-    "error::DeprecationWarning:vidmcp.*",  # our own code must stay on current APIs
+    "error::DeprecationWarning:vicp.*",  # our own code must stay on current APIs
     # moviepy 2.2.1 assigns ndarray.shape, deprecated in NumPy 2.5; remove when moviepy fixes it
     "ignore:Setting the shape on a NumPy array:DeprecationWarning",
     "ignore::DeprecationWarning:pyo.*",
@@ -68,7 +74,7 @@ filterwarnings = [
 ]
 
 [tool.coverage.run]
-source = ["vidmcp"]
+source = ["vicp"]
 branch = true
 parallel = true
 # measure the sandbox, pyo, blender and render-segment child processes too
@@ -94,7 +100,7 @@ ignore = ["PLR0913", "PLR0917", "PLR0915", "PLR2004", "S603", "S607", "PLR0911",
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S", "PLR", "ARG", "N", "PT011", "PT018", "PLW0108", "E731"]
 # registry entries share one call signature, whether or not each uses every argument
-"src/vidmcp/media/{fx,transitions,audio}.py" = ["ARG001"]
+"vicp/media/{fx,transitions,audio}.py" = ["ARG001"]
 
 [tool.mypy]
 python_version = "3.13"
@@ -102,5 +108,47 @@ strict = true
 warn_unreachable = true
 plugins = ["pydantic.mypy"]
 [[tool.mypy.overrides]]
-module = ["moviepy.*", "pyo.*", "bpy.*", "bmesh.*", "mathutils.*", "TTS.*", "faster_whisper.*", "ctranslate2.*", "scipy.*", "fontTools.*", "psutil.*", "torch.*", "imageio_ffmpeg.*"]
+module = ["moviepy.*", "pyo.*", "bpy.*", "bmesh.*", "mathutils.*", "TTS.*", "faster_whisper.*", "ctranslate2.*", "scipy.*", "fontTools.*", "psutil.*", "torch.*", "imageio_ffmpeg.*", "mcp.*", "starlette.*", "uvicorn.*"]
 ignore_missing_imports = true
+
+# Tests use monkeypatching, fakes and dynamic attributes; keep them typed
+# where cheap but do not fail the gate on test-only dynamism.
+# Future work: tighten tests to strict (fix arg-type/var-annotated/attr-defined).
+[[tool.mypy.overrides]]
+module = ["tests.*"]
+ignore_errors = true
+
+[tool.vulture]
+paths = ["vicp", "tests"]
+min_confidence = 80
+# Protocol/API signatures: __exit__/__aexit__ args, Pydantic validator cls,
+# uvicorn.run fake log_level, coqui TTS fake split_sentences.
+ignore_names = ["cls", "exc_type", "tb", "log_level", "split_sentences"]
+ignore_decorators = [
+    "@app.route",
+    "@router.*",
+    "@field_validator",
+    "@model_validator",
+    "@pytest.fixture",
+    "@pytest.mark.*",
+    "@functools.cache",
+    "@property",
+]
+
+[tool.deptry]
+extend_exclude = ["tests/perf", "tests/e2e"]
+# Optional extras and dev tools are imported lazily or only in specific
+# environments; bmesh/mathutils ship inside the bpy wheel.
+per_rule_ignores = { DEP001 = ["bmesh", "mathutils"], DEP002 = ["httpx", "pytest", "pytest-cov", "coverage", "ruff", "mypy", "vulture", "deptry", "faster-whisper", "coqui-tts", "six", "jinja2", "python-multipart", "opentelemetry-api"], DEP003 = ["imageio-ffmpeg", "starlette"] }
+
+[tool.deptry.package_module_name_map]
+Pillow = "PIL"
+"imageio-ffmpeg" = "imageio_ffmpeg"
+"opencv-python-headless" = "cv2"
+fonttools = "fontTools"
+"python-bidi" = "bidi"
+"faster-whisper" = "faster_whisper"
+"coqui-tts" = "TTS"
+"pydantic-settings" = "pydantic_settings"
+"python-multipart" = "multipart"
+"scikit-learn" = "sklearn"

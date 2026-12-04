@@ -10,10 +10,10 @@ import numpy as np
 import pytest
 
 from tests.conftest import FF, FP
-from vidmcp.engines import pyo_worker
-from vidmcp.media import audio
-from vidmcp.media.audio import AUDIO_FX, SFX
-from vidmcp.schemas import Effect, Timeline
+from vicp.engines import pyo_worker
+from vicp.media import audio
+from vicp.media.audio import AUDIO_FX, SFX
+from vicp.schemas import Effect, Timeline
 
 TONE = audio.f32(np.stack([np.sin(np.arange(4800) / 10)] * 2, axis=1) * 0.5)
 
@@ -58,14 +58,20 @@ def test_pyo_failures_surface(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(RuntimeError, match="pyo worker failed"):
         audio.run_pyo("sfx", "nope", audio.Sfx(), duration_s=0.1)
     with pytest.raises(ValueError, match="unknown pyo fx"):
-        pyo_worker.render({"op": "fx", "name": "nope", "params": {}, "sr": 48000, "input": None,
-                           "duration_s": 0.1})
+        pyo_worker.render({"op": "fx", "name": "nope", "params": {}, "sr": 48000, "input": None, "duration_s": 0.1})
 
 
 def test_pyo_worker_main_in_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     out = tmp_path / "o.f32"
-    job = {"op": "sfx", "name": "wind", "params": {"seed": 1, "gain_db": -6.0}, "sr": 48000, "input": None,
-           "duration_s": 0.2, "output": str(out)}
+    job = {
+        "op": "sfx",
+        "name": "wind",
+        "params": {"seed": 1, "gain_db": -6.0},
+        "sr": 48000,
+        "input": None,
+        "duration_s": 0.2,
+        "output": str(out),
+    }
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(job)))
     pyo_worker.main()
     assert np.fromfile(out, np.float32).size == 2 * 9600
@@ -79,18 +85,38 @@ def test_duck_gain_follows_voice() -> None:
 
 
 def test_mix_places_tracks_ducks_music_and_reads_video_sound(media: dict[str, Path]) -> None:
-    tl = Timeline.model_validate({
-        "fps": 30, "width": 64, "height": 36, "duration_f": 60,
-        "audio": [{"asset": "voice", "role": "voice", "start_f": 0},
-                  {"asset": "bed", "role": "music", "loop": True, "fade_in_s": 0.1, "volume_db": -6,
-                   "effects": [{"name": "lowpass", "params": {"hz": 2000}}]},
-                  {"asset": "late", "start_f": 9999}],
-        "layers": [{"id": "v", "start_f": 0, "end_f": 30, "source": {"kind": "video", "asset": "clip", "speed": 2}},
-                   {"id": "s", "start_f": 0, "end_f": 30, "source": {"kind": "video", "asset": "silent"}},
-                   {"id": "m", "start_f": 0, "end_f": 30,
-                    "source": {"kind": "video", "asset": "clip", "audio": False}}]})
-    paths = {"voice": media["tone"], "bed": media["tone"], "late": media["tone"], "clip": media["clip"],
-             "silent": media["silent"]}
+    tl = Timeline.model_validate(
+        {
+            "fps": 30,
+            "width": 64,
+            "height": 36,
+            "duration_f": 60,
+            "audio": [
+                {"asset": "voice", "role": "voice", "start_f": 0},
+                {
+                    "asset": "bed",
+                    "role": "music",
+                    "loop": True,
+                    "fade_in_s": 0.1,
+                    "volume_db": -6,
+                    "effects": [{"name": "lowpass", "params": {"hz": 2000}}],
+                },
+                {"asset": "late", "start_f": 9999},
+            ],
+            "layers": [
+                {"id": "v", "start_f": 0, "end_f": 30, "source": {"kind": "video", "asset": "clip", "speed": 2}},
+                {"id": "s", "start_f": 0, "end_f": 30, "source": {"kind": "video", "asset": "silent"}},
+                {"id": "m", "start_f": 0, "end_f": 30, "source": {"kind": "video", "asset": "clip", "audio": False}},
+            ],
+        }
+    )
+    paths = {
+        "voice": media["tone"],
+        "bed": media["tone"],
+        "late": media["tone"],
+        "clip": media["clip"],
+        "silent": media["silent"],
+    }
     out = audio.mix(tl, lambda r: paths[r], FF, FP)
     assert out.shape == (2 * audio.SR, 2) and np.abs(out[audio.SR // 2]).max() > 0
     no_duck = tl.model_copy(update={"ducking": tl.ducking.model_copy(update={"enabled": False})})

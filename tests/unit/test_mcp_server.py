@@ -10,8 +10,8 @@ from mcp import Client
 from mcp.server.mcpserver import Image
 
 from tests.conftest import b64
-from vidmcp import mcp_server
-from vidmcp.service import Service
+from vicp import mcp_server
+from vicp.service import Service
 
 pytestmark = pytest.mark.anyio
 
@@ -33,8 +33,12 @@ async def test_tools_end_to_end(svc: Service, media: dict[str, Path]) -> None:
         assert len((await call(c, "asset_list", session_id=sid))["result"]) == 2
         assert "pop" in (await call(c, "catalog_get", section="motions"))["motions"]
         assert set(await call(c, "catalog_get")) >= {"effects", "sfx", "style"}
-        tl = {"width": 64, "height": 36, "duration_f": 15, "layers": [
-            {"id": "h", "start_f": 0, "end_f": 15, "source": {"kind": "image", "asset": "head.png"}}]}
+        tl = {
+            "width": 64,
+            "height": 36,
+            "duration_f": 15,
+            "layers": [{"id": "h", "start_f": 0, "end_f": 15, "source": {"kind": "image", "asset": "head.png"}}],
+        }
         assert (await call(c, "timeline_save", session_id=sid, name="main", timeline=tl))["frames"] == 15
         assert (await call(c, "timeline_get", session_id=sid, name="main"))["duration_f"] == 15
         preview = await call(c, "preview_frame", session_id=sid, timeline="main", frame=3)
@@ -56,27 +60,42 @@ async def test_tools_end_to_end(svc: Service, media: dict[str, Path]) -> None:
         info = await call(c, "session_info", session_id=sid)
         assert info["timelines"] == ["main"] and len(info["actions"]) >= 10
         assert "queues" in await call(c, "server_status")
-        fn = await call(c, "function_create", name="triple_it", kind="data", description="Triples a number",
-                        source="def run(p):\n    return p['x'] * 3\n")
+        fn = await call(
+            c,
+            "function_create",
+            name="triple_it",
+            kind="data",
+            description="Triples a number",
+            source="def run(p):\n    return p['x'] * 3\n",
+        )
         assert fn["sha256"]
         assert (await call(c, "function_list"))["result"][0]["name"] == "triple_it"
         assert "return" in (await call(c, "function_get", name="triple_it"))["source"]
         assert (await call(c, "function_run", session_id=sid, name="triple_it", params={"x": 2}))["result"] == {
-            "result": 6}
+            "result": 6
+        }
         assert (await call(c, "function_delete", name="triple_it")) == {"deleted": "triple_it"}
         prompt = await c.get_prompt("explainer_video", {"topic": "octopus hearts"})
         assert "octopus hearts" in prompt.messages[0].content.text  # type: ignore[union-attr]
 
 
-async def test_speech_blender_and_captions_tools(svc: Service, media: dict[str, Path],
-                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_speech_blender_and_captions_tools(
+    svc: Service, media: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib.util
+    import shutil
+
+    if importlib.util.find_spec("bpy") is None and shutil.which("blender") is None:
+        pytest.skip("needs bpy wheel or Blender binary (vicp[blender])")
+
     def synthesize(*_a: Any, out: Path, **_k: Any) -> dict[str, Any]:
         out.write_bytes(media["tone"].read_bytes())
         return {"model": "m", "device": "cpu"}
 
-    monkeypatch.setattr("vidmcp.service.speech.synthesize", synthesize)
-    monkeypatch.setattr("vidmcp.service.speech.transcribe", lambda *a, **k: {"words": [
-        {"w": "hi", "start": 0.0, "end": 0.4}]})
+    monkeypatch.setattr("vicp.service.speech.synthesize", synthesize)
+    monkeypatch.setattr(
+        "vicp.service.speech.transcribe", lambda *a, **k: {"words": [{"w": "hi", "start": 0.0, "end": 0.4}]}
+    )
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         sid = (await call(c, "session_create"))["id"]
         assert (await call(c, "tts", session_id=sid, text="hello"))["status"] == "done"
@@ -85,7 +104,8 @@ async def test_speech_blender_and_captions_tools(svc: Service, media: dict[str, 
         assert sub["name"] == "words.srt"
         scene = {"width": 32, "height": 18, "frames": 1, "samples": 1, "objects": [{"name": "c", "type": "cube"}]}
         assert (await call(c, "blender_render", session_id=sid, scene=scene, output="cube.png", wait_s=120))[
-            "status"] == "done"
+            "status"
+        ] == "done"
 
 
 async def test_errors_and_the_off_switch(svc: Service) -> None:

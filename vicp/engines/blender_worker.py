@@ -1,4 +1,4 @@
-"""Build and render a vidmcp scene headless. Runs inside Blender (``blender -b -P blender_worker.py -- job.json``)
+"""Build and render a vicp scene headless. Runs inside Blender (``blender -b -P blender_worker.py -- job.json``)
 or with the bpy module (``python blender_worker.py job.json``). Imports nothing but bpy and the standard library.
 
 Rules from real runs: factory settings, meshes built with bmesh (not bpy.ops in loops), the render device enabled
@@ -56,16 +56,25 @@ def mesh(kind: str, size: float) -> Any:
         case "sphere":
             bmesh.ops.create_uvsphere(bm, u_segments=48, v_segments=24, radius=r)
         case "cylinder" | "cone":
-            bmesh.ops.create_cone(bm, cap_ends=True, segments=48, radius1=r, radius2=r if kind == "cylinder" else 0,
-                                  depth=size)
+            bmesh.ops.create_cone(
+                bm, cap_ends=True, segments=48, radius1=r, radius2=r if kind == "cylinder" else 0, depth=size
+            )
         case "plane":
             bmesh.ops.create_grid(bm, x_segments=1, y_segments=1, size=r)
         case _:  # torus: spin a small circle around the Z axis
-            ring = bmesh.ops.create_circle(bm, segments=24, radius=r * 0.25,
-                                           matrix=Euler((math.pi / 2, 0, 0)).to_matrix().to_4x4())
+            ring = bmesh.ops.create_circle(
+                bm, segments=24, radius=r * 0.25, matrix=Euler((math.pi / 2, 0, 0)).to_matrix().to_4x4()
+            )
             bmesh.ops.translate(bm, verts=ring["verts"], vec=(r * 0.75, 0, 0))
-            bmesh.ops.spin(bm, geom=bm.verts[:] + bm.edges[:], cent=(0, 0, 0), axis=(0, 0, 1), angle=2 * math.pi,
-                           steps=48, use_duplicate=False)
+            bmesh.ops.spin(
+                bm,
+                geom=bm.verts[:] + bm.edges[:],
+                cent=(0, 0, 0),
+                axis=(0, 0, 1),
+                angle=2 * math.pi,
+                steps=48,
+                use_duplicate=False,
+            )
             bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
     data = bpy.data.meshes.new(kind)
     bm.to_mesh(data)
@@ -92,8 +101,12 @@ def add_object(spec: dict[str, Any], assets: dict[str, str], scene: Any) -> Any:
         path = assets[spec["model"]]
         ext = Path(path).suffix.lower()
         before = set(bpy.data.objects)
-        {".glb": bpy.ops.import_scene.gltf, ".gltf": bpy.ops.import_scene.gltf, ".obj": bpy.ops.wm.obj_import,
-         ".stl": bpy.ops.wm.stl_import}[ext](filepath=path)
+        {
+            ".glb": bpy.ops.import_scene.gltf,
+            ".gltf": bpy.ops.import_scene.gltf,
+            ".obj": bpy.ops.wm.obj_import,
+            ".stl": bpy.ops.wm.stl_import,
+        }[ext](filepath=path)
         imported = [o for o in bpy.data.objects if o not in before and o.parent is None]
         obj = bpy.data.objects.new(spec["name"], None)  # an empty parent carries the transform and keyframes
         scene.collection.objects.link(obj)
@@ -199,8 +212,13 @@ def main(argv: list[str]) -> None:
     device = configure(scene, job["scene"], job["out_dir"])
     started = time.monotonic()
     bpy.ops.render.render(animation=True)
-    print("VIDMCP_RESULT " + json.dumps({"device": device, "frames": job["scene"]["frames"],
-                                         "seconds": round(time.monotonic() - started, 2)}), flush=True)
+    print(
+        "VICP_RESULT "
+        + json.dumps(
+            {"device": device, "frames": job["scene"]["frames"], "seconds": round(time.monotonic() - started, 2)}
+        ),
+        flush=True,
+    )
 
 
 if __name__ == "__main__":

@@ -13,9 +13,14 @@ import time
 import uuid
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from pydantic import BaseModel
+
+# JSON-compatible values stored in SQLite TEXT columns. Pydantic models are
+# dumped to JSON on write and parsed back on read, so the DB layer stays
+# untyped at the boundary while callers work with validated models.
+JsonValue = dict[str, Any] | list[Any] | str | int | float | bool | None
 
 SCHEMA_VERSION = 1
 SCHEMA = """
@@ -49,6 +54,12 @@ CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 class NotFoundError(LookupError):
     """A session, asset, timeline, job or function does not exist."""
+
+
+# M4: update_job() interpolates column names into SET; only these may be written.
+_JOB_UPDATE_COLUMNS = frozenset(
+    {"status", "progress", "message", "params", "result", "error", "started_at", "finished_at"}
+)
 
 
 class JobStatus(StrEnum):
@@ -126,11 +137,13 @@ class Function(BaseModel):
     updated_at: float
 
 
-def _dump(value: Any) -> str:
+def _dump(value: JsonValue) -> str:
+    """Serialize a JSON-compatible value for a TEXT column."""
     return json.dumps(value, ensure_ascii=False, default=str)
 
 
-def _load(value: str | None) -> Any:
+def _load(value: str | None) -> JsonValue:
+    """Parse a TEXT column back to JSON; None stays None for nullable fields."""
     return None if value is None else json.loads(value)
 
 
@@ -190,11 +203,28 @@ class Store:
             raise NotFoundError(f"session {session_id} not found")
 
     # action log -----------------------------------------------------------------------------------
-    def log_action(self, session_id: str | None, tool: str, params: dict[str, Any], status: str,
-                   result: Any, error: str | None, duration_ms: float) -> None:
-        self._run("INSERT INTO actions(session_id,tool,params,status,result,error,duration_ms,created_at) "
-                  "VALUES(?,?,?,?,?,?,?,?)", session_id, tool, _dump(params), status, _dump(result), error,
-                  duration_ms, time.time())
+    def log_action(
+        self,
+        session_id: str | None,
+        tool: str,
+        params: dict[str, Any],
+        status: str,
+        result: Any,
+        error: str | None,
+        duration_ms: float,
+    ) -> None:
+        self._run(
+            "INSERT INTO actions(session_id,tool,params,status,result,error,duration_ms,created_at) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            session_id,
+            tool,
+            _dump(params),
+            status,
+            _dump(result),
+            error,
+            duration_ms,
+            time.time(),
+        )
 
     def list_actions(self, session_id: str, limit: int = 50) -> list[Action]:
         rows = self._all("SELECT * FROM actions WHERE session_id=? ORDER BY id DESC LIMIT ?", session_id, limit)
@@ -213,14 +243,22 @@ class Store:
 
     def link_asset(self, session_id: str, name: str, sha256: str, meta: dict[str, Any] | None = None) -> SessionAsset:
         self.get_session(session_id)
-        self._run("INSERT INTO session_assets VALUES(?,?,?,?,?) ON CONFLICT(session_id,name) DO UPDATE SET "
-                  "sha256=excluded.sha256, meta=excluded.meta, created_at=excluded.created_at",
-                  session_id, name, sha256, _dump(meta or {}), time.time())
+        self._run(
+            "INSERT INTO session_assets VALUES(?,?,?,?,?) ON CONFLICT(session_id,name) DO UPDATE SET "
+            "sha256=excluded.sha256, meta=excluded.meta, created_at=excluded.created_at",
+            session_id,
+            name,
+            sha256,
+            _dump(meta or {}),
+            time.time(),
+        )
         self.touch_session(session_id)
         return self.get_asset(session_id, name)
 
-    _ASSET_SQL = ("SELECT a.session_id, a.name, a.sha256, a.meta, a.created_at, b.size, b.ext, b.kind "
-                  "FROM session_assets a JOIN blobs b USING(sha256) WHERE a.session_id=?")
+    _ASSET_SQL = (
+        "SELECT a.session_id, a.name, a.sha256, a.meta, a.created_at, b.size, b.ext, b.kind "
+        "FROM session_assets a JOIN blobs b USING(sha256) WHERE a.session_id=?"
+    )
 
     def get_asset(self, session_id: str, name: str) -> SessionAsset:
         row = self._one(self._ASSET_SQL + " AND a.name=?", session_id, name)
@@ -242,16 +280,22 @@ class Store:
     # timelines ------------------------------------------------------------------------------------
     def save_timeline(self, session_id: str, name: str, body: dict[str, Any]) -> None:
         self.get_session(session_id)
-        self._run("INSERT INTO timelines VALUES(?,?,?,?) ON CONFLICT(session_id,name) DO UPDATE SET "
-                  "body=excluded.body, updated_at=excluded.updated_at", session_id, name, _dump(body), time.time())
+        self._run(
+            "INSERT INTO timelines VALUES(?,?,?,?) ON CONFLICT(session_id,name) DO UPDATE SET "
+            "body=excluded.body, updated_at=excluded.updated_at",
+            session_id,
+            name,
+            _dump(body),
+            time.time(),
+        )
         self.touch_session(session_id)
 
     def get_timeline(self, session_id: str, name: str) -> dict[str, Any]:
         row = self._one("SELECT body FROM timelines WHERE session_id=? AND name=?", session_id, name)
         if row is None:
             raise NotFoundError(f"timeline {name!r} not found in session {session_id}")
-        body: dict[str, Any] = _load(row["body"])
-        return body
+        # Stored timelines are always JSON objects; _load is wider for other TEXT columns.
+        return cast("dict[str, Any]", _load(row["body"]))
 
     def list_timelines(self, session_id: str) -> list[str]:
         return [r["name"] for r in self._all("SELECT name FROM timelines WHERE session_id=? ORDER BY name", session_id)]
@@ -259,9 +303,17 @@ class Store:
     # jobs -----------------------------------------------------------------------------------------
     def create_job(self, session_id: str | None, pool: str, kind: str, params: dict[str, Any]) -> Job:
         job_id = str(uuid.uuid4())
-        self._run("INSERT INTO jobs(id,session_id,pool,kind,status,progress,message,params,created_at) "
-                  "VALUES(?,?,?,?,?,0,'',?,?)", job_id, session_id, pool, kind, JobStatus.QUEUED, _dump(params),
-                  time.time())
+        self._run(
+            "INSERT INTO jobs(id,session_id,pool,kind,status,progress,message,params,created_at) "
+            "VALUES(?,?,?,?,?,0,'',?,?)",
+            job_id,
+            session_id,
+            pool,
+            kind,
+            JobStatus.QUEUED,
+            _dump(params),
+            time.time(),
+        )
         return self.get_job(job_id)
 
     def get_job(self, job_id: str) -> Job:
@@ -276,6 +328,14 @@ class Store:
         return [self.get_job(r["id"]) for r in rows]
 
     def update_job(self, job_id: str, **fields: Any) -> None:
+        # M4: column names are interpolated into SET; allow-list them so a future
+        # caller with user-controlled keys cannot turn this into SQL injection.
+        # All current callers use status/progress/message/started_at/finished_at/result/error.
+        unknown = set(fields) - _JOB_UPDATE_COLUMNS
+        if unknown:
+            raise ValueError(f"refusing to update unknown job columns: {sorted(unknown)}")
+        if not fields:
+            return
         if "result" in fields:
             fields["result"] = _dump(fields["result"])
         cols = ", ".join(f"{k}=?" for k in fields)
@@ -283,15 +343,30 @@ class Store:
 
     def fail_unfinished_jobs(self, reason: str) -> int:
         """Jobs left queued or running by a previous process can never finish: mark them failed."""
-        return self._run("UPDATE jobs SET status=?, error=?, finished_at=? WHERE status IN (?,?)",
-                         JobStatus.FAILED, reason, time.time(), JobStatus.QUEUED, JobStatus.RUNNING)
+        return self._run(
+            "UPDATE jobs SET status=?, error=?, finished_at=? WHERE status IN (?,?)",
+            JobStatus.FAILED,
+            reason,
+            time.time(),
+            JobStatus.QUEUED,
+            JobStatus.RUNNING,
+        )
 
     # custom functions -----------------------------------------------------------------------------
     def save_function(self, name: str, kind: str, description: str, source: str, sha256: str) -> Function:
         now = time.time()
-        self._run("INSERT INTO functions VALUES(?,?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET kind=excluded.kind, "
-                  "description=excluded.description, source=excluded.source, sha256=excluded.sha256, "
-                  "updated_at=excluded.updated_at", name, kind, description, source, sha256, now, now)
+        self._run(
+            "INSERT INTO functions VALUES(?,?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET kind=excluded.kind, "
+            "description=excluded.description, source=excluded.source, sha256=excluded.sha256, "
+            "updated_at=excluded.updated_at",
+            name,
+            kind,
+            description,
+            source,
+            sha256,
+            now,
+            now,
+        )
         return self.get_function(name)
 
     def get_function(self, name: str) -> Function:
@@ -308,10 +383,13 @@ class Store:
             raise NotFoundError(f"function {name!r} not found")
 
     # settings -------------------------------------------------------------------------------------
-    def get_setting(self, key: str) -> Any:
+    def get_setting(self, key: str) -> JsonValue:
+        """Read a live setting; None when the key was never stored."""
         row = self._one("SELECT value FROM settings WHERE key=?", key)
         return None if row is None else _load(row["value"])
 
-    def set_setting(self, key: str, value: Any) -> None:
-        self._run("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                  key, _dump(value))
+    def set_setting(self, key: str, value: JsonValue) -> None:
+        """Persist a live setting shared by every process on this data directory."""
+        self._run(
+            "INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, _dump(value)
+        )

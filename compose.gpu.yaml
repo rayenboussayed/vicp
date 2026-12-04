@@ -1,16 +1,16 @@
 # NVIDIA GPU overlay: CUDA PyTorch (TTS), CTranslate2 on CUDA (STT), Cycles on the GPU, NVENC encoding.
 #   docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
 services:
-  vidmcp:
+  vicp:
     build:
       args:
         TORCH_BACKEND: ${TORCH_BACKEND:-cu128}
-    image: vidmcp:${VIDMCP_TAG:-gpu}
+    image: vicp:${VICP_TAG:-gpu}
     deploy:
       resources:
         reservations:
           devices:
             - driver: nvidia
-              count: ${VIDMCP_GPUS:-all}
+              count: ${VICP_GPUS:-all}
               # "video" exposes NVENC, "graphics" EGL for Blender EEVEE
               capabilities: [gpu, compute, utility, video, graphics]

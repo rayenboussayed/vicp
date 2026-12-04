@@ -24,8 +24,20 @@ PACE_FPS = 30
 
 def _gray_frames(ff: str, path: Path, vertical: bool) -> NDArray[np.float32]:
     w, h = (36, 64) if vertical else (64, 36)
-    raw = ffmpeg.run([ff, "-v", "error", "-i", str(path), "-vf", f"fps={PACE_FPS},scale={w}:{h}:flags=area,format=gray",
-                      "-f", "rawvideo", "-"]).stdout
+    raw = ffmpeg.run(
+        [
+            ff,
+            "-v",
+            "error",
+            "-i",
+            str(path),
+            "-vf",
+            f"fps={PACE_FPS},scale={w}:{h}:flags=area,format=gray",
+            "-f",
+            "rawvideo",
+            "-",
+        ]
+    ).stdout
     return np.frombuffer(raw, np.uint8).reshape(-1, h, w).astype(np.float32)
 
 
@@ -35,8 +47,9 @@ def _rank(values: NDArray[np.floating], q: float) -> float:
     return float(v[min(len(v) - 1, int(q * (len(v) - 1) + 0.5))])
 
 
-def pace_stats(diff: NDArray[np.floating], luma: NDArray[np.floating] | None = None,
-               fps: int = PACE_FPS) -> dict[str, float]:
+def pace_stats(
+    diff: NDArray[np.floating], luma: NDArray[np.floating] | None = None, fps: int = PACE_FPS
+) -> dict[str, float]:
     diff = np.asarray(diff, np.float32)
     dur = len(diff) / fps
     peaks = [i for i in range(1, len(diff) - 1) if diff[i] > 6 and diff[i] >= diff[i - 1] and diff[i] >= diff[i + 1]]
@@ -51,10 +64,15 @@ def pace_stats(diff: NDArray[np.floating], luma: NDArray[np.floating] | None = N
         longest = max(longest, run)
     big = np.nonzero(diff > 25)[0]
     cuts = [b for k, b in enumerate(big) if k == 0 or b - big[k - 1] > 3]
-    out = {"dur_s": round(dur, 2), "moving_pct": round(100 * float((diff[1:] > 0.5).mean()) if len(diff) > 1 else 0, 1),
-           "events_per_min": round(len(events) / dur * 60, 1), "hard_cuts_per_min": round(len(cuts) / dur * 60, 1),
-           "median_event_gap_s": round(_rank(gaps, 0.5), 2), "p90_event_gap_s": round(_rank(gaps, 0.9), 2),
-           "longest_still_s": round(longest / fps, 2)}
+    out = {
+        "dur_s": round(dur, 2),
+        "moving_pct": round(100 * float((diff[1:] > 0.5).mean()) if len(diff) > 1 else 0, 1),
+        "events_per_min": round(len(events) / dur * 60, 1),
+        "hard_cuts_per_min": round(len(cuts) / dur * 60, 1),
+        "median_event_gap_s": round(_rank(gaps, 0.5), 2),
+        "p90_event_gap_s": round(_rank(gaps, 0.9), 2),
+        "longest_still_s": round(longest / fps, 2),
+    }
     if luma is not None:
         out["mean_luma"] = round(float(np.mean(luma)), 1)
     return out
@@ -71,8 +89,9 @@ def flash_scan(luma: NDArray[np.floating], fps: int = PACE_FPS, jump: float = 25
 
 
 def loudness(ff: str, path: Path) -> dict[str, float | None]:
-    log = ffmpeg.run([ff, "-hide_banner", "-nostats", "-i", str(path), "-af", "ebur128=peak=true", "-f", "null",
-                      "-"]).stderr.decode(errors="replace")
+    log = ffmpeg.run(
+        [ff, "-hide_banner", "-nostats", "-i", str(path), "-af", "ebur128=peak=true", "-f", "null", "-"]
+    ).stderr.decode(errors="replace")
     integrated = re.findall(r"I:\s+(-?[\d.]+|-inf) LUFS", log)
     peak = re.findall(r"Peak:\s+(-?[\d.]+|-inf) dBFS", log)
 
@@ -84,15 +103,30 @@ def loudness(ff: str, path: Path) -> dict[str, float | None]:
 
 
 def black_and_freeze(ff: str, path: Path) -> dict[str, list[float]]:
-    log = ffmpeg.run([ff, "-hide_banner", "-nostats", "-i", str(path), "-vf",
-                      "blackdetect=d=0.5:pix_th=0.10,freezedetect=n=0.003:d=2", "-an", "-f", "null",
-                      "-"]).stderr.decode(errors="replace")
-    return {"black_starts": [float(x) for x in re.findall(r"black_start:([\d.]+)", log)],
-            "freeze_starts": [float(x) for x in re.findall(r"freeze_start: ([\d.]+)", log)]}
+    log = ffmpeg.run(
+        [
+            ff,
+            "-hide_banner",
+            "-nostats",
+            "-i",
+            str(path),
+            "-vf",
+            "blackdetect=d=0.5:pix_th=0.10,freezedetect=n=0.003:d=2",
+            "-an",
+            "-f",
+            "null",
+            "-",
+        ]
+    ).stderr.decode(errors="replace")
+    return {
+        "black_starts": [float(x) for x in re.findall(r"black_start:([\d.]+)", log)],
+        "freeze_starts": [float(x) for x in re.findall(r"freeze_start: ([\d.]+)", log)],
+    }
 
 
-def report(ff: str, ffprobe: str, path: Path, min_s: float = 0.0, max_s: float = math.inf,
-           target_lufs: float = -14.0) -> dict[str, Any]:
+def report(
+    ff: str, ffprobe: str, path: Path, min_s: float = 0.0, max_s: float = math.inf, target_lufs: float = -14.0
+) -> dict[str, Any]:
     """Measure every delivery gate on a real file; ``pass`` is true only when all gates pass."""
     info = ffmpeg.probe(ffprobe, path)
     v = next(s for s in info["streams"] if s["codec_type"] == "video")
@@ -120,9 +154,19 @@ def report(ff: str, ffprobe: str, path: Path, min_s: float = 0.0, max_s: float =
         "no_freeze_over_2s": not bf["freeze_starts"],
         "flash_safe": flashes["max_flashes_per_s"] <= 3,
     }
-    return {"file": path.name, "duration_s": round(dur, 3), "size": [v["width"], v["height"]],
-            "fps": v["r_frame_rate"], "av_gap_s": round(av_gap, 3), **loud, **bf, **flashes,
-            "pace": pace_stats(diff, luma), "gates": gates, "pass": all(gates.values())}
+    return {
+        "file": path.name,
+        "duration_s": round(dur, 3),
+        "size": [v["width"], v["height"]],
+        "fps": v["r_frame_rate"],
+        "av_gap_s": round(av_gap, 3),
+        **loud,
+        **bf,
+        **flashes,
+        "pace": pace_stats(diff, luma),
+        "gates": gates,
+        "pass": all(gates.values()),
+    }
 
 
 def contact_sheet(ff: str, ffprobe: str, path: Path, cols: int = 4, rows: int = 3, tile_w: int = 320) -> bytes:

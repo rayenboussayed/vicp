@@ -1,4 +1,4 @@
-# vidmcp
+# vicp
 
 A battery-included MCP server that lets any AI agent make videos: animated explainers, kinetic titles, voice-overs,
 captions, sound design and 3D, rendered to delivery-ready MP4. Built on MoviePy, Pillow, Blender (bpy), coqui-tts,
@@ -16,7 +16,7 @@ operator ──browser──▶ dashboard (health, queues, models, MCP on/off, s
 
 ```bash
 # Docker (recommended): copy .env.example to .env and set a token
-docker compose run --rm --no-deps vidmcp token        # prints one
+docker compose run --rm --no-deps vicp token        # prints one
 docker compose up -d --build                          # CPU
 docker compose -f compose.yaml -f compose.gpu.yaml up -d --build   # NVIDIA GPU
 # dashboard: http://localhost:8765   MCP endpoint: http://localhost:8765/mcp (Authorization: Bearer <token>)
@@ -26,8 +26,8 @@ docker compose -f compose.yaml -f compose.gpu.yaml up -d --build   # NVIDIA GPU
 # Local (Python 3.13 for Blender's bpy wheel; 3.12+ otherwise)
 uv venv --python 3.13 && uv pip install --torch-backend=auto torch torchaudio torchcodec
 uv pip install -e ".[all,dev]"
-vidmcp serve                 # dashboard + MCP over streamable HTTP on 127.0.0.1:8765
-vidmcp stdio                 # MCP over stdio, for clients that launch servers themselves
+vicp serve                 # dashboard + MCP over streamable HTTP on 127.0.0.1:8765
+vicp stdio                 # MCP over stdio, for clients that launch servers themselves
 ```
 
 System packages for a local install: `ffmpeg`, `espeak-ng` (coqui VITS voices), and fonts that cover your
@@ -36,10 +36,10 @@ scripts (`fonts-noto-core` covers Arabic).
 Claude Desktop or any stdio client:
 
 ```json
-{"mcpServers": {"vidmcp": {"command": "vidmcp", "args": ["stdio"]}}}
+{"mcpServers": {"vicp": {"command": "vicp", "args": ["stdio"]}}}
 ```
 
-With Docker: `"command": "docker", "args": ["run", "-i", "--rm", "-v", "vidmcp_data:/data", "vidmcp:cpu", "stdio"]`.
+With Docker: `"command": "docker", "args": ["run", "-i", "--rm", "-v", "vicp_data:/data", "vicp:cpu", "stdio"]`.
 Both transports share the same data directory, so the dashboard sees stdio sessions too.
 
 ## How an agent works with it
@@ -49,7 +49,7 @@ its inputs, result, error and duration) is stored per session in SQLite.
 
 | Area | Tools |
 | --- | --- |
-| Sessions and assets | `session_create`, `session_info`, `session_list`, `asset_import` (base64 up to 3 MiB or a path under `VIDMCP_IMPORT_ROOTS`), `asset_list`; big files: `PUT /api/sessions/{id}/assets/{name}` streamed |
+| Sessions and assets | `session_create`, `session_info`, `session_list`, `asset_import` (base64 up to 3 MiB or a path under `VICP_IMPORT_ROOTS`), `asset_list`; big files: `PUT /api/sessions/{id}/assets/{name}` streamed |
 | Discovery | `catalog_get`: 29 video effects, 20 audio effects, 21 sound effects and music beds (all with JSON-schema parameters), 10 transitions, 15 enter/exit motions, 8 idle motions, 23 eases, 7 sources, custom function kinds, a style guide |
 | Timeline | `timeline_save` (validated, returns style warnings), `timeline_get`, `preview_frame` (one frame as an image, no encoding), `still_save` |
 | Render | `render` (parallel segments, GPU encoder when one really works, two-pass loudness to -14 LUFS), `job_status`, `job_cancel` |
@@ -95,25 +95,25 @@ before storage (allow-listed imports, no dunder access, no file, process or eval
 an empty working directory and, where user namespaces are allowed, no network. Python cannot be sandboxed
 perfectly; on a shared host turn `eval_enabled` off.
 
-HTTP: bound to localhost by default and `vidmcp serve` refuses a public address without `VIDMCP_TOKEN`. The token
+HTTP: bound to localhost by default and `vicp serve` refuses a public address without `VICP_TOKEN`. The token
 is a bearer header for `/mcp` and `/api` and an HttpOnly SameSite=Strict cookie for the dashboard; a Host
 allowlist blocks DNS rebinding; dashboard POSTs require htmx's header (CSRF); CDN assets are pinned with SRI.
 
 ## Configuration
 
-Process settings come from `VIDMCP_*` variables (or `.env`); live settings are edited in the dashboard and shared
+Process settings come from `VICP_*` variables (or `.env`); live settings are edited in the dashboard and shared
 by every process using the same data directory.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `VIDMCP_DATA_DIR` | `~/.vidmcp` | database, blobs, models, work files |
-| `VIDMCP_HOST`, `VIDMCP_PORT` | `127.0.0.1`, `8765` | HTTP binding |
-| `VIDMCP_TOKEN` | unset | bearer token (required off localhost) |
-| `VIDMCP_ALLOWED_HOSTS` | `[]` | extra Host names, JSON list |
-| `VIDMCP_IMPORT_ROOTS` | `[]` | server folders `asset_import(path=...)` may read |
-| `VIDMCP_BLENDER` | unset | Blender binary; unset uses the bpy module |
-| `VIDMCP_FFMPEG`, `VIDMCP_FFPROBE` | from PATH | binaries |
-| `VIDMCP_MAX_UPLOAD_MB` | 4096 | upload cap |
+| `VICP_DATA_DIR` | `~/.vicp` | database, blobs, models, work files |
+| `VICP_HOST`, `VICP_PORT` | `127.0.0.1`, `8765` | HTTP binding |
+| `VICP_TOKEN` | unset | bearer token (required off localhost) |
+| `VICP_ALLOWED_HOSTS` | `[]` | extra Host names, JSON list |
+| `VICP_IMPORT_ROOTS` | `[]` | server folders `asset_import(path=...)` may read |
+| `VICP_BLENDER` | unset | Blender binary; unset uses the bpy module |
+| `VICP_FFMPEG`, `VICP_FFPROBE` | from PATH | binaries |
+| `VICP_MAX_UPLOAD_MB` | 4096 | upload cap |
 
 ## Docker
 
@@ -126,7 +126,7 @@ BuildKit cache mounts for apt and uv), then the package.
 Compose runs it read-only as uid 10001 with every capability dropped, `no-new-privileges`, a PID and memory limit,
 a tmpfs `/tmp`, log rotation, a health check, and three named volumes: `data` (database, blobs, work files),
 `models` (weights, survive data resets) and `hf-cache`. `./import` is mounted read-only at `/import`. The port is
-published on 127.0.0.1 unless `VIDMCP_BIND` says otherwise; put TLS in front before exposing it. Behind a
+published on 127.0.0.1 unless `VICP_BIND` says otherwise; put TLS in front before exposing it. Behind a
 TLS-intercepting proxy, pass its CA as a build secret: `docker build --secret id=ca_bundle,src=ca.crt ...`.
 Inside Docker's default seccomp profile the sandbox has no network namespace; it falls back to the other limits.
 

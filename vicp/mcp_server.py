@@ -1,4 +1,4 @@
-"""MCP tools. Each tool is a thin, typed adapter over :class:`~vidmcp.service.Service`.
+"""MCP tools. Each tool is a thin, typed adapter over :class:`~vicp.service.Service`.
 
 Every call is checked against the dashboard's on/off switch, logged in the session's action history (inputs,
 outputs, errors, duration) and turned into a clean tool error on failure. Heavy tools submit a job and wait up to
@@ -33,10 +33,21 @@ R = TypeVar("R")
 SessionId = Annotated[str, Field(description="Session UUID from session_create", pattern=r"^[0-9a-f-]{36}$")]
 AssetName = Annotated[str, Field(description="Asset name in the session, e.g. 'logo.png', or 'sha256:<hex>'")]
 WaitS = Annotated[float, Field(ge=0, le=600, description="Seconds to wait for the job before returning its id")]
-Section = Literal["all", "effects", "audio_effects", "sfx", "transitions", "motions", "idles", "eases", "sources",
-                  "function_kinds", "style"]
+Section = Literal[
+    "all",
+    "effects",
+    "audio_effects",
+    "sfx",
+    "transitions",
+    "motions",
+    "idles",
+    "eases",
+    "sources",
+    "function_kinds",
+    "style",
+]
 
-INSTRUCTIONS = f"""vidmcp renders videos from a JSON timeline. Start with session_create and pass its session_id to
+INSTRUCTIONS = f"""vicp renders videos from a JSON timeline. Start with session_create and pass its session_id to
 every call. Read catalog once to learn the effects, sounds, transitions and motions. Heavy tools (render, tts,
 stt, sfx, audio_effects, blender_render, function_run) run in queues; poll job_status when they return a running
 job. Check your work with preview_frame, contact_sheet and quality_check before you call it done.
@@ -65,14 +76,14 @@ def _summary(value: Any) -> Any:
 
 
 def build_server(svc: Service) -> MCPServer:
-    mcp = MCPServer("vidmcp", title="vidmcp video studio", version=__version__, instructions=INSTRUCTIONS)
+    mcp = MCPServer("vicp", title="vicp video studio", version=__version__, instructions=INSTRUCTIONS)
 
     def tool(fn: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
         @functools.wraps(fn)
         async def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
             await svc.refresh_runtime()
             if not svc.runtime.mcp_enabled:
-                raise ToolError("the vidmcp MCP server is switched off in its dashboard")
+                raise ToolError("the vicp MCP server is switched off in its dashboard")
             params = {k: _jsonable(v) for k, v in kwargs.items() if not isinstance(v, Context)}
             session_id = kwargs.get("session_id")
             sid = session_id if isinstance(session_id, str) else None
@@ -115,10 +126,12 @@ def build_server(svc: Service) -> MCPServer:
 
     # ---------------------------------------------------------------------------------------------- assets
     @tool
-    async def asset_import(session_id: SessionId, name: Annotated[str, Field(description="Name with extension")],
-                           data_base64: str | None = None,
-                           path: Annotated[str | None, Field(description="File under VIDMCP_IMPORT_ROOTS")] = None,
-                           ) -> SessionAsset:
+    async def asset_import(
+        session_id: SessionId,
+        name: Annotated[str, Field(description="Name with extension")],
+        data_base64: str | None = None,
+        path: Annotated[str | None, Field(description="File under VICP_IMPORT_ROOTS")] = None,
+    ) -> SessionAsset:
         """Add a file to the session from base64 (up to 3 MiB) or a server path. Identical bytes are stored once
         (SHA-256). For big files use HTTP: PUT /api/sessions/{session_id}/assets/{name} with the raw body."""
         return await asyncio.to_thread(svc.import_asset, session_id, name, data_base64, path)
@@ -147,21 +160,32 @@ def build_server(svc: Service) -> MCPServer:
         return svc.get_timeline(session_id, name)
 
     @tool
-    async def preview_frame(session_id: SessionId, timeline: str, frame: Annotated[int, Field(ge=0)],
-                            width: Annotated[int | None, Field(ge=64, le=3840)] = 960) -> Image:
+    async def preview_frame(
+        session_id: SessionId,
+        timeline: str,
+        frame: Annotated[int, Field(ge=0)],
+        width: Annotated[int | None, Field(ge=64, le=3840)] = 960,
+    ) -> Image:
         """Draw one frame of a stored timeline without encoding anything: the fastest way to check a layout."""
         return Image(data=await asyncio.to_thread(svc.preview_frame, session_id, timeline, frame, width), format="png")
 
     @tool
-    async def still_save(session_id: SessionId, timeline: str, frame: Annotated[int, Field(ge=0)],
-                         output: str = "still.png") -> SessionAsset:
+    async def still_save(
+        session_id: SessionId, timeline: str, frame: Annotated[int, Field(ge=0)], output: str = "still.png"
+    ) -> SessionAsset:
         """Save one full-resolution frame as a PNG asset (thumbnails, plates, title cards)."""
         return await asyncio.to_thread(svc.save_still, session_id, timeline, frame, output)
 
     @tool
-    async def render(session_id: SessionId, timeline: str, ctx: Context, output: str = "render.mp4",
-                     start_f: Annotated[int, Field(ge=0)] = 0, end_f: Annotated[int | None, Field(gt=0)] = None,
-                     wait_s: WaitS = 30) -> Job:
+    async def render(
+        session_id: SessionId,
+        timeline: str,
+        ctx: Context,
+        output: str = "render.mp4",
+        start_f: Annotated[int, Field(ge=0)] = 0,
+        end_f: Annotated[int | None, Field(gt=0)] = None,
+        wait_s: WaitS = 30,
+    ) -> Job:
         """Render a stored timeline to H.264/AAC MP4 (parallel segments, GPU encoder when available, -14 LUFS).
         Use start_f/end_f to render a section."""
         return await follow(svc.render(session_id, timeline, output, start_f, end_f), wait_s, ctx)
@@ -179,49 +203,81 @@ def build_server(svc: Service) -> MCPServer:
 
     # ---------------------------------------------------------------------------------------------- audio
     @tool
-    async def tts(session_id: SessionId, text: Annotated[str, Field(min_length=1, max_length=5000)], ctx: Context,
-                  output: str = "voice.wav", model: str | None = None,
-                  speaker_asset: Annotated[AssetName | None, Field(description="Voice clip to clone (XTTS)")] = None,
-                  language: str | None = None, speaker: str | None = None, wait_s: WaitS = 60) -> Job:
+    async def tts(
+        session_id: SessionId,
+        text: Annotated[str, Field(min_length=1, max_length=5000)],
+        ctx: Context,
+        output: str = "voice.wav",
+        model: str | None = None,
+        speaker_asset: Annotated[AssetName | None, Field(description="Voice clip to clone (XTTS)")] = None,
+        language: str | None = None,
+        speaker: str | None = None,
+        wait_s: WaitS = 60,
+    ) -> Job:
         """Speech from text with coqui-tts. Send one to three sentences per call; clone only a voice you have
         consent for. Models run one at a time unless the operator raises the TTS concurrency."""
         return await follow(svc.tts(session_id, text, output, model, speaker_asset, language, speaker), wait_s, ctx)
 
     @tool
-    async def stt(session_id: SessionId, asset: AssetName, ctx: Context, output: str = "words.json",
-                  model: str | None = None, language: str | None = None, wait_s: WaitS = 60) -> Job:
+    async def stt(
+        session_id: SessionId,
+        asset: AssetName,
+        ctx: Context,
+        output: str = "words.json",
+        model: str | None = None,
+        language: str | None = None,
+        wait_s: WaitS = 60,
+    ) -> Job:
         """Transcribe with faster-whisper: word timings (for captions and snapping cuts to words) saved as JSON."""
         return await follow(svc.stt(session_id, asset, output, model, language), wait_s, ctx)
 
     @tool
-    async def sfx(session_id: SessionId, name: str, ctx: Context, params: dict[str, Any] | None = None,
-                  output: str | None = None, wait_s: WaitS = 30) -> Job:
+    async def sfx(
+        session_id: SessionId,
+        name: str,
+        ctx: Context,
+        params: dict[str, Any] | None = None,
+        output: str | None = None,
+        wait_s: WaitS = 30,
+    ) -> Job:
         """Synthesize a sound effect or music bed from the catalog (whoosh, pop, impact, riser, pad, ...)."""
         return await follow(svc.sfx(session_id, name, params or {}, output), wait_s, ctx)
 
     @tool
-    async def audio_effects(session_id: SessionId, asset: AssetName, effects: list[Effect], ctx: Context,
-                            output: str = "processed.wav", wait_s: WaitS = 30) -> Job:
+    async def audio_effects(
+        session_id: SessionId,
+        asset: AssetName,
+        effects: list[Effect],
+        ctx: Context,
+        output: str = "processed.wav",
+        wait_s: WaitS = 30,
+    ) -> Job:
         """Apply a chain of audio effects (eq, compressor, reverb, pitch_shift, ...) to an audio asset."""
         return await follow(svc.audio_effects(session_id, asset, effects, output), wait_s, ctx)
 
     @tool
-    async def captions_export(session_id: SessionId, words_asset: AssetName, format: Literal["srt", "vtt", "ass"],
-                              output: str | None = None) -> SessionAsset:
+    async def captions_export(
+        session_id: SessionId, words_asset: AssetName, format: Literal["srt", "vtt", "ass"], output: str | None = None
+    ) -> SessionAsset:
         """Sidecar captions from stt word timings (ASS keeps mixed right-to-left lines in order)."""
         return await asyncio.to_thread(svc.captions_export, session_id, words_asset, format, output)
 
     # ---------------------------------------------------------------------------------------------- 3D
     @tool
-    async def blender_render(session_id: SessionId, scene: BlenderScene, ctx: Context, output: str = "scene.mp4",
-                             wait_s: WaitS = 30) -> Job:
+    async def blender_render(
+        session_id: SessionId, scene: BlenderScene, ctx: Context, output: str = "scene.mp4", wait_s: WaitS = 30
+    ) -> Job:
         """Render a 3D scene with Blender (Cycles on GPU when present). frames=1 makes a PNG still or plate."""
         return await follow(svc.blender_render(session_id, scene, output), wait_s, ctx)
 
     # ---------------------------------------------------------------------------------------------- inspection
     @tool
-    async def inspect_frame(session_id: SessionId, asset: AssetName, t: Annotated[float, Field(ge=0)] = 0.0,
-                            width: Annotated[int | None, Field(ge=64, le=3840)] = 960) -> Image:
+    async def inspect_frame(
+        session_id: SessionId,
+        asset: AssetName,
+        t: Annotated[float, Field(ge=0)] = 0.0,
+        width: Annotated[int | None, Field(ge=64, le=3840)] = 960,
+    ) -> Image:
         """Look at a video asset at time t (seconds), or at an image asset."""
         return Image(data=await asyncio.to_thread(svc.inspect_frame, session_id, asset, t, width), format="png")
 
@@ -231,16 +287,21 @@ def build_server(svc: Service) -> MCPServer:
         return Image(data=await asyncio.to_thread(svc.contact_sheet, session_id, asset), format="png")
 
     @tool
-    async def quality_check(session_id: SessionId, asset: AssetName, min_s: float = 0.0,
-                            max_s: float | None = None) -> dict[str, Any]:
+    async def quality_check(
+        session_id: SessionId, asset: AssetName, min_s: float = 0.0, max_s: float | None = None
+    ) -> dict[str, Any]:
         """Measure a finished video: spec, length, loudness, true peak, black/freeze, flashes, pacing."""
         return await asyncio.to_thread(svc.quality_check, session_id, asset, min_s, max_s)
 
     # ---------------------------------------------------------------------------------------------- functions
     @tool
-    async def function_create(name: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{2,62}$")], kind: FunctionKind,
-                              description: Annotated[str, Field(min_length=10, max_length=2000)], source: str,
-                              replace: bool = False) -> Function:
+    async def function_create(
+        name: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{2,62}$")],
+        kind: FunctionKind,
+        description: Annotated[str, Field(min_length=10, max_length=2000)],
+        source: str,
+        replace: bool = False,
+    ) -> Function:
         """Register a reusable Python function for an edge case the catalog lacks. It must define run() with the
         signature of its kind (see catalog_get('function_kinds')); imports are limited to math, numpy, scipy and
         Pillow drawing modules, and it runs in an isolated, resource-limited process."""
@@ -263,9 +324,15 @@ def build_server(svc: Service) -> MCPServer:
         return {"deleted": name}
 
     @tool
-    async def function_run(session_id: SessionId, name: str, ctx: Context, params: dict[str, Any] | None = None,
-                           input_asset: AssetName | None = None, output: str | None = None,
-                           wait_s: WaitS = 60) -> Job:
+    async def function_run(
+        session_id: SessionId,
+        name: str,
+        ctx: Context,
+        params: dict[str, Any] | None = None,
+        input_asset: AssetName | None = None,
+        output: str | None = None,
+        wait_s: WaitS = 60,
+    ) -> Job:
         """Run a custom function: frame and audio kinds process input_asset into a new asset, image kinds create
         a PNG, data kinds return JSON."""
         return await follow(svc.run_function(session_id, name, params or {}, input_asset, output), wait_s, ctx)
@@ -276,13 +343,15 @@ def build_server(svc: Service) -> MCPServer:
         """Health, hardware, the chosen encoder, engine availability, queue lengths and loaded models."""
         return _jsonable(await asyncio.to_thread(svc.health))  # type: ignore[no-any-return]
 
-    @mcp.prompt()
+    @mcp.prompt()  # type: ignore[untyped-decorator]  # MCP SDK prompt decorator is untyped
     def explainer_video(topic: str, length_s: int = 45, aspect: Literal["16:9", "9:16"] = "9:16") -> str:
         """A workflow for a fast animated explainer video on a topic."""
-        return (f"Make a {length_s} s {aspect} animated explainer about: {topic}.\n"
-                "1. session_create. 2. Write a script of short spoken lines with a hook in the first 2 seconds. "
-                "3. tts each line, stt the result for word timings. 4. Plan a big visual change every 0.2-0.6 s. "
-                "5. timeline_save, then preview_frame on frame 0 and on key frames. 6. render, quality_check, "
-                f"contact_sheet; fix and repeat until every gate passes.\n\n{STYLE_GUIDE}")
+        return (
+            f"Make a {length_s} s {aspect} animated explainer about: {topic}.\n"
+            "1. session_create. 2. Write a script of short spoken lines with a hook in the first 2 seconds. "
+            "3. tts each line, stt the result for word timings. 4. Plan a big visual change every 0.2-0.6 s. "
+            "5. timeline_save, then preview_frame on frame 0 and on key frames. 6. render, quality_check, "
+            f"contact_sheet; fix and repeat until every gate passes.\n\n{STYLE_GUIDE}"
+        )
 
     return mcp

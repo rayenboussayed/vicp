@@ -21,7 +21,7 @@ from numpy.typing import NDArray
 from pydantic import BaseModel, Field
 from scipy import signal
 
-from ..schemas import Effect, Strict, Timeline, VideoSource
+from ..schemas import AudioTrack, Effect, Layer, Strict, Timeline, VideoSource
 from . import ffmpeg
 from .registry import Registry
 
@@ -324,14 +324,27 @@ def apply_effects(x: F32, effects: list[Effect]) -> F32:
 
 def run_pyo(op: str, name: str, p: BaseModel, x: F32 | None = None, duration_s: float = 0.0) -> F32:
     """Render with pyo in a child process; samples travel as raw float32 files."""
-    with tempfile.TemporaryDirectory(prefix="vidmcp-pyo-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="vicp-pyo-") as tmp:
         src, dst = Path(tmp, "in.f32"), Path(tmp, "out.f32")
         if x is not None:
             np.ascontiguousarray(x, np.float32).tofile(src)
-        job = {"op": op, "name": name, "params": p.model_dump(), "sr": SR, "duration_s": duration_s,
-               "input": str(src) if x is not None else None, "frames": 0 if x is None else len(x), "output": str(dst)}
-        proc = subprocess.run([sys.executable, "-m", "vidmcp.engines.pyo_worker"], input=json.dumps(job).encode(),
-                              capture_output=True, timeout=600, check=False)
+        job = {
+            "op": op,
+            "name": name,
+            "params": p.model_dump(),
+            "sr": SR,
+            "duration_s": duration_s,
+            "input": str(src) if x is not None else None,
+            "frames": 0 if x is None else len(x),
+            "output": str(dst),
+        }
+        proc = subprocess.run(
+            [sys.executable, "-m", "vicp.engines.pyo_worker"],
+            input=json.dumps(job).encode(),
+            capture_output=True,
+            timeout=600,
+            check=False,
+        )
         if proc.returncode:
             raise RuntimeError(f"pyo worker failed: {proc.stderr.decode(errors='replace')[-600:]}")
         return np.fromfile(dst, np.float32).reshape(-1, 2)
@@ -492,16 +505,20 @@ def kick(p: Sfx) -> F32:
 def snare(p: Sfx) -> F32:
     """Drum snare."""
     t = _t(min(p.duration_s, 0.4))
-    return _finish(_filtered(_noise(len(t), p.seed), 1000, 8000) * np.exp(-t / 0.07)
-                   + 0.5 * np.sin(2 * np.pi * 190 * t) * np.exp(-t / 0.05), p)
+    return _finish(
+        _filtered(_noise(len(t), p.seed), 1000, 8000) * np.exp(-t / 0.07)
+        + 0.5 * np.sin(2 * np.pi * 190 * t) * np.exp(-t / 0.05),
+        p,
+    )
 
 
 @SFX.register()
 def hihat(p: Sfx) -> F32:
     """Closed hi-hat tick."""
     t = _t(min(p.duration_s, 0.15))
-    noise: NDArray[np.float64] = signal.sosfilt(signal.butter(4, 7000, "highpass", fs=SR, output="sos"),
-                                                _noise(len(t), p.seed))
+    noise: NDArray[np.float64] = signal.sosfilt(
+        signal.butter(4, 7000, "highpass", fs=SR, output="sos"), _noise(len(t), p.seed)
+    )
     return _finish(noise * np.exp(-t / 0.02), p)
 
 
@@ -570,9 +587,19 @@ def synth(name: str, params: dict[str, Any]) -> F32:
 
 
 # ------------------------------------------------------------------------------------------------ mixer
+# Ducking follows the voice envelope in 10 ms blocks: the music drops to
+# depth_db while the voice sits above -40 dBFS, then eases back with the
+# track's own attack/release. Block size and threshold are fixed because they
+# describe hearing, not the timeline.
+VOICE_ACTIVE_DBFS = -40.0
+_DUCK_ENVELOPE_ATTACK_S = 0.01
+_DUCK_ENVELOPE_RELEASE_S = 0.2
+
+
 def duck_gain(voice: F32, depth_db: float, attack_s: float, release_s: float) -> NDArray[np.float64]:
-    """Gain curve for the music: depth_db while the voice is above -40 dBFS, smoothed with attack/release."""
-    target = np.where(_follow(np.abs(voice).max(axis=1), 0.01, 0.2) > db(-40), db(depth_db), 1.0)
+    """Gain curve for the music: depth_db while the voice is active, smoothed with attack/release."""
+    present = _follow(np.abs(voice).max(axis=1), _DUCK_ENVELOPE_ATTACK_S, _DUCK_ENVELOPE_RELEASE_S)
+    target = np.where(present > db(VOICE_ACTIVE_DBFS), db(depth_db), 1.0)
     return 1 - _follow(1 - target, attack_s, release_s)
 
 
@@ -583,26 +610,46 @@ def _place(bus: F32, x: F32, start: int) -> None:
     bus[start:end] += x[: end - start]
 
 
+def render_timeline_track(
+    tl: Timeline, track: AudioTrack, resolve: Callable[[str], Path], ff: str
+) -> tuple[str, F32, int]:
+    """Decode one timeline audio track with trim/loop/effects/fades; returns (role, samples, start)."""
+    x = ffmpeg.decode_audio(ff, resolve(track.asset), start_s=track.trim_start_s, duration_s=track.duration_s)
+    n = round(tl.duration_s * SR)
+    start = round(track.start_f / tl.fps * SR)
+    if track.loop and len(x):
+        x = np.tile(x, (int(np.ceil((n - start) / len(x))), 1))[: max(n - start, 0)]
+    x = apply_effects(x, track.effects)
+    x = fade(x * db(track.volume_db), Fade(in_s=track.fade_in_s, out_s=track.fade_out_s))
+    return track.role, x, start
+
+
+def render_video_layer_audio(
+    tl: Timeline, layer: Layer, resolve: Callable[[str], Path], ff: str, ffprobe: str
+) -> tuple[F32, int] | None:
+    """Decode a video layer's own soundtrack, or None when it carries no audio."""
+    src = layer.source
+    if not (isinstance(src, VideoSource) and src.audio and ffmpeg.has_audio(ffprobe, resolve(src.asset))):
+        return None
+    length = (layer.end_f - layer.start_f) / tl.fps
+    x = ffmpeg.decode_audio(ff, resolve(src.asset), start_s=src.start_s, duration_s=length * src.speed)
+    if src.speed != 1:
+        x = speed(x, Speed(factor=src.speed))
+    return x * db(src.volume_db), round(layer.start_f / tl.fps * SR)
+
+
 def mix(tl: Timeline, resolve: Callable[[str], Path], ff: str, ffprobe: str) -> F32:
     """Render every audio track and every video layer's own sound into one stereo 48 kHz signal."""
     n = round(tl.duration_s * SR)
     buses = {role: np.zeros((n, 2), np.float32) for role in ("voice", "music", "sfx")}
     for track in tl.audio:
-        x = ffmpeg.decode_audio(ff, resolve(track.asset), start_s=track.trim_start_s, duration_s=track.duration_s)
-        start = round(track.start_f / tl.fps * SR)
-        if track.loop and len(x):
-            x = np.tile(x, (int(np.ceil((n - start) / len(x))), 1))[: max(n - start, 0)]
-        x = apply_effects(x, track.effects)
-        x = fade(x * db(track.volume_db), Fade(in_s=track.fade_in_s, out_s=track.fade_out_s))
-        _place(buses[track.role], x, start)
+        role, x, start = render_timeline_track(tl, track, resolve, ff)
+        _place(buses[role], x, start)
     for layer in tl.layers:
-        src = layer.source
-        if isinstance(src, VideoSource) and src.audio and ffmpeg.has_audio(ffprobe, resolve(src.asset)):
-            length = (layer.end_f - layer.start_f) / tl.fps
-            x = ffmpeg.decode_audio(ff, resolve(src.asset), start_s=src.start_s, duration_s=length * src.speed)
-            if src.speed != 1:
-                x = speed(x, Speed(factor=src.speed))
-            _place(buses["sfx"], x * db(src.volume_db), round(layer.start_f / tl.fps * SR))
+        rendered = render_video_layer_audio(tl, layer, resolve, ff, ffprobe)
+        if rendered is not None:
+            x, start = rendered
+            _place(buses["sfx"], x, start)
     if tl.ducking.enabled:
         d = tl.ducking
         buses["music"] *= duck_gain(buses["voice"], d.depth_db, d.attack_s, d.release_s)[:, None].astype(np.float32)

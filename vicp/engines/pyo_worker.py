@@ -1,4 +1,4 @@
-"""pyo renderer, run as ``python -m vidmcp.engines.pyo_worker`` with a JSON job on stdin.
+"""pyo renderer, run as ``python -m vicp.engines.pyo_worker`` with a JSON job on stdin.
 
 pyo's Server is a process-wide singleton, so every render gets a fresh process: jobs never share DSP state and
 several can run at once. The server runs in offline mode (no audio device), faster than real time.
@@ -50,8 +50,11 @@ def _build(op: str, name: str, p: dict[str, Any], src: Any, dur: float) -> list[
             return [gust, centre, pyo.ButBP(pyo.Noise(), freq=centre, q=3, mul=gust).out()]
         case "space_sweep":
             sweep = pyo.Expseg([(0, 150), (dur, 5000)], exp=3).play()
-            return [sweep, pyo.Reson(pyo.Noise(), freq=sweep, q=25, mul=8).out(),
-                    pyo.SineLoop(freq=sweep * 0.5, feedback=0.08, mul=0.15).out()]
+            return [
+                sweep,
+                pyo.Reson(pyo.Noise(), freq=sweep, q=25, mul=8).out(),
+                pyo.SineLoop(freq=sweep * 0.5, feedback=0.08, mul=0.15).out(),
+            ]
     raise ValueError(f"unknown pyo {op} {name!r}")
 
 

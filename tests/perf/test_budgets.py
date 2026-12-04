@@ -17,13 +17,21 @@ from typing import Any
 import pytest
 
 from tests.integration.test_explainer import short
-from vidmcp.db import Store
-from vidmcp.media.compositor import Compositor
-from vidmcp.schemas import Timeline
-from vidmcp.service import Service
+from vicp.db import Store
+from vicp.media.compositor import Compositor
+from vicp.schemas import Timeline
+from vicp.service import Service
 
-HD = Timeline.model_validate({**short(), "width": 1080, "height": 1920, "captions": None, "audio": [],
-                              "layers": [layer for layer in short()["layers"] if layer["id"] != "card"]})
+HD = Timeline.model_validate(
+    {
+        **short(),
+        "width": 1080,
+        "height": 1920,
+        "captions": None,
+        "audio": [],
+        "layers": [layer for layer in short()["layers"] if layer["id"] != "card"],
+    }
+)
 
 
 def best_of(n: int, fn: Callable[[], Any]) -> float:

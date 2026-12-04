@@ -1,4 +1,4 @@
-"""Child process that runs one custom function. Started by :func:`vidmcp.sandbox.execute`; reads a JSON job on
+"""Child process that runs one custom function. Started by :func:`vicp.sandbox.execute`; reads a JSON job on
 stdin and prints one JSON line. The trusted code here does all file I/O; the user's ``run`` only ever sees
 arrays, numbers and dicts, under restricted builtins and resource limits set before it is compiled.
 """
@@ -15,14 +15,59 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from vidmcp.sandbox import ALLOWED_IMPORTS
+from vicp.sandbox import ALLOWED_IMPORTS
 
 SAFE_BUILTINS = (
-    "abs", "all", "any", "bool", "bytes", "chr", "dict", "divmod", "enumerate", "filter", "float", "frozenset",
-    "hash", "int", "isinstance", "issubclass", "iter", "len", "list", "map", "max", "min", "next", "ord", "pow",
-    "print", "range", "repr", "reversed", "round", "set", "slice", "sorted", "str", "sum", "tuple", "type", "zip",
-    "ArithmeticError", "AssertionError", "Exception", "IndexError", "KeyError", "TypeError", "ValueError",
-    "ZeroDivisionError", "StopIteration", "True", "False", "None",
+    "abs",
+    "all",
+    "any",
+    "bool",
+    "bytes",
+    "chr",
+    "dict",
+    "divmod",
+    "enumerate",
+    "filter",
+    "float",
+    "frozenset",
+    "hash",
+    "int",
+    "isinstance",
+    "issubclass",
+    "iter",
+    "len",
+    "list",
+    "map",
+    "max",
+    "min",
+    "next",
+    "ord",
+    "pow",
+    "print",
+    "range",
+    "repr",
+    "reversed",
+    "round",
+    "set",
+    "slice",
+    "sorted",
+    "str",
+    "sum",
+    "tuple",
+    "type",
+    "zip",
+    "ArithmeticError",
+    "AssertionError",
+    "Exception",
+    "IndexError",
+    "KeyError",
+    "TypeError",
+    "ValueError",
+    "ZeroDivisionError",
+    "StopIteration",
+    "True",
+    "False",
+    "None",
 )
 
 
@@ -47,7 +92,7 @@ def guarded_import(name: str, globals_: Any = None, locals_: Any = None, fromlis
 def load(source: str) -> Any:
     safe = {k: getattr(builtins, k) for k in SAFE_BUILTINS} | {"__import__": guarded_import}
     scope: dict[str, Any] = {"__builtins__": safe, "__name__": "custom"}
-    exec(compile(source, "<custom>", "exec"), scope)  # noqa: S102 - the point of this module; see vidmcp.sandbox
+    exec(compile(source, "<custom>", "exec"), scope)  # noqa: S102 - the point of this module; see vicp.sandbox
     return scope["run"]
 
 
@@ -71,7 +116,7 @@ def run_job(job: dict[str, Any]) -> Any:
         img.save(out)
         return {"width": img.width, "height": img.height}
     if kind == "audio":
-        from vidmcp.media import ffmpeg
+        from vicp.media import ffmpeg
 
         x = ffmpeg.decode_audio(job["ffmpeg"], Path(job["input"]))
         y = np.asarray(run(x, ffmpeg.SR, params), np.float32)
@@ -92,8 +137,15 @@ def run_frames(run: Any, params: dict[str, Any], src: Path, out: Path, ffmpeg_bi
     ffmpeg_writer.FFMPEG_BINARY = ffmpeg_bin
     with VideoFileClip(str(src), audio=False) as clip:
         size, n = clip.size, 0
-        writer = ffmpeg_writer.FFMPEG_VideoWriter(str(out), size, clip.fps, codec="libx264", preset="veryfast",
-                                                  ffmpeg_params=["-crf", "18"], pixel_format="yuv420p")
+        writer = ffmpeg_writer.FFMPEG_VideoWriter(
+            str(out),
+            size,
+            clip.fps,
+            codec="libx264",
+            preset="veryfast",
+            ffmpeg_params=["-crf", "18"],
+            pixel_format="yuv420p",
+        )
         try:
             for i, frame in enumerate(clip.iter_frames()):
                 result = _checked(run(np.array(frame), i / clip.fps, params), frame.shape)
@@ -114,7 +166,12 @@ def _checked(value: Any, shape: tuple[int, ...]) -> np.ndarray[Any, Any]:
 def main() -> None:
     job = json.load(sys.stdin)
     limit_resources(job["memory_mb"], job["cpu_s"])
-    print(json.dumps(run_job(job)))
+    out = json.dumps(run_job(job))
+    # M2: a data-kind function can `return "x" * 10**9`; the parent buffers the
+    # whole line, so cap the child print instead of OOMing the server.
+    if len(out.encode()) > 16 * 1024 * 1024:
+        raise MemoryError("custom function returned more than 16 MiB")
+    print(out)
 
 
 if __name__ == "__main__":

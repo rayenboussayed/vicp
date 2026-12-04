@@ -1,0 +1,54 @@
+# The hooks of vicp (vicp package): the linter and the formatter of the project (ruff),
+# the type checker (mypy), dead code (vulture), dependency hygiene (deptry)
+# and the test suite (pytest).
+#
+# mypy, vulture, deptry and pytest run in the environment of the project
+# (``language: system``): they need the dependencies of vicp, and an isolated
+# environment would only have the tools themselves.
+# So activate the virtual environment (``.venv``) before you commit.
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.6.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-merge-conflict
+      - id: check-yaml
+      - id: check-toml
+      - id: check-added-large-files
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6
+    hooks:
+      - id: ruff
+        args: [--fix]
+      - id: ruff-format
+  - repo: local
+    hooks:
+      - id: mypy
+        name: mypy (the type checker)
+        entry: mypy vicp tests
+        language: system
+        types: [python]
+        pass_filenames: false
+        require_serial: true
+      - id: vulture
+        name: vulture (dead code)
+        entry: vulture
+        language: system
+        types: [python]
+        pass_filenames: false
+        require_serial: true
+      - id: deptry
+        name: deptry (dependency hygiene)
+        entry: deptry .
+        language: system
+        types: [python]
+        pass_filenames: false
+        require_serial: true
+      - id: pytest
+        name: pytest (the test suite)
+        entry: pytest -x -q --no-cov
+        language: system
+        types: [python]
+        pass_filenames: false
+        require_serial: true

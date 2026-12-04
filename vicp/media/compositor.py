@@ -101,12 +101,17 @@ def apply_idle(kind: str, t: float, amount: float, seed: int, f: int, energy: fl
         case "pulse":
             return s._replace(scale=s.scale * (1 + 0.04 * amount * math.sin(tau)))
         case "drift":
-            return s._replace(x=s.x + math.sin(tau * 0.23 + seed) * 0.01 * h * amount,
-                              y=s.y + math.cos(tau * 0.31 + seed) * 0.01 * h * amount)
+            return s._replace(
+                x=s.x + math.sin(tau * 0.23 + seed) * 0.01 * h * amount,
+                y=s.y + math.cos(tau * 0.31 + seed) * 0.01 * h * amount,
+            )
         case "shake":
             dx, dy, dr = np.random.default_rng((seed, f)).normal(0, 1, 3)
-            return s._replace(x=s.x + dx * 0.004 * h * amount, y=s.y + dy * 0.004 * h * amount,
-                              rotation=s.rotation + dr * 0.5 * amount)
+            return s._replace(
+                x=s.x + dx * 0.004 * h * amount,
+                y=s.y + dy * 0.004 * h * amount,
+                rotation=s.rotation + dr * 0.5 * amount,
+            )
         case "spin":
             return s._replace(rotation=s.rotation + 90 * t * amount)
     return s._replace(y=s.y - energy * 0.015 * h * amount, scale=s.scale * (1 + 0.03 * amount * energy))  # audio
@@ -119,12 +124,75 @@ def _premul_filter(img: Image.Image, flt: ImageFilter.Filter) -> Image.Image:
 def _reveal(img: Image.Image, frac: float, direction: str) -> Image.Image:
     w, h = img.size
     mask = Image.new("L", img.size, 0)
-    box = {"right": (0, 0, w * frac, h), "left": (w * (1 - frac), 0, w, h),
-           "down": (0, 0, w, h * frac), "up": (0, h * (1 - frac), w, h)}[direction]
+    box = {
+        "right": (0, 0, w * frac, h),
+        "left": (w * (1 - frac), 0, w, h),
+        "down": (0, 0, w, h * frac),
+        "up": (0, h * (1 - frac), w, h),
+    }[direction]
     ImageDraw.Draw(mask).rectangle(box, fill=255)
     out = img.copy()
     out.putalpha(Image.fromarray(np.minimum(np.asarray(img.getchannel("A")), np.asarray(mask))))
     return out
+
+
+def apply_layer_style(img: Image.Image, s: State) -> Image.Image:
+    """Blur, wipe-reveal and opacity, in that order; returns the styled image."""
+    if s.blur > 0.5:
+        img = _premul_filter(img, ImageFilter.GaussianBlur(s.blur))
+    if s.reveal < 1:
+        img = _reveal(img, max(s.reveal, 0.0), s.reveal_dir)
+    if s.opacity < 1:
+        img = img.copy()
+        img.putalpha(img.getchannel("A").point(lambda a: round(a * s.opacity)))
+    return img
+
+
+def layer_affine_transfer(
+    img_w: int,
+    img_h: int,
+    s: State,
+    sx: float,
+    sy: float,
+    anchor: tuple[float, float],
+    pos: tuple[float, float],
+    canvas_w: int,
+    canvas_h: int,
+) -> tuple[int, int, int, int, tuple[float, float, float, float, float, float]] | None:
+    """Forward-map layer corners to the canvas box plus inverse AFFINE coeffs.
+
+    Returns ``(x0, y0, x1, y1, coeffs)`` or ``None`` when the layer lands
+    fully off-screen. Pure geometry: no image allocation here.
+    """
+    th = math.radians(s.rotation)
+    m = np.array([[math.cos(th) * sx, math.sin(th) * sy], [-math.sin(th) * sx, math.cos(th) * sy]])
+    a, p = np.array(anchor), np.array(pos)
+    corners = np.array([[0, 0], [img_w, 0], [img_w, img_h], [0, img_h]]) - a
+    mapped = corners @ m.T + p
+    x0, y0 = (max(0, math.floor(v)) for v in mapped.min(axis=0))
+    x1, y1 = min(canvas_w, math.ceil(mapped[:, 0].max())), min(canvas_h, math.ceil(mapped[:, 1].max()))
+    if x1 <= x0 or y1 <= y0:
+        return None
+    inv = np.linalg.inv(m)
+    off = inv @ (np.array([x0, y0]) - p) + a
+    return x0, y0, x1, y1, (inv[0, 0], inv[0, 1], off[0], inv[1, 0], inv[1, 1], off[1])
+
+
+def blend_layer_onto(canvas: Image.Image, out: Image.Image, box: tuple[int, int, int, int], mode: str) -> None:
+    """Composite ``out`` onto ``canvas`` at ``box`` with the layer blend mode."""
+    if mode == "normal":
+        canvas.alpha_composite(out, (box[0], box[1]))
+        return
+    dst = np.asarray(canvas.crop(box), np.float32)
+    src = np.asarray(out, np.float32)
+    k, s_rgb, d_rgb = src[..., 3:] / 255, src[..., :3], dst[..., :3]
+    if mode == "add":
+        rgb = d_rgb + s_rgb * k
+    elif mode == "screen":
+        rgb = 255 - (255 - d_rgb) * (255 - s_rgb * k) / 255
+    else:  # multiply
+        rgb = d_rgb * (1 - k + k * s_rgb / 255)
+    canvas.paste(Image.fromarray(np.dstack([np.clip(rgb, 0, 255), dst[..., 3:]]).astype(np.uint8)), box)
 
 
 class Compositor:
@@ -232,15 +300,30 @@ class Compositor:
             case "triangle":
                 d.polygon([(cx, 0), (w * ss - 1, h * ss - 1), (0, h * ss - 1)], fill=fill, outline=outline, width=lw)
             case "star":
-                pts = [(cx + (r if i % 2 == 0 else r * 0.45) * math.sin(math.pi * i / s.points),
-                        cy - (r if i % 2 == 0 else r * 0.45) * math.cos(math.pi * i / s.points))
-                       for i in range(2 * s.points)]
+                pts = [
+                    (
+                        cx + (r if i % 2 == 0 else r * 0.45) * math.sin(math.pi * i / s.points),
+                        cy - (r if i % 2 == 0 else r * 0.45) * math.cos(math.pi * i / s.points),
+                    )
+                    for i in range(2 * s.points)
+                ]
                 d.polygon(pts, fill=fill, outline=outline, width=lw)
             case "arrow":
                 shaft, head = h * ss * 0.36, w * ss * 0.62
-                d.polygon([(0, cy - shaft / 2), (head, cy - shaft / 2), (head, 0), (w * ss - 1, cy),
-                           (head, h * ss - 1), (head, cy + shaft / 2), (0, cy + shaft / 2)],
-                          fill=fill, outline=outline, width=lw)
+                d.polygon(
+                    [
+                        (0, cy - shaft / 2),
+                        (head, cy - shaft / 2),
+                        (head, 0),
+                        (w * ss - 1, cy),
+                        (head, h * ss - 1),
+                        (head, cy + shaft / 2),
+                        (0, cy + shaft / 2),
+                    ],
+                    fill=fill,
+                    outline=outline,
+                    width=lw,
+                )
             case _:  # line
                 d.rectangle(box, fill=fill)
         return img.resize((w, h), Image.Resampling.LANCZOS)
@@ -290,17 +373,25 @@ class Compositor:
         rel, dur = f - layer.start_f, layer.end_f - layer.start_f
         tr = layer.transform
         values = {}
-        for prop, base in (("x", tr.x), ("y", tr.y), ("scale", tr.scale), ("rotation", tr.rotation),
-                           ("opacity", tr.opacity)):
+        for prop, base in (
+            ("x", tr.x),
+            ("y", tr.y),
+            ("scale", tr.scale),
+            ("rotation", tr.rotation),
+            ("opacity", tr.opacity),
+        ):
             pts = [(0, base, "linear")]
             pts += [(k.f, v, k.ease) for k in layer.keyframes if (v := getattr(k, prop)) is not None]
             values[prop] = interpolate(pts, rel)
         s = State(values["x"] * self.w, values["y"] * self.h, values["scale"], values["rotation"], values["opacity"])
-        for motion, u in ((layer.enter, (rel + 1) / layer.enter.frames if layer.enter else 1.0),
-                          (layer.exit, (dur - 1 - rel) / layer.exit.frames if layer.exit else 1.0)):
+        for motion, u in (
+            (layer.enter, (rel + 1) / layer.enter.frames if layer.enter else 1.0),
+            (layer.exit, (dur - 1 - rel) / layer.exit.frames if layer.exit else 1.0),
+        ):
             if motion and u < 1:
-                s = apply_motion(motion.type, ease(motion.ease or DEFAULT_EASE.get(motion.type, "outCubic"), u), s,
-                                 self.w, self.h)
+                s = apply_motion(
+                    motion.type, ease(motion.ease or DEFAULT_EASE.get(motion.type, "outCubic"), u), s, self.w, self.h
+                )
         if layer.idle:
             idle = layer.idle
             energy = 0.0
@@ -325,47 +416,30 @@ class Compositor:
         return k, k
 
     # ---------------------------------------------------------------------------------------- drawing
-    def place(self, canvas: Image.Image, img: Image.Image, layer: Layer, s: State, base: tuple[float, float],
-              anchor: tuple[float, float]) -> tuple[int, int, int, int] | None:
+    def place(
+        self,
+        canvas: Image.Image,
+        img: Image.Image,
+        layer: Layer,
+        s: State,
+        base: tuple[float, float],
+        anchor: tuple[float, float],
+    ) -> tuple[int, int, int, int] | None:
         """Composite ``img`` onto ``canvas``; returns the touched box (x0, y0, x1, y1) or None when off-screen."""
         sx, sy = base[0] * s.scale, base[1] * s.scale
         if s.opacity <= 0 or sx * img.width < 0.5 or sy * img.height < 0.5:
             return None
-        if s.blur > 0.5:
-            img = _premul_filter(img, ImageFilter.GaussianBlur(s.blur))
-        if s.reveal < 1:
-            img = _reveal(img, max(s.reveal, 0.0), s.reveal_dir)
-        if s.opacity < 1:
-            img = img.copy()
-            img.putalpha(img.getchannel("A").point(lambda a: round(a * s.opacity)))
-        th = math.radians(s.rotation)
-        m = np.array([[math.cos(th) * sx, math.sin(th) * sy], [-math.sin(th) * sx, math.cos(th) * sy]])
-        pos, a = np.array([s.x, s.y]), np.array(anchor)
-        corners = np.array([[0, 0], [img.width, 0], [img.width, img.height], [0, img.height]]) - a
-        mapped = corners @ m.T + pos
-        x0, y0 = (max(0, math.floor(v)) for v in mapped.min(axis=0))
-        x1, y1 = min(self.w, math.ceil(mapped[:, 0].max())), min(self.h, math.ceil(mapped[:, 1].max()))
-        if x1 <= x0 or y1 <= y0:
+        img = apply_layer_style(img, s)
+        transfer = layer_affine_transfer(img.width, img.height, s, sx, sy, anchor, (s.x, s.y), self.w, self.h)
+        if transfer is None:
             return None
-        inv = np.linalg.inv(m)
-        off = inv @ (np.array([x0, y0]) - pos) + a
-        coeffs = (inv[0, 0], inv[0, 1], off[0], inv[1, 0], inv[1, 1], off[1])
-        out = img.convert("RGBa").transform((x1 - x0, y1 - y0), Image.Transform.AFFINE, coeffs,
-                                            Image.Resampling.BICUBIC).convert("RGBA")
-        if layer.blend == "normal":
-            canvas.alpha_composite(out, (x0, y0))
-        else:
-            box = (x0, y0, x1, y1)
-            dst = np.asarray(canvas.crop(box), np.float32)
-            src = np.asarray(out, np.float32)
-            k, s_rgb, d_rgb = src[..., 3:] / 255, src[..., :3], dst[..., :3]
-            if layer.blend == "add":
-                rgb = d_rgb + s_rgb * k
-            elif layer.blend == "screen":
-                rgb = 255 - (255 - d_rgb) * (255 - s_rgb * k) / 255
-            else:  # multiply
-                rgb = d_rgb * (1 - k + k * s_rgb / 255)
-            canvas.paste(Image.fromarray(np.dstack([np.clip(rgb, 0, 255), dst[..., 3:]]).astype(np.uint8)), box)
+        x0, y0, x1, y1, coeffs = transfer
+        out = (
+            img.convert("RGBa")
+            .transform((x1 - x0, y1 - y0), Image.Transform.AFFINE, coeffs, Image.Resampling.BICUBIC)
+            .convert("RGBA")
+        )
+        blend_layer_onto(canvas, out, (x0, y0, x1, y1), layer.blend)
         return x0, y0, x1, y1
 
     def draw_layer(self, canvas: Image.Image, layer: Layer, f: int) -> None:
@@ -380,8 +454,14 @@ class Compositor:
             img = Image.fromarray(np.ascontiguousarray(arr))
         pad = ((img.width - w0) / 2, (img.height - h0) / 2)  # padding effects grow the layer evenly
         ax, ay = layer.transform.anchor
-        self.place(canvas, img, layer, self.state(layer, f), self.base_scale(layer, w0, h0),
-                   (ax * w0 + pad[0], ay * h0 + pad[1]))
+        self.place(
+            canvas,
+            img,
+            layer,
+            self.state(layer, f),
+            self.base_scale(layer, w0, h0),
+            (ax * w0 + pad[0], ay * h0 + pad[1]),
+        )
 
     def caption_image(self, gi: int, wi: int) -> Image.Image:
         spec = self.tl.captions
@@ -397,14 +477,23 @@ class Compositor:
         gap = font.getlength(" ", direction=direction)
         stroke = round(spec.stroke * size)
         ascent, descent = font.getmetrics()
-        img = Image.new("RGBA", (math.ceil(sum(widths) + gap * (len(words) - 1)) + 2 * stroke + 4,
-                                 ascent + descent + 2 * stroke + 4))
+        img = Image.new(
+            "RGBA",
+            (math.ceil(sum(widths) + gap * (len(words) - 1)) + 2 * stroke + 4, ascent + descent + 2 * stroke + 4),
+        )
         d = ImageDraw.Draw(img)
         order = range(len(words) - 1, -1, -1) if direction == "rtl" else range(len(words))
         x = stroke + 2.0
         for i in order:
-            d.text((x, stroke + 2), words[i], font=font, fill=rgba(spec.highlight if i == wi else spec.color),
-                   stroke_width=stroke, stroke_fill=(0, 0, 0, 255), direction=direction)
+            d.text(
+                (x, stroke + 2),
+                words[i],
+                font=font,
+                fill=rgba(spec.highlight if i == wi else spec.color),
+                stroke_width=stroke,
+                stroke_fill=(0, 0, 0, 255),
+                direction=direction,
+            )
             x += widths[i] + gap
         return img
 
@@ -417,6 +506,7 @@ class Compositor:
             active = self.captions.active(f / self.tl.fps)
             if active:
                 cap = self._cached(("caption", *active), lambda: self.caption_image(*active))
-                canvas.alpha_composite(cap, (round((self.w - cap.width) / 2),
-                                             round(self.tl.captions.y * self.h - cap.height / 2)))
+                canvas.alpha_composite(
+                    cap, (round((self.w - cap.width) / 2), round(self.tl.captions.y * self.h - cap.height / 2))
+                )
         return transitions.apply(np.asarray(canvas.convert("RGB")), f, self.tl.transitions)

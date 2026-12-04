@@ -17,8 +17,19 @@ from pydantic import BaseModel
 Engine = Literal["stt", "tts"]
 
 # Approximate download sizes (MiB) of the faster-whisper checkpoints; all MIT licensed.
-WHISPER = {"tiny": 75, "base": 145, "small": 484, "medium": 1530, "large-v3": 3090, "large-v3-turbo": 1620,
-           "distil-large-v3": 1510, "distil-large-v3.5": 1510, "tiny.en": 75, "base.en": 145, "small.en": 484}
+WHISPER = {
+    "tiny": 75,
+    "base": 145,
+    "small": 484,
+    "medium": 1530,
+    "large-v3": 3090,
+    "large-v3-turbo": 1620,
+    "distil-large-v3": 1510,
+    "distil-large-v3.5": 1510,
+    "tiny.en": 75,
+    "base.en": 145,
+    "small.en": 484,
+}
 
 
 class ModelInfo(BaseModel):
@@ -35,7 +46,7 @@ def optional(module: str, extra: str) -> Any:
     try:
         return importlib.import_module(module)
     except ImportError as exc:
-        raise RuntimeError(f"{module} is not installed: pip install 'vidmcp[{extra}]'") from exc
+        raise RuntimeError(f"{module} is not installed: pip install 'vicp[{extra}]'") from exc
 
 
 def _du(path: Path) -> int:
@@ -74,13 +85,29 @@ class ModelManager:
         return {k: v for k, v in models.items() if k.startswith("tts_models/")}
 
     def catalog(self) -> list[ModelInfo]:
-        out = [ModelInfo(engine="stt", name=n, installed=self.installed("stt", n), size_bytes=_du(self.path("stt", n)),
-                         license="MIT", note=f"~{mb} MiB download") for n, mb in WHISPER.items()]
+        out = [
+            ModelInfo(
+                engine="stt",
+                name=n,
+                installed=self.installed("stt", n),
+                size_bytes=_du(self.path("stt", n)),
+                license="MIT",
+                note=f"~{mb} MiB download",
+            )
+            for n, mb in WHISPER.items()
+        ]
         for name, meta in self.coqui_models().items():
             note = "voice cloning from a reference clip" if "xtts" in name or "your_tts" in name else ""
-            out.append(ModelInfo(engine="tts", name=name, installed=self.installed("tts", name),
-                                 size_bytes=_du(self.path("tts", name)), license=str(meta.get("license", "unknown")),
-                                 note=note))
+            out.append(
+                ModelInfo(
+                    engine="tts",
+                    name=name,
+                    installed=self.installed("tts", name),
+                    size_bytes=_du(self.path("tts", name)),
+                    license=str(meta.get("license", "unknown")),
+                    note=note,
+                )
+            )
         return out
 
     def install(self, engine: Engine, name: str, tos_agreed: bool = False) -> Path:
@@ -91,11 +118,13 @@ class ModelManager:
             fw.download_model(name, output_dir=str(self.path("stt", name)))
             return self.path("stt", name)
         if name not in self.coqui_models():
-            raise ValueError(f"unknown or unavailable coqui model {name!r} (is vidmcp[tts] installed?)")
+            raise ValueError(f"unknown or unavailable coqui model {name!r} (is vicp[tts] installed?)")
         if "xtts" in name:
             if not tos_agreed:
-                raise PermissionError("XTTS is under the Coqui Public Model License (non-commercial): accept it in "
-                                      "the dashboard (Config, 'coqui_tos_agreed') before installing")
+                raise PermissionError(
+                    "XTTS is under the Coqui Public Model License (non-commercial): accept it in "
+                    "the dashboard (Config, 'coqui_tos_agreed') before installing"
+                )
             os.environ["COQUI_TOS_AGREED"] = "1"
         manage = optional("TTS.utils.manage", "tts")
         manage.ModelManager(output_prefix=str(self.coqui_dir), progress_bar=False).download_model(name)
@@ -109,7 +138,14 @@ class ModelManager:
         return self.install(engine, name, tos_agreed)
 
     def remove(self, engine: Engine, name: str) -> None:
-        shutil.rmtree(self.path(engine, name), ignore_errors=True)
+        # M1: names come from the dashboard form; resolve and confine the delete
+        # to this engine's directory so "../../..." cannot escape it. Legitimate
+        # catalog names always resolve inside; anything else is refused.
+        root = self.whisper_dir if engine == "stt" else self.coqui_dir / "tts"
+        target = self.path(engine, name).resolve()
+        if target != root.resolve() and root.resolve() not in target.parents:
+            raise ValueError(f"refusing to remove {name!r}: outside the {engine} model directory")
+        shutil.rmtree(target, ignore_errors=True)
 
 
 def torch_device(preference: str) -> str:

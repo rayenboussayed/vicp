@@ -1,12 +1,12 @@
 # syntax=docker/dockerfile:1.12
 #
-# vidmcp image. One base serves CPU and NVIDIA GPU hosts: GPU PyTorch wheels bring cuBLAS and cuDNN as pip
+# vicp image. One base serves CPU and NVIDIA GPU hosts: GPU PyTorch wheels bring cuBLAS and cuDNN as pip
 # packages (also used by faster-whisper's CTranslate2), and NVENC / Cycles CUDA only need the host driver, which
 # the NVIDIA container toolkit injects. No CUDA base image, so the GPU image is gigabytes smaller.
 #
-#   docker build -t vidmcp:cpu .
-#   docker build -t vidmcp:gpu --build-arg TORCH_BACKEND=cu128 .
-#   docker build -t vidmcp:lite --build-arg TORCH_BACKEND=none --build-arg EXTRAS="stt blender" .  # no TTS
+#   docker build -t vicp:cpu .
+#   docker build -t vicp:gpu --build-arg TORCH_BACKEND=cu128 .
+#   docker build -t vicp:lite --build-arg TORCH_BACKEND=none --build-arg EXTRAS="stt blender" .  # no TTS
 #
 # Behind a TLS-intercepting proxy, pass its CA as a BuildKit secret (never stored in a layer):
 #   docker build --secret id=ca_bundle,src=/path/ca.crt --build-arg https_proxy=http://proxy:3128 .
@@ -55,7 +55,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     fi; \
     extras=""; for e in $EXTRAS; do extras="$extras --extra $e"; done; \
     uv pip install -r pyproject.toml $extras
-COPY src ./src
+COPY vicp ./vicp
 RUN --mount=type=cache,target=/root/.cache/uv uv pip install --no-deps .
 # faster-whisper (CTranslate2) finds cuBLAS/cuDNN from the nvidia-* wheels that GPU PyTorch installed.
 RUN find /opt/venv/lib/python3.13/site-packages/nvidia -maxdepth 2 -name lib -type d 2>/dev/null \
@@ -63,20 +63,20 @@ RUN find /opt/venv/lib/python3.13/site-packages/nvidia -maxdepth 2 -name lib -ty
 
 # ---------------------------------------------------------------------------------------------- runtime
 FROM base AS runtime
-LABEL org.opencontainers.image.title="vidmcp" \
+LABEL org.opencontainers.image.title="vicp" \
       org.opencontainers.image.description="Battery-included MCP server for AI video editing, animation, voice and rendering" \
       org.opencontainers.image.licenses="MIT"
-RUN groupadd --system --gid 10001 vidmcp \
- && useradd --system --uid 10001 --gid vidmcp --home-dir /data --no-create-home --shell /usr/sbin/nologin vidmcp
+RUN groupadd --system --gid 10001 vicp \
+ && useradd --system --uid 10001 --gid vicp --home-dir /data --no-create-home --shell /usr/sbin/nologin vicp
 COPY --from=builder /opt/venv /opt/venv
 RUN cp /opt/venv/nvidia-libs.conf /etc/ld.so.conf.d/zz-nvidia-wheels.conf && ldconfig \
  && mkdir -p /data/models /data/cache /import \
- && chown -R vidmcp:vidmcp /data
+ && chown -R vicp:vicp /data
 ENV PATH=/opt/venv/bin:$PATH \
     HOME=/data \
-    VIDMCP_DATA_DIR=/data \
-    VIDMCP_HOST=0.0.0.0 \
-    VIDMCP_PORT=8765 \
+    VICP_DATA_DIR=/data \
+    VICP_HOST=0.0.0.0 \
+    VICP_PORT=8765 \
     HF_HOME=/data/cache/huggingface \
     TORCH_HOME=/data/cache/torch \
     XDG_CACHE_HOME=/tmp/cache \
@@ -84,12 +84,12 @@ ENV PATH=/opt/venv/bin:$PATH \
     NUMBA_CACHE_DIR=/tmp/numba \
     NVIDIA_VISIBLE_DEVICES=all \
     NVIDIA_DRIVER_CAPABILITIES=compute,utility,video,graphics
-USER vidmcp
+USER vicp
 WORKDIR /data
 VOLUME ["/data"]
 EXPOSE 8765
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
-    CMD ["python", "-c", "import os, urllib.request; urllib.request.urlopen(f\"http://127.0.0.1:{os.environ['VIDMCP_PORT']}/healthz\", timeout=4)"]
+    CMD ["python", "-c", "import os, urllib.request; urllib.request.urlopen(f\"http://127.0.0.1:{os.environ['VICP_PORT']}/healthz\", timeout=4)"]
 STOPSIGNAL SIGTERM
-ENTRYPOINT ["tini", "-g", "--", "vidmcp"]
+ENTRYPOINT ["tini", "-g", "--", "vicp"]
 CMD ["serve"]

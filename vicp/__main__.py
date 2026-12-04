@@ -1,4 +1,4 @@
-"""Command line: ``vidmcp serve`` (dashboard + MCP over HTTP), ``vidmcp stdio`` (MCP over stdio), ``vidmcp token``."""
+"""Command line: ``vicp serve`` (dashboard + MCP over HTTP), ``vicp stdio`` (MCP over stdio), ``vicp token``."""
 
 from __future__ import annotations
 
@@ -15,13 +15,13 @@ if TYPE_CHECKING:
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="vidmcp", description=__doc__)
+    parser = argparse.ArgumentParser(prog="vicp", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     serve = sub.add_parser("serve", help="dashboard and MCP over streamable HTTP")
     serve.add_argument("--host")
     serve.add_argument("--port", type=int)
     sub.add_parser("stdio", help="MCP over stdio, for clients that launch the server themselves")
-    sub.add_parser("token", help="print a random token to use as VIDMCP_TOKEN")
+    sub.add_parser("token", help="print a random token to use as VICP_TOKEN")
     args = parser.parse_args(argv)
 
     if args.command == "token":
@@ -39,7 +39,7 @@ def main(argv: list[str] | None = None) -> None:
         from .web.app import create_app
 
         if settings.token is None and settings.host not in ("127.0.0.1", "localhost", "::1"):
-            print("refusing to listen on a public address without VIDMCP_TOKEN", file=sys.stderr)
+            print("refusing to listen on a public address without VICP_TOKEN", file=sys.stderr)
             raise SystemExit(2)
         uvicorn.run(create_app(svc), host=settings.host, port=settings.port, log_level="info")
         return

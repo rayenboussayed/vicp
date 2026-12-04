@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.coverage*
+.venv/
+.mypy_cache/
+.ruff_cache/
+.coverage
+# L4: secrets live in .env (see .env.example); never commit the real one.
+.env

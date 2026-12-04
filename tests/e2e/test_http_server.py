@@ -1,4 +1,4 @@
-"""End to end: the real ``vidmcp serve`` process over HTTP, driven by the official MCP client with a token."""
+"""End to end: the real ``vicp serve`` process over HTTP, driven by the official MCP client with a token."""
 
 from __future__ import annotations
 
@@ -29,9 +29,10 @@ def free_port() -> int:
 @pytest.fixture(scope="module")
 def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     port, data = free_port(), tmp_path_factory.mktemp("e2e")
-    env = {**os.environ, "VIDMCP_DATA_DIR": str(data), "VIDMCP_TOKEN": TOKEN, "VIDMCP_PORT": str(port)}
-    proc = subprocess.Popen([sys.executable, "-m", "vidmcp", "serve"], env=env, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.PIPE)
+    env = {**os.environ, "VICP_DATA_DIR": str(data), "VICP_TOKEN": TOKEN, "VICP_PORT": str(port)}
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "vicp", "serve"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
+    )
     base = f"http://127.0.0.1:{port}"
     for _ in range(100):
         try:
@@ -53,13 +54,25 @@ async def test_agent_workflow_over_http(server: str, media: dict[str, Path]) -> 
     async with Client(streamable_http_client(f"{server}/mcp", http_client=http)) as c:
         sid = (await c.call_tool("session_create", {"title": "e2e"})).structured_content["id"]  # type: ignore[index]
         with media["clip"].open("rb") as fh:  # streamed upload, constant memory on the server
-            put = httpx.put(f"{server}/api/sessions/{sid}/assets/clip.mp4", content=fh,
-                            headers={"Authorization": f"Bearer {TOKEN}"})
+            put = httpx.put(
+                f"{server}/api/sessions/{sid}/assets/clip.mp4", content=fh, headers={"Authorization": f"Bearer {TOKEN}"}
+            )
         assert put.status_code == 201, put.text
-        tl = {"width": 160, "height": 90, "duration_f": 30, "layers": [
-            {"id": "v", "start_f": 0, "end_f": 30, "source": {"kind": "video", "asset": "clip.mp4"}},
-            {"id": "t", "start_f": 0, "end_f": 30, "source": {"kind": "text", "text": "e2e", "size": 0.2},
-             "enter": {"type": "pop"}}]}
+        tl = {
+            "width": 160,
+            "height": 90,
+            "duration_f": 30,
+            "layers": [
+                {"id": "v", "start_f": 0, "end_f": 30, "source": {"kind": "video", "asset": "clip.mp4"}},
+                {
+                    "id": "t",
+                    "start_f": 0,
+                    "end_f": 30,
+                    "source": {"kind": "text", "text": "e2e", "size": 0.2},
+                    "enter": {"type": "pop"},
+                },
+            ],
+        }
         saved = await c.call_tool("timeline_save", {"session_id": sid, "name": "main", "timeline": tl})
         assert not saved.is_error
         job = (await c.call_tool("render", {"session_id": sid, "timeline": "main", "wait_s": 180})).structured_content

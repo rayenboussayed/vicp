@@ -1,6 +1,6 @@
 <section class="space-y-4">
   <h1 class="text-4xl font-semibold">Settings</h1>
-  <p class="text-sm opacity-70">Changes apply at once, to queued work too, and are shared with every vidmcp process using {{ settings.data_dir }}.</p>
+  <p class="text-sm opacity-70">Changes apply at once, to queued work too, and are shared with every vicp process using {{ settings.data_dir }}.</p>
   {% if saved %}<div role="alert" class="alert alert-success text-sm">Settings saved.</div>{% endif %}
   {% if error %}<div role="alert" class="alert alert-error text-sm">{{ error }}</div>{% endif %}
   <form hx-post="/ui/config" hx-target="#main" class="space-y-6">

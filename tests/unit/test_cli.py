@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from vidmcp import __main__ as cli
+from vicp import __main__ as cli
 
 
 def test_token(capsys: pytest.CaptureFixture[str]) -> None:
@@ -16,7 +16,7 @@ def test_token(capsys: pytest.CaptureFixture[str]) -> None:
 
 
 def test_serve_and_stdio(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("VIDMCP_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("VICP_DATA_DIR", str(tmp_path))
     served: dict[str, Any] = {}
     monkeypatch.setattr("uvicorn.run", lambda app, host, port, log_level: served.update(host=host, port=port))
     cli.main(["serve", "--port", "9123"])

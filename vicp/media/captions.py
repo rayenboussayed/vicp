@@ -38,14 +38,18 @@ def _clock(seconds: float, sep: str) -> str:
 
 
 def to_srt(words: list[Word], max_words: int = 7, max_gap: float = 0.6) -> str:
-    blocks = [f"{i}\n{_clock(g[0].start, ',')} --> {_clock(g[-1].end, ',')}\n{' '.join(w.w for w in g)}\n"
-              for i, g in enumerate(group_words(words, max_words, max_gap), 1)]
+    blocks = [
+        f"{i}\n{_clock(g[0].start, ',')} --> {_clock(g[-1].end, ',')}\n{' '.join(w.w for w in g)}\n"
+        for i, g in enumerate(group_words(words, max_words, max_gap), 1)
+    ]
     return "\n".join(blocks)
 
 
 def to_vtt(words: list[Word], max_words: int = 7, max_gap: float = 0.6) -> str:
-    blocks = [f"{_clock(g[0].start, '.')} --> {_clock(g[-1].end, '.')}\n{' '.join(w.w for w in g)}\n"
-              for g in group_words(words, max_words, max_gap)]
+    blocks = [
+        f"{_clock(g[0].start, '.')} --> {_clock(g[-1].end, '.')}\n{' '.join(w.w for w in g)}\n"
+        for g in group_words(words, max_words, max_gap)
+    ]
     return "WEBVTT\n\n" + "\n".join(blocks)
 
 
@@ -54,8 +58,9 @@ def _ass_clock(seconds: float) -> str:
     return f"{cs // 360000}:{cs // 6000 % 60:02d}:{cs // 100 % 60:02d}.{cs % 100:02d}"
 
 
-def to_ass(words: list[Word], width: int, height: int, font: str = "DejaVu Sans", max_words: int = 4,
-           max_gap: float = 0.35) -> str:
+def to_ass(
+    words: list[Word], width: int, height: int, font: str = "DejaVu Sans", max_words: int = 4, max_gap: float = 0.35
+) -> str:
     """One event per spoken word, that word in the accent colour; sized from the legibility gate."""
     size = round(height * (0.045 if width > height else 0.032))
     margin = round(height * (0.08 if width > height else 0.22))  # vertical video: clear of the platform UI
@@ -73,7 +78,8 @@ def to_ass(words: list[Word], width: int, height: int, font: str = "DejaVu Sans"
         f"Style: Cap,{font},{size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,"
         f"{max(2, size // 14)},1,2,60,60,{margin},-1\n\n"
         "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
-        + "\n".join(events) + "\n"
+        + "\n".join(events)
+        + "\n"
     )
 
 

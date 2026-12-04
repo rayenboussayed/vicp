@@ -45,8 +45,10 @@ class Limiter:
                 self.waiting -= 1
             self.active += 1
 
-    async def __aexit__(self, exc_type: type[BaseException] | None, exc: BaseException | None,
-                        tb: TracebackType | None) -> None:
+    async def __aexit__(
+        self, _exc_type: type[BaseException] | None, _exc: BaseException | None, _tb: TracebackType | None
+    ) -> None:
+        """Release the limiter slot (exit args unused, kept for async context protocol)."""
         async with self._cond:
             self.active -= 1
             self._cond.notify_all()
@@ -94,8 +96,9 @@ class JobManager:
     def recover(self) -> int:
         return self.store.fail_unfinished_jobs("interrupted: the server stopped before the job finished")
 
-    def submit(self, pool: PoolName, kind: str, params: dict[str, Any], fn: JobFn,
-               session_id: str | None = None) -> Job:
+    def submit(
+        self, pool: PoolName, kind: str, params: dict[str, Any], fn: JobFn, session_id: str | None = None
+    ) -> Job:
         job = self.store.create_job(session_id, pool, kind, params)
         cancel = threading.Event()
         task = asyncio.get_running_loop().create_task(self._run(job.id, pool, fn, cancel))
@@ -114,11 +117,13 @@ class JobManager:
             except JobCancelledError:
                 self.store.update_job(job_id, status=JobStatus.CANCELLED, finished_at=time.time())
             except Exception as exc:  # a job failure is data for the caller, never a server crash
-                self.store.update_job(job_id, status=JobStatus.FAILED, error=f"{type(exc).__name__}: {exc}",
-                                      finished_at=time.time())
+                self.store.update_job(
+                    job_id, status=JobStatus.FAILED, error=f"{type(exc).__name__}: {exc}", finished_at=time.time()
+                )
             else:
-                self.store.update_job(job_id, status=JobStatus.DONE, progress=1.0, result=result,
-                                      finished_at=time.time())
+                self.store.update_job(
+                    job_id, status=JobStatus.DONE, progress=1.0, result=result, finished_at=time.time()
+                )
 
     def cancel(self, job_id: str) -> Job:
         job = self.store.get_job(job_id)
@@ -136,8 +141,10 @@ class JobManager:
         await asyncio.gather(*(t for t, _ in list(self._running.values())), return_exceptions=True)
 
     def stats(self) -> dict[str, dict[str, int]]:
-        return {p.value: {"limit": lim.limit, "active": lim.active, "waiting": lim.waiting}
-                for p, lim in self.limiters.items()}
+        return {
+            p.value: {"limit": lim.limit, "active": lim.active, "waiting": lim.waiting}
+            for p, lim in self.limiters.items()
+        }
 
 
 class ModelCache:
