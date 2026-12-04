@@ -39,7 +39,6 @@ stt = ["faster-whisper>=1.2.1,<2"]
 tts = ["coqui-tts>=0.28,<0.30", "six>=1.17"]
 # bpy wheels exist for CPython 3.13 only; on other versions point VICP_BLENDER at a Blender binary.
 blender = ["bpy==5.3.0; python_version == '3.13'"]
-all = ["vicp[stt,tts,blender]"]
 dev = [
     "pytest>=9.2",
     "pytest-cov>=7.1",
