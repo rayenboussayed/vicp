@@ -46,7 +46,7 @@ dev = [
     "coverage>=7.18",
     "httpx>=0.29",
     "ruff>=0.17",
-    "mypy>=2.4",
+    "mypy>=2.4.1",
     "vulture>=2.14",
     "deptry>=0.20",
 ]

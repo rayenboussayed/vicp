@@ -343,7 +343,7 @@ def build_server(svc: Service) -> MCPServer:
         """Health, hardware, the chosen encoder, engine availability, queue lengths and loaded models."""
         return _jsonable(await asyncio.to_thread(svc.health))  # type: ignore[no-any-return]
 
-    @mcp.prompt()  # type: ignore[untyped-decorator]  # MCP SDK prompt decorator is untyped
+    @mcp.prompt()
     def explainer_video(topic: str, length_s: int = 45, aspect: Literal["16:9", "9:16"] = "9:16") -> str:
         """A workflow for a fast animated explainer video on a topic."""
         return (
