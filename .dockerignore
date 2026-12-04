@@ -1,0 +1,15 @@
+.venv
+.git
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.coverage*
+htmlcov
+tests
+import
+data
+*.mp4
+*.wav
+.env

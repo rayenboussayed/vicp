@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block body %}
+<div class="min-h-screen md:grid md:grid-cols-[13rem_1fr]">
+  <aside class="bg-base-100 border-b md:border-b-0 md:border-r border-base-300 p-4 flex md:flex-col gap-4 md:min-h-screen">
+    <div>
+      <p class="display text-3xl font-bold leading-none">vidmcp</p>
+      <p class="text-xs opacity-60 mt-1 hidden md:block">video studio for AI agents</p>
+    </div>
+    <nav class="flex md:flex-col gap-1 overflow-x-auto" hx-target="#main" hx-swap="innerHTML">
+      <button class="btn btn-ghost btn-sm justify-start" hx-get="/ui/overview">Overview</button>
+      <button class="btn btn-ghost btn-sm justify-start" hx-get="/ui/sessions">Sessions</button>
+      <button class="btn btn-ghost btn-sm justify-start" hx-get="/ui/jobs">Jobs</button>
+      <button class="btn btn-ghost btn-sm justify-start" hx-get="/ui/models">Models</button>
+      <button class="btn btn-ghost btn-sm justify-start" hx-get="/ui/functions">Functions</button>
+      <button class="btn btn-ghost btn-sm justify-start" hx-get="/ui/config">Settings</button>
+    </nav>
+    {% if settings.token %}<form method="post" action="/logout" class="md:mt-auto ml-auto md:ml-0"><button class="btn btn-ghost btn-xs">Sign out</button></form>{% endif %}
+  </aside>
+  <main id="main" class="p-4 md:p-8 max-w-6xl w-full" hx-get="/ui/overview" hx-trigger="load"></main>
+</div>
+<div id="toast" class="toast toast-end"></div>
+{% endblock %}

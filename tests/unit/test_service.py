@@ -1,0 +1,214 @@
+"""The service: every operation behind the MCP tools and the dashboard."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import json
+import types
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from PIL import Image
+
+from tests.conftest import b64
+from vidmcp import service as service_mod
+from vidmcp.db import FINISHED, Job, JobStatus, NotFoundError
+from vidmcp.engines.blender import BlenderScene, Object3D
+from vidmcp.media.text import find_font
+from vidmcp.sandbox import SourceError
+from vidmcp.schemas import Effect, Timeline
+from vidmcp.service import Service, lint
+
+pytestmark = pytest.mark.anyio
+
+
+async def done(svc: Service, job: Job, timeout: float = 120) -> Job:
+    for _ in range(int(timeout * 10)):
+        job = svc.store.get_job(job.id)
+        if job.status in FINISHED:
+            return job
+        await asyncio.sleep(0.1)
+    raise AssertionError(f"job {job.kind} did not finish: {job}")
+
+
+def simple(**extra: Any) -> Timeline:
+    return Timeline.model_validate({"width": 64, "height": 36, "duration_f": 15, "layers": [
+        {"id": "t", "start_f": 0, "end_f": 15, "source": {"kind": "text", "text": "Hi"}}], **extra})
+
+
+async def test_runtime_is_shared_through_the_store(svc: Service) -> None:
+    rt = await svc.update_runtime({"crf": 30})
+    assert rt.crf == 30 and svc.store.get_setting("runtime")["crf"] == 30
+    svc.store.set_setting("runtime", {**rt.model_dump(mode="json"), "crf": 12, "concurrency": {"tts": 3}})
+    assert (await svc.refresh_runtime()).crf == 30  # re-read at most once a second
+    svc._runtime_at = 0
+    fresh = await svc.refresh_runtime()
+    assert fresh.crf == 12 and svc.jobs.limiters["tts"].limit == 3  # type: ignore[index]
+    svc._runtime_at = 0
+    assert await svc.refresh_runtime() is fresh  # unchanged: nothing re-applied
+
+
+async def test_sessions_assets_and_logs(svc: Service, settings: Any, media: dict[str, Path]) -> None:
+    s = svc.create_session("demo")
+    svc.log(s.id, "tool", {}, "ok", None, None, 1)
+    svc.log("not-a-session", "tool", {}, "error", None, "x", 1)
+    assert len(svc.session_info(s.id)["actions"]) == 1
+    a = svc.import_asset(s.id, "head.png", data_base64=b64(media["head"]))
+    copy = settings.data_dir.parent / "copy.wav"  # inside the import root
+    copy.write_bytes(media["tone"].read_bytes())
+    assert svc.import_asset(s.id, "tone.wav", path=str(copy)).kind == "audio"
+    assert svc.resolve(s.id, f"sha256:{a.sha256}") == svc.resolve(s.id, "head.png")
+    for kwargs, err in (({"data_base64": "eA==", "path": "x"}, ValueError), ({}, ValueError),
+                        ({"path": "/etc/hostname"}, PermissionError),
+                        ({"path": str(settings.data_dir.parent / "nope.png")}, ValueError),
+                        ({"data_base64": "A" * (5 << 20)}, ValueError)):
+        with pytest.raises(err):
+            svc.import_asset(s.id, "x.png", **kwargs)
+    with pytest.raises(ValueError, match="extension"):
+        svc.import_asset(s.id, "noext", data_base64="eA==")
+
+    async def chunks() -> AsyncIterator[bytes]:
+        yield b"abc"
+        yield b"def"
+
+    up = await svc.upload(s.id, "data.txt", chunks())
+    assert up.size == 6 and svc.resolve(s.id, "data.txt").read_bytes() == b"abcdef"
+    svc.delete_session(s.id)
+    with pytest.raises(NotFoundError):
+        svc.session_info(s.id)
+
+
+async def test_timelines_lint_preview_and_stills(svc: Service, settings: Any) -> None:
+    s = svc.create_session("t")
+    font = settings.data_dir.parent / "font.ttf"
+    font.write_bytes(Path(find_font("Hi")).read_bytes())
+    svc.import_asset(s.id, "font.ttf", path=str(font))
+    tl = simple().model_copy(update={"layers": [simple().layers[0].model_copy(update={
+        "source": simple().layers[0].source.model_copy(update={"font": "font.ttf"})})]})
+    tl = Timeline.model_validate(tl.model_dump())
+    tl2 = Timeline.model_validate({**tl.model_dump(), "captions": {"words": [{"w": "a", "start": 0, "end": 0.2}],
+                                                                   "font": "DejaVu Sans"}})
+    assert svc.save_timeline(s.id, "main", tl)["warnings"] == []
+    assert svc.asset_map(s.id, tl2) == {"font.ttf": str(svc.resolve(s.id, "font.ttf"))}
+    png = svc.preview_frame(s.id, "main", 99, 32)
+    assert Image.open(io.BytesIO(png)).size == (32, 18)
+    assert Image.open(io.BytesIO(svc.preview_frame(s.id, "main", 0, None))).size == (64, 36)
+    assert svc.save_still(s.id, "main", 3, "cover").name == "cover.png"
+    assert svc.get_timeline(s.id, "main") == tl
+    with pytest.raises(NotFoundError):
+        svc.save_timeline(s.id, "x", Timeline.model_validate({"duration_f": 1, "layers": [
+            {"id": "i", "start_f": 0, "end_f": 1, "source": {"kind": "image", "asset": "missing.png"}}]}))
+
+
+def test_lint_rules() -> None:
+    bad = Timeline.model_validate({"width": 64, "height": 36, "duration_f": 10, "transitions": [
+        {"at_f": f, "type": "flash", "frames": 2} for f in (1, 3, 5, 7)], "layers": [
+        {"id": "late", "start_f": 2, "end_f": 99, "source": {"kind": "text", "text": "x", "size": 0.01}}]})
+    warnings = lint(bad)
+    assert len(warnings) == 4 and any("WCAG" in w for w in warnings)
+    tall = Timeline.model_validate({"width": 36, "height": 64, "duration_f": 10, "layers": [
+        {"id": "t", "start_f": 0, "end_f": 10, "source": {"kind": "text", "text": "x", "size": 0.04}},
+        {"id": "s", "start_f": 0, "end_f": 10, "source": {"kind": "shape", "shape": "rect"}}]})
+    assert lint(tall) == []
+
+
+async def test_render_sfx_effects_and_captions_jobs(svc: Service, media: dict[str, Path]) -> None:
+    s = svc.create_session("jobs")
+    svc.import_asset(s.id, "tone.wav", data_base64=b64(media["tone"]))
+    svc.import_asset(s.id, "clip.mp4", data_base64=b64(media["clip"]))
+    svc.import_asset(s.id, "head.png", data_base64=b64(media["head"]))
+    svc.import_asset(s.id, "words.json", data_base64=b64(media["words"]))
+    svc.save_timeline(s.id, "main", simple(audio=[{"asset": "tone.wav"}]))
+    job = await done(svc, svc.render(s.id, "main", "out", 0, None))
+    assert job.status is JobStatus.DONE and job.result["asset"] == "out.mp4", job.error
+    assert (await done(svc, svc.sfx(s.id, "pop", {}))).result["asset"] == "pop.wav"
+    fx = svc.audio_effects(s.id, "tone.wav", [Effect(name="gain", params={"db": -3})], "quiet")
+    assert (await done(svc, fx)).result["duration_s"] == 1.0
+    with pytest.raises(ValueError):
+        svc.sfx(s.id, "nope", {})
+    with pytest.raises(ValueError):
+        svc.audio_effects(s.id, "tone.wav", [Effect(name="nope")], "x")
+    for fmt in ("srt", "vtt", "ass"):
+        assert svc.captions_export(s.id, "words.json", fmt).name == f"words.{fmt}"  # type: ignore[arg-type]
+    assert Image.open(io.BytesIO(svc.inspect_frame(s.id, "out.mp4", 0.2, 32))).width == 32
+    assert Image.open(io.BytesIO(svc.inspect_frame(s.id, "head.png", 0, 16))).width == 16
+    assert Image.open(io.BytesIO(svc.inspect_frame(s.id, "head.png", 0, None))).width == 64
+    sha = svc.store.get_asset(s.id, "clip.mp4").sha256
+    assert svc.inspect_frame(s.id, f"sha256:{sha}", 0, None)
+    assert Image.open(io.BytesIO(svc.contact_sheet(s.id, "out.mp4"))).width > 100
+    report = svc.quality_check(s.id, "out.mp4", 0.4, 0.6)
+    assert report["gates"]["duration_in_window"] and svc.quality_check(s.id, "out.mp4")["file"]
+
+
+async def test_speech_jobs(svc: Service, media: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    s = svc.create_session("speech")
+    svc.import_asset(s.id, "ref.wav", data_base64=b64(media["tone"]))
+
+    def synthesize(*_a: Any, out: Path, speaker_wav: Path | None, **kw: Any) -> dict[str, Any]:
+        out.write_bytes(media["tone"].read_bytes())
+        assert speaker_wav is not None
+        return {"model": kw["model"], "device": "cpu"}
+
+    def transcribe(*_a: Any, **kw: Any) -> dict[str, Any]:
+        return {"language": "en", "words": [{"w": "hi", "start": 0, "end": 0.5}], "model": kw["model"]}
+
+    monkeypatch.setattr(service_mod.speech, "synthesize", synthesize)
+    monkeypatch.setattr(service_mod.speech, "transcribe", transcribe)
+    tts = await done(svc, svc.tts(s.id, "Hello", "voice", speaker_asset="ref.wav"))
+    assert tts.result["duration_s"] == pytest.approx(1.0, abs=0.05) and tts.result["model"] == svc.runtime.tts_model
+    stt = await done(svc, svc.stt(s.id, "voice.wav", "words", model="tiny"))
+    assert json.loads(svc.resolve(s.id, "words.json").read_text())["model"] == "tiny" and stt.result["words"]
+
+
+async def test_blender_jobs(svc: Service) -> None:
+    s = svc.create_session("3d")
+    scene = BlenderScene(width=32, height=18, samples=1, frames=1, objects=[Object3D(name="c", type="cube")])
+    still = await done(svc, svc.blender_render(s.id, scene, "plate"))
+    assert still.result["asset"] == "plate.png", still.error
+    anim = await done(svc, svc.blender_render(s.id, scene.model_copy(update={"frames": 2}), "spin"))
+    assert anim.result["asset"] == "spin.mp4", anim.error
+
+
+async def test_models_and_functions(svc: Service, media: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(svc.models, "install", lambda engine, name, tos: Path(f"/m/{engine}/{name}"))
+    job = await done(svc, svc.install_model("stt", "tiny"))
+    assert job.result == {"engine": "stt", "name": "tiny", "path": "/m/stt/tiny"}
+    svc.remove_model("stt", "tiny")
+    assert any(m.name == "tiny" for m in svc.model_catalog())
+
+    s = svc.create_session("fn")
+    svc.import_asset(s.id, "head.png", data_base64=b64(media["head"]))
+    svc.import_asset(s.id, "tone.wav", data_base64=b64(media["tone"]))
+    svc.create_function("double_it", "data", "Doubles a number", "def run(p):\n    return p['x'] * 2\n")
+    with pytest.raises(ValueError, match="exists"):
+        svc.create_function("double_it", "data", "again", "def run(p):\n    return 1\n")
+    assert svc.create_function("double_it", "data", "Doubles", "def run(p):\n    return p['x'] * 2\n",
+                               replace=True).description == "Doubles"
+    with pytest.raises(SourceError):
+        svc.create_function("bad_fn", "data", "nope", "import os\ndef run(p): pass")
+    assert (await done(svc, svc.run_function(s.id, "double_it", {"x": 21}, None, None))).result == {"result": 42}
+    svc.create_function("red_fx", "frame", "Red channel", "def run(f, t, p):\n    f[..., 0] = 255\n    return f\n")
+    frame = await done(svc, svc.run_function(s.id, "red_fx", {}, "head.png", None))
+    assert frame.result["asset"] == "red_fx.png", frame.error
+    svc.create_function("quiet_fx", "audio", "Halve", "def run(x, sr, p):\n    return x * 0.5\n")
+    assert (await done(svc, svc.run_function(s.id, "quiet_fx", {}, "tone.wav", "q"))).result["asset"] == "q.wav"
+    with pytest.raises(ValueError, match="needs input_asset"):
+        svc.run_function(s.id, "red_fx", {}, None, None)
+    await svc.update_runtime({"eval_enabled": False})
+    with pytest.raises(PermissionError):
+        svc.run_function(s.id, "double_it", {}, None, None)
+
+
+async def test_health_reports_hardware(svc: Service, monkeypatch: pytest.MonkeyPatch) -> None:
+    h = svc.health()
+    assert h["engines"]["pyo"] and h["queues"]["render"]["limit"] == 1 and h["gpus"] == []
+    monkeypatch.setattr(service_mod.shutil, "which", lambda _n: "/usr/bin/nvidia-smi")
+    monkeypatch.setattr(service_mod.subprocess, "run", lambda *a, **k: types.SimpleNamespace(
+        stdout="NVIDIA RTX 4090, 24564, 1200, 7\n"))
+    assert service_mod._gpus() == [{"name": "NVIDIA RTX 4090", "memory_total_mb": 24564, "memory_used_mb": 1200,
+                                    "util_pct": 7}]
+    assert base64  # keep the import used for readability of b64 helpers

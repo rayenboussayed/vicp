@@ -1,0 +1,62 @@
+<section id="overview" hx-get="/ui/overview" hx-trigger="every 4s" hx-swap="outerHTML" class="space-y-8">
+  <header class="flex flex-wrap items-end gap-4 justify-between">
+    <div>
+      <h1 class="text-4xl font-semibold">Overview</h1>
+      <p class="text-sm opacity-70">Version {{ h.version }}, up {{ (h.uptime_s // 60) }} min. Encoding with <strong>{{ h.encoder }}</strong>.</p>
+    </div>
+    <form hx-post="/ui/mcp/toggle" hx-target="#overview" hx-swap="outerHTML" class="flex items-center gap-3 bg-base-100 border border-base-300 rounded-box px-4 py-3">
+      <span class="inline-block size-3 rounded-full {{ 'bg-secondary' if h.mcp_enabled else 'bg-accent' }}" aria-hidden="true"></span>
+      <span class="text-sm">{{ 'MCP is accepting calls' if h.mcp_enabled else 'MCP is switched off' }}</span>
+      <button class="btn btn-sm {{ 'btn-outline' if h.mcp_enabled else 'btn-secondary' }}">{{ 'Switch off' if h.mcp_enabled else 'Switch on' }}</button>
+    </form>
+  </header>
+
+  <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-sm">
+    <div class="bg-base-100 border border-base-300 rounded-box p-4"><p class="opacity-70">Processor</p>
+      <p class="display text-3xl">{{ h.cpu.percent }}%</p><p class="opacity-60">{{ h.cpu.count }} cores, load {{ h.cpu.load|join(' / ') }}</p></div>
+    <div class="bg-base-100 border border-base-300 rounded-box p-4"><p class="opacity-70">Memory</p>
+      <p class="display text-3xl">{{ h.ram.percent }}%</p><p class="opacity-60">{{ h.ram.used_mb }} of {{ h.ram.total_mb }} MiB</p></div>
+    <div class="bg-base-100 border border-base-300 rounded-box p-4"><p class="opacity-70">Disk</p>
+      <p class="display text-3xl">{{ h.disk.free_gb }} GiB</p><p class="opacity-60">free of {{ h.disk.total_gb }} GiB</p></div>
+    <div class="bg-base-100 border border-base-300 rounded-box p-4"><p class="opacity-70">Graphics</p>
+      {% if h.gpus %}{% for g in h.gpus %}<p class="display text-2xl">{{ g.name }}</p><p class="opacity-60">{{ g.util_pct }}% busy, {{ g.memory_used_mb }} of {{ g.memory_total_mb }} MiB</p>{% endfor %}
+      {% else %}<p class="display text-3xl">CPU only</p><p class="opacity-60">No NVIDIA GPU found</p>{% endif %}</div>
+  </div>
+
+  <div>
+    <h2 class="text-2xl font-semibold mb-1">Queues</h2>
+    <p class="text-sm opacity-70 mb-3">Each track is a work queue. Solid clips are running jobs, dashed slots are free lanes, faint clips are waiting. Change lanes under Settings.</p>
+    <div class="bg-base-100 border border-base-300 rounded-box divide-y divide-base-300">
+      {% for name, q in h.queues.items() %}
+      <div class="grid grid-cols-[9rem_1fr] items-center">
+        <div class="px-4 py-3 border-r border-base-300"><p class="display text-lg leading-tight">{{ pool_labels[name] }}</p>
+          <p class="text-xs opacity-60">{{ q.active }} of {{ q.limit }} busy{% if q.waiting %}, {{ q.waiting }} waiting{% endif %}</p></div>
+        <div class="track-lane flex gap-2 px-3 py-2 overflow-x-auto" role="img" aria-label="{{ pool_labels[name] }}: {{ q.active }} running, {{ q.limit }} lanes, {{ q.waiting }} waiting">
+          {% for i in range(q.limit) %}<div class="clip w-28 shrink-0 {{ 'clip-busy' if i < q.active else 'clip-free' }}"></div>{% endfor %}
+          {% for i in range(q.waiting) %}<div class="clip w-16 shrink-0 clip-wait"></div>{% endfor %}
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+
+  <div class="grid gap-6 lg:grid-cols-2">
+    <div>
+      <h2 class="text-2xl font-semibold mb-2">Connect an agent</h2>
+      <div class="bg-base-100 border border-base-300 rounded-box p-4 text-sm space-y-2">
+        <p>Streamable HTTP endpoint: <code class="select-all">{{ endpoint }}</code></p>
+        <p>{% if token_set %}Send <code>Authorization: Bearer &lt;VIDMCP_TOKEN&gt;</code> with every request.{% else %}No token is set, so only this machine should reach the port. Set <code>VIDMCP_TOKEN</code> before you expose it.{% endif %}</p>
+        <p>For desktop clients that launch servers themselves, run <code>vidmcp stdio</code>.</p>
+      </div>
+    </div>
+    <div>
+      <h2 class="text-2xl font-semibold mb-2">Engines</h2>
+      <ul class="bg-base-100 border border-base-300 rounded-box p-4 text-sm grid grid-cols-2 gap-y-1">
+        {% for name, ok in h.engines.items() %}{% if name != 'ffmpeg' %}
+        <li class="flex items-center gap-2"><span class="inline-block size-2 rounded-full {{ 'bg-secondary' if ok else 'bg-base-300' }}" aria-hidden="true"></span>{{ name.replace('_', ' ') }}<span class="opacity-60">{{ ok if ok is string else ('ready' if ok else 'not installed') }}</span></li>
+        {% endif %}{% endfor %}
+      </ul>
+      {% if h.loaded_models %}<p class="text-sm mt-2 opacity-70">In memory: {% for k, n in h.loaded_models.items() %}{{ k }} ×{{ n }}{% if not loop.last %}, {% endif %}{% endfor %}</p>{% endif %}
+    </div>
+  </div>
+</section>

@@ -1,0 +1,16 @@
+<section class="space-y-4" hx-get="/ui/jobs" hx-trigger="every 2s" hx-swap="outerHTML">
+  <h1 class="text-4xl font-semibold">Jobs</h1>
+  {% if jobs %}
+  <div class="overflow-x-auto bg-base-100 border border-base-300 rounded-box"><table class="table table-sm">
+    <thead><tr><th>Job</th><th>Queue</th><th>Status</th><th class="w-56">Progress</th><th>Started</th><th></th></tr></thead>
+    <tbody>{% for j in jobs %}<tr>
+      <td>{{ j.kind }}<br><span class="text-xs opacity-60">{{ j.id[:8] }}</span></td><td>{{ j.pool }}</td>
+      <td>{% include "partials/status.html" %}{% if j.error %}<p class="text-xs text-error mt-1 max-w-xs">{{ j.error[:200] }}</p>{% endif %}</td>
+      <td><progress class="progress {{ 'progress-primary' if j.status == 'running' else 'progress-secondary' }} w-full" value="{{ (j.progress * 100)|round|int }}" max="100" aria-label="{{ (j.progress * 100)|round|int }} percent"></progress>
+        <span class="text-xs opacity-60">{{ j.message }}</span></td>
+      <td class="opacity-60">{{ j.created_at|ago }}</td>
+      <td>{% if j.status in ('queued', 'running') %}<button class="btn btn-xs btn-outline" hx-post="/ui/jobs/{{ j.id }}/cancel" hx-target="closest section" hx-swap="outerHTML">Cancel</button>{% endif %}</td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+  {% else %}<p class="bg-base-100 border border-base-300 rounded-box p-6">No jobs yet. Renders, speech, sound and 3D work show up here as they queue and run.</p>{% endif %}
+</section>

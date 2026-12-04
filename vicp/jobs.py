@@ -1,0 +1,189 @@
+"""Job queues with live-adjustable concurrency, and a cache that reuses loaded models.
+
+Heavy work (renders, TTS, STT, Blender, sandboxed code) never runs inline in a tool call. It is submitted to
+a named pool; the pool admits at most N jobs at once (N=1 by default for every model-backed pool, so models
+run sequentially) and the rest wait in FIFO order. The operator can raise or lower N from the dashboard
+while jobs are queued. Models are kept in :class:`ModelCache`, which hands the same instance to the next job
+instead of loading a new one, and creates at most N instances when N jobs do run together.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+import time
+from collections import defaultdict
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from types import TracebackType
+from typing import Any, TypeVar
+
+from .config import PoolName, RuntimeConfig
+from .db import Job, JobStatus, Store
+
+T = TypeVar("T")
+
+
+class JobCancelledError(Exception):
+    """Raised inside a job when its cancellation was requested."""
+
+
+class Limiter:
+    """An asyncio semaphore whose size can change while tasks wait on it."""
+
+    def __init__(self, limit: int = 1) -> None:
+        self.limit, self.active, self.waiting = limit, 0, 0
+        self._cond = asyncio.Condition()
+
+    async def __aenter__(self) -> None:
+        async with self._cond:
+            self.waiting += 1
+            try:
+                await self._cond.wait_for(lambda: self.active < self.limit)
+            finally:
+                self.waiting -= 1
+            self.active += 1
+
+    async def __aexit__(self, exc_type: type[BaseException] | None, exc: BaseException | None,
+                        tb: TracebackType | None) -> None:
+        async with self._cond:
+            self.active -= 1
+            self._cond.notify_all()
+
+    async def set_limit(self, limit: int) -> None:
+        async with self._cond:
+            self.limit = limit
+            self._cond.notify_all()
+
+
+@dataclass
+class JobContext:
+    """Handed to every job function: report progress, honour cancellation."""
+
+    job_id: str
+    store: Store
+    cancel_event: threading.Event = field(default_factory=threading.Event)
+    _last_report: float = 0.0
+
+    def progress(self, fraction: float, message: str = "") -> None:
+        self.check_cancelled()
+        now = time.monotonic()
+        if now - self._last_report >= 0.25 or fraction >= 1:
+            self._last_report = now
+            self.store.update_job(self.job_id, progress=round(min(max(fraction, 0.0), 1.0), 4), message=message)
+
+    def check_cancelled(self) -> None:
+        if self.cancel_event.is_set():
+            raise JobCancelledError
+
+
+JobFn = Callable[[JobContext], Any]
+
+
+class JobManager:
+    def __init__(self, store: Store) -> None:
+        self.store = store
+        self.limiters = {pool: Limiter() for pool in PoolName}
+        self._running: dict[str, tuple[asyncio.Task[None], threading.Event]] = {}
+
+    async def apply(self, runtime: RuntimeConfig) -> None:
+        for pool, limit in runtime.concurrency.items():
+            await self.limiters[pool].set_limit(limit)
+
+    def recover(self) -> int:
+        return self.store.fail_unfinished_jobs("interrupted: the server stopped before the job finished")
+
+    def submit(self, pool: PoolName, kind: str, params: dict[str, Any], fn: JobFn,
+               session_id: str | None = None) -> Job:
+        job = self.store.create_job(session_id, pool, kind, params)
+        cancel = threading.Event()
+        task = asyncio.get_running_loop().create_task(self._run(job.id, pool, fn, cancel))
+        self._running[job.id] = (task, cancel)
+        task.add_done_callback(lambda _t: self._running.pop(job.id, None))
+        return job
+
+    async def _run(self, job_id: str, pool: PoolName, fn: JobFn, cancel: threading.Event) -> None:
+        async with self.limiters[pool]:
+            if cancel.is_set():
+                return
+            self.store.update_job(job_id, status=JobStatus.RUNNING, started_at=time.time())
+            ctx = JobContext(job_id, self.store, cancel)
+            try:
+                result = await asyncio.to_thread(fn, ctx)
+            except JobCancelledError:
+                self.store.update_job(job_id, status=JobStatus.CANCELLED, finished_at=time.time())
+            except Exception as exc:  # a job failure is data for the caller, never a server crash
+                self.store.update_job(job_id, status=JobStatus.FAILED, error=f"{type(exc).__name__}: {exc}",
+                                      finished_at=time.time())
+            else:
+                self.store.update_job(job_id, status=JobStatus.DONE, progress=1.0, result=result,
+                                      finished_at=time.time())
+
+    def cancel(self, job_id: str) -> Job:
+        job = self.store.get_job(job_id)
+        entry = self._running.get(job_id)
+        if entry is not None:
+            entry[1].set()
+            if job.status is JobStatus.QUEUED:
+                self.store.update_job(job_id, status=JobStatus.CANCELLED, finished_at=time.time())
+        return self.store.get_job(job_id)
+
+    async def shutdown(self) -> None:
+        for task, cancel in list(self._running.values()):
+            cancel.set()
+            task.cancel()
+        await asyncio.gather(*(t for t, _ in list(self._running.values())), return_exceptions=True)
+
+    def stats(self) -> dict[str, dict[str, int]]:
+        return {p.value: {"limit": lim.limit, "active": lim.active, "waiting": lim.waiting}
+                for p, lim in self.limiters.items()}
+
+
+class ModelCache:
+    """Reuses loaded model instances across jobs; never holds more than ``limit`` instances per key."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._idle: defaultdict[str, list[Any]] = defaultdict(list)
+        self._count: defaultdict[str, int] = defaultdict(int)
+
+    @contextmanager
+    def lease(self, key: str, factory: Callable[[], T], limit: int) -> Iterator[T]:
+        with self._cond:
+            self._cond.wait_for(lambda: bool(self._idle[key]) or self._count[key] < limit)
+            instance = self._idle[key].pop() if self._idle[key] else None
+            if instance is None:
+                self._count[key] += 1
+        if instance is None:
+            try:
+                instance = factory()
+            except BaseException:
+                with self._cond:
+                    self._count[key] -= 1
+                    self._cond.notify_all()
+                raise
+        try:
+            yield instance
+        finally:
+            with self._cond:
+                if self._count[key] > limit:  # concurrency was lowered: drop the surplus instance
+                    self._count[key] -= 1
+                else:
+                    self._idle[key].append(instance)
+                self._cond.notify_all()
+
+    def loaded(self) -> dict[str, int]:
+        with self._cond:
+            return {k: n for k, n in self._count.items() if n}
+
+    def clear(self) -> int:
+        """Unload idle models (frees RAM/VRAM). Models in use stay until their job ends."""
+        with self._cond:
+            dropped = 0
+            for key, idle in self._idle.items():
+                dropped += len(idle)
+                self._count[key] -= len(idle)
+                idle.clear()
+            self._cond.notify_all()
+            return dropped

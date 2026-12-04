@@ -1,0 +1,47 @@
+<section class="space-y-4">
+  <h1 class="text-4xl font-semibold">Settings</h1>
+  <p class="text-sm opacity-70">Changes apply at once, to queued work too, and are shared with every vidmcp process using {{ settings.data_dir }}.</p>
+  {% if saved %}<div role="alert" class="alert alert-success text-sm">Settings saved.</div>{% endif %}
+  {% if error %}<div role="alert" class="alert alert-error text-sm">{{ error }}</div>{% endif %}
+  <form hx-post="/ui/config" hx-target="#main" class="space-y-6">
+    <fieldset class="fieldset bg-base-100 border border-base-300 rounded-box p-4">
+      <legend class="fieldset-legend display text-lg">Queue lanes</legend>
+      <p class="text-sm opacity-70 mb-2">How many jobs of each kind may run at once. One lane keeps a single model in memory; each extra lane can load another copy.</p>
+      <div class="grid gap-3 sm:grid-cols-4">{% for p in pools %}
+        <label class="text-sm"><span>{{ pool_labels[p.value] }}</span><input type="number" min="1" max="64" name="concurrency.{{ p.value }}" value="{{ rt.concurrency[p] }}" class="input input-sm w-full"></label>{% endfor %}
+        <label class="text-sm">Render processes per job<input type="number" min="1" max="64" name="render_workers" value="{{ rt.render_workers }}" class="input input-sm w-full"></label>
+      </div>
+    </fieldset>
+    <fieldset class="fieldset bg-base-100 border border-base-300 rounded-box p-4">
+      <legend class="fieldset-legend display text-lg">Rendering</legend>
+      <div class="grid gap-3 sm:grid-cols-4">
+        <label class="text-sm">Encoder<select name="encoder" class="select select-sm w-full">{% for e in encoders %}<option {{ 'selected' if e == rt.encoder }}>{{ e }}</option>{% endfor %}</select></label>
+        <label class="text-sm">Quality (CRF, lower is better)<input type="number" min="0" max="51" name="crf" value="{{ rt.crf }}" class="input input-sm w-full"></label>
+        <label class="text-sm">x264 preset<select name="preset" class="select select-sm w-full">{% for p in presets %}<option {{ 'selected' if p == rt.preset }}>{{ p }}</option>{% endfor %}</select></label>
+        <label class="text-sm">Loudness target (LUFS)<input type="number" step="0.5" min="-40" max="-5" name="loudness_lufs" value="{{ rt.loudness_lufs }}" class="input input-sm w-full"></label>
+      </div>
+    </fieldset>
+    <fieldset class="fieldset bg-base-100 border border-base-300 rounded-box p-4">
+      <legend class="fieldset-legend display text-lg">Models</legend>
+      <div class="grid gap-3 sm:grid-cols-3">
+        <label class="text-sm">Device<select name="device" class="select select-sm w-full">{% for d in ('auto', 'cpu', 'cuda') %}<option {{ 'selected' if d == rt.device }}>{{ d }}</option>{% endfor %}</select></label>
+        <label class="text-sm">Default speech-to-text model<input name="stt_model" value="{{ rt.stt_model }}" class="input input-sm w-full"></label>
+        <label class="text-sm">Default text-to-speech model<input name="tts_model" value="{{ rt.tts_model }}" class="input input-sm w-full"></label>
+      </div>
+      <label class="label text-sm mt-2"><input type="checkbox" name="auto_install_models" class="toggle toggle-sm toggle-secondary" {{ 'checked' if rt.auto_install_models }}> Download a missing model the first time it is used</label>
+      <label class="label text-sm"><input type="checkbox" name="coqui_tos_agreed" class="toggle toggle-sm toggle-secondary" {{ 'checked' if rt.coqui_tos_agreed }}> I accept the Coqui Public Model License (non-commercial) for XTTS voice cloning</label>
+    </fieldset>
+    <fieldset class="fieldset bg-base-100 border border-base-300 rounded-box p-4">
+      <legend class="fieldset-legend display text-lg">Custom functions</legend>
+      <label class="label text-sm"><input type="checkbox" name="eval_enabled" class="toggle toggle-sm toggle-secondary" {{ 'checked' if rt.eval_enabled }}> Let agents run the functions they write (turn off on shared hosts)</label>
+      <div class="grid gap-3 sm:grid-cols-3 mt-2">
+        <label class="text-sm">Time limit (s)<input type="number" min="1" max="3600" name="eval_timeout_s" value="{{ rt.eval_timeout_s }}" class="input input-sm w-full"></label>
+        <label class="text-sm">Memory limit (MiB)<input type="number" min="128" name="eval_memory_mb" value="{{ rt.eval_memory_mb }}" class="input input-sm w-full"></label>
+      </div>
+    </fieldset>
+    <div class="flex flex-wrap gap-3">
+      <button class="btn btn-primary">Save settings</button>
+      <button type="button" class="btn btn-outline" hx-post="/ui/gc" hx-swap="none">Delete unused files</button>
+    </div>
+  </form>
+</section>

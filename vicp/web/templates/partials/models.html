@@ -1,0 +1,25 @@
+<section class="space-y-4">
+  <header class="flex flex-wrap items-end justify-between gap-4">
+    <div><h1 class="text-4xl font-semibold">Models</h1>
+      <p class="text-sm opacity-70">Weights for speech-to-text (faster-whisper) and text-to-speech (coqui-tts), stored in {{ settings.models_dir }}. Check each license before commercial use.</p></div>
+    <button class="btn btn-sm btn-outline" hx-post="/ui/models/unload" hx-swap="none">Free memory{% if loaded %} ({{ loaded|length }} loaded){% endif %}</button>
+  </header>
+  {% for engine, title in (('stt', 'Speech to text'), ('tts', 'Text to speech')) %}
+  {% set rows = models|selectattr('engine', 'equalto', engine)|list %}
+  <h2 class="text-2xl font-semibold pt-2">{{ title }}</h2>
+  {% if rows %}
+  <div class="overflow-x-auto bg-base-100 border border-base-300 rounded-box max-h-[28rem]"><table class="table table-sm table-pin-rows">
+    <thead><tr><th>Model</th><th>License</th><th>On disk</th><th></th></tr></thead>
+    <tbody>{% for m in rows %}<tr>
+      <td>{{ m.name }}{% if m.note %}<br><span class="text-xs opacity-60">{{ m.note }}</span>{% endif %}</td>
+      <td class="text-xs">{{ m.license }}</td>
+      <td>{{ m.size_bytes|size if m.installed else '' }}</td>
+      <td class="text-right"><form class="inline" hx-target="closest section" hx-swap="outerHTML">
+        <input type="hidden" name="engine" value="{{ m.engine }}"><input type="hidden" name="name" value="{{ m.name }}">
+        {% if m.installed %}<button class="btn btn-xs btn-outline btn-error" hx-post="/ui/models/remove" hx-confirm="Delete the {{ m.name }} weights?">Delete</button>
+        {% else %}<button class="btn btn-xs btn-primary" hx-post="/ui/models/install" hx-swap="none">Download</button>{% endif %}
+      </form></td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% else %}<p class="bg-base-100 border border-base-300 rounded-box p-4 text-sm">Not available: install the engine with <code>pip install 'vidmcp[{{ engine }}]'</code>.</p>{% endif %}
+  {% endfor %}
+</section>

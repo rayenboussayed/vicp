@@ -1,0 +1,43 @@
+<article class="space-y-6 text-sm">
+  <header class="flex flex-wrap items-start justify-between gap-3">
+    <div><h2 class="text-3xl font-semibold">{{ session.title }}</h2><p class="opacity-60 select-all">{{ session.id }}</p></div>
+    <button class="btn btn-sm btn-outline btn-error" hx-post="/ui/sessions/{{ session.id }}/delete" hx-target="#main"
+            hx-confirm="Delete this session, its timelines and its history? Files shared with other sessions stay.">Delete session</button>
+  </header>
+
+  <div>
+    <h3 class="text-xl font-semibold mb-2">Assets</h3>
+    <form hx-post="/ui/sessions/{{ session.id }}/upload" hx-target="#detail" hx-encoding="multipart/form-data" class="flex flex-wrap gap-2 mb-3">
+      <input type="file" name="file" required class="file-input file-input-sm" aria-label="File to upload">
+      <input name="name" class="input input-sm" placeholder="Name (defaults to the file name)" aria-label="Asset name">
+      <button class="btn btn-sm btn-primary">Upload</button>
+    </form>
+    {% if assets %}
+    <div class="overflow-x-auto bg-base-100 border border-base-300 rounded-box"><table class="table table-sm">
+      <thead><tr><th>Name</th><th>Kind</th><th>Size</th><th>SHA-256</th><th></th></tr></thead>
+      <tbody>{% for a in assets %}<tr><td>{{ a.name }}</td><td>{{ a.kind }}</td><td>{{ a.size|size }}</td>
+        <td class="opacity-60" title="{{ a.sha256 }}">{{ a.sha256[:12] }}</td>
+        <td><a class="link" href="/api/sessions/{{ session.id }}/assets/{{ a.name }}">Download</a></td></tr>{% endfor %}</tbody>
+    </table></div>
+    {% else %}<p class="opacity-70">No assets yet.</p>{% endif %}
+  </div>
+
+  <div class="grid gap-6 md:grid-cols-2">
+    <div><h3 class="text-xl font-semibold mb-2">Timelines</h3>
+      {% if timelines %}<ul class="list-disc ml-5">{% for t in timelines %}<li>{{ t }}</li>{% endfor %}</ul>{% else %}<p class="opacity-70">None saved yet.</p>{% endif %}</div>
+    <div><h3 class="text-xl font-semibold mb-2">Recent jobs</h3>
+      {% if jobs %}<ul class="space-y-1">{% for j in jobs %}<li>{% include "partials/status.html" %} {{ j.kind }} <span class="opacity-60">{{ j.created_at|ago }}</span></li>{% endfor %}</ul>{% else %}<p class="opacity-70">No jobs yet.</p>{% endif %}</div>
+  </div>
+
+  <div>
+    <h3 class="text-xl font-semibold mb-2">Tool calls</h3>
+    {% if actions %}
+    <div class="overflow-x-auto bg-base-100 border border-base-300 rounded-box"><table class="table table-sm">
+      <thead><tr><th>Tool</th><th>Result</th><th>Time</th><th>When</th></tr></thead>
+      <tbody>{% for a in actions %}<tr><td>{{ a.tool }}</td>
+        <td>{% if a.error %}<span class="text-error">{{ a.error[:160] }}</span>{% else %}<span class="text-secondary">ok</span>{% endif %}</td>
+        <td>{{ a.duration_ms|round|int }} ms</td><td class="opacity-60">{{ a.created_at|ago }}</td></tr>{% endfor %}</tbody>
+    </table></div>
+    {% else %}<p class="opacity-70">No tool calls yet.</p>{% endif %}
+  </div>
+</article>

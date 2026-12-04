@@ -1,0 +1,164 @@
+"""Easing, colours, registry, video effects, transitions, text and captions."""
+
+from __future__ import annotations
+
+from typing import get_args
+
+import numpy as np
+import pytest
+from PIL import Image
+from pydantic import ValidationError
+
+from tests.conftest import rgba
+from vidmcp.media import captions, colors, easing, fx, text, transitions
+from vidmcp.media.fx import EFFECTS, FxTime
+from vidmcp.schemas import Ease, TextSource, Transition, Word
+
+FT = FxTime(f=3, t=0.1, u=0.5)
+
+
+@pytest.mark.parametrize("name", get_args(Ease))
+def test_every_ease_starts_at_0_and_ends_at_1(name: str) -> None:
+    assert easing.ease(name, -1) == pytest.approx(0, abs=1e-9)
+    assert easing.ease(name, 2) == pytest.approx(1, abs=1e-9)
+    assert np.isfinite([easing.ease(name, u / 20) for u in range(21)]).all()
+
+
+def test_ease_shapes() -> None:
+    assert easing.ease("outBack", 0.6) > 1  # overshoot
+    assert easing.ease("step", 0.99) == 0
+    assert [round(easing.EASES["outBounce"](u), 3) for u in (0.2, 0.5, 0.8, 0.95)] == [0.303, 0.766, 0.94, 0.985]
+
+
+def test_colors() -> None:
+    assert colors.rgba("#ff8000") == (255, 128, 0, 255) and colors.rgba("#00000080") == (0, 0, 0, 128)
+
+
+def test_registry_hints_and_schema() -> None:
+    with pytest.raises(ValueError, match="Did you mean blur"):
+        EFFECTS.parse("blurr", {})
+    with pytest.raises(ValueError, match=r"unknown effect 'zzzz'\.$"):
+        EFFECTS.parse("zzzz", {})
+    with pytest.raises(ValidationError):
+        EFFECTS.parse("blur", {"radius": -1})
+    described = {d["name"]: d for d in EFFECTS.describe()}
+    assert described["blur"]["params"]["properties"]["radius"]["default"] == 4.0 and described["blur"]["doc"]
+
+
+@pytest.mark.parametrize("name", sorted(EFFECTS.entries))
+def test_every_effect_returns_rgba_uint8(name: str) -> None:
+    entry, params = EFFECTS.parse(name, {})
+    out = entry.fn(rgba(), params, FT)
+    assert out.dtype == np.uint8 and out.ndim == 3 and out.shape[2] == 4
+
+
+def test_effect_semantics() -> None:
+    img = rgba()
+    run = lambda n, **p: EFFECTS.entries[n].fn(img, EFFECTS.entries[n].params(**p), FT)
+    assert (run("invert")[..., :3] == 255 - img[..., :3]).all()
+    gray = run("grayscale")
+    assert (gray[..., 0] == gray[..., 1]).all()
+    assert run("crop", left=0.5).shape[1] == 16
+    assert run("flip", horizontal=False, vertical=True)[0, 0, 0] == img[-1, 0, 0]
+    assert run("sticker").shape[0] > img.shape[0]  # pads evenly
+    assert run("drop_shadow", dx=-5, dy=0, blur=0).shape[0] > img.shape[0]
+    assert run("sticker", outline=0, shadow=0).shape[0] == img.shape[0] + 4
+    assert run("rounded_corners", radius=0.0)[0, 0, 3] == 255 and run("rounded_corners")[0, 0, 3] == 0
+    assert run("circle_crop")[0, 0, 3] == 0
+    green = np.zeros((4, 4, 4), np.uint8)
+    green[..., 1] = green[..., 3] = 255
+    keyed = EFFECTS.entries["chroma_key"].fn(green, fx.Key(), FT)
+    assert (keyed[..., 3] == 0).all()
+    assert (run("film_grain") != run("film_grain", seed=1)).any()  # seeded
+
+
+@pytest.mark.parametrize("name", sorted(transitions.TRANSITIONS))
+@pytest.mark.parametrize("direction", ["left", "right", "up", "down"])
+def test_every_transition_keeps_the_frame_shape(name: str, direction: str) -> None:
+    img = rgba()[..., :3].copy()
+    tr = Transition(at_f=10, type=name, frames=6, direction=direction)  # type: ignore[arg-type]
+    for f in range(6, 14):
+        out = transitions.apply(img, f, [tr])
+        assert out.shape == img.shape and out.dtype == np.uint8
+    assert transitions.apply(img, 0, [tr]) is img  # outside the window: untouched
+
+
+def test_flash_peaks_at_the_cut() -> None:
+    img = np.zeros((8, 8, 3), np.uint8)
+    tr = Transition(at_f=10, type="flash", frames=2)
+    assert transitions.apply(img, 10, [tr]).mean() > transitions.apply(img, 9, [tr]).mean() - 1
+
+
+def test_rtl_detection_and_direction(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert text.is_rtl("مرحبا world") and not text.is_rtl("hello مرحبا") and not text.is_rtl("123")
+    assert text.text_direction("مرحبا") == "rtl" and text.text_direction("hi", "auto") == "ltr"
+    monkeypatch.setattr(text, "RAQM", False)
+    assert text.text_direction("hi") is None
+    with pytest.raises(RuntimeError, match="libraqm"):
+        text.text_direction("مرحبا")
+
+
+def test_find_font_by_coverage(monkeypatch: pytest.MonkeyPatch) -> None:
+    latin = text.find_font("Hello")
+    assert latin.endswith((".ttf", ".otf")) and not text.missing_glyphs(latin, "Hello")
+    assert not text.missing_glyphs(text.find_font("لمن 15"), "لمن 15")
+    assert text._font_rank("/x/DejaVuSans.ttf") < text._font_rank("/x/DejaVuSerif.ttf")
+    with pytest.raises(ValueError, match="no installed font"):
+        text.find_font("\U0010fffe")  # a Unicode noncharacter: no font maps it
+    monkeypatch.setattr(text.shutil, "which", lambda _n: None)
+    text._fc_list.cache_clear()
+    assert text._fc_list(":charset=41") == ()
+    text._fc_list.cache_clear()
+
+
+def test_render_text_variants() -> None:
+    font = text.find_font("Guess what? 15 لمن")
+    base = TextSource(text="Guess what", size=0.1)
+    plain = text.render_text(base, 640, 360, font)
+    fancy = text.render_text(base.model_copy(update={"stroke": 0.1, "glow": "#55aaff", "background": "#000000aa",
+                                                      "align": "left"}), 640, 360, font)
+    assert fancy.width > plain.width and fancy.mode == "RGBA"
+    wrapped = text.render_text(TextSource(text="one two three four five six", max_width=0.2, align="right"), 640,
+                               360, font)
+    assert wrapped.height > plain.height
+    assert text.render_text(base, 640, 360, font, chars=0).size == (1, 1)
+    assert text.render_text(TextSource(text="لمن 15", direction="rtl"), 640, 360, font).width > 10
+    with pytest.raises(ValueError, match="lacks"):
+        text.render_text(TextSource(text="\U000f0000"), 640, 360, font)
+
+
+def test_text_wrap_keeps_long_words() -> None:
+    font = text.load_font(text.find_font("x"), 20)
+    assert text.wrap("supercalifragilistic tiny", font, 10, None) == ["supercalifragilistic", "tiny"]
+    assert text.wrap("a\nb", font, 1000, None) == ["a", "b"]
+
+
+WORDS = [Word(w="Hi", start=0, end=0.2), Word(w="there", start=0.2, end=0.5), Word(w="again", start=1.5, end=1.9)]
+
+
+def test_captions_formats() -> None:
+    assert captions.group_words(WORDS, 4, 0.35) == [WORDS[:2], WORDS[2:]]
+    assert captions.group_words(WORDS, 1, 5) == [[w] for w in WORDS]
+    srt = captions.to_srt(WORDS)
+    assert srt.startswith("1\n00:00:00,000 --> 00:00:00,500\nHi there") and "2\n00:00:01,500" in srt
+    assert captions.to_vtt(WORDS).startswith("WEBVTT\n\n00:00:00.000 --> 00:00:00.500")
+    ass = captions.to_ass(WORDS, 1080, 1920)
+    assert ass.count("Dialogue:") == 3 and ",-1\n" in ass and "PlayResY: 1920" in ass
+    assert ",-1\n" in captions.to_ass(WORDS, 1920, 1080)
+    assert captions.load_words({"words": [{"w": "a", "start": 0, "end": 1}]})[0].w == "a"
+    assert captions.load_words([{"w": "b", "start": 0, "end": 1}])[0].w == "b"
+
+
+def test_caption_track_lookup() -> None:
+    track = captions.CaptionTrack(WORDS, 4, 0.35)
+    assert track.active(-1) is None and track.active(0.25) == (0, 1) and track.active(1.0) is None
+    assert track.active(1.6) == (1, 0) and track.active(5) is None
+
+
+def test_premultiplied_blur_has_no_dark_fringe() -> None:
+    img = np.zeros((20, 20, 4), np.uint8)
+    img[5:15, 5:15] = (255, 255, 255, 255)
+    out = EFFECTS.entries["blur"].fn(img, fx.Radius(radius=3), FT)
+    edge = out[4, 10]
+    assert edge[3] > 0 and edge[0] > 240  # semi-transparent edge stays white, not grey
+    Image.fromarray(out)  # valid image

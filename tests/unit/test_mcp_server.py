@@ -1,0 +1,107 @@
+"""Every MCP tool through the SDK's in-memory client."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+from mcp import Client
+from mcp.server.mcpserver import Image
+
+from tests.conftest import b64
+from vidmcp import mcp_server
+from vidmcp.service import Service
+
+pytestmark = pytest.mark.anyio
+
+
+async def call(c: Client, tool: str, **args: Any) -> Any:
+    r = await c.call_tool(tool, args)
+    assert not r.is_error, r.content[0].text  # type: ignore[union-attr]
+    return r.structured_content if r.structured_content is not None else r.content
+
+
+async def test_tools_end_to_end(svc: Service, media: dict[str, Path]) -> None:
+    async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
+        names = {t.name for t in (await c.list_tools()).tools}
+        assert len(names) == 28 and {"render", "tts", "function_run", "catalog_get"} <= names
+        sid = (await call(c, "session_create", title="demo"))["id"]
+        assert (await call(c, "session_list"))["result"][0]["id"] == sid
+        await call(c, "asset_import", session_id=sid, name="head.png", data_base64=b64(media["head"]))
+        await call(c, "asset_import", session_id=sid, name="tone.wav", data_base64=b64(media["tone"]))
+        assert len((await call(c, "asset_list", session_id=sid))["result"]) == 2
+        assert "pop" in (await call(c, "catalog_get", section="motions"))["motions"]
+        assert set(await call(c, "catalog_get")) >= {"effects", "sfx", "style"}
+        tl = {"width": 64, "height": 36, "duration_f": 15, "layers": [
+            {"id": "h", "start_f": 0, "end_f": 15, "source": {"kind": "image", "asset": "head.png"}}]}
+        assert (await call(c, "timeline_save", session_id=sid, name="main", timeline=tl))["frames"] == 15
+        assert (await call(c, "timeline_get", session_id=sid, name="main"))["duration_f"] == 15
+        preview = await call(c, "preview_frame", session_id=sid, timeline="main", frame=3)
+        assert preview[0].mime_type == "image/png"
+        assert (await call(c, "still_save", session_id=sid, timeline="main", frame=0))["name"] == "still.png"
+        job = await call(c, "render", session_id=sid, timeline="main", wait_s=120)
+        assert job["status"] == "done", job
+        assert (await call(c, "job_status", job_id=job["id"]))["status"] == "done"
+        assert (await call(c, "job_cancel", job_id=job["id"]))["status"] == "done"
+        queued = await call(c, "render", session_id=sid, timeline="main", output="second", wait_s=0)
+        assert (await call(c, "job_status", job_id=queued["id"], wait_s=120))["status"] == "done"
+        assert (await call(c, "sfx", session_id=sid, name="pop"))["status"] == "done"
+        fx = await call(c, "audio_effects", session_id=sid, asset="tone.wav", effects=[{"name": "reverse"}])
+        assert fx["result"]["asset"] == "processed.wav"
+        frame = await call(c, "inspect_frame", session_id=sid, asset="render.mp4", t=0.1)
+        assert frame[0].mime_type == "image/png"
+        assert (await call(c, "contact_sheet", session_id=sid, asset="render.mp4"))[0].type == "image"
+        assert "gates" in await call(c, "quality_check", session_id=sid, asset="render.mp4")
+        info = await call(c, "session_info", session_id=sid)
+        assert info["timelines"] == ["main"] and len(info["actions"]) >= 10
+        assert "queues" in await call(c, "server_status")
+        fn = await call(c, "function_create", name="triple_it", kind="data", description="Triples a number",
+                        source="def run(p):\n    return p['x'] * 3\n")
+        assert fn["sha256"]
+        assert (await call(c, "function_list"))["result"][0]["name"] == "triple_it"
+        assert "return" in (await call(c, "function_get", name="triple_it"))["source"]
+        assert (await call(c, "function_run", session_id=sid, name="triple_it", params={"x": 2}))["result"] == {
+            "result": 6}
+        assert (await call(c, "function_delete", name="triple_it")) == {"deleted": "triple_it"}
+        prompt = await c.get_prompt("explainer_video", {"topic": "octopus hearts"})
+        assert "octopus hearts" in prompt.messages[0].content.text  # type: ignore[union-attr]
+
+
+async def test_speech_blender_and_captions_tools(svc: Service, media: dict[str, Path],
+                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    def synthesize(*_a: Any, out: Path, **_k: Any) -> dict[str, Any]:
+        out.write_bytes(media["tone"].read_bytes())
+        return {"model": "m", "device": "cpu"}
+
+    monkeypatch.setattr("vidmcp.service.speech.synthesize", synthesize)
+    monkeypatch.setattr("vidmcp.service.speech.transcribe", lambda *a, **k: {"words": [
+        {"w": "hi", "start": 0.0, "end": 0.4}]})
+    async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
+        sid = (await call(c, "session_create"))["id"]
+        assert (await call(c, "tts", session_id=sid, text="hello"))["status"] == "done"
+        assert (await call(c, "stt", session_id=sid, asset="voice.wav"))["result"]["asset"] == "words.json"
+        sub = await call(c, "captions_export", session_id=sid, words_asset="words.json", format="srt")
+        assert sub["name"] == "words.srt"
+        scene = {"width": 32, "height": 18, "frames": 1, "samples": 1, "objects": [{"name": "c", "type": "cube"}]}
+        assert (await call(c, "blender_render", session_id=sid, scene=scene, output="cube.png", wait_s=120))[
+            "status"] == "done"
+
+
+async def test_errors_and_the_off_switch(svc: Service) -> None:
+    async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
+        bad = await c.call_tool("session_info", {"session_id": "00000000-0000-0000-0000-000000000000"})
+        assert bad.is_error and "NotFoundError" in bad.content[0].text  # type: ignore[union-attr]
+        actions = svc.store.list_actions("x")
+        assert actions == []
+        await svc.update_runtime({"mcp_enabled": False})
+        off = await c.call_tool("session_list", {})
+        assert off.is_error and "switched off" in off.content[0].text  # type: ignore[union-attr]
+
+
+def test_result_summaries() -> None:
+    assert mcp_server._jsonable(Image(data=b"x", format="png")) == {"image": "png"}
+    assert mcp_server._jsonable("x" * 3000).endswith("(3000 chars)")
+    assert mcp_server._jsonable({"a": [1, "b"]}) == {"a": [1, "b"]}
+    assert mcp_server._summary({"a": "y" * 1999}) == {"a": "y" * 1999}
+    assert mcp_server._summary(["y" * 1900] * 20)["truncated"] is True

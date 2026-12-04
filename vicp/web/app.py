@@ -1,0 +1,289 @@
+"""HTTP: the MCP endpoint (/mcp), the operator dashboard (FastAPI + daisyUI + htmx) and the asset upload API.
+
+Security model: bind to localhost by default; set ``VIDMCP_TOKEN`` before exposing the port. The token is
+required as a bearer header on /mcp and /api, and as an HttpOnly SameSite=Strict cookie on the dashboard. A
+Host allowlist blocks DNS rebinding, and every dashboard POST must carry htmx's ``HX-Request`` header, which a
+cross-site form cannot send (CSRF).
+"""
+
+from __future__ import annotations
+
+import hmac
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Annotated, Any, get_args
+
+from fastapi import FastAPI, Form, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.templating import Jinja2Templates
+from mcp.server.transport_security import TransportSecuritySettings
+from pydantic import ValidationError
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from ..config import Encoder, PoolName, Preset
+from ..db import NotFoundError
+from ..engines.models import Engine
+from ..mcp_server import build_server
+from ..service import Service
+
+TEMPLATES = Jinja2Templates(directory=Path(__file__).with_name("templates"))
+COOKIE = "vidmcp_token"
+EngineForm = Annotated[Engine, Form()]
+NameForm = Annotated[str, Form()]
+
+
+def _ago(ts: float | None) -> str:
+    if not ts:
+        return ""
+    s = time.time() - ts
+    for unit, size in (("d", 86400), ("h", 3600), ("min", 60)):
+        if s >= size:
+            return f"{int(s // size)} {unit} ago"
+    return "just now"
+
+
+def _size(n: int) -> str:
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if n < 1024:
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024  # type: ignore[assignment]
+    return f"{n:.1f} TiB"
+
+
+TEMPLATES.env.filters.update(ago=_ago, size=_size)
+TEMPLATES.env.globals["pool_labels"] = {
+    "render": "Rendering", "tts": "Text to speech", "stt": "Speech to text", "audio": "Audio and SFX",
+    "blender": "Blender 3D", "eval": "Custom functions", "install": "Model downloads",
+}
+
+
+class Guard:
+    """Pure ASGI middleware (safe with streamed MCP responses): token checks, CSRF, the MCP on/off switch."""
+
+    def __init__(self, app: ASGIApp, svc: Service) -> None:
+        self.app, self.svc = app, svc
+        token = svc.settings.token
+        self.token = token.get_secret_value() if token else None
+
+    def authorized(self, headers: dict[str, str], cookie: str | None) -> bool:
+        if self.token is None:
+            return True
+        bearer = headers.get("authorization", "").removeprefix("Bearer ").strip()
+        return any(hmac.compare_digest(x, self.token) for x in (bearer, cookie or "") if x)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        request = Request(scope)
+        path, headers = request.url.path, {k.lower(): v for k, v in request.headers.items()}
+        response: Response | None = None
+        if path in ("/healthz", "/login") or path.startswith("/favicon"):
+            pass
+        elif not self.authorized(headers, request.cookies.get(COOKIE)):
+            if path.startswith(("/mcp", "/api")):
+                response = JSONResponse({"error": "missing or wrong bearer token"}, status_code=401)
+            elif "hx-request" in headers:
+                response = Response(status_code=401, headers={"HX-Redirect": "/login"})
+            else:
+                response = RedirectResponse("/login", status_code=303)
+        elif path.startswith("/ui/") and request.method == "POST" and headers.get("hx-request") != "true":
+            response = JSONResponse({"error": "dashboard actions must come from the dashboard"}, status_code=403)
+        elif path.startswith("/mcp"):
+            await self.svc.refresh_runtime()
+            if not self.svc.runtime.mcp_enabled:
+                response = JSONResponse({"error": "the MCP server is switched off in the dashboard"}, status_code=503)
+        if response is not None:
+            await response(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
+def allowed_hosts(svc: Service) -> list[str]:
+    hosts = ["localhost", "127.0.0.1", "[::1]", *svc.settings.allowed_hosts]
+    if svc.settings.host not in ("0.0.0.0", "::"):  # noqa: S104 - a comparison, not a bind
+        hosts.append(svc.settings.host)
+    return hosts
+
+
+def create_app(svc: Service) -> FastAPI:
+    mcp = build_server(svc)
+    # The Host allowlist below guards every route, /mcp included, so the SDK's own check is not duplicated.
+    mcp_app = mcp.streamable_http_app(transport_security=TransportSecuritySettings(
+        enable_dns_rebinding_protection=False))
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        await svc.start()
+        async with mcp.session_manager.run():
+            yield
+        await svc.stop()
+
+    app = FastAPI(title="vidmcp", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+    def page(request: Request, name: str, **ctx: Any) -> HTMLResponse:
+        return TEMPLATES.TemplateResponse(request, name, {"rt": svc.runtime, "settings": svc.settings, **ctx})
+
+    def alert(request: Request, message: str, kind: str = "error") -> HTMLResponse:
+        """A toast in the corner; the page underneath is left as it is."""
+        response = page(request, "partials/alert.html", message=message, kind=kind)
+        response.headers["HX-Reswap"] = "none"
+        return response
+
+    @app.exception_handler(NotFoundError)
+    async def not_found(_request: Request, exc: NotFoundError) -> JSONResponse:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+
+    @app.get("/healthz")
+    async def healthz() -> dict[str, bool]:
+        return {"ok": True}
+
+    # ------------------------------------------------------------------------------------------ login
+    @app.get("/login", response_class=HTMLResponse)
+    async def login_form(request: Request) -> HTMLResponse:
+        return page(request, "login.html", error=None)
+
+    @app.post("/login", response_model=None)
+    async def login(request: Request, token: Annotated[str, Form()]) -> Response:
+        expected = svc.settings.token
+        if expected and not hmac.compare_digest(token, expected.get_secret_value()):
+            return page(request, "login.html", error="That token is not valid. Use the value of VIDMCP_TOKEN.")
+        response = RedirectResponse("/", status_code=303)
+        response.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=request.url.scheme == "https")
+        return response
+
+    @app.post("/logout")
+    async def logout() -> RedirectResponse:
+        response = RedirectResponse("/login", status_code=303)
+        response.delete_cookie(COOKIE)
+        return response
+
+    # ------------------------------------------------------------------------------------------ dashboard
+    @app.get("/", response_class=HTMLResponse)
+    async def index(request: Request) -> HTMLResponse:
+        return page(request, "index.html")
+
+    @app.get("/ui/overview", response_class=HTMLResponse)
+    async def overview(request: Request) -> HTMLResponse:
+        base = str(request.base_url).rstrip("/")
+        return page(request, "partials/overview.html", h=svc.health(), endpoint=f"{base}/mcp",
+                    token_set=svc.settings.token is not None)
+
+    @app.post("/ui/mcp/toggle", response_class=HTMLResponse)
+    async def toggle_mcp(request: Request) -> HTMLResponse:
+        await svc.update_runtime({"mcp_enabled": not svc.runtime.mcp_enabled})
+        return await overview(request)
+
+    @app.get("/ui/sessions", response_class=HTMLResponse)
+    async def sessions(request: Request) -> HTMLResponse:
+        return page(request, "partials/sessions.html", sessions=svc.store.list_sessions(200))
+
+    @app.post("/ui/sessions", response_class=HTMLResponse)
+    async def session_new(request: Request, title: Annotated[str, Form()] = "untitled") -> HTMLResponse:
+        svc.create_session(title)
+        return await sessions(request)
+
+    @app.get("/ui/sessions/{session_id}", response_class=HTMLResponse)
+    async def session_detail(request: Request, session_id: str) -> HTMLResponse:
+        return page(request, "partials/session.html", **svc.session_info(session_id))
+
+    @app.post("/ui/sessions/{session_id}/delete", response_class=HTMLResponse)
+    async def session_delete(request: Request, session_id: str) -> HTMLResponse:
+        svc.delete_session(session_id)
+        return await sessions(request)
+
+    @app.post("/ui/sessions/{session_id}/upload", response_class=HTMLResponse)
+    async def session_upload(request: Request, session_id: str, file: UploadFile,
+                             name: Annotated[str, Form()] = "") -> HTMLResponse:
+        async def chunks() -> AsyncIterator[bytes]:
+            while data := await file.read(1 << 20):
+                yield data
+
+        try:
+            await svc.upload(session_id, name or file.filename or "upload.bin", chunks())
+        except ValueError as exc:
+            return alert(request, str(exc))
+        return await session_detail(request, session_id)
+
+    @app.get("/ui/jobs", response_class=HTMLResponse)
+    async def jobs(request: Request) -> HTMLResponse:
+        return page(request, "partials/jobs.html", jobs=svc.store.list_jobs(100))
+
+    @app.post("/ui/jobs/{job_id}/cancel", response_class=HTMLResponse)
+    async def job_cancel(request: Request, job_id: str) -> HTMLResponse:
+        svc.jobs.cancel(job_id)
+        return await jobs(request)
+
+    @app.get("/ui/models", response_class=HTMLResponse)
+    async def models(request: Request) -> HTMLResponse:
+        return page(request, "partials/models.html", models=svc.model_catalog(), loaded=svc.cache.loaded())
+
+    @app.post("/ui/models/install", response_class=HTMLResponse)
+    async def model_install(request: Request, engine: EngineForm, name: NameForm) -> HTMLResponse:
+        svc.install_model(engine, name)
+        return alert(request, f"Downloading {name}. Follow it under Jobs.", "info")
+
+    @app.post("/ui/models/remove", response_class=HTMLResponse)
+    async def model_remove(request: Request, engine: EngineForm, name: NameForm) -> HTMLResponse:
+        svc.remove_model(engine, name)
+        return await models(request)
+
+    @app.post("/ui/models/unload", response_class=HTMLResponse)
+    async def model_unload(request: Request) -> HTMLResponse:
+        n = svc.cache.clear()
+        return alert(request, f"Unloaded {n} idle model{'s' if n != 1 else ''}.", "success")
+
+    @app.get("/ui/functions", response_class=HTMLResponse)
+    async def functions(request: Request) -> HTMLResponse:
+        return page(request, "partials/functions.html", functions=svc.store.list_functions())
+
+    @app.post("/ui/functions/{name}/delete", response_class=HTMLResponse)
+    async def function_delete(request: Request, name: str) -> HTMLResponse:
+        svc.store.delete_function(name)
+        return await functions(request)
+
+    @app.get("/ui/config", response_class=HTMLResponse)
+    async def config(request: Request, saved: bool = False, error: str | None = None) -> HTMLResponse:
+        return page(request, "partials/config.html", pools=list(PoolName), encoders=get_args(Encoder),
+                    presets=get_args(Preset), saved=saved, error=error)
+
+    @app.post("/ui/config", response_class=HTMLResponse)
+    async def config_save(request: Request) -> HTMLResponse:
+        form = await request.form()
+        flags = ("eval_enabled", "auto_install_models", "coqui_tos_agreed")
+        changes: dict[str, Any] = {k: str(v) for k, v in form.items() if not k.startswith("concurrency.")}
+        changes |= {flag: flag in form for flag in flags}
+        changes["concurrency"] = {k.removeprefix("concurrency."): v for k, v in form.items()
+                                  if k.startswith("concurrency.")}
+        try:
+            await svc.update_runtime(changes)
+        except ValidationError as exc:
+            errors = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())
+            return await config(request, error=errors)
+        return await config(request, saved=True)
+
+    @app.post("/ui/gc", response_class=HTMLResponse)
+    async def gc(request: Request) -> HTMLResponse:
+        n = svc.assets.gc()
+        return alert(request, f"Removed {n} unused file{'s' if n != 1 else ''} from storage.", "success")
+
+    # ------------------------------------------------------------------------------------------ asset API
+    @app.put("/api/sessions/{session_id}/assets/{name}")
+    async def api_upload(request: Request, session_id: str, name: str) -> JSONResponse:
+        try:
+            asset = await svc.upload(session_id, name, request.stream())
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        return JSONResponse(asset.model_dump(mode="json"), status_code=201)
+
+    @app.get("/api/sessions/{session_id}/assets/{name}")
+    async def api_download(session_id: str, name: str) -> FileResponse:
+        return FileResponse(svc.resolve(session_id, name), filename=name)
+
+    app.mount("/", mcp_app)  # serves /mcp; mounted last so the routes above win
+    app.add_middleware(Guard, svc=svc)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts(svc))
+    return app

@@ -1,0 +1,14 @@
+<section class="space-y-4">
+  <h1 class="text-4xl font-semibold">Functions</h1>
+  <p class="text-sm opacity-70">Python functions agents wrote for cases the built-in effects miss. They run in an isolated, resource-limited process{% if not rt.eval_enabled %}, and are switched off under Settings{% endif %}.</p>
+  {% for f in functions %}
+  <details class="bg-base-100 border border-base-300 rounded-box">
+    <summary class="cursor-pointer p-4 flex flex-wrap gap-3 items-baseline"><span class="display text-xl">{{ f.name }}</span>
+      <span class="badge badge-sm badge-outline">{{ f.kind }}</span><span class="text-sm opacity-70">{{ f.description }}</span></summary>
+    <div class="px-4 pb-4 space-y-3">
+      <pre class="bg-base-200 rounded-box p-3 text-xs overflow-x-auto"><code>{{ f.source }}</code></pre>
+      <button class="btn btn-xs btn-outline btn-error" hx-post="/ui/functions/{{ f.name }}/delete" hx-target="#main" hx-confirm="Delete {{ f.name }}?">Delete</button>
+    </div>
+  </details>
+  {% else %}<p class="bg-base-100 border border-base-300 rounded-box p-6">No custom functions yet. Agents add them with <code>function_create</code>.</p>{% endfor %}
+</section>

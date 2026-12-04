@@ -1,0 +1,22 @@
+<section class="space-y-6">
+  <header class="flex flex-wrap items-end justify-between gap-4">
+    <div><h1 class="text-4xl font-semibold">Sessions</h1>
+      <p class="text-sm opacity-70">One per agent conversation. Each keeps its assets, timelines, jobs and every tool call.</p></div>
+    <form hx-post="/ui/sessions" hx-target="#main" class="join">
+      <input name="title" class="input input-sm join-item" placeholder="Title" aria-label="New session title">
+      <button class="btn btn-sm btn-primary join-item">New session</button>
+    </form>
+  </header>
+  {% if sessions %}
+  <div class="grid gap-6 lg:grid-cols-[18rem_1fr]">
+    <ul class="menu bg-base-100 border border-base-300 rounded-box w-full" hx-target="#detail">
+      {% for s in sessions %}
+      <li><a hx-get="/ui/sessions/{{ s.id }}" class="flex flex-col items-start gap-0"><span>{{ s.title }}</span><span class="text-xs opacity-60">{{ s.updated_at|ago }}</span></a></li>
+      {% endfor %}
+    </ul>
+    <div id="detail"><p class="text-sm opacity-70">Choose a session to see its assets and history.</p></div>
+  </div>
+  {% else %}
+  <p class="bg-base-100 border border-base-300 rounded-box p-6">No sessions yet. An agent creates one with <code>session_create</code>, or start one here.</p>
+  {% endif %}
+</section>
