@@ -1,3 +1,5 @@
+[![ci](https://github.com/rayenboussayed/vicp/actions/workflows/ci.yml/badge.svg)](https://github.com/rayenboussayed/vicp/actions/workflows/ci.yml)
+
 # vicp
 
 A battery-included MCP server that lets any AI agent make videos: animated explainers, kinetic titles, voice-overs,
