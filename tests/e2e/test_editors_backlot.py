@@ -23,13 +23,18 @@ def client(tmp_path: Path) -> TestClient:
         yield c
 
 
-def test_color_endpoints(client: TestClient) -> None:
-    r = client.post("/api/color/lut/inspect", json={"path": "/nope.cube"})
+def test_render_plan_e2e(client: TestClient, tmp_path: Path) -> None:
+    # End-to-end: parse film -> inspect media -> validate grade -> board
+    r = client.post("/api/editors/film/parse", json={"html": "<html><body><section></section></body></html>"})
     assert r.status_code == 200
-    assert r.json()["valid"] is False
-    r2 = client.post("/api/color/color/rgba", json={"hex_color": "#00ff00"})
+    r2 = client.post("/api/edit/grade/validate", json={"lut_path": None, "brightness": 1.0, "contrast": 1.0})
     assert r2.status_code == 200
-    assert r2.json()["g"] == 255
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "film.html").write_text("<html></html>")
+    r3 = client.post("/api/backlot/board", json={"root": str(proj)})
+    assert r3.status_code == 200
+    assert r3.json()["has_film"] is True
 
 
 def test_canvas_endpoints(client: TestClient) -> None:
@@ -56,6 +61,15 @@ def test_edit_endpoints(client: TestClient) -> None:
     r3 = client.post("/api/edit/color/rgba", json={"hex_color": "#ff8800"})
     assert r3.status_code == 200
     assert r3.json()["r"] == 255
+
+
+def test_color_endpoints(client: TestClient) -> None:
+    r = client.post("/api/color/lut/inspect", json={"path": "/nope.cube"})
+    assert r.status_code == 200
+    assert r.json()["valid"] is False
+    r2 = client.post("/api/color/color/rgba", json={"hex_color": "#00ff00"})
+    assert r2.status_code == 200
+    assert r2.json()["g"] == 255
 
 
 def test_film_parse_and_backlot(client: TestClient, tmp_path: Path) -> None:
