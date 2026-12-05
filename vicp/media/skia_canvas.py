@@ -244,12 +244,8 @@ def make_canvas(width: int, height: int, gpu: bool = True) -> SkiaCanvas:
 
     Never raises on GPU failure: returns a CPU-raster canvas instead.
     """
-    import os
-
-    requested = os.environ.get("VICP_GRAPHICS_GPU", "auto").strip().lower()
-    try_gpu = gpu and requested not in {"0", "false", "no", "off", "cpu"}
     try:
-        return SkiaCanvas(width, height, gpu=try_gpu)
+        return SkiaCanvas(width, height, gpu=gpu)
     except Exception:  # pragma: no cover - defensive
         return SkiaCanvas(width, height, gpu=False)
 
