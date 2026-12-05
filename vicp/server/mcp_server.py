@@ -388,6 +388,66 @@ def build_server(svc: Service) -> MCPServer:
         a PNG, data kinds return JSON."""
         return await follow(svc.run_function(session_id, name, params or {}, input_asset, output), wait_s, ctx)
 
+    # ---------------------------------------------------------------------------------------------- core features
+    @tool
+    async def film_parse(html: str) -> dict[str, Any]:
+        """Parse a film.html (OpenFilm protocol subset) into tracks/clips/duration."""
+        from ..core.film.parser import parse_film
+
+        film = await asyncio.to_thread(parse_film, html)
+        return _jsonable(  # type: ignore[no-any-return]
+            {
+                "width": film.width,
+                "height": film.height,
+                "tracks": len(film.tracks),
+                "clips": sum(len(t.clips) for t in film.tracks),
+                "duration": film.duration(),
+            }
+        )
+
+    @tool
+    async def profile_list() -> list[dict[str, Any]]:
+        """List platform output profiles (resolution, aspect, codec, loudness)."""
+        from ..core.profiles import PROFILES
+
+        items = [
+            {"name": p.name, "width": p.width, "height": p.height, "aspect": p.aspect, "codec": p.codec}
+            for p in PROFILES.values()
+        ]
+        return _jsonable(items)  # type: ignore[no-any-return]
+
+    @tool
+    async def qc_slideshow_risk(
+        repetition: float = 0.0,
+        decorative_visuals: float = 0.0,
+        weak_motion: float = 0.0,
+        shot_intent: float = 0.0,
+        typography_overreliance: float = 0.0,
+        unsupported_cinematic_claims: float = 0.0,
+    ) -> dict[str, Any]:
+        """Score slideshow risk (0..1) across 6 dimensions."""
+        from ..core.qc import slideshow_risk_score
+
+        r = await asyncio.to_thread(
+            slideshow_risk_score,
+            repetition=repetition,
+            decorative_visuals=decorative_visuals,
+            weak_motion=weak_motion,
+            shot_intent=shot_intent,
+            typography_overreliance=typography_overreliance,
+            unsupported_cinematic_claims=unsupported_cinematic_claims,
+        )
+        return _jsonable({"score": r.score, "level": r.level, "dimensions": r.dimensions})  # type: ignore[no-any-return]
+
+    @tool
+    async def reference_analyze(path: str, topic: str = "") -> dict[str, Any]:
+        """Analyze a reference media file and propose differentiated concepts."""
+        from ..core.reference import analyze_reference, propose_concepts
+
+        analysis = await asyncio.to_thread(analyze_reference, path)
+        concepts = propose_concepts(analysis, topic) if topic else []
+        return _jsonable({"facts": analysis.facts, "concepts": concepts})  # type: ignore[no-any-return]
+
     # ---------------------------------------------------------------------------------------------- server
     @tool
     async def server_status() -> dict[str, Any]:

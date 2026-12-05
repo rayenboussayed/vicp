@@ -344,4 +344,9 @@ def create_app(svc: Service) -> FastAPI:
     app.mount("/", mcp_app)  # serves /mcp; mounted last so the routes above win
     app.add_middleware(Guard, svc=svc)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts(svc))
+    # -------------------------------------------------------------------------------- editors/backlot
+    from .editors import router as editors_router
+
+    app.include_router(editors_router)
+
     return app
