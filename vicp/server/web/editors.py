@@ -13,9 +13,10 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from ...core.film.parser import parse_film
+from ...core.film.vtt import parse_vtt
+from ...core.media.lut import load_cube
 from ...core.profiles import PROFILES, get_profile
 from ...core.qc import inspect_media, slideshow_risk_score
-from ...core.reference import analyze_reference, propose_concepts
 
 router = APIRouter(prefix="/api/editors", tags=["editors"])
 
@@ -78,8 +79,23 @@ class ReferenceBody(BaseModel):
     topic: str = ""
 
 
-@router.post("/reference/analyze")
-def reference_analyze_endpoint(body: ReferenceBody) -> dict[str, Any]:
-    analysis = analyze_reference(body.path)
-    concepts = propose_concepts(analysis, body.topic) if body.topic else []
-    return {"facts": analysis.facts, "concepts": concepts}
+class VTTBody(BaseModel):
+    text: str
+
+
+@router.post("/vtt/parse")
+def parse_vtt_endpoint(body: VTTBody) -> dict[str, Any]:
+    vtt = parse_vtt(body.text)
+    return {"cues": [{"start": c.start, "end": c.end, "text": c.text, "words": c.words} for c in vtt.cues]}
+
+
+class LUTBody(BaseModel):
+    path: str
+
+
+@router.post("/lut/load")
+def lut_load_endpoint(body: LUTBody) -> dict[str, Any]:
+    lut = load_cube(body.path)
+    if lut is None:
+        raise HTTPException(status_code=404, detail="invalid or missing .cube")
+    return {"size": lut["size"]}

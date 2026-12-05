@@ -2,5 +2,14 @@
 
 from vicp.core.pipelines.checkpoint import Checkpoint, CheckpointStore
 from vicp.core.pipelines.manifest import PipelineManifest, Stage, load_manifest
+from vicp.core.pipelines.runner import PipelineRunner, StageResult
 
-__all__ = ["Checkpoint", "CheckpointStore", "PipelineManifest", "Stage", "load_manifest"]
+__all__ = [
+    "Checkpoint",
+    "CheckpointStore",
+    "PipelineManifest",
+    "PipelineRunner",
+    "Stage",
+    "StageResult",
+    "load_manifest",
+]
