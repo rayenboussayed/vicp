@@ -45,6 +45,18 @@ def test_canvas_endpoints(client: TestClient) -> None:
     assert r2.status_code == 200
 
 
+def test_screening_point(client: TestClient) -> None:
+    html = (
+        '<html><head><meta name="viewport" content="width=100, height=100"></head>'
+        '<body><section><img id="i" src="a.png" '
+        'style="left: 10px; top: 10px; width: 20px; height: 20px"/>'
+        "</section></body></html>"
+    )
+    r = client.post("/api/screening/point", json={"html": html, "x": 15, "y": 15})
+    assert r.status_code == 200
+    assert r.json()["clip_id"] == "i"
+
+
 def test_screening_endpoints(client: TestClient) -> None:
     r = client.post("/api/screening/film/inspect", json={"html": "<html><body><section></section></body></html>"})
     assert r.status_code == 200

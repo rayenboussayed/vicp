@@ -8,11 +8,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 from pydantic import BaseModel
 
 from ...core.film.parser import parse_film
-from ...core.qc import inspect_media
 
 router = APIRouter(prefix="/api/screening", tags=["screening"])
 
@@ -33,13 +32,21 @@ def inspect_film(body: FilmBody) -> dict[str, Any]:
     }
 
 
-class MediaBody(BaseModel):
-    path: str
+class PointBody(BaseModel):
+    html: str
+    x: float
+    y: float
 
 
-@router.post("/media/inspect")
-def inspect_media_endpoint(body: MediaBody) -> dict[str, Any]:
-    result = inspect_media(body.path)
-    if not result:
-        raise HTTPException(status_code=404, detail="media not found or unreadable")
-    return result
+@router.post("/point")
+def point_at_region(body: PointBody) -> dict[str, Any]:
+    film = parse_film(body.html)
+    for track in film.tracks:
+        for clip in track.clips:
+            left = clip.left if clip.left is not None else 0.0
+            top = clip.top if clip.top is not None else 0.0
+            width = clip.width if clip.width is not None else float(film.width)
+            height = clip.height if clip.height is not None else float(film.height)
+            if left <= body.x <= left + width and top <= body.y <= top + height:
+                return {"clip_id": clip.clip_id, "tag": clip.tag, "at": clip.at}
+    return {"clip_id": None, "tag": None, "at": None}

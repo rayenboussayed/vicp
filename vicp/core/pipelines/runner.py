@@ -1,4 +1,7 @@
-"""Stage execution runner for a pipeline manifest with gates."""
+"""Stage execution runner for a pipeline manifest with gates.
+
+Supports scored provider selection (7 dims) and budget reserve/reconcile per stage.
+"""
 
 from __future__ import annotations
 
@@ -6,8 +9,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from vicp.core.budget import Budget
 from vicp.core.pipelines.checkpoint import Checkpoint, CheckpointStore
 from vicp.core.pipelines.manifest import PipelineManifest
+from vicp.core.providers import ProviderSpec, select_provider
 
 
 @dataclass
@@ -16,12 +21,22 @@ class StageResult:
     ok: bool
     message: str = ""
     data: dict[str, Any] | None = None
+    provider: str | None = None
 
 
 class PipelineRunner:
-    def __init__(self, manifest: PipelineManifest, store: CheckpointStore) -> None:
+    def __init__(
+        self,
+        manifest: PipelineManifest,
+        store: CheckpointStore,
+        *,
+        budget: Budget | None = None,
+        providers: dict[str, list[ProviderSpec]] | None = None,
+    ) -> None:
         self.manifest = manifest
         self.store = store
+        self.budget = budget or Budget()
+        self.providers = providers or {}
 
     def run(
         self,
@@ -36,6 +51,19 @@ class PipelineRunner:
             if handler is None:
                 results.append(StageResult(stage=stage.name, ok=False, message="no handler"))
                 break
+            # scored provider selection + budget enforcement
+            chosen_provider: str | None = None
+            cands = self.providers.get(stage.name, [])
+            if cands:
+                score = select_provider(stage.name, cands)
+                if score is None:
+                    results.append(StageResult(stage=stage.name, ok=False, message="no eligible provider"))
+                    break
+                chosen_provider = score.provider
+                cand = next(c for c in cands if c.name == chosen_provider)
+                if not self.budget.reserve(cand.cost_per_unit):
+                    results.append(StageResult(stage=stage.name, ok=False, message="budget exhausted"))
+                    break
             cp.status = "running"
             self.store.save(cp)
             try:
@@ -43,14 +71,23 @@ class PipelineRunner:
             except Exception as exc:
                 cp.status = "failed"
                 self.store.save(cp)
+                if chosen_provider and cands:
+                    cand = next(c for c in cands if c.name == chosen_provider)
+                    self.budget.reconcile(cand.cost_per_unit, 0.0)
                 results.append(StageResult(stage=stage.name, ok=False, message=str(exc)))
                 break
             cp.status = "completed" if res.ok else "failed"
             cp.data = res.data or {}
+            if chosen_provider:
+                cp.data = {**(cp.data or {}), "provider": chosen_provider}
             self.store.save(cp)
-            results.append(res)
+            if chosen_provider and cands:
+                cand = next(c for c in cands if c.name == chosen_provider)
+                self.budget.reconcile(cand.cost_per_unit, cand.cost_per_unit if res.ok else 0.0)
+            results.append(
+                StageResult(stage=stage.name, ok=res.ok, message=res.message, data=res.data, provider=chosen_provider)
+            )
             if stage.human_gate and stop_on_gate and not cp.approved:
-                # pause for approval
                 cp.status = "awaiting_approval"
                 self.store.save(cp)
                 break
