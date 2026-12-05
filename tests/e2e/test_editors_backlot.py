@@ -75,13 +75,19 @@ def test_edit_endpoints(client: TestClient) -> None:
     assert r3.json()["r"] == 255
 
 
-def test_color_endpoints(client: TestClient) -> None:
-    r = client.post("/api/color/lut/inspect", json={"path": "/nope.cube"})
+def test_pipeline_run(client: TestClient, tmp_path: Path) -> None:
+    manifest = tmp_path / "m.yaml"
+    manifest.write_text(
+        "name: p\nstages:\n  - name: research\n  - name: proposal\n    human_gate: true\n  - name: script\n"
+    )
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    payload = {"manifest_path": str(manifest), "project_dir": str(proj), "topic": "black holes", "approve_gates": True}
+    r = client.post("/api/pipeline/run", json=payload)
     assert r.status_code == 200
-    assert r.json()["valid"] is False
-    r2 = client.post("/api/color/color/rgba", json={"hex_color": "#00ff00"})
-    assert r2.status_code == 200
-    assert r2.json()["g"] == 255
+    data = r.json()
+    assert len(data["stages"]) == 3
+    assert all(s["ok"] for s in data["stages"])
 
 
 def test_film_parse_and_backlot(client: TestClient, tmp_path: Path) -> None:
@@ -94,3 +100,12 @@ def test_film_parse_and_backlot(client: TestClient, tmp_path: Path) -> None:
     r2 = client.post("/api/backlot/board", json={"root": str(proj)})
     assert r2.status_code == 200
     assert r2.json()["has_film"] is True
+
+
+def test_color_endpoints(client: TestClient) -> None:
+    r = client.post("/api/color/lut/inspect", json={"path": "/nope.cube"})
+    assert r.status_code == 200
+    assert r.json()["valid"] is False
+    r2 = client.post("/api/color/color/rgba", json={"hex_color": "#00ff00"})
+    assert r2.status_code == 200
+    assert r2.json()["g"] == 255

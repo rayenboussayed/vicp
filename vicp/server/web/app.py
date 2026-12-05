@@ -347,6 +347,7 @@ def create_app(svc: Service) -> FastAPI:
     from .color_editor import router as color_router
     from .edit_editor import router as edit_router
     from .editors import router as editors_router
+    from .pipeline_editor import router as pipeline_router
     from .screening_editor import router as screening_router
 
     app.include_router(backlot_router)
@@ -354,6 +355,7 @@ def create_app(svc: Service) -> FastAPI:
     app.include_router(color_router)
     app.include_router(edit_router)
     app.include_router(editors_router)
+    app.include_router(pipeline_router)
     app.include_router(screening_router)
 
     app.mount("/", mcp_app)  # serves /mcp; mounted last so the routes above win

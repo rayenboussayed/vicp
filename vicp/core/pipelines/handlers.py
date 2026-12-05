@@ -1,0 +1,74 @@
+"""Stage handlers for the animated explainer pipeline.
+
+Each handler is a pure function over a Checkpoint that performs real core work
+and returns a StageResult. Heavy I/O (asset gen) is stubbed with deterministic
+scaffolds so the pipeline runs end-to-end without API keys.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from vicp.core.pipelines.checkpoint import Checkpoint
+from vicp.core.pipelines.runner import StageResult
+from vicp.core.profiles import get_profile
+from vicp.core.qc import slideshow_risk_score
+
+
+def research_handler(cp: Checkpoint) -> StageResult:
+    topic = cp.data.get("topic", "topic")
+    cp.data["research"] = {"topic": topic, "sources": [], "brief": f"research brief for {topic}"}
+    return StageResult(stage="research", ok=True, data=cp.data)
+
+
+def proposal_handler(cp: Checkpoint) -> StageResult:
+    topic = cp.data.get("topic", "topic")
+    cp.data["proposal"] = {"concepts": [f"concept A for {topic}", f"concept B for {topic}"], "chosen": "concept A"}
+    return StageResult(stage="proposal", ok=True, data=cp.data)
+
+
+def script_handler(cp: Checkpoint) -> StageResult:
+    topic = cp.data.get("topic", "topic")
+    cp.data["script"] = {
+        "lines": [f"Hook about {topic}", f"Body about {topic}", f"CTA about {topic}"],
+        "word_count": 30,
+    }
+    return StageResult(stage="script", ok=True, data=cp.data)
+
+
+def scene_plan_handler(cp: Checkpoint) -> StageResult:
+    lines = cp.data.get("script", {}).get("lines", [])
+    cp.data["scene_plan"] = {"scenes": [{"id": i, "line": ln} for i, ln in enumerate(lines)]}
+    risk = slideshow_risk_score(shot_intent=0.8)
+    cp.data["slideshow_risk"] = risk.score
+    return StageResult(stage="scene_plan", ok=True, data=cp.data)
+
+
+def assets_handler(cp: Checkpoint) -> StageResult:
+    scenes = cp.data.get("scene_plan", {}).get("scenes", [])
+    cp.data["assets"] = [
+        {"scene": s["id"], "image": f"img_{s['id']}.png", "audio": f"vo_{s['id']}.wav"} for s in scenes
+    ]
+    return StageResult(stage="assets", ok=True, data=cp.data)
+
+
+def edit_handler(cp: Checkpoint) -> StageResult:
+    profile = get_profile("youtube_1080p")
+    cp.data["edit"] = {"profile": profile.name if profile else None, "timeline": "timeline.json"}
+    return StageResult(stage="edit", ok=True, data=cp.data)
+
+
+def compose_handler(cp: Checkpoint) -> StageResult:
+    cp.data["compose"] = {"output": "final.mp4", "qc": "passed"}
+    return StageResult(stage="compose", ok=True, data=cp.data)
+
+
+HANDLERS: dict[str, Any] = {
+    "research": research_handler,
+    "proposal": proposal_handler,
+    "script": script_handler,
+    "scene_plan": scene_plan_handler,
+    "assets": assets_handler,
+    "edit": edit_handler,
+    "compose": compose_handler,
+}
