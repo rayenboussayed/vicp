@@ -101,10 +101,53 @@ HANDLERS: dict[str, Any] = {
 }
 
 
+def cinematic_research_handler(cp: Checkpoint) -> StageResult:
+    topic = cp.data.get("topic", "topic")
+    cp.data["research"] = {"topic": topic, "references": [], "mood": "cinematic"}
+    return StageResult(stage="research", ok=True, data=cp.data)
+
+
+def cinematic_concept_handler(cp: Checkpoint) -> StageResult:
+    topic = cp.data.get("topic", "topic")
+    cp.data["concept"] = {"title": f"{topic} trailer", "logline": f"A cinematic take on {topic}", "tone": "epic"}
+    return StageResult(stage="concept", ok=True, data=cp.data)
+
+
+def cinematic_storyboard_handler(cp: Checkpoint) -> StageResult:
+    cp.data["storyboard"] = {
+        "shots": [
+            {"id": 1, "desc": "wide establishing"},
+            {"id": 2, "desc": "hero close-up"},
+            {"id": 3, "desc": "title card"},
+        ]
+    }
+    return StageResult(stage="storyboard", ok=True, data=cp.data)
+
+
+def cinematic_asset_gen_handler(cp: Checkpoint) -> StageResult:
+    shots = cp.data.get("storyboard", {}).get("shots", [])
+    cp.data["assets"] = [{"shot": s["id"], "clip": f"shot_{s['id']}.mp4"} for s in shots]
+    return StageResult(stage="asset_gen", ok=True, data=cp.data)
+
+
+def cinematic_compose_handler(cp: Checkpoint) -> StageResult:
+    cp.data["compose"] = {"output": "cinematic_final.mp4", "qc": "passed"}
+    return StageResult(stage="compose", ok=True, data=cp.data)
+
+
 AVATAR_HANDLERS: dict[str, Any] = {
     "script": avatar_script_handler,
     "avatar_select": avatar_select_handler,
     "voice": avatar_voice_handler,
     "lip_sync": avatar_lipsync_handler,
     "compose": avatar_compose_handler,
+}
+
+
+CINEMATIC_HANDLERS: dict[str, Any] = {
+    "research": cinematic_research_handler,
+    "concept": cinematic_concept_handler,
+    "storyboard": cinematic_storyboard_handler,
+    "asset_gen": cinematic_asset_gen_handler,
+    "compose": cinematic_compose_handler,
 }

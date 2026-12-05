@@ -1,12 +1,13 @@
 """Pipeline system: YAML manifests, stage director skills, checkpoint state."""
 
 from vicp.core.pipelines.checkpoint import Checkpoint, CheckpointStore
-from vicp.core.pipelines.handlers import AVATAR_HANDLERS, HANDLERS
+from vicp.core.pipelines.handlers import AVATAR_HANDLERS, CINEMATIC_HANDLERS, HANDLERS
 from vicp.core.pipelines.manifest import PipelineManifest, Stage, load_manifest
 from vicp.core.pipelines.runner import PipelineRunner, StageResult
 
 __all__ = [
     "AVATAR_HANDLERS",
+    "CINEMATIC_HANDLERS",
     "HANDLERS",
     "Checkpoint",
     "CheckpointStore",

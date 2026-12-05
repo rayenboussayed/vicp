@@ -1,0 +1,28 @@
+name: cinematic
+description: Cinematic pipeline (trailer/teaser/mood edit)
+render_runtime: hyperframes
+platform_profiles:
+  - youtube_1080p
+  - cinematic
+stages:
+  - name: research
+    director_skill: pipelines/cinematic/research
+    tools: [web_search]
+    human_gate: false
+  - name: concept
+    director_skill: pipelines/cinematic/concept
+    tools: [concept_generate]
+    human_gate: true
+  - name: storyboard
+    director_skill: pipelines/cinematic/storyboard
+    tools: [storyboard_architect]
+    human_gate: true
+  - name: asset_gen
+    director_skill: pipelines/cinematic/asset_gen
+    tools: [image_gen, video_gen, music]
+    human_gate: false
+  - name: compose
+    director_skill: pipelines/cinematic/compose
+    tools: [render, quality_check]
+    human_gate: false
+    success_gate: delivery_promise
