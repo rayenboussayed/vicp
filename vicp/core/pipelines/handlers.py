@@ -63,6 +63,33 @@ def compose_handler(cp: Checkpoint) -> StageResult:
     return StageResult(stage="compose", ok=True, data=cp.data)
 
 
+def avatar_script_handler(cp: Checkpoint) -> StageResult:
+    topic = cp.data.get("topic", "topic")
+    cp.data["script"] = {"lines": [f"Welcome to {topic}", f"Today we discuss {topic}"], "word_count": 12}
+    return StageResult(stage="script", ok=True, data=cp.data)
+
+
+def avatar_select_handler(cp: Checkpoint) -> StageResult:
+    cp.data["avatar"] = {"id": "avatar-1", "voice_id": "voice-1", "style": "professional"}
+    return StageResult(stage="avatar_select", ok=True, data=cp.data)
+
+
+def avatar_voice_handler(cp: Checkpoint) -> StageResult:
+    lines = cp.data.get("script", {}).get("lines", [])
+    cp.data["voice"] = {"clips": [f"vo_{i}.wav" for i in range(len(lines))], "language": "en"}
+    return StageResult(stage="voice", ok=True, data=cp.data)
+
+
+def avatar_lipsync_handler(cp: Checkpoint) -> StageResult:
+    cp.data["lip_sync"] = {"video": "avatar_lipsync.mp4", "model": "sync-2.0"}
+    return StageResult(stage="lip_sync", ok=True, data=cp.data)
+
+
+def avatar_compose_handler(cp: Checkpoint) -> StageResult:
+    cp.data["compose"] = {"output": "avatar_final.mp4", "qc": "passed"}
+    return StageResult(stage="compose", ok=True, data=cp.data)
+
+
 HANDLERS: dict[str, Any] = {
     "research": research_handler,
     "proposal": proposal_handler,
@@ -71,4 +98,13 @@ HANDLERS: dict[str, Any] = {
     "assets": assets_handler,
     "edit": edit_handler,
     "compose": compose_handler,
+}
+
+
+AVATAR_HANDLERS: dict[str, Any] = {
+    "script": avatar_script_handler,
+    "avatar_select": avatar_select_handler,
+    "voice": avatar_voice_handler,
+    "lip_sync": avatar_lipsync_handler,
+    "compose": avatar_compose_handler,
 }

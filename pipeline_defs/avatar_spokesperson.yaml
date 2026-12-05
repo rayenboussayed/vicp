@@ -1,0 +1,28 @@
+name: avatar_spokesperson
+description: Avatar spokesperson pipeline (script, avatar select, voice, lip sync, compose)
+render_runtime: remotion
+platform_profiles:
+  - youtube_1080p
+  - youtube_shorts
+stages:
+  - name: script
+    director_skill: pipelines/avatar_spokesperson/script
+    tools: [script_write]
+    human_gate: true
+  - name: avatar_select
+    director_skill: pipelines/avatar_spokesperson/avatar_select
+    tools: [heygen_avatar]
+    human_gate: true
+  - name: voice
+    director_skill: pipelines/avatar_spokesperson/voice
+    tools: [tts]
+    human_gate: false
+  - name: lip_sync
+    director_skill: pipelines/avatar_spokesperson/lip_sync
+    tools: [lip_sync]
+    human_gate: false
+  - name: compose
+    director_skill: pipelines/avatar_spokesperson/compose
+    tools: [render, quality_check]
+    human_gate: false
+    success_gate: delivery_promise
