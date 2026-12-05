@@ -61,6 +61,7 @@ job. Check your work with preview_frame, contact_sheet and quality_check before 
 LOG_PREVIEW_CHARS = 200
 LOG_VALUE_CHARS = 2000
 LOG_SUMMARY_BYTES = 20_000
+LOG_SUMMARY_PREVIEW_CHARS = 2000
 
 
 def _jsonable(value: Any) -> Any:
@@ -82,13 +83,17 @@ def _summary(value: Any) -> Any:
     """Log-safe result projection: full data under the byte budget, else a truncated preview."""
     data = _jsonable(value)
     text = json.dumps(data, default=str)
-    return data if len(text) <= LOG_SUMMARY_BYTES else {"truncated": True, "preview": text[:LOG_SUMMARY_BYTES // 10]}
+    return data if len(text) <= LOG_SUMMARY_BYTES else {"truncated": True, "preview": text[:LOG_SUMMARY_PREVIEW_CHARS]}
 
 
 def build_server(svc: Service) -> MCPServer:
     mcp = MCPServer("vicp", title="vicp video studio", version=__version__, instructions=INSTRUCTIONS)
 
     def tool(fn: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
+        # Thin adapter: refresh shared runtime (1 s throttle inside), enforce the
+        # dashboard on/off switch, log inputs/outputs/errors with durations, and
+        # map any exception to a clean ToolError. Tool signatures below are the
+        # MCP schema — do not rename params or change defaults here.
         @functools.wraps(fn)
         async def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
             await svc.refresh_runtime()
@@ -111,6 +116,9 @@ def build_server(svc: Service) -> MCPServer:
         return wrapper
 
     async def follow(job: Job, wait_s: float, ctx: Context) -> Job:
+        # Poll the job row and stream progress; 0.2 s keeps waits responsive
+        # without hammering the single-RLock store (5 waiters = ~25 qps).
+        # Back off only if this ever shows up in profiles (see audit N5).
         deadline = time.monotonic() + wait_s
         while job.status not in FINISHED and time.monotonic() < deadline:
             await ctx.report_progress(job.progress, 1.0, job.message or job.status)
