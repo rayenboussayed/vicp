@@ -196,6 +196,10 @@ def validate(name: str, source: str) -> None:
                 errors.append(f"line {node.lineno}: name {ident!r} is not allowed")
             case ast.Attribute(attr=attr) if attr.startswith("_") or attr in DENIED_ATTRS:
                 errors.append(f"line {node.lineno}: attribute {attr!r} is not allowed")
+            case ast.Attribute() as attr_node if isinstance(attr_node.value, ast.Attribute) and isinstance(
+                attr_node.value.value, ast.Attribute
+            ):
+                errors.append(f"line {node.lineno}: attribute chain deeper than 2 levels is not allowed")
             case ast.Global() | ast.Nonlocal():
                 errors.append(f"line {node.lineno}: global/nonlocal is not allowed")
             case ast.Constant(value=value) if isinstance(value, str):
@@ -213,12 +217,22 @@ def digest(source: str) -> str:
     return hashlib.sha256(source.encode()).hexdigest()
 
 
+_UNSHARE_WARNED = [False]
+
+
 @functools.cache
 def _no_network_prefix() -> tuple[str, ...]:
-    """``unshare -rn`` gives the child an empty network namespace where user namespaces are permitted."""
+    """``unshare -rn`` gives the child an empty network namespace where user namespaces are permitted.
+
+    When it is unavailable we fail loud (a single stderr warning per process) instead of silently
+    running the child with full network access.
+    """
     unshare = shutil.which("unshare")
     if unshare and subprocess.run([unshare, "-rn", "true"], capture_output=True, check=False).returncode == 0:
         return (unshare, "-rn")
+    if not _UNSHARE_WARNED[0]:
+        _UNSHARE_WARNED[0] = True
+        sys.stderr.write("WARNING: unshare -rn is unavailable; sandboxed custom functions run WITH network access\\n")
     return ()
 
 

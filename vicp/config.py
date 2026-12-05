@@ -10,6 +10,7 @@ Two layers, on purpose:
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import shutil
 from enum import StrEnum
@@ -18,6 +19,11 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def skia_available() -> bool:
+    """True when the optional ``skia`` module imports on this host."""
+    return importlib.util.find_spec("skia") is not None
 
 
 class PoolName(StrEnum):
@@ -93,6 +99,18 @@ class Settings(BaseSettings):
     @property
     def fonts_dir(self) -> Path:
         return self.data_dir / "fonts"
+
+    @property
+    def graphics_backend(self) -> str:
+        """Preferred 2D graphics backend: ``pillow`` (default) or ``skia``.
+
+        Skia requires the optional ``graphics`` extra and the system ``libegl1``
+        package; if skia cannot be imported the value is forced to ``pillow``.
+        """
+        requested = os.environ.get("VICP_GRAPHICS_BACKEND", "pillow").strip().lower()
+        if requested == "skia" and skia_available():
+            return "skia"
+        return "pillow"
 
     @property
     def work_dir(self) -> Path:

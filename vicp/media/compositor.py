@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -21,6 +22,7 @@ from moviepy import VideoFileClip
 from numpy.typing import NDArray
 from PIL import Image, ImageDraw, ImageFilter
 
+from ..config import skia_available
 from ..schemas import (
     ColorSource,
     GradientSource,
@@ -245,6 +247,13 @@ def _particle_geometry(
 class Compositor:
     def __init__(self, tl: Timeline, resolve: Resolver, ffmpeg_bin: str = "ffmpeg") -> None:
         self.tl, self.resolve, self.ffmpeg = tl, resolve, ffmpeg_bin
+        # Graphics backend: skia when available and requested, else Pillow (default).
+        self.backend = (
+            "skia"
+            if os.environ.get("VICP_GRAPHICS_BACKEND", "pillow").strip().lower() == "skia" and skia_available()
+            else "pillow"
+        )
+        self._skia: Any = None  # lazy SkiaCanvas, created on first skia frame
         self.w, self.h = tl.width, tl.height
         self.layers = sorted(tl.layers, key=lambda layer: layer.z)
         self.fx = {layer.id: [EFFECTS.parse(e.name, e.params) for e in layer.effects] for layer in tl.layers}
@@ -268,6 +277,21 @@ class Compositor:
         for clip in self._videos.values():
             clip.close()
         self._videos.clear()
+
+    @property
+    def skia_canvas(self) -> Any:
+        """Lazy SkiaCanvas for the frame size; None when backend != skia."""
+        if self.backend != "skia":
+            return None
+        if self._skia is None:
+            try:
+                from .skia_canvas import SkiaCanvas
+
+                self._skia = SkiaCanvas(self.w, self.h)
+            except Exception:  # pragma: no cover - skia not installed
+                self.backend = "pillow"
+                self._skia = None
+        return self._skia
 
     # ---------------------------------------------------------------------------------------- sources
     def font_for(self, spec: str | None, text: str) -> str:
@@ -392,15 +416,39 @@ class Compositor:
             self._particles[key] = np.random.default_rng(spec.seed).random((spec.count, 5))
         x, y, radius, alpha = _particle_geometry(spec, self._particles[key], t * spec.speed, self.w, self.h)
         channel_red, channel_green, channel_blue, channel_alpha = rgba(spec.color)
-        img = Image.new("RGBA", (self.w, self.h))
-        d = ImageDraw.Draw(img)
-        for x_px, y_px, radius_px, alpha_val in zip(x * self.w, y * self.h, radius, alpha, strict=True):
-            if alpha_val > 0.01:
-                d.ellipse(
-                    (x_px - radius_px, y_px - radius_px, x_px + radius_px, y_px + radius_px),
-                    fill=(channel_red, channel_green, channel_blue, int(channel_alpha * alpha_val)),
-                )
-        return img
+        h, w = self.h, self.w
+        xs = np.asarray(x, dtype=np.float64) * w
+        ys = np.asarray(y, dtype=np.float64) * h
+        rs = np.asarray(radius, dtype=np.float64)
+        alphas = np.asarray(alpha, dtype=np.float64)
+        alpha_plane = np.zeros((h, w), dtype=np.float32)
+        for i in range(spec.count):
+            a_val = float(alphas[i])
+            if a_val <= 0.01:
+                continue
+            r = float(rs[i])
+            if r <= 0.0:
+                continue
+            cx = float(xs[i])
+            cy = float(ys[i])
+            x0 = max(0, int(np.floor(cx - r)))
+            x1 = min(w, int(np.ceil(cx + r)) + 1)
+            y0 = max(0, int(np.floor(cy - r)))
+            y1 = min(h, int(np.ceil(cy + r)) + 1)
+            if x0 >= x1 or y0 >= y1:
+                continue
+            yy, xx = np.ogrid[y0:y1, x0:x1]
+            if r < 0.5:
+                mask = np.ones((y1 - y0, x1 - x0), dtype=bool)
+            else:
+                mask = (xx - cx) ** 2 + (yy - cy) ** 2 <= (r + 0.5) ** 2
+            alpha_plane[y0:y1, x0:x1][mask] = np.float32(channel_alpha / 255.0 * a_val)
+        img_arr = np.zeros((h, w, 4), dtype=np.uint8)
+        img_arr[..., 0] = channel_red
+        img_arr[..., 1] = channel_green
+        img_arr[..., 2] = channel_blue
+        img_arr[..., 3] = np.round(alpha_plane * 255.0).astype(np.uint8)
+        return Image.fromarray(img_arr)
 
     # ---------------------------------------------------------------------------------------- motion
     def energy(self, ref: str) -> NDArray[np.float32]:

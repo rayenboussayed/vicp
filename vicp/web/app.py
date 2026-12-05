@@ -26,7 +26,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from ..assets import check_name
 from ..config import Encoder, PoolName, Preset
-from ..db import NotFoundError
+from ..db import JsonValue, NotFoundError
 from ..engines.models import Engine
 from ..mcp_server import build_server
 from ..service import Service
@@ -170,8 +170,11 @@ def create_app(svc: Service) -> FastAPI:
             # keep the message generic so success and failure stay indistinguishable.
             key = request.client.host if request.client else "unknown"
             now = time.monotonic()
+            # Per-key eviction only: drop the oldest entry instead of flushing
+            # everyone's backoff counters when the table grows past the cap.
             if len(_LOGIN_ATTEMPTS) > 1024:
-                _LOGIN_ATTEMPTS.clear()
+                oldest = next(iter(_LOGIN_ATTEMPTS))
+                _LOGIN_ATTEMPTS.pop(oldest, None)
             count, last = _LOGIN_ATTEMPTS.get(key, (0, 0.0))
             if now - last > _LOGIN_WINDOW_S:
                 count = 0
@@ -295,11 +298,17 @@ def create_app(svc: Service) -> FastAPI:
     async def config_save(request: Request) -> HTMLResponse:
         form = await request.form()
         flags = ("eval_enabled", "auto_install_models", "coqui_tos_agreed")
-        changes: dict[str, Any] = {k: str(v) for k, v in form.items() if not k.startswith("concurrency.")}
+        changes: dict[str, JsonValue] = {k: str(v) for k, v in form.items() if not k.startswith("concurrency.")}
         changes |= {flag: flag in form for flag in flags}
-        changes["concurrency"] = {
-            k.removeprefix("concurrency."): v for k, v in form.items() if k.startswith("concurrency.")
-        }
+        concurrency: dict[str, JsonValue] = {}
+        for k, v in form.items():
+            if k.startswith("concurrency."):
+                key = k.removeprefix("concurrency.")
+                try:
+                    concurrency[key] = int(v)  # type: ignore[arg-type]
+                except (TypeError, ValueError):
+                    concurrency[key] = str(v)
+        changes["concurrency"] = concurrency
         try:
             await svc.update_runtime(changes)
         except ValidationError as exc:

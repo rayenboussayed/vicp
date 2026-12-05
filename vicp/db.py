@@ -372,12 +372,12 @@ class Store:
         return Job(**{**dict(row), "params": _load(row["params"]), "result": _load(row["result"])})
 
     def list_jobs(self, limit: int = 50, session_id: str | None = None) -> list[Job]:
-        # N+1 shape kept intentionally: id-scan preserves created_at order, then
-        # each row is parsed by get_job. Same order, same models; batch only if
-        # dashboard polling proves this hot (see audit N1).
+        # Single SELECT * in created_at order, then row -> Job in one pass: no
+        # per-row get_job() round trip (the previous N+1 shape). Same order and
+        # same model mapping as get_job().
         where, args = ("WHERE session_id=?", (session_id,)) if session_id else ("", ())
-        rows = self._all(f"SELECT id FROM jobs {where} ORDER BY created_at DESC LIMIT ?", *args, limit)  # noqa: S608
-        return [self.get_job(row["id"]) for row in rows]
+        rows = self._all(f"SELECT * FROM jobs {where} ORDER BY created_at DESC LIMIT ?", *args, limit)  # noqa: S608
+        return [Job(**{**dict(row), "params": _load(row["params"]), "result": _load(row["result"])}) for row in rows]
 
     def update_job(self, job_id: str, **fields: JsonValue) -> None:
         # M4: column names are interpolated into SET; allow-list them so a future

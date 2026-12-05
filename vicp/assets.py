@@ -45,13 +45,17 @@ def check_name(name: str) -> str:
     return name
 
 
-class BlobWriter:
-    """Streams bytes into the store while hashing them. Use as a context manager, then :meth:`commit`."""
+class _StreamingWriter:
+    """Shared streaming-writer base: temp file + sha256 + size cap + cleanup.
 
-    def __init__(self, assets: AssetStore, ext: str, max_bytes: int) -> None:
-        self._assets, self._ext, self._max = assets, ext.lower().lstrip("."), max_bytes
-        self._kind = kind_of(self._ext)
-        fd, name = tempfile.mkstemp(dir=assets.tmp_dir, suffix=".part")
+    Both :class:`BlobWriter` and :class:`vicp.uploads.UploadWriter` derive from this; only their
+    ``commit()`` (destination + returned record) differs.
+    """
+
+    def __init__(self, tmp_dir: Path, max_bytes: int) -> None:
+        self._max = max_bytes
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(dir=str(tmp_dir), suffix=".part")
         self._file, self._tmp = os.fdopen(fd, "wb"), Path(name)
         self._hash, self.size = hashlib.sha256(), 0
 
@@ -61,6 +65,30 @@ class BlobWriter:
             raise ValueError(f"asset larger than the {self._max // (1 << 20)} MiB limit")
         self._hash.update(chunk)
         self._file.write(chunk)
+
+    @property
+    def sha256(self) -> str:
+        return self._hash.hexdigest()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self, _exc_type: type[BaseException] | None, _exc: BaseException | None, _tb: TracebackType | None
+    ) -> None:
+        """Close the writer and drop the temp file (exit args unused, kept for protocol)."""
+        self._file.close()
+        self._tmp.unlink(missing_ok=True)
+
+
+class BlobWriter(_StreamingWriter):
+    """Streams bytes into the store while hashing them. Use as a context manager, then :meth:`commit`."""
+
+    def __init__(self, assets: AssetStore, ext: str, max_bytes: int) -> None:
+        self._assets = assets
+        self._ext = ext.lower().lstrip(".")
+        self._kind = kind_of(self._ext)
+        super().__init__(assets.tmp_dir, max_bytes)
 
     def commit(self) -> Blob:
         self._file.close()
@@ -72,16 +100,6 @@ class BlobWriter:
             dest.parent.mkdir(parents=True, exist_ok=True)
             self._tmp.replace(dest)
         return self._assets.store.put_blob(sha, self.size, self._ext, self._kind)
-
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(
-        self, _exc_type: type[BaseException] | None, _exc: BaseException | None, _tb: TracebackType | None
-    ) -> None:
-        """Close the blob writer and clean up the temp file (exit args unused, kept for protocol)."""
-        self._file.close()
-        self._tmp.unlink(missing_ok=True)
 
 
 class AssetStore:

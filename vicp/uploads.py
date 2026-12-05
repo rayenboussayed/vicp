@@ -15,17 +15,12 @@ placeholder blob row plus ``meta={"storage": "uploads", "path": "<session>/<name
 from __future__ import annotations
 
 import contextlib
-import hashlib
-import os
 import shutil
-import tempfile
 from collections.abc import AsyncIterable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from types import TracebackType
-from typing import Self
 
-from .assets import check_name, kind_of
+from .assets import _StreamingWriter, check_name, kind_of
 from .db import NotFoundError, Store
 
 PART_SUFFIX = ".part"
@@ -45,7 +40,7 @@ class UploadedFile:
     kind: str
 
 
-class UploadWriter:
+class UploadWriter(_StreamingWriter):
     """Streams one upload to its final plain-file home. Use as a context manager, then :meth:`commit`."""
 
     def __init__(self, store: UploadStore, session_id: str, name: str, max_bytes: int) -> None:
@@ -54,23 +49,14 @@ class UploadWriter:
         ext = Path(name).suffix
         if not ext:
             raise ValueError(f"asset name {name!r} needs a file extension, e.g. logo.png")
-        self._store, self.session_id, self.name = store, session_id, name
+        self._store = store
+        self.session_id = session_id
+        self.name = name
         self.ext = ext.lstrip(".").lower()
         self.kind = kind_of(self.ext)
-        self._max = max_bytes
         self._target = store._target(session_id, name)
         self._target.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(dir=str(self._target.parent), prefix=f"{name}.", suffix=PART_SUFFIX)
-        self._file, self._tmp = os.fdopen(fd, "wb"), Path(tmp_name)
-        self._hash, self.size = hashlib.sha256(), 0
-
-    def write(self, chunk: bytes) -> None:
-        """Append one chunk; past ``max_bytes`` raises and the context manager drops the temp file."""
-        self.size += len(chunk)
-        if self.size > self._max:
-            raise ValueError(f"asset larger than the {self._max // (1 << 20)} MiB limit")
-        self._hash.update(chunk)
-        self._file.write(chunk)
+        super().__init__(self._target.parent, max_bytes)
 
     def commit(self) -> UploadedFile:
         """Rename the temp file into place and describe what landed."""
@@ -85,16 +71,6 @@ class UploadWriter:
             ext=self.ext,
             kind=self.kind,
         )
-
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(
-        self, _exc_type: type[BaseException] | None, _exc: BaseException | None, _tb: TracebackType | None
-    ) -> None:
-        """Close the writer and drop the temp file (exit args unused, kept for protocol)."""
-        self._file.close()
-        self._tmp.unlink(missing_ok=True)
 
 
 class UploadStore:
@@ -198,3 +174,7 @@ class UploadStore:
                         path.unlink()
                         removed += 1
         return removed
+
+
+# Back-compat alias so ``vicp.uploads._StreamingWriter`` resolves to the shared base.
+StreamingWriter = _StreamingWriter

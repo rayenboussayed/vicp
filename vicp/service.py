@@ -778,9 +778,11 @@ class Service:
 
     # ------------------------------------------------------------------------------------------ health
     def health(self) -> dict[str, Any]:
-        # Fast local snapshot first; the two list_jobs scans below dominate latency (see db.py N+1 note).
+        # Fast local snapshot first; one list_jobs scan (500 rows) feeds both
+        # the status counts and the running-jobs list (was 2 scans, ~560 queries).
         resources = _resource_snapshot(self.settings.data_dir)
-        counts = summarize_job_statuses(self.store.list_jobs(_HEALTH_JOBS_SCAN))
+        jobs = self.store.list_jobs(_HEALTH_JOBS_SCAN)
+        counts = summarize_job_statuses(jobs)
         return {
             "version": __version__,
             "uptime_s": round(time.time() - self.started_at),
@@ -795,5 +797,5 @@ class Service:
             "loaded_models": self.cache.loaded(),
             "cache": cache_stats(),
             "jobs": counts,
-            "running": [job for job in self.store.list_jobs(_HEALTH_RUNNING_SCAN) if job.status == JobStatus.RUNNING],
+            "running": [job for job in jobs if job.status == JobStatus.RUNNING],
         }

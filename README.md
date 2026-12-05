@@ -33,6 +33,20 @@ vicp stdio                 # MCP over stdio, for clients that launch servers the
 System packages for a local install: `ffmpeg`, `espeak-ng` (coqui VITS voices), and fonts that cover your
 scripts (`fonts-noto-core` covers Arabic).
 
+## Graphics backend
+
+Frame rasterisation defaults to **Pillow**. An optional **Skia** backend (anti-aliased vector paths,
+harfbuzz text shaping, image filters, SVG/PDF export) is available via the `graphics` extra:
+
+```bash
+uv pip install -e ".[graphics]"          # skia-python 144.1 (manylinux wheel)
+VICP_GRAPHICS_BACKEND=skia vicp serve    # opt in; falls back to Pillow if skia cannot import
+```
+
+Skia needs the system `libegl1` (and `libgl1`) packages. They are already in the Docker image; for a
+local install add them to your OS package manager (`apt install libegl1 libgl1`). The backend is
+selected at process start from `VICP_GRAPHICS_BACKEND` and is reported by `server_status`.
+
 Claude Desktop or any stdio client:
 
 ```json

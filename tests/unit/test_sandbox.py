@@ -130,3 +130,17 @@ def test_worker_helpers_in_process(monkeypatch: pytest.MonkeyPatch) -> None:
     assert sandbox_worker.run_job({"kind": "data", "source": DATA, "params": {"n": 1}}) == {"pi": 3.14, "n": 1}
     with pytest.raises(TypeError, match="uint8"):
         sandbox_worker._as_image(np.zeros((2, 2), np.float32))
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "def run(p): return p.a.b.c",  # attribute chain deeper than 2 levels
+        "def run(p): return [__import__('os') for _ in [1]]",  # comprehension importing
+        "def run(p): return ().__class__.__mro__",  # nested dunder access
+        "def run(p): return p.__dict__.__class__",  # nested dunder access
+    ],
+)
+def test_attack_vectors_blocked(source: str) -> None:
+    with pytest.raises(SourceError):
+        sandbox.validate("atk_fn", source)

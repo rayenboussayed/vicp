@@ -51,5 +51,9 @@ idle machine.
 - Deps: `pillow<12` until moviepy lifts its cap; `opentelemetry-api<1.46`
   until fastapi fixes its positional `get_logger` call; coqui-tts needs the
   explicit `six` pin. Don't bump these majors blindly.
+- Graphics: optional `skia` backend (`VICP_GRAPHICS_BACKEND=skia`, `.[graphics]` extra) for
+  anti-aliased vector paths, harfbuzz text shaping, filters and SVG/PDF export. Falls back to
+  Pillow when skia cannot import (needs system `libegl1`). `Compositor.backend` reports the
+  active one; `vicp/media/skia_canvas.py` is the integration point. Don't make skia a hard dep.
 - CI (`ci.yml`) triggers on `push` to `main` and every `pull_request`, with
   `cancel-in-progress`. Concurrency group is per-ref.

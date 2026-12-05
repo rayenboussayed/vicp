@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "vicp"
-version = "0.2.0"
+version = "0.3.0"
 description = "Battery-included MCP server that lets any AI agent edit, animate, voice and render videos."
 readme = "README.md"
 license = "MIT"
@@ -39,6 +39,9 @@ stt = ["faster-whisper>=1.2.1,<2"]
 tts = ["coqui-tts>=0.28,<0.30", "six>=1.17"]
 # bpy wheels exist for CPython 3.13 only; on other versions point VICP_BLENDER at a Blender binary.
 blender = ["bpy==5.3.0; python_version == '3.13'"]
+# Skia 2D backend (anti-aliased vectors, harfbuzz text, filters, SVG/PDF export).
+# Needs the system libegl1 package (already in the Docker base image).
+graphics = ["skia-python>=144.1"]
 dev = [
     "pytest>=9.2",
     "pytest-cov>=7.1",
@@ -107,7 +110,7 @@ strict = true
 warn_unreachable = true
 plugins = ["pydantic.mypy"]
 [[tool.mypy.overrides]]
-module = ["moviepy.*", "pyo.*", "bpy.*", "bmesh.*", "mathutils.*", "TTS.*", "faster_whisper.*", "ctranslate2.*", "scipy.*", "fontTools.*", "psutil.*", "torch.*", "imageio_ffmpeg.*", "mcp.*", "starlette.*", "uvicorn.*"]
+module = ["skia", "skia.*", "moviepy.*", "pyo.*", "bpy.*", "bmesh.*", "mathutils.*", "TTS.*", "faster_whisper.*", "ctranslate2.*", "scipy.*", "fontTools.*", "psutil.*", "torch.*", "imageio_ffmpeg.*", "mcp.*", "starlette.*", "uvicorn.*"]
 ignore_missing_imports = true
 
 # Tests use monkeypatching, fakes and dynamic attributes; keep them typed

@@ -16,8 +16,10 @@ from typing import Any
 
 import pytest
 
+from tests.conftest import FF, FP
 from tests.integration.test_explainer import short
 from vicp.db import Store
+from vicp.media import audio
 from vicp.media.compositor import Compositor
 from vicp.schemas import Timeline
 from vicp.service import Service
@@ -48,6 +50,50 @@ def test_compositor_1080x1920_frame_budget() -> None:
     comp = Compositor(HD, lambda r: Path(r))
     comp.frame(60)  # warm caches (text rendering, particles)
     assert best_of(5, lambda: comp.frame(61)) < 0.5  # seconds per full-HD vertical frame, all layers live
+
+
+@pytest.mark.perf
+def test_compositor_particles_2000_budget() -> None:
+    tl = Timeline.model_validate(
+        {
+            **short(),
+            "width": 1080,
+            "height": 1920,
+            "captions": None,
+            "audio": [],
+            "layers": [
+                {"id": "p", "start_f": 0, "end_f": 30, "source": {"kind": "particles", "mode": "snow", "count": 2000}}
+            ],
+        }
+    )
+    comp = Compositor(tl, lambda r: Path(r))
+    comp.frame(5)
+    assert best_of(5, lambda: comp.frame(6)) < 0.5
+
+
+@pytest.mark.perf
+def test_audio_mix_budget(media: dict[str, Path]) -> None:
+    tl = Timeline.model_validate(
+        {
+            "fps": 30,
+            "width": 64,
+            "height": 36,
+            "duration_f": 60,
+            "audio": [
+                {"asset": "voice", "role": "voice", "start_f": 0},
+                {"asset": "bed", "role": "music", "loop": True, "volume_db": -6},
+            ],
+            "layers": [
+                {"id": "v", "start_f": 0, "end_f": 30, "source": {"kind": "video", "asset": "clip", "speed": 2}},
+                {"id": "s", "start_f": 0, "end_f": 30, "source": {"kind": "video", "asset": "silent"}},
+            ],
+        }
+    )
+    paths = {"voice": media["tone"], "bed": media["tone"], "clip": media["clip"], "silent": media["silent"]}
+    resolve = lambda r: paths[r]
+    # warm
+    audio.mix(tl, resolve, FF, FP)
+    assert best_of(3, lambda: audio.mix(tl, resolve, FF, FP)) < 1.0
 
 
 @pytest.mark.perf

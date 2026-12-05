@@ -40,7 +40,8 @@ FROM base AS builder
 COPY --from=uv /uv /bin/uv
 # cpu | cu126 | cu128 | none (no PyTorch: leave tts out of EXTRAS)
 ARG TORCH_BACKEND=cpu
-ARG EXTRAS="stt tts blender"
+# `graphics` pulls skia-python (needs libegl1, already installed in base above).
+ARG EXTRAS="stt tts blender graphics"
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never UV_PYTHON=/opt/venv/bin/python
 RUN uv venv --python "$(command -v python3.13)" /opt/venv
 WORKDIR /src

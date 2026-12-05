@@ -148,45 +148,62 @@ def _coverage(path: Path, text: str) -> tuple[int, int]:
     return sum(ord(c) in have for c in wanted), len(wanted)
 
 
-def covers(path: Path, text: str) -> bool:
-    """Does the font contain at least 95% of the letters and digits of ``text``?"""
+def coverage(path: Path, text: str, mode: str = "text") -> bool:
+    """One predicate for every font-coverage policy.
+
+    ``mode`` selects which of the four legacy rules applies:
+
+    * ``"covers"`` / ``"95"`` / ``"percent"`` (default-ish): at least 95% of the letters/digits.
+    * ``"letters"``: every letter/digit (punctuation and emoji ignored).
+    * ``"text"`` / ``"auto"``: all letters when scripts are mixed, the 95% rule otherwise.
+    * ``"all"`` / ``"strict"``: every non-space glyph.
+
+    The four ``covers*`` helpers below are thin wrappers kept for backwards compat.
+    """
+    normalized = str(mode).lower().replace("-", "_").removeprefix("covers_")
+    if normalized in ("all", "strict", "all_glyphs"):
+        wanted = [c for c in text if not c.isspace()]
+        try:
+            have = _codepoints(path)
+        except Exception:  # unreadable / unsupported font file: treat as not covering
+            return False
+        return bool(wanted) and all(ord(c) in have for c in wanted)
+    if normalized in ("letters", "letter"):
+        wanted = [c for c in text if unicodedata.category(c)[0] in "LMN"]
+        if not wanted:
+            return True
+        try:
+            have = _codepoints(path)
+        except Exception:  # unreadable / unsupported font file: treat as not covering
+            return False
+        return all(ord(c) in have for c in wanted)
+    if normalized in ("text", "auto", "mixed"):
+        if len(scripts_in(text)) > 1:
+            return coverage(path, text, "letters")
+        return coverage(path, text, "covers")
+    # default: 95% rule ("covers" / "percent" / "95")
     present, total = _coverage(path, text)
     return present >= 0.95 * total  # a punctuation-only string is trivially covered
 
 
-def covers_letters(path: Path, text: str) -> bool:
-    """Does the font contain every letter/digit/mark of ``text`` (punctuation and emoji ignored)?
+def covers(path: Path, text: str) -> bool:
+    """Does the font contain at least 95% of the letters and digits of ``text``?"""
+    return coverage(path, text, "covers")
 
-    Unlike :func:`covers`, one missing letter is enough to fail: in a mixed caption that letter can be
-    the whole of a script, and an aggregate percentage would silently paint it as tofu.
-    """
-    wanted = [c for c in text if unicodedata.category(c)[0] in "LMN"]
-    if not wanted:
-        return True
-    try:
-        have = _codepoints(path)
-    except Exception:  # unreadable / unsupported font file: treat as not covering
-        return False
-    return all(ord(c) in have for c in wanted)
+
+def covers_letters(path: Path, text: str) -> bool:
+    """Does the font contain every letter/digit/mark of ``text`` (punctuation and emoji ignored)?"""
+    return coverage(path, text, "letters")
 
 
 def covers_text(path: Path, text: str) -> bool:
-    """Font acceptance for ``text``: all letters when scripts are mixed, the 95% rule otherwise.
-
-    A near-complete font still renders a single-script line, but for mixed text it would omit an
-    entire script; such a font is rejected so the per-token fallback can supply a covering one.
-    """
-    return covers_letters(path, text) if len(scripts_in(text)) > 1 else covers(path, text)
+    """Font acceptance for ``text``: all letters when scripts are mixed, the 95% rule otherwise."""
+    return coverage(path, text, "text")
 
 
 def covers_all(path: Path, text: str) -> bool:
     """Does the font contain every non-space glyph of ``text`` (the caption renderer's stricter check)?"""
-    wanted = [c for c in text if not c.isspace()]
-    try:
-        have = _codepoints(path)
-    except Exception:  # unreadable / unsupported font file: treat as not covering
-        return False
-    return bool(wanted) and all(ord(c) in have for c in wanted)
+    return coverage(path, text, "all")
 
 
 def _scan_fonts(text: str) -> Path | None:
