@@ -61,11 +61,11 @@ def interpolate(points: list[tuple[int, float, str]], rel: int) -> float:
     Keyframe tracks always start with a ``(0, base, "linear")`` anchor so a
     layer with no keyframes for a property simply holds its base transform.
     """
-    prev_f, value = points[0][0], points[0][1]
-    for f, v, name in points[1:]:
-        if rel < f:
-            return value + (v - value) * ease(name, (rel - prev_f) / (f - prev_f))
-        prev_f, value = f, v
+    prev_frame, value = points[0][0], points[0][1]
+    for frame, val, name in points[1:]:
+        if rel < frame:
+            return value + (val - value) * ease(name, (rel - prev_frame) / (frame - prev_frame))
+        prev_frame, value = frame, val
     return value
 
 
@@ -181,7 +181,7 @@ def layer_affine_transfer(
     a, p = np.array(anchor), np.array(pos)
     corners = np.array([[0, 0], [img_w, 0], [img_w, img_h], [0, img_h]]) - a
     mapped = corners @ m.T + p
-    x0, y0 = (max(0, math.floor(v)) for v in mapped.min(axis=0))
+    x0, y0 = (max(0, math.floor(coord)) for coord in mapped.min(axis=0))
     x1, y1 = min(canvas_w, math.ceil(mapped[:, 0].max())), min(canvas_h, math.ceil(mapped[:, 1].max()))
     if x1 <= x0 or y1 <= y0:
         return None
@@ -331,7 +331,7 @@ class Compositor:
         span = 0.5 * (abs(math.cos(a)) + abs(math.sin(a)))
         u = (proj + span) / (2 * span)
         stops = np.linspace(0, 1, len(src.colors))
-        cols = np.array([rgba(c) for c in src.colors], np.float32)
+        cols = np.array([rgba(color) for color in src.colors], np.float32)
         img = np.dstack([np.interp(u, stops, cols[:, i]) for i in range(4)]).astype(np.uint8)
         return Image.fromarray(img).resize((self.w, self.h), Image.Resampling.BILINEAR)
 
@@ -360,10 +360,10 @@ class Compositor:
             case "star":
                 pts = [
                     (
-                        cx + (r if i % 2 == 0 else r * 0.45) * math.sin(math.pi * i / spec.points),
-                        cy - (r if i % 2 == 0 else r * 0.45) * math.cos(math.pi * i / spec.points),
+                        cx + (r if point_idx % 2 == 0 else r * 0.45) * math.sin(math.pi * point_idx / spec.points),
+                        cy - (r if point_idx % 2 == 0 else r * 0.45) * math.cos(math.pi * point_idx / spec.points),
                     )
-                    for i in range(2 * spec.points)
+                    for point_idx in range(2 * spec.points)
                 ]
                 d.polygon(pts, fill=fill, outline=outline, width=lw)
             case "arrow":
@@ -424,7 +424,11 @@ class Compositor:
             ("opacity", tr.opacity),
         ):
             pts = [(0, base, "linear")]
-            pts += [(k.f, v, k.ease) for k in layer.keyframes if (v := getattr(k, prop)) is not None]
+            pts += [
+                (keyframe.f, val, keyframe.ease)
+                for keyframe in layer.keyframes
+                if (val := getattr(keyframe, prop)) is not None
+            ]
             values[prop] = interpolate(pts, rel)
         s = State(values["x"] * self.w, values["y"] * self.h, values["scale"], values["rotation"], values["opacity"])
         for motion, u in (
@@ -498,14 +502,14 @@ class Compositor:
                 arr = entry.fn(arr, params, ft)
             img = Image.fromarray(np.ascontiguousarray(arr))
         pad = ((img.width - w0) / 2, (img.height - h0) / 2)  # padding effects grow the layer evenly
-        ax, ay = layer.transform.anchor
+        anchor_x, anchor_y = layer.transform.anchor
         self.place(
             canvas,
             img,
             layer,
             self.state(layer, f),
             self.base_scale(layer, w0, h0),
-            (ax * w0 + pad[0], ay * h0 + pad[1]),
+            (anchor_x * w0 + pad[0], anchor_y * h0 + pad[1]),
         )
 
     def caption_image(self, gi: int, wi: int) -> Image.Image:
@@ -513,12 +517,12 @@ class Compositor:
         assert spec is not None
         assert self.captions is not None
         group = self.captions.groups[gi]
-        text = " ".join(w.w for w in group)
+        text = " ".join(word.w for word in group)
         size = max(8, round(spec.size * self.h))
         font = load_font(self.font_for(spec.font, text), size)
         direction = text_direction(text)
-        words = [w.w for w in group]
-        widths = [font.getlength(w, direction=direction) for w in words]
+        words = [word.w for word in group]
+        widths = [font.getlength(word, direction=direction) for word in words]
         gap = font.getlength(" ", direction=direction)
         stroke = round(spec.stroke * size)
         ascent, descent = font.getmetrics()
@@ -528,18 +532,18 @@ class Compositor:
         )
         d = ImageDraw.Draw(img)
         order = range(len(words) - 1, -1, -1) if direction == "rtl" else range(len(words))
-        x = stroke + 2.0
-        for i in order:
+        cursor_x = stroke + 2.0
+        for word_idx in order:
             d.text(
-                (x, stroke + 2),
-                words[i],
+                (cursor_x, stroke + 2),
+                words[word_idx],
                 font=font,
-                fill=rgba(spec.highlight if i == wi else spec.color),
+                fill=rgba(spec.highlight if word_idx == wi else spec.color),
                 stroke_width=stroke,
                 stroke_fill=(0, 0, 0, 255),
                 direction=direction,
             )
-            x += widths[i] + gap
+            cursor_x += widths[word_idx] + gap
         return img
 
     def frame(self, f: int) -> NDArray[np.uint8]:

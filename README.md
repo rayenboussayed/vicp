@@ -130,6 +130,15 @@ and `hf-cache`. `./import` is mounted read-only at `/import`. The compose file i
 (`compose.yaml` remains as a symlink for back-compat); the GPU overlay is `compose.gpu.yaml`. The port is
 published on 127.0.0.1 unless `VICP_BIND` says otherwise; put TLS in front before exposing it. Behind a
 TLS-intercepting proxy, pass its CA as a build secret: `docker build --secret id=ca_bundle,src=ca.crt ...`.
+Prebuilt images are published to GHCR on version tags (`v*`) by `.github/workflows/docker.yml` — until the
+first tag is pushed the Packages page stays empty:
+
+```bash
+docker pull ghcr.io/<owner>/vicp:cpu   # or :gpu on NVIDIA hosts
+docker tag ghcr.io/<owner>/vicp:cpu vicp:cpu
+docker compose up -d --no-build        # run the prebuilt image instead of building
+```
+
 Inside Docker's default seccomp profile the sandbox has no network namespace; it falls back to the other limits.
 
 ## Development

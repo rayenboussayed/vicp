@@ -71,7 +71,7 @@ RUN groupadd --system --gid 10001 vicp \
 COPY --from=builder /opt/venv /opt/venv
 RUN cp /opt/venv/nvidia-libs.conf /etc/ld.so.conf.d/zz-nvidia-wheels.conf && ldconfig \
  && mkdir -p /data/models /data/cache /data/uploads /data/fonts /data/logs /import \
- && chown -R vicp:vicp /data
+ && chown -R vicp:vicp /data /import
 ENV PATH=/opt/venv/bin:$PATH \
     HOME=/data \
     VICP_DATA_DIR=/data \

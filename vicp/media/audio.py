@@ -266,10 +266,10 @@ def _follow(level: NDArray[np.floating], attack_s: float, release_s: float, rate
     attack_k, release_k = np.exp(-hop / (attack_s * rate)), np.exp(-hop / (release_s * rate))
     envelope = np.empty(len(block_peaks))
     env_state = 0.0
-    for i, v in enumerate(block_peaks):
-        k = attack_k if v > env_state else release_k
-        env_state = k * env_state + (1 - k) * v
-        envelope[i] = env_state
+    for block_idx, peak in enumerate(block_peaks):
+        coeff = attack_k if peak > env_state else release_k
+        env_state = coeff * env_state + (1 - coeff) * peak
+        envelope[block_idx] = env_state
     return np.repeat(envelope, hop)[: len(level)]
 
 
@@ -450,7 +450,7 @@ def riser(p: Sfx) -> F32:
 def ding(p: Sfx) -> F32:
     """Bright bell for 'correct' and highlights."""
     t = _t(p.duration_s)
-    partials = sum(a * np.sin(2 * np.pi * 1320 * r * t) for r, a in ((1, 1.0), (2.76, 0.5), (5.4, 0.25)))
+    partials = sum(amp * np.sin(2 * np.pi * 1320 * ratio * t) for ratio, amp in ((1, 1.0), (2.76, 0.5), (5.4, 0.25)))
     return _finish(partials * np.exp(-t / 0.35), p)
 
 
@@ -506,9 +506,9 @@ def heartbeat(p: Sfx) -> F32:
     beat = np.zeros(len(t))
     thump = np.sin(2 * np.pi * 55 * t[: round(0.12 * SR)]) * np.exp(-t[: round(0.12 * SR)] / 0.03)
     for start in np.arange(0, p.duration_s, 60 / 70):
-        for off, amp in ((0.0, 1.0), (0.22, 0.7)):
-            i = round((start + off) * SR)
-            seg = beat[i : i + len(thump)]
+        for offset, amp in ((0.0, 1.0), (0.22, 0.7)):
+            sample_idx = round((start + offset) * SR)
+            seg = beat[sample_idx : sample_idx + len(thump)]
             seg += thump[: len(seg)] * amp
     return _finish(beat, p)
 
@@ -564,7 +564,7 @@ def pad(p: Pad) -> F32:
     chord_idx = (t // bar).astype(int) % 4
     out = np.zeros(len(t))
     for slot in range(3):
-        semis = np.array([PROGRESSIONS[p.mood][i][slot] for i in range(4)])[chord_idx]
+        semis = np.array([PROGRESSIONS[p.mood][chord][slot] for chord in range(4)])[chord_idx]
         freq = p.root_hz * 2 ** (semis / 12)
         out += np.sin(2 * np.pi * np.cumsum(freq) / SR) + 0.3 * np.sin(4 * np.pi * np.cumsum(freq) / SR)
     swell = 0.7 + 0.3 * np.sin(2 * np.pi * t / bar)
@@ -576,7 +576,7 @@ def pad(p: Pad) -> F32:
 def drone(p: Pad) -> F32:
     """Low suspense drone."""
     t = _t(p.duration_s)
-    base = sum(np.sin(2 * np.pi * p.root_hz / 4 * k * t + k) / k for k in range(1, 6))
+    base = sum(np.sin(2 * np.pi * p.root_hz / 4 * harmonic * t + harmonic) / harmonic for harmonic in range(1, 6))
     wobble = 1 + 0.2 * np.sin(2 * np.pi * 0.2 * t)
     edge = _edge_fade(p.duration_s, 1.0)
     return _finish(base * wobble * edge, p)

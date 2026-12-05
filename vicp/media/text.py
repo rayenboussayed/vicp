@@ -43,9 +43,14 @@ def _cmap(path: str) -> frozenset[int]:
         return frozenset(font.getBestCmap() or {})
 
 
+def _is_noncharacter(cp: int) -> bool:
+    """Unicode noncharacters (U+FDD0-U+FDEF and any U+nFFFE/U+nFFFF): never renderable."""
+    return 0xFDD0 <= cp <= 0xFDEF or (cp & 0xFFFF) in (0xFFFE, 0xFFFF)
+
+
 def missing_glyphs(path: str, text: str) -> str:
     cmap = _cmap(path)
-    return "".join(sorted({c for c in text if not c.isspace() and ord(c) not in cmap}))
+    return "".join(sorted({c for c in text if not c.isspace() and (_is_noncharacter(ord(c)) or ord(c) not in cmap)}))
 
 
 @cached(namespace="fonts")

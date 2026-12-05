@@ -20,7 +20,7 @@ from types import TracebackType
 from typing import Any, TypeVar
 
 from .config import PoolName, RuntimeConfig
-from .db import Job, JobStatus, Store
+from .db import Job, JobStatus, JsonValue, Store
 
 T = TypeVar("T")
 
@@ -100,7 +100,7 @@ class JobContext:
             raise JobCancelledError
 
 
-JobFn = Callable[[JobContext], Any]
+JobFn = Callable[[JobContext], dict[str, JsonValue]]
 
 
 class JobManager:
@@ -117,7 +117,7 @@ class JobManager:
         return self.store.fail_unfinished_jobs("interrupted: the server stopped before the job finished")
 
     def submit(
-        self, pool: PoolName, kind: str, params: dict[str, Any], fn: JobFn, session_id: str | None = None
+        self, pool: PoolName, kind: str, params: dict[str, JsonValue], fn: JobFn, session_id: str | None = None
     ) -> Job:
         job = self.store.create_job(session_id, pool, kind, params)
         cancel = threading.Event()
@@ -162,7 +162,7 @@ class JobManager:
         for bg_task, cancel_event in list(self._running.values()):
             cancel_event.set()
             bg_task.cancel()
-        await asyncio.gather(*(t for t, _ in list(self._running.values())), return_exceptions=True)
+        await asyncio.gather(*(task for task, _ in list(self._running.values())), return_exceptions=True)
 
     def stats(self) -> dict[str, dict[str, int]]:
         return {
@@ -214,7 +214,7 @@ class ModelCache:
 
     def loaded(self) -> dict[str, int]:
         with self._cond:
-            return {k: n for k, n in self._count.items() if n}
+            return {key: count for key, count in self._count.items() if count}
 
     def clear(self) -> int:
         """Unload idle models (frees RAM/VRAM). Models in use stay until their job ends."""

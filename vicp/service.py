@@ -49,6 +49,14 @@ OUTPUT_EXT: dict[str, str | None] = {"frame": None, "audio": "wav", "image": "pn
 LOCAL_SAVE_MAX_BYTES = 1 << 40
 # nvidia-smi spawns a process per health() call; cache the probe briefly.
 _GPU_TTL_S = 10.0
+# Shared-runtime refresh throttle: dashboard/operator writes land at most once a second.
+_RUNTIME_REFRESH_S = 1.0
+# Health dashboard scan budgets: the two list_jobs scans dominate latency (see db.py N+1 note).
+_HEALTH_JOBS_SCAN = 500
+_HEALTH_RUNNING_SCAN = 50
+
+
+# -------------------------------------------------------------------------------------------- pure helpers
 
 
 def png_bytes(img: Image.Image) -> bytes:
@@ -108,8 +116,8 @@ def lint_timeline(tl: Timeline) -> list[str]:
     small = [layer.id for layer in tl.layers if isinstance(layer.source, TextSource) and layer.source.size < floor]
     if small:
         warnings.append(f"text below the legibility floor ({floor:.1%} of frame height): {', '.join(small)}")
-    flashes = sorted(t.at_f for t in tl.transitions if t.type == "flash")
-    if any(flashes[i + 3] - flashes[i] < tl.fps for i in range(len(flashes) - 3)):
+    flashes = sorted(transition.at_f for transition in tl.transitions if transition.type == "flash")
+    if any(flashes[idx + 3] - flashes[idx] < tl.fps for idx in range(len(flashes) - 3)):
         warnings.append("more than 3 flashes within one second (WCAG 2.3.1)")
     late = [layer.id for layer in tl.layers if layer.end_f > tl.duration_f]
     if late:
@@ -136,7 +144,7 @@ def _gpus() -> list[dict[str, Any]]:
     )
     gpus = []
     for line in out.stdout.strip().splitlines():
-        name, total, used, util = (x.strip() for x in line.split(","))
+        name, total, used, util = (part.strip() for part in line.split(","))
         gpus.append({"name": name, "memory_total_mb": int(total), "memory_used_mb": int(used), "util_pct": int(util)})
     return gpus
 
@@ -174,7 +182,7 @@ def _resource_snapshot(data_dir: Path) -> dict[str, dict[str, Any]]:
         "cpu": {
             "count": psutil.cpu_count(),
             "percent": psutil.cpu_percent(interval=None),
-            "load": [round(x, 2) for x in psutil.getloadavg()],
+            "load": [round(load_avg, 2) for load_avg in psutil.getloadavg()],
         },
         "ram": {"total_mb": vm.total >> 20, "used_mb": vm.used >> 20, "percent": vm.percent},
         "disk": {"total_gb": disk.total >> 30, "free_gb": disk.free >> 30, "percent": disk.percent},
@@ -218,7 +226,7 @@ class Service:
 
     async def refresh_runtime(self) -> RuntimeConfig:
         """Re-read the shared config at most once a second; another process may have changed it."""
-        if time.monotonic() - self._runtime_at >= 1.0:
+        if time.monotonic() - self._runtime_at >= _RUNTIME_REFRESH_S:
             fresh, self._runtime_at = self._load_runtime(), time.monotonic()
             if fresh != self._runtime:
                 self._runtime = fresh
@@ -772,7 +780,7 @@ class Service:
     def health(self) -> dict[str, Any]:
         # Fast local snapshot first; the two list_jobs scans below dominate latency (see db.py N+1 note).
         resources = _resource_snapshot(self.settings.data_dir)
-        counts = summarize_job_statuses(self.store.list_jobs(500))
+        counts = summarize_job_statuses(self.store.list_jobs(_HEALTH_JOBS_SCAN))
         return {
             "version": __version__,
             "uptime_s": round(time.time() - self.started_at),
@@ -787,5 +795,5 @@ class Service:
             "loaded_models": self.cache.loaded(),
             "cache": cache_stats(),
             "jobs": counts,
-            "running": [j for j in self.store.list_jobs(50) if j.status == JobStatus.RUNNING],
+            "running": [job for job in self.store.list_jobs(_HEALTH_RUNNING_SCAN) if job.status == JobStatus.RUNNING],
         }

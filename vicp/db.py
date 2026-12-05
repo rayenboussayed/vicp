@@ -41,7 +41,11 @@ if TYPE_CHECKING:
 # JSON-compatible values stored in SQLite TEXT columns. Pydantic models are
 # dumped to JSON on write and parsed back on read, so the DB layer stays
 # untyped at the boundary while callers work with validated models.
-JsonValue = dict[str, Any] | list[Any] | str | int | float | bool | None
+# Recursive (not Any): objects hold JsonValue, arrays hold JsonValue, leaves
+# are JSON scalars. json.loads() still returns Any, so readers cast on the way
+# in (see _load); writers accept only this shape at type-check time.
+type JsonScalar = str | int | float | bool | None
+type JsonValue = dict[str, JsonValue] | list[JsonValue] | JsonScalar
 
 SCHEMA_VERSION = 2
 SCHEMA = """
@@ -176,7 +180,7 @@ def _dump(value: JsonValue) -> str:
 
 def _load(value: str | None) -> JsonValue:
     """Parse a TEXT column back to JSON; None stays None for nullable fields."""
-    return None if value is None else json.loads(value)
+    return None if value is None else cast("JsonValue", json.loads(value))
 
 
 class Store:
@@ -232,7 +236,8 @@ class Store:
         return Session(**dict(row))
 
     def list_sessions(self, limit: int = 100) -> list[Session]:
-        return [Session(**dict(r)) for r in self._all("SELECT * FROM sessions ORDER BY updated_at DESC LIMIT ?", limit)]
+        rows = self._all("SELECT * FROM sessions ORDER BY updated_at DESC LIMIT ?", limit)
+        return [Session(**dict(row)) for row in rows]
 
     def touch_session(self, session_id: str) -> None:
         self._run("UPDATE sessions SET updated_at=? WHERE id=?", time.time(), session_id)
@@ -268,7 +273,7 @@ class Store:
 
     def list_actions(self, session_id: str, limit: int = 50) -> list[Action]:
         rows = self._all("SELECT * FROM actions WHERE session_id=? ORDER BY id DESC LIMIT ?", session_id, limit)
-        return [Action(**{**dict(r), "params": _load(r["params"]), "result": _load(r["result"])}) for r in rows]
+        return [Action(**{**dict(row), "params": _load(row["params"]), "result": _load(row["result"])}) for row in rows]
 
     # blobs and session assets ---------------------------------------------------------------------
     def put_blob(self, sha256: str, size: int, ext: str, kind: str) -> Blob:
@@ -310,11 +315,11 @@ class Store:
 
     def list_assets(self, session_id: str) -> list[SessionAsset]:
         rows = self._all(self._ASSET_SQL + " ORDER BY a.created_at", session_id)
-        return [SessionAsset(**{**dict(r), "meta": _load(r["meta"])}) for r in rows]
+        return [SessionAsset(**{**dict(row), "meta": _load(row["meta"])}) for row in rows]
 
     def orphan_blobs(self) -> list[Blob]:
         rows = self._all("SELECT * FROM blobs WHERE sha256 NOT IN (SELECT sha256 FROM session_assets)")
-        return [Blob(**dict(r)) for r in rows]
+        return [Blob(**dict(row)) for row in rows]
 
     def delete_blob(self, sha256: str) -> None:
         self._run("DELETE FROM blobs WHERE sha256=?", sha256)
@@ -341,7 +346,8 @@ class Store:
         return cast("dict[str, JsonValue]", _load(row["body"]))
 
     def list_timelines(self, session_id: str) -> list[str]:
-        return [r["name"] for r in self._all("SELECT name FROM timelines WHERE session_id=? ORDER BY name", session_id)]
+        rows = self._all("SELECT name FROM timelines WHERE session_id=? ORDER BY name", session_id)
+        return [row["name"] for row in rows]
 
     # jobs -----------------------------------------------------------------------------------------
     def create_job(self, session_id: str | None, pool: str, kind: str, params: dict[str, JsonValue]) -> Job:
@@ -371,7 +377,7 @@ class Store:
         # dashboard polling proves this hot (see audit N1).
         where, args = ("WHERE session_id=?", (session_id,)) if session_id else ("", ())
         rows = self._all(f"SELECT id FROM jobs {where} ORDER BY created_at DESC LIMIT ?", *args, limit)  # noqa: S608
-        return [self.get_job(r["id"]) for r in rows]
+        return [self.get_job(row["id"]) for row in rows]
 
     def update_job(self, job_id: str, **fields: JsonValue) -> None:
         # M4: column names are interpolated into SET; allow-list them so a future
@@ -384,7 +390,7 @@ class Store:
             return
         if "result" in fields:
             fields["result"] = _dump(fields["result"])
-        cols = ", ".join(f"{k}=?" for k in fields)
+        cols = ", ".join(f"{column}=?" for column in fields)
         self._run(f"UPDATE jobs SET {cols} WHERE id=?", *fields.values(), job_id)  # noqa: S608
 
     def fail_unfinished_jobs(self, reason: str) -> int:
@@ -422,7 +428,7 @@ class Store:
         return Function(**dict(row))
 
     def list_functions(self) -> list[Function]:
-        return [Function(**dict(r)) for r in self._all("SELECT * FROM functions ORDER BY name")]
+        return [Function(**dict(row)) for row in self._all("SELECT * FROM functions ORDER BY name")]
 
     def delete_function(self, name: str) -> None:
         if not self._run("DELETE FROM functions WHERE name=?", name):
@@ -465,7 +471,7 @@ class Store:
 
     def list_voices(self) -> list[Voice]:
         """All enrolled voices, ordered by name for a stable listing."""
-        return [self._voice_from_row(r) for r in self._all("SELECT * FROM voices ORDER BY name")]
+        return [self._voice_from_row(row) for row in self._all("SELECT * FROM voices ORDER BY name")]
 
     def delete_voice(self, voice_id: str) -> None:
         """Remove a voice record looked up by id or name."""
@@ -498,7 +504,7 @@ class Store:
             self._run("DELETE FROM cache_entries WHERE key=?", key)
             return (False, None)
         try:
-            return (True, json.loads(row["value"]))
+            return (True, cast("JsonValue", json.loads(row["value"])))
         except ValueError:
             self._run("DELETE FROM cache_entries WHERE key=?", key)
             return (False, None)

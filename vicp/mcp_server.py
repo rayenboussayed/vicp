@@ -73,9 +73,9 @@ def _jsonable(value: Any) -> Any:
     if isinstance(value, str) and len(value) > LOG_VALUE_CHARS:
         return value[:LOG_PREVIEW_CHARS] + f"... ({len(value)} chars)"
     if isinstance(value, list):
-        return [_jsonable(v) for v in value]
+        return [_jsonable(item) for item in value]
     if isinstance(value, dict):
-        return {k: _jsonable(v) for k, v in value.items()}
+        return {key: _jsonable(item_val) for key, item_val in value.items()}
     return value
 
 
@@ -358,7 +358,10 @@ def build_server(svc: Service) -> MCPServer:
     @tool
     async def function_list() -> list[dict[str, str]]:
         """Custom functions stored by any session: name, kind and description."""
-        return [{"name": f.name, "kind": f.kind, "description": f.description} for f in svc.store.list_functions()]
+        return [
+            {"name": func.name, "kind": func.kind, "description": func.description}
+            for func in svc.store.list_functions()
+        ]
 
     @tool
     async def function_get(name: str) -> Function:
