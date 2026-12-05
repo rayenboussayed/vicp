@@ -77,15 +77,38 @@ class Settings(BaseSettings):
         return self.data_dir / "blobs"
 
     @property
+    def uploads_dir(self) -> Path:
+        """Large session uploads as plain files (not content-addressed blobs)."""
+        return self.data_dir / "uploads"
+
+    @property
+    def voices_dir(self) -> Path:
+        """Voice-clone reference audio, kept out of per-session upload GC."""
+        return self.uploads_dir / "voices"
+
+    @property
     def models_dir(self) -> Path:
         return self.data_dir / "models"
+
+    @property
+    def fonts_dir(self) -> Path:
+        return self.data_dir / "fonts"
 
     @property
     def work_dir(self) -> Path:
         return self.data_dir / "work"
 
     def ensure_dirs(self) -> None:
-        for path in (self.data_dir, self.blobs_dir, self.models_dir, self.work_dir):
+        paths = (
+            self.data_dir,
+            self.blobs_dir,
+            self.models_dir,
+            self.fonts_dir,
+            self.work_dir,
+            self.uploads_dir,
+            self.voices_dir,
+        )
+        for path in paths:
             path.mkdir(parents=True, exist_ok=True)
 
 

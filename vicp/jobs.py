@@ -25,12 +25,23 @@ from .db import Job, JobStatus, Store
 T = TypeVar("T")
 
 
+def _clamp01(fraction: float) -> float:
+    """Clamp a progress fraction to [0, 1] and quantize it so the DB is not written per frame."""
+    return round(min(max(fraction, 0.0), 1.0), 4)
+
+
 class JobCancelledError(Exception):
     """Raised inside a job when its cancellation was requested."""
 
 
 class Limiter:
-    """An asyncio semaphore whose size can change while tasks wait on it."""
+    """An asyncio semaphore whose size can change while tasks wait on it.
+
+    ``limit`` is the admission cap, ``active`` the holders inside the
+    ``async with`` block, ``waiting`` the tasks parked in ``wait_for``.
+    Lowering the limit below ``active`` only slows admission (running jobs
+    keep their slots); raising it wakes all waiters via ``notify_all``.
+    """
 
     def __init__(self, limit: int = 1) -> None:
         self.limit, self.active, self.waiting = limit, 0, 0
@@ -40,6 +51,8 @@ class Limiter:
         async with self._cond:
             self.waiting += 1
             try:
+                # Re-checked after every notify: spurious wakeups and
+                # concurrent set_limit() calls cannot over-admit.
                 await self._cond.wait_for(lambda: self.active < self.limit)
             finally:
                 self.waiting -= 1
@@ -61,7 +74,13 @@ class Limiter:
 
 @dataclass
 class JobContext:
-    """Handed to every job function: report progress, honour cancellation."""
+    """Handed to every job function: report progress, honour cancellation.
+
+    ``progress`` has the same ``(fraction, message)`` shape as the
+    ``Progress = Callable[[float, str], None]`` alias used by render paths;
+    the alias documents intent while this method additionally throttles DB
+    writes and checks cancellation first.
+    """
 
     job_id: str
     store: Store
@@ -71,9 +90,10 @@ class JobContext:
     def progress(self, fraction: float, message: str = "") -> None:
         self.check_cancelled()
         now = time.monotonic()
+        # Throttle DB writes to ~4 Hz; the final report (fraction >= 1) always lands.
         if now - self._last_report >= 0.25 or fraction >= 1:
             self._last_report = now
-            self.store.update_job(self.job_id, progress=round(min(max(fraction, 0.0), 1.0), 4), message=message)
+            self.store.update_job(self.job_id, progress=_clamp01(fraction), message=message)
 
     def check_cancelled(self) -> None:
         if self.cancel_event.is_set():
@@ -109,6 +129,7 @@ class JobManager:
     async def _run(self, job_id: str, pool: PoolName, fn: JobFn, cancel: threading.Event) -> None:
         async with self.limiters[pool]:
             if cancel.is_set():
+                # Cancelled while queued: leave the QUEUED row for cancel() to finalize.
                 return
             self.store.update_job(job_id, status=JobStatus.RUNNING, started_at=time.time())
             ctx = JobContext(job_id, self.store, cancel)
@@ -129,26 +150,35 @@ class JobManager:
         job = self.store.get_job(job_id)
         entry = self._running.get(job_id)
         if entry is not None:
-            entry[1].set()
+            # Signal the worker thread (or the queued waiter) to stop; the
+            # QUEUED row is finalized here, a RUNNING row by _run's except path.
+            _, cancel_event = entry
+            cancel_event.set()
             if job.status is JobStatus.QUEUED:
                 self.store.update_job(job_id, status=JobStatus.CANCELLED, finished_at=time.time())
         return self.store.get_job(job_id)
 
     async def shutdown(self) -> None:
-        for task, cancel in list(self._running.values()):
-            cancel.set()
-            task.cancel()
+        for bg_task, cancel_event in list(self._running.values()):
+            cancel_event.set()
+            bg_task.cancel()
         await asyncio.gather(*(t for t, _ in list(self._running.values())), return_exceptions=True)
 
     def stats(self) -> dict[str, dict[str, int]]:
         return {
-            p.value: {"limit": lim.limit, "active": lim.active, "waiting": lim.waiting}
-            for p, lim in self.limiters.items()
+            pool.value: {"limit": limiter.limit, "active": limiter.active, "waiting": limiter.waiting}
+            for pool, limiter in self.limiters.items()
         }
 
 
 class ModelCache:
-    """Reuses loaded model instances across jobs; never holds more than ``limit`` instances per key."""
+    """Reuses loaded model instances across jobs; never holds more than ``limit`` instances per key.
+
+    ``_idle`` holds reusable instances per model key, ``_count`` the total
+    live instances (idle + leased). ``lease`` waits for an idle instance or
+    spare capacity, builds outside the lock (slow), and returns the instance
+    to ``_idle`` unless concurrency was lowered while it was out.
+    """
 
     def __init__(self) -> None:
         self._cond = threading.Condition()
@@ -157,6 +187,8 @@ class ModelCache:
 
     @contextmanager
     def lease(self, key: str, factory: Callable[[], T], limit: int) -> Iterator[T]:
+        # Wait for an idle instance or spare capacity; the predicate is
+        # re-checked after every notify, so shrink/notify races cannot over-make.
         with self._cond:
             self._cond.wait_for(lambda: bool(self._idle[key]) or self._count[key] < limit)
             instance = self._idle[key].pop() if self._idle[key] else None

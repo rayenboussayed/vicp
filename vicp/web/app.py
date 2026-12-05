@@ -309,7 +309,7 @@ def create_app(svc: Service) -> FastAPI:
 
     @app.post("/ui/gc", response_class=HTMLResponse)
     async def gc(request: Request) -> HTMLResponse:
-        n = svc.assets.gc()
+        n = svc.assets.gc() + svc.uploads.gc()
         return alert(request, f"Removed {n} unused file{'s' if n != 1 else ''} from storage.", "success")
 
     # ------------------------------------------------------------------------------------------ asset API

@@ -16,38 +16,62 @@ import subprocess
 import time
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 import psutil
+from fontTools.ttLib import TTFont
 from PIL import Image
 
-from . import __version__, sandbox
+from . import __version__, fonts, sandbox
 from .assets import KINDS, AssetStore, check_name
+from .cache import bind_store, cached, unbind_store
+from .cache import stats as cache_stats
 from .catalog import asset_refs, check_timeline, font_refs
 from .config import PoolName, RuntimeConfig, Settings
-from .db import Function, Job, JobStatus, NotFoundError, Session, SessionAsset, Store
+from .db import Function, Job, JobStatus, JsonValue, NotFoundError, Session, SessionAsset, Store
 from .engines import blender, speech
 from .engines.models import Engine, ModelInfo, ModelManager
 from .jobs import JobContext, JobManager, ModelCache
+from .log import traced
 from .media import audio, captions, ffmpeg, qc, render
 from .media.compositor import Compositor
 from .media.text import RAQM
 from .schemas import Effect, TextSource, Timeline
+from .uploads import UploadStore
+from .voices import Voice, check_consent, check_duration, check_extension, sample_duration, voice_dest
 
 RUNTIME_KEY = "runtime"
-OUTPUT_EXT = {"frame": None, "audio": "wav", "image": "png", "data": None}
+# Function kind -> default output extension. ``None`` means "no file output"
+# (frame/data kinds resolve their extension from the input at call time).
+OUTPUT_EXT: dict[str, str | None] = {"frame": None, "audio": "wav", "image": "png", "data": None}
 # Local renders are already on disk; do not re-enforce the upload cap when
 # saving them back to the blob store (1 TiB effectively means no limit).
 LOCAL_SAVE_MAX_BYTES = 1 << 40
 # nvidia-smi spawns a process per health() call; cache the probe briefly.
 _GPU_TTL_S = 10.0
-_GPU_STATE: dict[str, Any] = {"at": 0.0, "gpus": []}
 
 
 def png_bytes(img: Image.Image) -> bytes:
+    """Encode a Pillow image as PNG bytes (previews, stills)."""
     buf = io.BytesIO()
     img.save(buf, "PNG")
     return buf.getvalue()
+
+
+def _output_ext_for_function(kind: str, src: Path | None) -> str:
+    """Default output extension for a custom-function run.
+
+    Keeps the ``OUTPUT_EXT or sniff-the-input`` ternary in one place so
+    ``run_function`` reads as intent, not branching. ``frame`` functions
+    inherit the input image extension (png) or fall back to mp4; ``data``
+    callers never reach here (they return JSON, no file).
+    """
+    preset = OUTPUT_EXT.get(kind)
+    if preset is not None:
+        return preset
+    if src is not None and src.suffix.lstrip(".").lower() in KINDS["image"]:
+        return "png"
+    return "mp4"
 
 
 def decode_inline_blob(data_base64: str, limit_mb: int) -> bytes:
@@ -71,7 +95,12 @@ def resolve_import_path(path: str, import_roots: list[Path]) -> Path:
 
 
 def lint_timeline(tl: Timeline) -> list[str]:
-    """Style warnings that cost nothing to check before a render (see the catalog's style guide)."""
+    """Style warnings that cost nothing to check before a render (see the catalog's style guide).
+
+    Pure read of the timeline: poster frame, legibility floor, WCAG flash
+    density, layers overrunning the duration. Never raises for bad content
+    (``check_timeline`` owns validation); returns human-readable warnings.
+    """
     warnings: list[str] = []
     if not any(layer.start_f == 0 for layer in tl.layers):
         warnings.append("frame 0 shows only the background: frame 0 is the poster, open on a composed frame")
@@ -88,14 +117,15 @@ def lint_timeline(tl: Timeline) -> list[str]:
     return warnings
 
 
+@cached(ttl_s=_GPU_TTL_S, namespace="service")
 def _gpus() -> list[dict[str, Any]]:
-    """Probe nvidia-smi, cached briefly: health() calls this per request."""
-    now = time.monotonic()
-    if now - _GPU_STATE["at"] < _GPU_TTL_S:
-        return cast("list[dict[str, Any]]", _GPU_STATE["gpus"])
+    """Probe nvidia-smi, cached briefly: health() calls this per dashboard poll.
+
+    The shared :func:`~vicp.cache.cached` TTL keeps concurrent polls from
+    spawning one subprocess each; an absent binary means "no GPUs", not an error.
+    """
     smi = shutil.which("nvidia-smi")
     if not smi:
-        _GPU_STATE.update(at=now, gpus=[])
         return []
     out = subprocess.run(
         [smi, "--query-gpu=name,memory.total,memory.used,utilization.gpu", "--format=csv,noheader,nounits"],
@@ -108,7 +138,6 @@ def _gpus() -> list[dict[str, Any]]:
     for line in out.stdout.strip().splitlines():
         name, total, used, util = (x.strip() for x in line.split(","))
         gpus.append({"name": name, "memory_total_mb": int(total), "memory_used_mb": int(used), "util_pct": int(util)})
-    _GPU_STATE.update(at=now, gpus=gpus)
     return gpus
 
 
@@ -133,12 +162,34 @@ def engine_availability(settings: Settings) -> dict[str, object]:
     }
 
 
+def _resource_snapshot(data_dir: Path) -> dict[str, dict[str, Any]]:
+    """One psutil pass for the health payload: cpu, ram and disk.
+
+    Extracted so ``health()`` reads as assembly (snapshot + jobs + engines)
+    instead of interleaving measurement with response shaping. Same numbers,
+    same units (MiB/GiB/percent) as inline before.
+    """
+    vm, disk = psutil.virtual_memory(), psutil.disk_usage(str(data_dir))
+    return {
+        "cpu": {
+            "count": psutil.cpu_count(),
+            "percent": psutil.cpu_percent(interval=None),
+            "load": [round(x, 2) for x in psutil.getloadavg()],
+        },
+        "ram": {"total_mb": vm.total >> 20, "used_mb": vm.used >> 20, "percent": vm.percent},
+        "disk": {"total_gb": disk.total >> 30, "free_gb": disk.free >> 30, "percent": disk.percent},
+    }
+
+
 class Service:
     def __init__(self, settings: Settings) -> None:
         settings.ensure_dirs()
+        fonts.set_user_fonts_dir(settings.fonts_dir)
         self.settings = settings
         self.store = Store(settings.db_path)
+        bind_store(self.store)
         self.assets = AssetStore(settings.blobs_dir, self.store)
+        self.uploads = UploadStore(settings.uploads_dir, self.store)
         self.models = ModelManager(settings.models_dir)
         self.cache = ModelCache()
         self.jobs = JobManager(self.store)
@@ -153,6 +204,7 @@ class Service:
 
     async def stop(self) -> None:
         await self.jobs.shutdown()
+        unbind_store(self.store)
         self.store.close()
 
     # ------------------------------------------------------------------------------------------ runtime config
@@ -173,7 +225,7 @@ class Service:
                 await self.jobs.apply(fresh)
         return self._runtime
 
-    async def update_runtime(self, changes: dict[str, Any]) -> RuntimeConfig:
+    async def update_runtime(self, changes: dict[str, JsonValue]) -> RuntimeConfig:
         fresh = RuntimeConfig.model_validate({**self._load_runtime().model_dump(), **changes})
         self.store.set_setting(RUNTIME_KEY, fresh.model_dump(mode="json"))
         self._runtime, self._runtime_at = fresh, time.monotonic()
@@ -184,9 +236,9 @@ class Service:
         self,
         session_id: str | None,
         tool: str,
-        params: dict[str, Any],
+        params: dict[str, JsonValue],
         status: str,
-        result: Any,
+        result: JsonValue,
         error: str | None,
         duration_ms: float,
     ) -> None:
@@ -212,6 +264,7 @@ class Service:
 
     def delete_session(self, session_id: str) -> None:
         self.store.delete_session(session_id)
+        self.uploads.delete_session(session_id)
 
     # ------------------------------------------------------------------------------------------ assets
     @staticmethod
@@ -240,19 +293,23 @@ class Service:
         return self.store.link_asset(session_id, name, blob.sha256, {"source": source})
 
     async def upload(self, session_id: str, name: str, chunks: AsyncIterator[bytes]) -> SessionAsset:
-        """Stream an HTTP body into the store: constant memory whatever the file size."""
+        """Stream an HTTP body to ``uploads/`` as a plain file: constant memory whatever the file size."""
         check_name(name)
         self.store.get_session(session_id)
-        with self.assets.writer(self._ext(name), self.settings.max_upload_mb << 20) as w:
-            async for chunk in chunks:
-                w.write(chunk)
-            blob = w.commit()
-        return self.store.link_asset(session_id, name, blob.sha256, {"source": "upload"})
+        info = await self.uploads.asave_stream(session_id, name, chunks, self.settings.max_upload_mb << 20)
+        # The hash is metadata only (it keys the asset row); the bytes live once as the plain file.
+        blob = self.store.put_blob(info.sha256, info.size, info.ext, info.kind)
+        rel = f"{session_id}/{name}"
+        return self.store.link_asset(
+            session_id, name, blob.sha256, {"storage": "uploads", "path": rel, "source": "upload"}
+        )
 
     def resolve(self, session_id: str, ref: str) -> Path:
         if ref.startswith("sha256:"):
             return self.assets.blob_path(self.store.get_blob(ref.removeprefix("sha256:")))
         asset = self.store.get_asset(session_id, ref)
+        if asset.meta.get("storage") == "uploads":
+            return self.uploads.resolve(session_id, ref)
         return self.assets.path(asset.sha256, asset.ext)
 
     def asset_map(self, session_id: str, tl: Timeline) -> dict[str, str]:
@@ -262,7 +319,24 @@ class Service:
                 mapping[font] = str(self.resolve(session_id, font))
         return mapping
 
-    def save_output(self, session_id: str, name: str, path: Path, meta: dict[str, Any]) -> SessionAsset:
+    def font_install(self, session_id: str, name: str) -> Path:
+        """Install a session font asset into ``Settings.fonts_dir`` so future lookups prefer it."""
+        ext = Path(name).suffix.lower().lstrip(".")
+        if ext not in {"ttf", "otf", "ttc"}:
+            raise ValueError(f"font asset {name!r} needs one of .ttf/.otf/.ttc")
+        src = self.resolve(session_id, name)
+        try:
+            with TTFont(src, fontNumber=0, lazy=True) as font:
+                font.getBestCmap()
+        except Exception as exc:
+            raise ValueError(f"font asset {name!r} is not a readable font: {exc}") from exc
+        self.settings.fonts_dir.mkdir(parents=True, exist_ok=True)
+        dest = self.settings.fonts_dir / Path(name).name
+        shutil.copyfile(src, dest)
+        fonts.refresh_fonts()
+        return dest
+
+    def save_output(self, session_id: str, name: str, path: Path, meta: dict[str, JsonValue]) -> SessionAsset:
         """Persist a locally rendered file to the blob store without upload limits."""
         blob = self.assets.ingest_file(path, LOCAL_SAVE_MAX_BYTES, Path(name).suffix)
         return self.store.link_asset(session_id, name, blob.sha256, meta)
@@ -322,12 +396,12 @@ class Service:
         kind: str,
         session_id: str,
         output: str,
-        params: dict[str, Any],
-        make: Callable[[JobContext, Path], dict[str, Any]],
+        params: dict[str, JsonValue],
+        make: Callable[[JobContext, Path], dict[str, JsonValue]],
     ) -> Job:
         """Submit a job whose function writes one file that becomes the session asset ``output``."""
 
-        def work(ctx: JobContext) -> dict[str, Any]:
+        def work(ctx: JobContext) -> dict[str, JsonValue]:
             tmp = self._work_file(ctx.job_id, Path(output).suffix)
             try:
                 info = make(ctx, tmp)
@@ -338,24 +412,26 @@ class Service:
 
         return self.jobs.submit(pool, kind, {**params, "output": output}, work, session_id)
 
+    @traced("render")
     def render(self, session_id: str, timeline: str, output: str, start_f: int = 0, end_f: int | None = None) -> Job:
-        tl, rt, s = self.get_timeline(session_id, timeline), self.runtime, self.settings
-        mapping, out_name = self.asset_map(session_id, tl), self.output_name(output, "mp4")
+        # Local snapshots: the timeline object plus the runtime/settings in force at submit time.
+        timeline_obj, runtime, settings = self.get_timeline(session_id, timeline), self.runtime, self.settings
+        mapping, out_name = self.asset_map(session_id, timeline_obj), self.output_name(output, "mp4")
 
-        def make(ctx: JobContext, out: Path) -> dict[str, Any]:
-            work = s.work_dir / ctx.job_id
+        def make(ctx: JobContext, out: Path) -> dict[str, JsonValue]:
+            work = settings.work_dir / ctx.job_id
             try:
                 spec = render.RenderSpec(
-                    timeline_json=tl.model_dump_json(),
+                    timeline_json=timeline_obj.model_dump_json(),
                     assets=mapping,
-                    ffmpeg=s.ffmpeg,
-                    ffprobe=s.ffprobe,
-                    encoder=ffmpeg.pick_encoder(s.ffmpeg, rt.encoder),
-                    crf=rt.crf,
-                    preset=rt.preset,
-                    workers=rt.render_workers,
+                    ffmpeg=settings.ffmpeg,
+                    ffprobe=settings.ffprobe,
+                    encoder=ffmpeg.pick_encoder(settings.ffmpeg, runtime.encoder),
+                    crf=runtime.crf,
+                    preset=runtime.preset,
+                    workers=runtime.render_workers,
                     work_dir=str(work),
-                    loudness_lufs=rt.loudness_lufs,
+                    loudness_lufs=runtime.loudness_lufs,
                     start_f=start_f,
                     end_f=end_f,
                 )
@@ -372,6 +448,15 @@ class Service:
             make,
         )
 
+    def _resolve_voice_wav(self, session_id: str, speaker_asset: str | None, voice_id: str | None) -> Path | None:
+        """Resolve the cloning sample: an enrolled voice id or a session asset, never both."""
+        if voice_id is not None and speaker_asset is not None:
+            raise ValueError("pass either voice_id or speaker_asset, not both")
+        if voice_id is not None:
+            return Path(self.store.get_voice(voice_id).sample_path)
+        return self.resolve(session_id, speaker_asset) if speaker_asset else None
+
+    @traced("tts")
     def tts(
         self,
         session_id: str,
@@ -381,12 +466,13 @@ class Service:
         speaker_asset: str | None = None,
         language: str | None = None,
         speaker: str | None = None,
+        voice_id: str | None = None,
     ) -> Job:
-        rt = self.runtime
-        model = model or rt.tts_model
-        speaker_wav = self.resolve(session_id, speaker_asset) if speaker_asset else None
+        runtime = self.runtime
+        model = model or runtime.tts_model
+        speaker_wav = self._resolve_voice_wav(session_id, speaker_asset, voice_id)
 
-        def make(ctx: JobContext, out: Path) -> dict[str, Any]:
+        def make(ctx: JobContext, out: Path) -> dict[str, JsonValue]:
             ctx.progress(0.05, "loading model")
             info = speech.synthesize(
                 self.models,
@@ -394,10 +480,10 @@ class Service:
                 model=model,
                 text=text,
                 out=out,
-                device=rt.device,
-                limit=rt.concurrency[PoolName.TTS],
-                auto_install=rt.auto_install_models,
-                tos_agreed=rt.coqui_tos_agreed,
+                device=runtime.device,
+                limit=runtime.concurrency[PoolName.TTS],
+                auto_install=runtime.auto_install_models,
+                tos_agreed=runtime.coqui_tos_agreed,
                 speaker_wav=speaker_wav,
                 language=language,
                 speaker=speaker,
@@ -408,13 +494,14 @@ class Service:
             PoolName.TTS, "tts", session_id, self.output_name(output, "wav"), {"model": model, "chars": len(text)}, make
         )
 
+    @traced("stt")
     def stt(
         self, session_id: str, asset: str, output: str, model: str | None = None, language: str | None = None
     ) -> Job:
-        rt, src = self.runtime, self.resolve(session_id, asset)
-        model = model or rt.stt_model
+        runtime, src = self.runtime, self.resolve(session_id, asset)
+        model = model or runtime.stt_model
 
-        def make(ctx: JobContext, out: Path) -> dict[str, Any]:
+        def make(ctx: JobContext, out: Path) -> dict[str, JsonValue]:
             ctx.progress(0.05, "loading model")
             result = speech.transcribe(
                 self.models,
@@ -422,9 +509,9 @@ class Service:
                 model=model,
                 audio=src,
                 ffmpeg_bin=self.settings.ffmpeg,
-                device=rt.device,
-                limit=rt.concurrency[PoolName.STT],
-                auto_install=rt.auto_install_models,
+                device=runtime.device,
+                limit=runtime.concurrency[PoolName.STT],
+                auto_install=runtime.auto_install_models,
                 language=language,
             )
             out.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
@@ -434,10 +521,60 @@ class Service:
             PoolName.STT, "stt", session_id, self.output_name(output, "json"), {"input": asset, "model": model}, make
         )
 
-    def sfx(self, session_id: str, name: str, params: dict[str, Any], output: str | None = None) -> Job:
+    def voice_enroll(
+        self,
+        session_id: str,
+        name: str,
+        sample_asset: str,
+        language: str | None = None,
+        consent: bool = False,
+        note: str = "",
+    ) -> Voice:
+        """Enroll a cloning voice from a session asset.
+
+        The sample is validated (WAV/MP3/M4A, 3s-120s) and copied under
+        ``uploads/voices``. Without ``UploadStore`` (sibling task) the source
+        is resolved through the session :class:`~vicp.assets.AssetStore`.
+        """
+        check_consent(consent)
+        check_name(name)
+        src = self.resolve(session_id, sample_asset)
+        ext = check_extension(src)
+        check_duration(sample_duration(self.settings.ffprobe, src))
+        dest = voice_dest(self.settings.uploads_dir, name, ext)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(NotFoundError):
+            old = self.store.get_voice(name)
+            old_path = Path(old.sample_path)
+            if old_path != dest:
+                old_path.unlink(missing_ok=True)
+        shutil.copyfile(src, dest)
+        voice = Voice(
+            id=name,
+            name=name,
+            model=self.runtime.tts_model,
+            sample_path=str(dest),
+            language=language,
+            consent=True,
+            note=note,
+            created_at=time.time(),
+        )
+        return self.store.save_voice(voice)
+
+    def voice_list(self) -> list[Voice]:
+        """All enrolled voices, ordered by name."""
+        return self.store.list_voices()
+
+    def voice_delete(self, name: str) -> None:
+        """Delete an enrolled voice and its sample file."""
+        voice = self.store.get_voice(name)
+        Path(voice.sample_path).unlink(missing_ok=True)
+        self.store.delete_voice(name)
+
+    def sfx(self, session_id: str, name: str, params: dict[str, JsonValue], output: str | None = None) -> Job:
         audio.SFX.parse(name, params)  # fail now, not inside the job
 
-        def make(_ctx: JobContext, out: Path) -> dict[str, Any]:
+        def make(_ctx: JobContext, out: Path) -> dict[str, JsonValue]:
             samples = audio.synth(name, params)
             ffmpeg.write_wav(self.settings.ffmpeg, out, samples)
             return {"duration_s": round(len(samples) / audio.SR, 3)}
@@ -452,11 +589,11 @@ class Service:
         )
 
     def audio_effects(self, session_id: str, asset: str, effects: list[Effect], output: str) -> Job:
-        for e in effects:
-            audio.AUDIO_FX.parse(e.name, e.params)
+        for effect in effects:
+            audio.AUDIO_FX.parse(effect.name, effect.params)
         src = self.resolve(session_id, asset)
 
-        def make(_ctx: JobContext, out: Path) -> dict[str, Any]:
+        def make(_ctx: JobContext, out: Path) -> dict[str, JsonValue]:
             samples = audio.apply_effects(ffmpeg.decode_audio(self.settings.ffmpeg, src), effects)
             ffmpeg.write_wav(self.settings.ffmpeg, out, samples)
             return {"duration_s": round(len(samples) / audio.SR, 3)}
@@ -466,27 +603,28 @@ class Service:
             "audio_effects",
             session_id,
             self.output_name(output, "wav"),
-            {"input": asset, "effects": [e.model_dump() for e in effects]},
+            {"input": asset, "effects": [effect.model_dump() for effect in effects]},
             make,
         )
 
+    @traced("blender_render")
     def blender_render(self, session_id: str, scene: blender.BlenderScene, output: str) -> Job:
         mapping = {ref: str(self.resolve(session_id, ref)) for ref in scene.refs()}
         out_name = self.output_name(output, "png" if scene.frames == 1 else "mp4")
-        s, rt = self.settings, self.runtime
+        settings, runtime = self.settings, self.runtime
 
-        def make(ctx: JobContext, out: Path) -> dict[str, Any]:
-            frames = s.work_dir / f"{ctx.job_id}-frames"
+        def make(ctx: JobContext, out: Path) -> dict[str, JsonValue]:
+            frames = settings.work_dir / f"{ctx.job_id}-frames"
             try:
                 ctx.progress(0.05, "rendering in Blender")
-                info = blender.run(scene, mapping, frames, s.blender)
+                info = blender.run(scene, mapping, frames, settings.blender)
                 if scene.frames == 1:
                     shutil.copyfile(frames / "frame_0001.png", out)
                 else:
-                    enc = ffmpeg.pick_encoder(s.ffmpeg, rt.encoder)
+                    enc = ffmpeg.pick_encoder(settings.ffmpeg, runtime.encoder)
                     ffmpeg.run(
                         [
-                            s.ffmpeg,
+                            settings.ffmpeg,
                             "-y",
                             "-v",
                             "error",
@@ -496,7 +634,7 @@ class Service:
                             str(frames / "frame_%04d.png"),
                             "-c:v",
                             enc,
-                            *ffmpeg.encoder_args(enc, rt.crf, rt.preset),
+                            *ffmpeg.encoder_args(enc, runtime.crf, runtime.preset),
                             "-pix_fmt",
                             "yuv420p",
                             "-movflags",
@@ -520,7 +658,7 @@ class Service:
     def install_model(self, engine: Engine, name: str) -> Job:
         tos = self.runtime.coqui_tos_agreed
 
-        def work(ctx: JobContext) -> dict[str, Any]:
+        def work(ctx: JobContext) -> dict[str, JsonValue]:
             ctx.progress(0.05, f"downloading {name}")
             path = self.models.install(engine, name, tos)
             return {"engine": engine, "name": name, "path": str(path)}
@@ -546,30 +684,31 @@ class Service:
         return self.store.save_function(name, kind, description, source, sandbox.digest(source))
 
     def run_function(
-        self, session_id: str, name: str, params: dict[str, Any], input_asset: str | None, output: str | None
+        self, session_id: str, name: str, params: dict[str, JsonValue], input_asset: str | None, output: str | None
     ) -> Job:
-        rt = self.runtime
-        if not rt.eval_enabled:
+        # Snapshot runtime once: the worker thread reads these values, never live config.
+        runtime = self.runtime
+        if not runtime.eval_enabled:
             raise PermissionError("custom functions are disabled in the dashboard (eval_enabled)")
-        fn = self.store.get_function(name)
-        src = self.resolve(session_id, input_asset) if input_asset else None
-        if fn.kind in ("frame", "audio") and src is None:
-            raise ValueError(f"a {fn.kind} function needs input_asset")
-        ext = OUTPUT_EXT[fn.kind] or ("png" if src and src.suffix.lstrip(".").lower() in KINDS["image"] else "mp4")
-        out_name = self.output_name(output or name, ext) if fn.kind != "data" else None
+        stored_fn = self.store.get_function(name)
+        input_path = self.resolve(session_id, input_asset) if input_asset else None
+        if stored_fn.kind in ("frame", "audio") and input_path is None:
+            raise ValueError(f"a {stored_fn.kind} function needs input_asset")
+        ext = _output_ext_for_function(stored_fn.kind, input_path)
+        out_name = self.output_name(output or name, ext) if stored_fn.kind != "data" else None
 
-        def work(ctx: JobContext) -> dict[str, Any]:
+        def work(ctx: JobContext) -> dict[str, JsonValue]:
             tmp = self._work_file(ctx.job_id, f".{ext}") if out_name else None
             try:
                 result = sandbox.execute(
-                    fn.kind,
-                    fn.source,
+                    stored_fn.kind,
+                    stored_fn.source,
                     params,
-                    input_path=src,
+                    input_path=input_path,
                     output_path=tmp,
                     ffmpeg=self.settings.ffmpeg,
-                    timeout_s=rt.eval_timeout_s,
-                    memory_mb=rt.eval_memory_mb,
+                    timeout_s=runtime.eval_timeout_s,
+                    memory_mb=runtime.eval_memory_mb,
                 )
                 if tmp is None or out_name is None:
                     return {"result": result}
@@ -619,7 +758,7 @@ class Service:
 
     def quality_check(
         self, session_id: str, asset: str, min_s: float = 0.0, max_s: float | None = None
-    ) -> dict[str, Any]:
+    ) -> dict[str, JsonValue]:
         return qc.report(
             self.settings.ffmpeg,
             self.settings.ffprobe,
@@ -631,24 +770,22 @@ class Service:
 
     # ------------------------------------------------------------------------------------------ health
     def health(self) -> dict[str, Any]:
-        vm, disk = psutil.virtual_memory(), psutil.disk_usage(str(self.settings.data_dir))
+        # Fast local snapshot first; the two list_jobs scans below dominate latency (see db.py N+1 note).
+        resources = _resource_snapshot(self.settings.data_dir)
         counts = summarize_job_statuses(self.store.list_jobs(500))
         return {
             "version": __version__,
             "uptime_s": round(time.time() - self.started_at),
             "mcp_enabled": self.runtime.mcp_enabled,
-            "cpu": {
-                "count": psutil.cpu_count(),
-                "percent": psutil.cpu_percent(interval=None),
-                "load": [round(x, 2) for x in psutil.getloadavg()],
-            },
-            "ram": {"total_mb": vm.total >> 20, "used_mb": vm.used >> 20, "percent": vm.percent},
-            "disk": {"total_gb": disk.total >> 30, "free_gb": disk.free >> 30, "percent": disk.percent},
+            "cpu": resources["cpu"],
+            "ram": resources["ram"],
+            "disk": resources["disk"],
             "gpus": _gpus(),
             "encoder": ffmpeg.pick_encoder(self.settings.ffmpeg, self.runtime.encoder),
             "engines": engine_availability(self.settings),
             "queues": self.jobs.stats(),
             "loaded_models": self.cache.loaded(),
+            "cache": cache_stats(),
             "jobs": counts,
             "running": [j for j in self.store.list_jobs(50) if j.status == JobStatus.RUNNING],
         }

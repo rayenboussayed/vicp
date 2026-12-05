@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import Any, get_args
 
+from .cache import cached
 from .media.audio import AUDIO_FX, SFX
 from .media.fx import EFFECTS
 from .sandbox import SIGNATURES
@@ -113,6 +114,7 @@ def font_refs(tl: Timeline) -> set[str]:
     return {f for f in fonts if f}
 
 
+@cached(namespace="catalog")
 def catalog(section: str = "all") -> dict[str, Any]:
     sections: dict[str, Any] = {
         "effects": EFFECTS.describe(),

@@ -56,7 +56,11 @@ class State(NamedTuple):
 
 
 def interpolate(points: list[tuple[int, float, str]], rel: int) -> float:
-    """Value at ``rel`` from (frame, value, ease) points sorted by frame; held after the last point."""
+    """Value at ``rel`` from (frame, value, ease) points sorted by frame; held after the last point.
+
+    Keyframe tracks always start with a ``(0, base, "linear")`` anchor so a
+    layer with no keyframes for a property simply holds its base transform.
+    """
     prev_f, value = points[0][0], points[0][1]
     for f, v, name in points[1:]:
         if rel < f:
@@ -65,56 +69,64 @@ def interpolate(points: list[tuple[int, float, str]], rel: int) -> float:
     return value
 
 
-def apply_motion(kind: str, v: float, s: State, w: int, h: int) -> State:
-    """Blend a state toward its enter/exit pose; v = 1 is fully present, v = 0 fully gone."""
+def apply_motion(kind: str, v: float, state: State, w: int, h: int) -> State:
+    """Blend a state toward its enter/exit pose; v = 1 is fully present, v = 0 fully gone.
+
+    Enter/exit callers pass the eased ``u`` fraction (0..1); when ``u >= 1``
+    the state is returned untouched by the ``state()`` gate, so this only
+    shapes the transition window.
+    """
     gone = 1 - v
     match kind:
         case "pop":
-            return s._replace(scale=s.scale * v)
+            return state._replace(scale=state.scale * v)
         case "fade":
-            return s._replace(opacity=s.opacity * v)
+            return state._replace(opacity=state.opacity * v)
         case "slide_left" | "slide_right":
-            return s._replace(x=s.x + gone * w * (1 if kind == "slide_left" else -1))
+            return state._replace(x=state.x + gone * w * (1 if kind == "slide_left" else -1))
         case "slide_up" | "slide_down":
-            return s._replace(y=s.y + gone * h * (1 if kind == "slide_up" else -1))
+            return state._replace(y=state.y + gone * h * (1 if kind == "slide_up" else -1))
         case "zoom_in" | "zoom_out":
             start = 0.6 if kind == "zoom_in" else 1.4
-            return s._replace(scale=s.scale * (start + (1 - start) * v), opacity=s.opacity * min(1.0, v * 1.5))
+            return state._replace(
+                scale=state.scale * (start + (1 - start) * v), opacity=state.opacity * min(1.0, v * 1.5)
+            )
         case "spin":
-            return s._replace(rotation=s.rotation + gone * 360, scale=s.scale * v)
+            return state._replace(rotation=state.rotation + gone * 360, scale=state.scale * v)
         case "drop":
-            return s._replace(y=s.y - gone * h * 0.6)
+            return state._replace(y=state.y - gone * h * 0.6)
         case "blur":
-            return s._replace(blur=gone * 24, opacity=s.opacity * v)
-    return s._replace(reveal=v, reveal_dir=kind.removeprefix("wipe_"))  # wipe_left/right/up/down
+            return state._replace(blur=gone * 24, opacity=state.opacity * v)
+    return state._replace(reveal=v, reveal_dir=kind.removeprefix("wipe_"))  # wipe_left/right/up/down
 
 
-def apply_idle(kind: str, t: float, amount: float, seed: int, f: int, energy: float, s: State, h: int) -> State:
+def apply_idle(kind: str, t: float, amount: float, seed: int, f: int, energy: float, state: State, h: int) -> State:
     tau = 2 * math.pi * t
     match kind:
         case "float":
-            return s._replace(y=s.y + math.sin(tau * 0.5) * 0.01 * h * amount)
+            return state._replace(y=state.y + math.sin(tau * 0.5) * 0.01 * h * amount)
         case "bounce":
-            return s._replace(y=s.y - abs(math.sin(math.pi * t * 1.5)) * 0.02 * h * amount)
+            return state._replace(y=state.y - abs(math.sin(math.pi * t * 1.5)) * 0.02 * h * amount)
         case "wobble":
-            return s._replace(rotation=s.rotation + math.sin(tau) * 3 * amount)
+            return state._replace(rotation=state.rotation + math.sin(tau) * 3 * amount)
         case "pulse":
-            return s._replace(scale=s.scale * (1 + 0.04 * amount * math.sin(tau)))
+            return state._replace(scale=state.scale * (1 + 0.04 * amount * math.sin(tau)))
         case "drift":
-            return s._replace(
-                x=s.x + math.sin(tau * 0.23 + seed) * 0.01 * h * amount,
-                y=s.y + math.cos(tau * 0.31 + seed) * 0.01 * h * amount,
+            return state._replace(
+                x=state.x + math.sin(tau * 0.23 + seed) * 0.01 * h * amount,
+                y=state.y + math.cos(tau * 0.31 + seed) * 0.01 * h * amount,
             )
         case "shake":
             dx, dy, dr = np.random.default_rng((seed, f)).normal(0, 1, 3)
-            return s._replace(
-                x=s.x + dx * 0.004 * h * amount,
-                y=s.y + dy * 0.004 * h * amount,
-                rotation=s.rotation + dr * 0.5 * amount,
+            return state._replace(
+                x=state.x + dx * 0.004 * h * amount,
+                y=state.y + dy * 0.004 * h * amount,
+                rotation=state.rotation + dr * 0.5 * amount,
             )
         case "spin":
-            return s._replace(rotation=s.rotation + 90 * t * amount)
-    return s._replace(y=s.y - energy * 0.015 * h * amount, scale=s.scale * (1 + 0.03 * amount * energy))  # audio
+            return state._replace(rotation=state.rotation + 90 * t * amount)
+    # Fall-through is the "audio" idle: the layer breathes with voice energy.
+    return state._replace(y=state.y - energy * 0.015 * h * amount, scale=state.scale * (1 + 0.03 * amount * energy))
 
 
 def _premul_filter(img: Image.Image, flt: ImageFilter.Filter) -> Image.Image:
@@ -136,22 +148,22 @@ def _reveal(img: Image.Image, frac: float, direction: str) -> Image.Image:
     return out
 
 
-def apply_layer_style(img: Image.Image, s: State) -> Image.Image:
+def apply_layer_style(img: Image.Image, state: State) -> Image.Image:
     """Blur, wipe-reveal and opacity, in that order; returns the styled image."""
-    if s.blur > 0.5:
-        img = _premul_filter(img, ImageFilter.GaussianBlur(s.blur))
-    if s.reveal < 1:
-        img = _reveal(img, max(s.reveal, 0.0), s.reveal_dir)
-    if s.opacity < 1:
+    if state.blur > 0.5:
+        img = _premul_filter(img, ImageFilter.GaussianBlur(state.blur))
+    if state.reveal < 1:
+        img = _reveal(img, max(state.reveal, 0.0), state.reveal_dir)
+    if state.opacity < 1:
         img = img.copy()
-        img.putalpha(img.getchannel("A").point(lambda a: round(a * s.opacity)))
+        img.putalpha(img.getchannel("A").point(lambda a: round(a * state.opacity)))
     return img
 
 
 def layer_affine_transfer(
     img_w: int,
     img_h: int,
-    s: State,
+    state: State,
     sx: float,
     sy: float,
     anchor: tuple[float, float],
@@ -164,7 +176,7 @@ def layer_affine_transfer(
     Returns ``(x0, y0, x1, y1, coeffs)`` or ``None`` when the layer lands
     fully off-screen. Pure geometry: no image allocation here.
     """
-    th = math.radians(s.rotation)
+    th = math.radians(state.rotation)
     m = np.array([[math.cos(th) * sx, math.sin(th) * sy], [-math.sin(th) * sx, math.cos(th) * sy]])
     a, p = np.array(anchor), np.array(pos)
     corners = np.array([[0, 0], [img_w, 0], [img_w, img_h], [0, img_h]]) - a
@@ -195,12 +207,52 @@ def blend_layer_onto(canvas: Image.Image, out: Image.Image, box: tuple[int, int,
     canvas.paste(Image.fromarray(np.dstack([np.clip(rgb, 0, 255), dst[..., 3:]]).astype(np.uint8)), box)
 
 
+def _particle_geometry(
+    spec: ParticlesSource, columns: NDArray[np.float64], time_scaled: float, canvas_w: int, canvas_h: int
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+    """Per-particle (x, y, radius_px, alpha) for one frame; pure numpy, no drawing.
+
+    ``columns`` is the layer's fixed random table ``(count, 5)`` unpacked as
+    base position, size variation, phase and speed variation. Extracted so the
+    per-frame draw loop reads as "geometry, then stamp" — formulas unchanged.
+    """
+    base_x, base_y, size_var, phase, speed_var = columns.T
+    t = time_scaled
+    alpha = np.full(spec.count, 1.0)
+    match spec.mode:
+        case "drift":
+            x = (base_x + (speed_var - 0.5) * t * 0.05) % 1
+            y = (base_y + (phase - 0.5) * t * 0.05) % 1
+        case "rise":
+            x = base_x + 0.01 * np.sin(t + phase * 6.28)
+            y = (base_y - t * 0.05 * (0.5 + size_var)) % 1
+        case "snow":
+            x = base_x + 0.02 * np.sin(t * 1.3 + phase * 6.28)
+            y = (base_y + t * 0.04 * (0.5 + size_var)) % 1
+        case "burst":
+            dist = (t / 1.5) ** 0.6 * 0.5 * (0.5 + size_var)
+            x = 0.5 + np.cos(phase * 6.28) * dist * canvas_h / canvas_w
+            y = 0.5 + np.sin(phase * 6.28) * dist
+            alpha *= max(0.0, 1 - t / 1.5)
+        case _:  # sparkle
+            x, y = base_x, base_y
+            alpha *= np.sin(t * 4 * (0.5 + speed_var) + phase * 6.28) ** 2
+    size_min, size_max = spec.size
+    radius = (size_min + (size_max - size_min) * size_var) * canvas_h / 1080
+    return x, y, radius, alpha
+
+
 class Compositor:
     def __init__(self, tl: Timeline, resolve: Resolver, ffmpeg_bin: str = "ffmpeg") -> None:
         self.tl, self.resolve, self.ffmpeg = tl, resolve, ffmpeg_bin
         self.w, self.h = tl.width, tl.height
         self.layers = sorted(tl.layers, key=lambda layer: layer.z)
         self.fx = {layer.id: [EFFECTS.parse(e.name, e.params) for e in layer.effects] for layer in tl.layers}
+        # Frame-image memo: static sources render once per layer id. The
+        # typewriter branch below keys by (layer id, char count), so one image
+        # per frame of the run is pinned for the whole render — bounded by the
+        # typewriter length in practice, not by time; do not add time-varying
+        # keys here without an eviction policy.
         self._cache: dict[Any, Image.Image] = {}
         self._videos: dict[str, Any] = {}
         self._energy: dict[str, NDArray[np.float32]] = {}
@@ -258,6 +310,9 @@ class Compositor:
         return self._cache[key]
 
     def _video_frame(self, key: str, src: VideoSource, t: float) -> Image.Image:
+        # Lazily opened per layer and kept for the render; H.264 seeks are
+        # GOP-bound, so long video layers dominate scrub cost — prefer short
+        # loops over full decodes (no behavior change, just the cost model).
         clip = self._videos.get(key)
         if clip is None:
             clip = self._videos[key] = VideoFileClip(str(self.resolve(src.asset)), audio=False)
@@ -266,7 +321,10 @@ class Compositor:
         return Image.fromarray(clip.get_frame(local)).convert("RGBA")
 
     def _gradient(self, src: GradientSource, t: float) -> Image.Image:
-        sw, sh = max(2, self.w // 4), max(2, self.h // 4)  # gradients are smooth: compute small, upscale
+        # Gradients are smooth: project a quarter-size mask, then upscale.
+        # Animated gradients rebuild the small mask per frame; only the angle
+        # projection moves, so per-frame work stays proportional to pixels/16.
+        sw, sh = max(2, self.w // 4), max(2, self.h // 4)
         a = math.radians(src.angle + src.speed * t)
         yy, xx = np.mgrid[0:sh, 0:sw].astype(np.float32)
         proj = (xx / sw - 0.5) * math.cos(a) + (yy / sh - 0.5) * math.sin(a)
@@ -277,20 +335,20 @@ class Compositor:
         img = np.dstack([np.interp(u, stops, cols[:, i]) for i in range(4)]).astype(np.uint8)
         return Image.fromarray(img).resize((self.w, self.h), Image.Resampling.BILINEAR)
 
-    def _shape(self, s: ShapeSource) -> Image.Image:
-        w, h = max(1, round(s.width * self.w)), max(1, round(s.height * self.h))
+    def _shape(self, spec: ShapeSource) -> Image.Image:
+        w, h = max(1, round(spec.width * self.w)), max(1, round(spec.height * self.h))
         ss = 2  # supersample for clean edges
         img = Image.new("RGBA", (w * ss, h * ss))
         d = ImageDraw.Draw(img)
-        fill, outline = rgba(s.color), rgba(s.outline) if s.outline else None
-        lw = round(s.outline_width * min(w, h) * ss)
+        fill, outline = rgba(spec.color), rgba(spec.outline) if spec.outline else None
+        lw = round(spec.outline_width * min(w, h) * ss)
         box = (0, 0, w * ss - 1, h * ss - 1)
         cx, cy, r = w * ss / 2, h * ss / 2, min(w, h) * ss / 2
-        match s.shape:
+        match spec.shape:
             case "rect":
                 d.rectangle(box, fill=fill, outline=outline, width=lw)
             case "rounded":
-                d.rounded_rectangle(box, radius=s.radius * min(w, h) * ss, fill=fill, outline=outline, width=lw)
+                d.rounded_rectangle(box, radius=spec.radius * min(w, h) * ss, fill=fill, outline=outline, width=lw)
             case "circle":
                 d.ellipse((cx - r, cy - r, cx + r - 1, cy + r - 1), fill=fill, outline=outline, width=lw)
             case "ellipse":
@@ -302,10 +360,10 @@ class Compositor:
             case "star":
                 pts = [
                     (
-                        cx + (r if i % 2 == 0 else r * 0.45) * math.sin(math.pi * i / s.points),
-                        cy - (r if i % 2 == 0 else r * 0.45) * math.cos(math.pi * i / s.points),
+                        cx + (r if i % 2 == 0 else r * 0.45) * math.sin(math.pi * i / spec.points),
+                        cy - (r if i % 2 == 0 else r * 0.45) * math.cos(math.pi * i / spec.points),
                     )
-                    for i in range(2 * s.points)
+                    for i in range(2 * spec.points)
                 ]
                 d.polygon(pts, fill=fill, outline=outline, width=lw)
             case "arrow":
@@ -328,35 +386,20 @@ class Compositor:
                 d.rectangle(box, fill=fill)
         return img.resize((w, h), Image.Resampling.LANCZOS)
 
-    def _particles_frame(self, key: str, s: ParticlesSource, t: float) -> Image.Image:
+    def _particles_frame(self, key: str, spec: ParticlesSource, t: float) -> Image.Image:
+        # Fixed random table per layer (seeded): geometry is a pure function of scaled time.
         if key not in self._particles:
-            self._particles[key] = np.random.default_rng(s.seed).random((s.count, 5))
-        x0, y0, k, phase, v = self._particles[key].T
-        t *= s.speed
-        alpha = np.full(s.count, 1.0)
-        match s.mode:
-            case "drift":
-                x, y = (x0 + (v - 0.5) * t * 0.05) % 1, (y0 + (phase - 0.5) * t * 0.05) % 1
-            case "rise":
-                x, y = x0 + 0.01 * np.sin(t + phase * 6.28), (y0 - t * 0.05 * (0.5 + k)) % 1
-            case "snow":
-                x, y = x0 + 0.02 * np.sin(t * 1.3 + phase * 6.28), (y0 + t * 0.04 * (0.5 + k)) % 1
-            case "burst":
-                dist = (t / 1.5) ** 0.6 * 0.5 * (0.5 + k)
-                x = 0.5 + np.cos(phase * 6.28) * dist * self.h / self.w
-                y = 0.5 + np.sin(phase * 6.28) * dist
-                alpha *= max(0.0, 1 - t / 1.5)
-            case _:  # sparkle
-                x, y = x0, y0
-                alpha *= np.sin(t * 4 * (0.5 + v) + phase * 6.28) ** 2
-        r0, r1 = s.size
-        radius = (r0 + (r1 - r0) * k) * self.h / 1080
-        cr, cg, cb, ca = rgba(s.color)
+            self._particles[key] = np.random.default_rng(spec.seed).random((spec.count, 5))
+        x, y, radius, alpha = _particle_geometry(spec, self._particles[key], t * spec.speed, self.w, self.h)
+        channel_red, channel_green, channel_blue, channel_alpha = rgba(spec.color)
         img = Image.new("RGBA", (self.w, self.h))
         d = ImageDraw.Draw(img)
-        for xi, yi, ri, ai in zip(x * self.w, y * self.h, radius, alpha, strict=True):
-            if ai > 0.01:
-                d.ellipse((xi - ri, yi - ri, xi + ri, yi + ri), fill=(cr, cg, cb, int(ca * ai)))
+        for x_px, y_px, radius_px, alpha_val in zip(x * self.w, y * self.h, radius, alpha, strict=True):
+            if alpha_val > 0.01:
+                d.ellipse(
+                    (x_px - radius_px, y_px - radius_px, x_px + radius_px, y_px + radius_px),
+                    fill=(channel_red, channel_green, channel_blue, int(channel_alpha * alpha_val)),
+                )
         return img
 
     # ---------------------------------------------------------------------------------------- motion
@@ -421,16 +464,18 @@ class Compositor:
         canvas: Image.Image,
         img: Image.Image,
         layer: Layer,
-        s: State,
+        layer_state: State,
         base: tuple[float, float],
         anchor: tuple[float, float],
     ) -> tuple[int, int, int, int] | None:
         """Composite ``img`` onto ``canvas``; returns the touched box (x0, y0, x1, y1) or None when off-screen."""
-        sx, sy = base[0] * s.scale, base[1] * s.scale
-        if s.opacity <= 0 or sx * img.width < 0.5 or sy * img.height < 0.5:
+        sx, sy = base[0] * layer_state.scale, base[1] * layer_state.scale
+        if layer_state.opacity <= 0 or sx * img.width < 0.5 or sy * img.height < 0.5:
             return None
-        img = apply_layer_style(img, s)
-        transfer = layer_affine_transfer(img.width, img.height, s, sx, sy, anchor, (s.x, s.y), self.w, self.h)
+        img = apply_layer_style(img, layer_state)
+        transfer = layer_affine_transfer(
+            img.width, img.height, layer_state, sx, sy, anchor, (layer_state.x, layer_state.y), self.w, self.h
+        )
         if transfer is None:
             return None
         x0, y0, x1, y1, coeffs = transfer

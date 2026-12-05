@@ -121,8 +121,9 @@ ignore_errors = true
 paths = ["vicp", "tests"]
 min_confidence = 80
 # Protocol/API signatures: __exit__/__aexit__ args, Pydantic validator cls,
-# uvicorn.run fake log_level, coqui TTS fake split_sentences.
-ignore_names = ["cls", "exc_type", "tb", "log_level", "split_sentences"]
+# uvicorn.run fake log_level, coqui TTS fake split_sentences, TTFont-compatible
+# fakes, Windows msvcrt stub params, probe cache-key-only params.
+ignore_names = ["cls", "exc_type", "tb", "log_level", "split_sentences", "fontNumber", "lazy", "nbytes", "mtime_ns"]
 ignore_decorators = [
     "@app.route",
     "@router.*",

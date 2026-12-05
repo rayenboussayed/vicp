@@ -48,6 +48,12 @@ def _t(duration: float) -> NDArray[np.float64]:
     return np.arange(round(duration * SR)) / SR
 
 
+def _edge_fade(duration: float, ramp_s: float) -> NDArray[np.float64]:
+    """Fade in/out over ``ramp_s`` seconds so beds and blips start and end at zero (no clicks)."""
+    t = _t(duration)
+    return np.minimum(1, np.minimum(t, t[::-1]) / ramp_s)
+
+
 # ------------------------------------------------------------------------------------------------ effects
 class Gain(Strict):
     db: float = Field(0.0, ge=-60, le=24)
@@ -68,13 +74,13 @@ class Fade(Strict):
 def fade(x: F32, p: Fade) -> F32:
     """Linear fade in and out."""
     n = len(x)
-    g = np.ones(n, np.float32)
-    a, b = min(n, round(p.in_s * SR)), min(n, round(p.out_s * SR))
-    if a:
-        g[:a] = np.linspace(0, 1, a)
-    if b:
-        g[n - b :] *= np.linspace(1, 0, b)
-    return x * g[:, None]
+    gain_curve = np.ones(n, np.float32)
+    fade_in_n, fade_out_n = min(n, round(p.in_s * SR)), min(n, round(p.out_s * SR))
+    if fade_in_n:
+        gain_curve[:fade_in_n] = np.linspace(0, 1, fade_in_n)
+    if fade_out_n:
+        gain_curve[n - fade_out_n :] *= np.linspace(1, 0, fade_out_n)
+    return x * gain_curve[:, None]
 
 
 class Peak(Strict):
@@ -147,12 +153,12 @@ class Echo(Strict):
 @AUDIO_FX.register()
 def echo(x: F32, p: Echo) -> F32:
     """Feedback delay; the tail is kept (the clip grows)."""
-    d = round(p.delay_s * SR)
+    delay_n = round(p.delay_s * SR)
     repeats = int(np.ceil(np.log(1e-3) / np.log(p.feedback))) if p.feedback > 0 else 1
-    out = np.zeros((len(x) + d * repeats, x.shape[1]), np.float32)
+    out = np.zeros((len(x) + delay_n * repeats, x.shape[1]), np.float32)
     out[: len(x)] += x * (1 - p.mix)
-    for k in range(1, repeats + 1):
-        out[k * d : k * d + len(x)] += x * p.mix * p.feedback ** (k - 1)
+    for repeat_idx in range(1, repeats + 1):
+        out[repeat_idx * delay_n : repeat_idx * delay_n + len(x)] += x * p.mix * p.feedback ** (repeat_idx - 1)
     return out
 
 
@@ -237,26 +243,34 @@ class Compressor(Strict):
 @AUDIO_FX.register()
 def compressor(x: F32, p: Compressor) -> F32:
     """Even out levels (voice-over glue)."""
-    level = np.abs(x).max(axis=1)
-    env = _follow(level, p.attack_s, p.release_s)
-    env_db = 20 * np.log10(np.maximum(env, 1e-6))
-    over = np.maximum(env_db - p.threshold_db, 0)
-    g = 10 ** ((-over * (1 - 1 / p.ratio) + p.makeup_db) / 20)
-    return (x * g[:, None]).astype(np.float32)
+    peak_level = np.abs(x).max(axis=1)
+    envelope = _follow(peak_level, p.attack_s, p.release_s)
+    envelope_db = 20 * np.log10(np.maximum(envelope, 1e-6))
+    over_db = np.maximum(envelope_db - p.threshold_db, 0)
+    gain_lin = 10 ** ((-over_db * (1 - 1 / p.ratio) + p.makeup_db) / 20)
+    return (x * gain_lin[:, None]).astype(np.float32)
 
 
 def _follow(level: NDArray[np.floating], attack_s: float, release_s: float, rate: float = SR) -> NDArray[np.float64]:
-    """Asymmetric one-pole envelope follower, run on 1 ms block peaks so the Python loop stays short."""
+    """Asymmetric one-pole envelope follower, run on 1 ms block peaks so the Python loop stays short.
+
+    Block peaks (not raw samples) feed the loop: ~8.6 k iterations cover an
+    8.6 M-sample clip, each step a numpy slice op. A vectorized one-pole
+    (e.g. ``scipy.signal.lfilter``) would give the same curve — verify
+    RMS-identical on fixtures before swapping.
+    """
     hop = max(1, int(rate / 1000))
-    blocks = np.maximum.reduceat(np.asarray(level, np.float64), np.arange(0, len(level), hop)) if len(level) else level
-    ka, kr = np.exp(-hop / (attack_s * rate)), np.exp(-hop / (release_s * rate))
-    out = np.empty(len(blocks))
-    state = 0.0
-    for i, v in enumerate(blocks):
-        k = ka if v > state else kr
-        state = k * state + (1 - k) * v
-        out[i] = state
-    return np.repeat(out, hop)[: len(level)]
+    block_peaks = (
+        np.maximum.reduceat(np.asarray(level, np.float64), np.arange(0, len(level), hop)) if len(level) else level
+    )
+    attack_k, release_k = np.exp(-hop / (attack_s * rate)), np.exp(-hop / (release_s * rate))
+    envelope = np.empty(len(block_peaks))
+    env_state = 0.0
+    for i, v in enumerate(block_peaks):
+        k = attack_k if v > env_state else release_k
+        env_state = k * env_state + (1 - k) * v
+        envelope[i] = env_state
+    return np.repeat(envelope, hop)[: len(level)]
 
 
 class Trim(Strict):
@@ -316,14 +330,19 @@ def freq_shift(x: F32, p: FreqShift) -> F32:
 
 
 def apply_effects(x: F32, effects: list[Effect]) -> F32:
-    for e in effects:
-        entry, params = AUDIO_FX.parse(e.name, e.params)
+    for effect in effects:
+        entry, params = AUDIO_FX.parse(effect.name, effect.params)
         x = entry.fn(x, params)
     return x
 
 
 def run_pyo(op: str, name: str, p: BaseModel, x: F32 | None = None, duration_s: float = 0.0) -> F32:
-    """Render with pyo in a child process; samples travel as raw float32 files."""
+    """Render with pyo in a child process; samples travel as raw float32 files.
+
+    The worker protocol is ``VICP_RESULT`` JSON-lines (see ``pyo_worker``):
+    ``frames`` travels with the job so a truncated ``.f32`` file fails here
+    with a reshape error instead of silently rendering short audio.
+    """
     with tempfile.TemporaryDirectory(prefix="vicp-pyo-") as tmp:
         src, dst = Path(tmp, "in.f32"), Path(tmp, "out.f32")
         if x is not None:
@@ -439,7 +458,7 @@ def ding(p: Sfx) -> F32:
 def beep(p: Sfx) -> F32:
     """Censor or alert beep (1 kHz)."""
     t = _t(p.duration_s)
-    return _finish(np.sin(2 * np.pi * 1000 * t) * np.minimum(1, np.minimum(t, t[::-1]) / 0.005), p)
+    return _finish(np.sin(2 * np.pi * 1000 * t) * _edge_fade(p.duration_s, 0.005), p)
 
 
 @SFX.register()
@@ -549,7 +568,7 @@ def pad(p: Pad) -> F32:
         freq = p.root_hz * 2 ** (semis / 12)
         out += np.sin(2 * np.pi * np.cumsum(freq) / SR) + 0.3 * np.sin(4 * np.pi * np.cumsum(freq) / SR)
     swell = 0.7 + 0.3 * np.sin(2 * np.pi * t / bar)
-    edge = np.minimum(1, np.minimum(t, t[::-1]) / 0.5)
+    edge = _edge_fade(p.duration_s, 0.5)
     return _finish(out * swell * edge, p)
 
 
@@ -559,7 +578,7 @@ def drone(p: Pad) -> F32:
     t = _t(p.duration_s)
     base = sum(np.sin(2 * np.pi * p.root_hz / 4 * k * t + k) / k for k in range(1, 6))
     wobble = 1 + 0.2 * np.sin(2 * np.pi * 0.2 * t)
-    edge = np.minimum(1, np.minimum(t, t[::-1]) / 1.0)
+    edge = _edge_fade(p.duration_s, 1.0)
     return _finish(base * wobble * edge, p)
 
 
@@ -598,9 +617,9 @@ _DUCK_ENVELOPE_RELEASE_S = 0.2
 
 def duck_gain(voice: F32, depth_db: float, attack_s: float, release_s: float) -> NDArray[np.float64]:
     """Gain curve for the music: depth_db while the voice is active, smoothed with attack/release."""
-    present = _follow(np.abs(voice).max(axis=1), _DUCK_ENVELOPE_ATTACK_S, _DUCK_ENVELOPE_RELEASE_S)
-    target = np.where(present > db(VOICE_ACTIVE_DBFS), db(depth_db), 1.0)
-    return 1 - _follow(1 - target, attack_s, release_s)
+    voice_present = _follow(np.abs(voice).max(axis=1), _DUCK_ENVELOPE_ATTACK_S, _DUCK_ENVELOPE_RELEASE_S)
+    duck_target = np.where(voice_present > db(VOICE_ACTIVE_DBFS), db(depth_db), 1.0)
+    return 1 - _follow(1 - duck_target, attack_s, release_s)
 
 
 def _place(bus: F32, x: F32, start: int) -> None:
@@ -614,44 +633,50 @@ def render_timeline_track(
     tl: Timeline, track: AudioTrack, resolve: Callable[[str], Path], ff: str
 ) -> tuple[str, F32, int]:
     """Decode one timeline audio track with trim/loop/effects/fades; returns (role, samples, start)."""
-    x = ffmpeg.decode_audio(ff, resolve(track.asset), start_s=track.trim_start_s, duration_s=track.duration_s)
-    n = round(tl.duration_s * SR)
-    start = round(track.start_f / tl.fps * SR)
-    if track.loop and len(x):
-        x = np.tile(x, (int(np.ceil((n - start) / len(x))), 1))[: max(n - start, 0)]
-    x = apply_effects(x, track.effects)
-    x = fade(x * db(track.volume_db), Fade(in_s=track.fade_in_s, out_s=track.fade_out_s))
-    return track.role, x, start
+    samples = ffmpeg.decode_audio(ff, resolve(track.asset), start_s=track.trim_start_s, duration_s=track.duration_s)
+    total_n = round(tl.duration_s * SR)
+    start_n = round(track.start_f / tl.fps * SR)
+    if track.loop and len(samples):
+        samples = np.tile(samples, (int(np.ceil((total_n - start_n) / len(samples))), 1))[: max(total_n - start_n, 0)]
+    samples = apply_effects(samples, track.effects)
+    samples = fade(samples * db(track.volume_db), Fade(in_s=track.fade_in_s, out_s=track.fade_out_s))
+    return track.role, samples, start_n
 
 
 def render_video_layer_audio(
     tl: Timeline, layer: Layer, resolve: Callable[[str], Path], ff: str, ffprobe: str
 ) -> tuple[F32, int] | None:
-    """Decode a video layer's own soundtrack, or None when it carries no audio."""
+    """Decode a video layer's own soundtrack, or None when it carries no audio.
+
+    ``has_audio`` probes once per call (cold in render workers); pass
+    already-probed maps from the parent when batching layers (see audit N4).
+    """
     src = layer.source
     if not (isinstance(src, VideoSource) and src.audio and ffmpeg.has_audio(ffprobe, resolve(src.asset))):
         return None
     length = (layer.end_f - layer.start_f) / tl.fps
-    x = ffmpeg.decode_audio(ff, resolve(src.asset), start_s=src.start_s, duration_s=length * src.speed)
+    samples = ffmpeg.decode_audio(ff, resolve(src.asset), start_s=src.start_s, duration_s=length * src.speed)
     if src.speed != 1:
-        x = speed(x, Speed(factor=src.speed))
-    return x * db(src.volume_db), round(layer.start_f / tl.fps * SR)
+        samples = speed(samples, Speed(factor=src.speed))
+    return samples * db(src.volume_db), round(layer.start_f / tl.fps * SR)
 
 
 def mix(tl: Timeline, resolve: Callable[[str], Path], ff: str, ffprobe: str) -> F32:
     """Render every audio track and every video layer's own sound into one stereo 48 kHz signal."""
-    n = round(tl.duration_s * SR)
-    buses = {role: np.zeros((n, 2), np.float32) for role in ("voice", "music", "sfx")}
+    total_n = round(tl.duration_s * SR)
+    role_buses = {role: np.zeros((total_n, 2), np.float32) for role in ("voice", "music", "sfx")}
     for track in tl.audio:
-        role, x, start = render_timeline_track(tl, track, resolve, ff)
-        _place(buses[role], x, start)
+        role, samples, start_n = render_timeline_track(tl, track, resolve, ff)
+        _place(role_buses[role], samples, start_n)
     for layer in tl.layers:
         rendered = render_video_layer_audio(tl, layer, resolve, ff, ffprobe)
         if rendered is not None:
-            x, start = rendered
-            _place(buses["sfx"], x, start)
+            samples, start_n = rendered
+            _place(role_buses["sfx"], samples, start_n)
     if tl.ducking.enabled:
-        d = tl.ducking
-        buses["music"] *= duck_gain(buses["voice"], d.depth_db, d.attack_s, d.release_s)[:, None].astype(np.float32)
-    out: F32 = buses["voice"] + buses["music"] + buses["sfx"]
+        duck_cfg = tl.ducking
+        role_buses["music"] *= duck_gain(role_buses["voice"], duck_cfg.depth_db, duck_cfg.attack_s, duck_cfg.release_s)[
+            :, None
+        ].astype(np.float32)
+    out: F32 = role_buses["voice"] + role_buses["music"] + role_buses["sfx"]
     return out

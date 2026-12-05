@@ -1,0 +1,74 @@
+# vicp container images: build CPU + GPU variants and push to GitHub Container
+# Registry on version tags (v*) or manual dispatch. Tags per variant:
+#   ghcr.io/<owner>/vicp:cpu | :gpu (floating), :<tag>-cpu | :<tag>-gpu,
+#   :sha-<sha>-cpu | :sha-<sha>-gpu.
+# Post-push smoke: the pushed image prints help, boots with a dummy token and
+# answers /healthz. Images are never pushed from local machines (no creds here);
+# only this workflow pushes, with GITHUB_TOKEN (packages: write).
+
+name: docker
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - backend: cpu
+            tag: cpu
+          - backend: cu128
+            tag: gpu
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lowercase image name (registry requires lowercase)
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/vicp" >> "$GITHUB_ENV"
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push ${{ matrix.tag }} image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          build-args: |
+            TORCH_BACKEND=${{ matrix.backend }}
+            EXTRAS=stt tts blender
+          tags: |
+            ${{ env.IMAGE }}:${{ matrix.tag }}
+            ${{ env.IMAGE }}:${{ github.ref_name }}-${{ matrix.tag }}
+            ${{ env.IMAGE }}:sha-${{ github.sha }}-${{ matrix.tag }}
+
+      - name: Smoke test (vicp --help)
+        run: docker run --rm ${{ env.IMAGE }}:${{ matrix.tag }} --help
+
+      - name: Smoke test (boot with dummy token, curl /healthz)
+        run: |
+          docker run -d --name vicp-smoke \
+            -e VICP_TOKEN=ci-dummy-token -p 8765:8765 \
+            ${{ env.IMAGE }}:${{ matrix.tag }}
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8765/healthz; then break; fi
+            sleep 5
+            if [ "$i" = 30 ]; then echo "healthz never answered"; docker logs vicp-smoke; exit 1; fi
+          done
+          curl -fsS http://127.0.0.1:8765/healthz
+          docker logs vicp-smoke
+          docker rm -f vicp-smoke

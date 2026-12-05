@@ -21,7 +21,7 @@ KINDS: dict[str, frozenset[str]] = {
     "image": frozenset({"png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff"}),
     "video": frozenset({"mp4", "mov", "mkv", "webm", "avi", "m4v"}),
     "audio": frozenset({"wav", "mp3", "flac", "ogg", "m4a", "aac", "opus"}),
-    "font": frozenset({"ttf", "otf"}),
+    "font": frozenset({"ttf", "otf", "ttc"}),
     "model3d": frozenset({"glb", "gltf", "obj", "stl"}),
     "hdri": frozenset({"hdr", "exr"}),
     "data": frozenset({"json", "srt", "vtt", "ass", "txt", "csv"}),

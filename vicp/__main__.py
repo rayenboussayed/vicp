@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import secrets
 import sys
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .config import Settings
@@ -29,6 +31,13 @@ def main(argv: list[str] | None = None) -> None:
         return
     overrides = {k: v for k, v in (("host", getattr(args, "host", None)), ("port", getattr(args, "port", None))) if v}
     settings = Settings(**overrides)
+
+    log_file_raw = os.environ.get("VICP_LOG_FILE", "").strip()
+    if log_file_raw:  # opt-in file logging; lazily imported so `--token` stays light
+        from .log import default_level, setup_logging
+
+        lvl = default_level()
+        setup_logging(Path(log_file_raw).expanduser(), lvl, lvl)
 
     from .service import Service  # heavy imports only for commands that need them
 

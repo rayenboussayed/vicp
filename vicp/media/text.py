@@ -17,6 +17,8 @@ from pathlib import Path
 from fontTools.ttLib import TTFont
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, features
 
+from .. import fonts
+from ..cache import cached
 from ..schemas import TextSource
 from .colors import rgba
 
@@ -35,7 +37,7 @@ def is_rtl(text: str) -> bool:
     return False
 
 
-@functools.lru_cache(maxsize=128)
+@cached(namespace="fonts")
 def _cmap(path: str) -> frozenset[int]:
     with TTFont(path, fontNumber=0, lazy=True) as font:
         return frozenset(font.getBestCmap() or {})
@@ -46,12 +48,12 @@ def missing_glyphs(path: str, text: str) -> str:
     return "".join(sorted({c for c in text if not c.isspace() and ord(c) not in cmap}))
 
 
-@functools.lru_cache(maxsize=256)
+@cached(namespace="fonts")
 def _fc_list(pattern: str) -> tuple[str, ...]:
     if shutil.which("fc-list") is None:
         return ()
     out = subprocess.run(["fc-list", "--format", "%{file}\n", pattern], capture_output=True, text=True, check=False)
-    return tuple(sorted(p for p in out.stdout.splitlines() if p.lower().endswith((".ttf", ".otf"))))
+    return tuple(sorted(p for p in out.stdout.splitlines() if p.lower().endswith((".ttf", ".otf", ".ttc"))))
 
 
 def _font_rank(path: str) -> tuple[int, int, str]:
@@ -63,13 +65,21 @@ def _font_rank(path: str) -> tuple[int, int, str]:
 
 
 def find_font(text: str, family: str | None = None) -> str:
-    """Path of an installed font covering every character of ``text``, preferring ``family``."""
+    """Path of an installed font covering every character of ``text``, preferring ``family``.
+
+    With no family (or ``"auto"``) the glyph-coverage index in :mod:`vicp.fonts` wins, so user uploads
+    in ``Settings.fonts_dir`` are preferred; ``fc-list`` stays as the fallback when it finds nothing.
+    """
+    if family is None or family.lower() == "auto":
+        covering = fonts.find_font(text)
+        if covering is not None and not missing_glyphs(str(covering), text):
+            return str(covering)
     charset = " ".join(f"{ord(c):x}" for c in sorted(set(text)) if not c.isspace())
     for pattern in ([f"{family}:charset={charset}"] if family else []) + [f":charset={charset}"]:
         found = _fc_list(pattern)
         if found:
             return min(found, key=_font_rank)
-    raise ValueError(f"no installed font covers {text[:40]!r}; upload a .ttf/.otf asset and set 'font'")
+    raise ValueError(f"no installed font covers {text[:40]!r}; upload a .ttf/.otf/.ttc asset and set 'font'")
 
 
 @functools.lru_cache(maxsize=64)

@@ -18,7 +18,7 @@ operator ──browser──▶ dashboard (health, queues, models, MCP on/off, s
 # Docker (recommended): copy .env.example to .env and set a token
 docker compose run --rm --no-deps vicp token        # prints one
 docker compose up -d --build                          # CPU
-docker compose -f compose.yaml -f compose.gpu.yaml up -d --build   # NVIDIA GPU
+docker compose -f docker-compose.yaml -f compose.gpu.yaml up -d --build   # NVIDIA GPU
 # dashboard: http://localhost:8765   MCP endpoint: http://localhost:8765/mcp (Authorization: Bearer <token>)
 ```
 
@@ -124,8 +124,10 @@ CUDA base image is needed. Build arguments: `TORCH_BACKEND` (`cpu`, `cu126`, `cu
 BuildKit cache mounts for apt and uv), then the package.
 
 Compose runs it read-only as uid 10001 with every capability dropped, `no-new-privileges`, a PID and memory limit,
-a tmpfs `/tmp`, log rotation, a health check, and three named volumes: `data` (database, blobs, work files),
-`models` (weights, survive data resets) and `hf-cache`. `./import` is mounted read-only at `/import`. The port is
+a tmpfs `/tmp`, log rotation, a health check, and named volumes: `data` (database, blobs, work files),
+`uploads`, `fonts` and `logs` (operator-managed, mounted under `/data`), `models` (weights, survive data resets)
+and `hf-cache`. `./import` is mounted read-only at `/import`. The compose file is `docker-compose.yaml`
+(`compose.yaml` remains as a symlink for back-compat); the GPU overlay is `compose.gpu.yaml`. The port is
 published on 127.0.0.1 unless `VICP_BIND` says otherwise; put TLS in front before exposing it. Behind a
 TLS-intercepting proxy, pass its CA as a build secret: `docker build --secret id=ca_bundle,src=ca.crt ...`.
 Inside Docker's default seccomp profile the sandbox has no network namespace; it falls back to the other limits.

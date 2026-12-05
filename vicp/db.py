@@ -2,6 +2,22 @@
 
 One connection in WAL mode guarded by a lock. Every statement is short, so callers may use it from the
 event loop or from worker threads. JSON columns hold validated pydantic payloads.
+
+Concurrency model
+-----------------
+* A single :class:`sqlite3.Connection` is shared by every thread and guarded by one
+  :class:`threading.RLock` (see :meth:`Store._all`, :meth:`Store._one`, :meth:`Store._run`).
+  Writers hold it only for one short statement, so the event loop never blocks on the DB.
+* ``PRAGMA journal_mode=WAL`` lets readers proceed while one connection writes; ``busy_timeout=5000``
+  makes a colliding writer wait 5 s instead of failing with ``SQLITE_BUSY``.
+* ``PRAGMA foreign_keys=ON`` is set per connection (SQLite defaults it off): deleting a session
+  cascades to its actions, assets, timelines and jobs.
+
+Job updates
+-----------
+:meth:`Store.update_job` interpolates column names into ``SET``; only the columns in
+:data:`_JOB_UPDATE_COLUMNS` may be written, so a future caller with user-controlled keys cannot turn
+it into SQL injection (M4). Values always go through placeholders.
 """
 
 from __future__ import annotations
@@ -13,16 +29,21 @@ import time
 import uuid
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import BaseModel
+
+if TYPE_CHECKING:
+    # Runtime import would close the assets -> db -> voices -> assets cycle
+    # (voices needs check_name from assets only lazily inside functions).
+    from .voices import Voice
 
 # JSON-compatible values stored in SQLite TEXT columns. Pydantic models are
 # dumped to JSON on write and parsed back on read, so the DB layer stays
 # untyped at the boundary while callers work with validated models.
 JsonValue = dict[str, Any] | list[Any] | str | int | float | bool | None
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions(
     id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL);
@@ -48,7 +69,15 @@ CREATE INDEX IF NOT EXISTS jobs_by_status ON jobs(status, created_at);
 CREATE TABLE IF NOT EXISTS functions(
     name TEXT PRIMARY KEY, kind TEXT NOT NULL, description TEXT NOT NULL, source TEXT NOT NULL,
     sha256 TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS voices(
+    id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, model TEXT NOT NULL, sample_path TEXT NOT NULL,
+    language TEXT, consent INTEGER NOT NULL, note TEXT NOT NULL, created_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+-- Function-result cache (see vicp/cache.py): JSON-able return values live here
+-- keyed by function identity + arguments; anything else stays in process memory.
+-- No version bump needed: CREATE TABLE IF NOT EXISTS runs on every Store init.
+CREATE TABLE IF NOT EXISTS cache_entries(
+    key TEXT PRIMARY KEY, value TEXT NOT NULL, created_at REAL NOT NULL, expires_at REAL NULL);
 """
 
 
@@ -56,7 +85,10 @@ class NotFoundError(LookupError):
     """A session, asset, timeline, job or function does not exist."""
 
 
-# M4: update_job() interpolates column names into SET; only these may be written.
+# M4: update_job() interpolates column names into SET, so only these may be written. The allow-list
+# is checked on every call: unknown keys raise ValueError instead of reaching SQL. ``id`` and
+# ``created_at`` are immutable by design and therefore absent; ``session_id``/``pool``/``kind`` never
+# change after creation.
 _JOB_UPDATE_COLUMNS = frozenset(
     {"status", "progress", "message", "params", "result", "error", "started_at", "finished_at"}
 )
@@ -148,7 +180,11 @@ def _load(value: str | None) -> JsonValue:
 
 
 class Store:
-    """Thread-safe repository over one SQLite file."""
+    """Thread-safe repository over one SQLite file.
+
+    All access goes through :meth:`_all`/:meth:`_one`/:meth:`_run`, which hold ``self._lock`` for the
+    single statement they run. ``check_same_thread=False`` is safe only because of that lock.
+    """
 
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -156,6 +192,9 @@ class Store:
         self._conn.row_factory = sqlite3.Row
         self._lock = threading.RLock()
         with self._lock:
+            # WAL: readers never block on the one writer. foreign_keys: ON is per-connection in
+            # SQLite, so set it here or session deletes will not cascade. busy_timeout: wait 5 s
+            # on lock contention instead of raising SQLITE_BUSY to a worker thread.
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA foreign_keys=ON")
             self._conn.execute("PRAGMA busy_timeout=5000")
@@ -203,13 +242,14 @@ class Store:
             raise NotFoundError(f"session {session_id} not found")
 
     # action log -----------------------------------------------------------------------------------
+    # Tool-call audit trail: one row per MCP/dashboard call with JSON params/result.
     def log_action(
         self,
         session_id: str | None,
         tool: str,
-        params: dict[str, Any],
+        params: dict[str, JsonValue],
         status: str,
-        result: Any,
+        result: JsonValue,
         error: str | None,
         duration_ms: float,
     ) -> None:
@@ -241,7 +281,9 @@ class Store:
             raise NotFoundError(f"blob {sha256} not found")
         return Blob(**dict(row))
 
-    def link_asset(self, session_id: str, name: str, sha256: str, meta: dict[str, Any] | None = None) -> SessionAsset:
+    def link_asset(
+        self, session_id: str, name: str, sha256: str, meta: dict[str, JsonValue] | None = None
+    ) -> SessionAsset:
         self.get_session(session_id)
         self._run(
             "INSERT INTO session_assets VALUES(?,?,?,?,?) ON CONFLICT(session_id,name) DO UPDATE SET "
@@ -278,7 +320,8 @@ class Store:
         self._run("DELETE FROM blobs WHERE sha256=?", sha256)
 
     # timelines ------------------------------------------------------------------------------------
-    def save_timeline(self, session_id: str, name: str, body: dict[str, Any]) -> None:
+    # Timeline bodies are validated pydantic dumps (JSON objects); _load stays wider for other TEXT columns.
+    def save_timeline(self, session_id: str, name: str, body: dict[str, JsonValue]) -> None:
         self.get_session(session_id)
         self._run(
             "INSERT INTO timelines VALUES(?,?,?,?) ON CONFLICT(session_id,name) DO UPDATE SET "
@@ -290,18 +333,18 @@ class Store:
         )
         self.touch_session(session_id)
 
-    def get_timeline(self, session_id: str, name: str) -> dict[str, Any]:
+    def get_timeline(self, session_id: str, name: str) -> dict[str, JsonValue]:
         row = self._one("SELECT body FROM timelines WHERE session_id=? AND name=?", session_id, name)
         if row is None:
             raise NotFoundError(f"timeline {name!r} not found in session {session_id}")
         # Stored timelines are always JSON objects; _load is wider for other TEXT columns.
-        return cast("dict[str, Any]", _load(row["body"]))
+        return cast("dict[str, JsonValue]", _load(row["body"]))
 
     def list_timelines(self, session_id: str) -> list[str]:
         return [r["name"] for r in self._all("SELECT name FROM timelines WHERE session_id=? ORDER BY name", session_id)]
 
     # jobs -----------------------------------------------------------------------------------------
-    def create_job(self, session_id: str | None, pool: str, kind: str, params: dict[str, Any]) -> Job:
+    def create_job(self, session_id: str | None, pool: str, kind: str, params: dict[str, JsonValue]) -> Job:
         job_id = str(uuid.uuid4())
         self._run(
             "INSERT INTO jobs(id,session_id,pool,kind,status,progress,message,params,created_at) "
@@ -323,14 +366,17 @@ class Store:
         return Job(**{**dict(row), "params": _load(row["params"]), "result": _load(row["result"])})
 
     def list_jobs(self, limit: int = 50, session_id: str | None = None) -> list[Job]:
+        # N+1 shape kept intentionally: id-scan preserves created_at order, then
+        # each row is parsed by get_job. Same order, same models; batch only if
+        # dashboard polling proves this hot (see audit N1).
         where, args = ("WHERE session_id=?", (session_id,)) if session_id else ("", ())
         rows = self._all(f"SELECT id FROM jobs {where} ORDER BY created_at DESC LIMIT ?", *args, limit)  # noqa: S608
         return [self.get_job(r["id"]) for r in rows]
 
-    def update_job(self, job_id: str, **fields: Any) -> None:
+    def update_job(self, job_id: str, **fields: JsonValue) -> None:
         # M4: column names are interpolated into SET; allow-list them so a future
         # caller with user-controlled keys cannot turn this into SQL injection.
-        # All current callers use status/progress/message/started_at/finished_at/result/error.
+        # All current callers use status/progress/message/params/started_at/finished_at/result/error.
         unknown = set(fields) - _JOB_UPDATE_COLUMNS
         if unknown:
             raise ValueError(f"refusing to update unknown job columns: {sorted(unknown)}")
@@ -382,6 +428,50 @@ class Store:
         if not self._run("DELETE FROM functions WHERE name=?", name):
             raise NotFoundError(f"function {name!r} not found")
 
+    # voices ---------------------------------------------------------------------------------------
+    @staticmethod
+    def _voice_from_row(row: sqlite3.Row) -> Voice:
+        """Build a Voice from a voices row, normalizing the INTEGER consent flag."""
+        from .voices import Voice
+
+        data = dict(row)
+        data["consent"] = bool(data["consent"])
+        return Voice(**data)
+
+    def save_voice(self, voice: Voice) -> Voice:
+        """Insert or replace a voice record keyed by its id."""
+        self._run(
+            "INSERT INTO voices VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
+            "name=excluded.name, model=excluded.model, sample_path=excluded.sample_path, "
+            "language=excluded.language, consent=excluded.consent, note=excluded.note, "
+            "created_at=excluded.created_at",
+            voice.id,
+            voice.name,
+            voice.model,
+            voice.sample_path,
+            voice.language,
+            int(voice.consent),
+            voice.note,
+            voice.created_at,
+        )
+        return self.get_voice(voice.id)
+
+    def get_voice(self, voice_id: str) -> Voice:
+        """Fetch a voice by id or name; both identify the enrollment."""
+        row = self._one("SELECT * FROM voices WHERE id=? OR name=?", voice_id, voice_id)
+        if row is None:
+            raise NotFoundError(f"voice {voice_id!r} not found")
+        return self._voice_from_row(row)
+
+    def list_voices(self) -> list[Voice]:
+        """All enrolled voices, ordered by name for a stable listing."""
+        return [self._voice_from_row(r) for r in self._all("SELECT * FROM voices ORDER BY name")]
+
+    def delete_voice(self, voice_id: str) -> None:
+        """Remove a voice record looked up by id or name."""
+        if not self._run("DELETE FROM voices WHERE id=? OR name=?", voice_id, voice_id):
+            raise NotFoundError(f"voice {voice_id!r} not found")
+
     # settings -------------------------------------------------------------------------------------
     def get_setting(self, key: str) -> JsonValue:
         """Read a live setting; None when the key was never stored."""
@@ -393,3 +483,50 @@ class Store:
         self._run(
             "INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, _dump(value)
         )
+
+    # function-result cache ------------------------------------------------------------------
+    # Only JSON-able values reach SQLite (TEXT column); the decorator in vicp/cache.py keeps
+    # everything else (PIL Images, ndarrays, model objects) in a process-local LRU dict.
+    def cache_get(self, key: str, now: float | None = None) -> tuple[bool, JsonValue]:
+        """Look up one cache entry; expired or corrupt rows read as a miss and are removed."""
+        row = self._one("SELECT value, expires_at FROM cache_entries WHERE key=?", key)
+        if row is None:
+            return (False, None)
+        exp = row["expires_at"]
+        at = time.time() if now is None else now
+        if exp is not None and exp <= at:
+            self._run("DELETE FROM cache_entries WHERE key=?", key)
+            return (False, None)
+        try:
+            return (True, json.loads(row["value"]))
+        except ValueError:
+            self._run("DELETE FROM cache_entries WHERE key=?", key)
+            return (False, None)
+
+    def cache_set(self, key: str, value: JsonValue, expires_at: float | None = None) -> None:
+        """Upsert one cache entry, pruning expired rows first so the table cannot grow stale."""
+        raw = json.dumps(value, ensure_ascii=False, sort_keys=True)
+        now = time.time()
+        # One lock for prune + upsert so concurrent writers cannot interleave a stale row back in.
+        with self._lock:
+            self._conn.execute("DELETE FROM cache_entries WHERE expires_at IS NOT NULL AND expires_at <= ?", (now,))
+            self._conn.execute(
+                "INSERT INTO cache_entries(key,value,created_at,expires_at) VALUES(?,?,?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value, created_at=excluded.created_at, "
+                "expires_at=excluded.expires_at",
+                (key, raw, now, expires_at),
+            )
+
+    def cache_invalidate(self, key: str) -> bool:
+        """Drop one cache entry; True when a row was actually removed."""
+        return self._run("DELETE FROM cache_entries WHERE key=?", key) > 0
+
+    def cache_clear(self, prefix: str | None = None) -> int:
+        """Drop cache entries: all of them, or only keys starting with ``prefix``.
+
+        The prefix match uses substr(), not LIKE, so JSON payloads containing % or _
+        cannot act as wildcards.
+        """
+        if prefix is None:
+            return self._run("DELETE FROM cache_entries")
+        return self._run("DELETE FROM cache_entries WHERE substr(key, 1, ?) = ?", len(prefix), prefix)

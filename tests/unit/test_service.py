@@ -275,7 +275,7 @@ async def test_models_and_functions(svc: Service, media: dict[str, Path], monkey
 
 
 async def test_health_reports_hardware(svc: Service, monkeypatch: pytest.MonkeyPatch) -> None:
-    service_mod._GPU_STATE.update(at=0.0, gpus=[])
+    service_mod._gpus.cache_clear()
     h = svc.health()
     assert h["engines"]["pyo"] and h["queues"]["render"]["limit"] == 1 and h["gpus"] == []
     monkeypatch.setattr(service_mod.shutil, "which", lambda _n: "/usr/bin/nvidia-smi")
@@ -287,12 +287,13 @@ async def test_health_reports_hardware(svc: Service, monkeypatch: pytest.MonkeyP
         return types.SimpleNamespace(stdout="NVIDIA RTX 4090, 24564, 1200, 7\n")
 
     monkeypatch.setattr(service_mod.subprocess, "run", fake_run)
-    service_mod._GPU_STATE.update(at=0.0, gpus=[])
+    service_mod._gpus.cache_clear()
     assert service_mod._gpus() == [
         {"name": "NVIDIA RTX 4090", "memory_total_mb": 24564, "memory_used_mb": 1200, "util_pct": 7}
     ]
     # Second call within the TTL reuses the cache: no new nvidia-smi spawn.
     assert service_mod._gpus() == service_mod._gpus() and calls == 1
+    service_mod._gpus.cache_clear()
     assert base64  # keep the import used for readability of b64 helpers
 
 

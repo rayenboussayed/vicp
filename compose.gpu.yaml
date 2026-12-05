@@ -1,5 +1,5 @@
 # NVIDIA GPU overlay: CUDA PyTorch (TTS), CTranslate2 on CUDA (STT), Cycles on the GPU, NVENC encoding.
-#   docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
+#   docker compose -f docker-compose.yaml -f compose.gpu.yaml up -d --build
 services:
   vicp:
     build:

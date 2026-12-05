@@ -12,13 +12,12 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
+from ..cache import cached
+
 # Tried in this order for encoder="auto". A listed encoder may still be unusable (no GPU, no driver), so each
 # candidate is proven with a real encode before it is chosen.
 HW_ENCODERS = ("h264_nvenc", "h264_qsv", "h264_videotoolbox")
 SR = 48_000
-# Bounded so long renders with many distinct assets cannot grow it without limit.
-_PROBE_CACHE_SIZE = 256
-_PROBE_CACHE: dict[tuple[str, str, int, int], dict[str, Any]] = {}
 
 
 class FFmpegError(RuntimeError):
@@ -35,35 +34,42 @@ def run(
     return proc
 
 
-def probe(ffprobe: str, path: Path) -> dict[str, Any]:
-    """ffprobe JSON for a file, memoized by (binary, resolved path, size, mtime).
-
-    Mixes, QC and previews probe the same assets repeatedly (once per layer,
-    then again per QC gate); each call used to spawn an ffprobe process.
-    Blobs are immutable and test fixtures are stable within a run, so a small
-    bounded cache is safe. Misses and failures are never cached.
-    """
-    try:
-        stat = path.stat()
-    except OSError:
-        stat = None
-    key = (ffprobe, str(path.resolve()), stat.st_size, stat.st_mtime_ns) if stat is not None else None
-    if key is not None and key in _PROBE_CACHE:
-        return _PROBE_CACHE[key]
+def _run_probe(ffprobe: str, resolved: str) -> dict[str, Any]:
+    """One uncached ffprobe run (uncacheable paths and the cached helper share it)."""
     out = subprocess.run(
-        [ffprobe, "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)],
+        [ffprobe, "-v", "error", "-show_format", "-show_streams", "-of", "json", resolved],
         capture_output=True,
         text=True,
         check=False,
     )
     if out.returncode:
-        raise FFmpegError(f"ffprobe could not read {path.name}: {out.stderr.strip()[-400:]}")
+        raise FFmpegError(f"ffprobe could not read {Path(resolved).name}: {out.stderr.strip()[-400:]}")
     data: dict[str, Any] = json.loads(out.stdout)
-    if key is not None:
-        if len(_PROBE_CACHE) >= _PROBE_CACHE_SIZE:
-            _PROBE_CACHE.pop(next(iter(_PROBE_CACHE)))
-        _PROBE_CACHE[key] = data
     return data
+
+
+@cached(namespace="ffmpeg")
+def _probe_cached(ffprobe: str, resolved: str, size: int, mtime_ns: int) -> dict[str, Any]:  # noqa: ARG001
+    """ffprobe JSON for a file, keyed by content identity (binary, path, size, mtime).
+
+    Mixes, QC and previews probe the same assets repeatedly; each call used to spawn
+    an ffprobe process. Blobs are immutable and test fixtures are stable within a run,
+    so caching by size+mtime is safe: an edit changes the key and re-probes.
+    Failures raise and are never cached. ``size``/``mtime_ns`` only join the key;
+    the probe itself reads ``resolved``.
+    """
+    return _run_probe(ffprobe, resolved)
+
+
+def probe(ffprobe: str, path: Path) -> dict[str, Any]:
+    """ffprobe JSON for a file, memoized by content identity; unstatable paths run uncached."""
+    try:
+        stat = path.stat()
+    except OSError:
+        stat = None
+    if stat is None:
+        return _run_probe(ffprobe, str(path))
+    return _probe_cached(ffprobe, str(path.resolve()), stat.st_size, stat.st_mtime_ns)
 
 
 def has_audio(ffprobe: str, path: Path) -> bool:

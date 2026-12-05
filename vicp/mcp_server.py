@@ -27,6 +27,7 @@ from .engines.blender import BlenderScene
 from .sandbox import FunctionKind
 from .schemas import Effect, Timeline
 from .service import Service
+from .voices import Voice
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -54,14 +55,22 @@ job. Check your work with preview_frame, contact_sheet and quality_check before 
 
 {STYLE_GUIDE}"""
 
+# Action-log truncation budgets (audit: one named place instead of 200/2000/20000
+# scattered through _jsonable/_summary). Values unchanged: previews keep the log
+# readable while full params/results stay out of the hot path.
+LOG_PREVIEW_CHARS = 200
+LOG_VALUE_CHARS = 2000
+LOG_SUMMARY_BYTES = 20_000
+
 
 def _jsonable(value: Any) -> Any:
+    """Best-effort JSON projection for logging: models dump, images tag, long strings preview."""
     if isinstance(value, BaseModel):
         return value.model_dump(mode="json")
     if isinstance(value, Image):
         return {"image": "png"}
-    if isinstance(value, str) and len(value) > 2000:
-        return value[:200] + f"... ({len(value)} chars)"
+    if isinstance(value, str) and len(value) > LOG_VALUE_CHARS:
+        return value[:LOG_PREVIEW_CHARS] + f"... ({len(value)} chars)"
     if isinstance(value, list):
         return [_jsonable(v) for v in value]
     if isinstance(value, dict):
@@ -70,9 +79,10 @@ def _jsonable(value: Any) -> Any:
 
 
 def _summary(value: Any) -> Any:
+    """Log-safe result projection: full data under the byte budget, else a truncated preview."""
     data = _jsonable(value)
     text = json.dumps(data, default=str)
-    return data if len(text) <= 20_000 else {"truncated": True, "preview": text[:2000]}
+    return data if len(text) <= LOG_SUMMARY_BYTES else {"truncated": True, "preview": text[:LOG_SUMMARY_BYTES // 10]}
 
 
 def build_server(svc: Service) -> MCPServer:
@@ -212,11 +222,41 @@ def build_server(svc: Service) -> MCPServer:
         speaker_asset: Annotated[AssetName | None, Field(description="Voice clip to clone (XTTS)")] = None,
         language: str | None = None,
         speaker: str | None = None,
+        voice_id: Annotated[
+            str | None, Field(description="Enrolled voice id (mutually exclusive with speaker_asset)")
+        ] = None,
         wait_s: WaitS = 60,
     ) -> Job:
         """Speech from text with coqui-tts. Send one to three sentences per call; clone only a voice you have
         consent for. Models run one at a time unless the operator raises the TTS concurrency."""
-        return await follow(svc.tts(session_id, text, output, model, speaker_asset, language, speaker), wait_s, ctx)
+        return await follow(
+            svc.tts(session_id, text, output, model, speaker_asset, language, speaker, voice_id), wait_s, ctx
+        )
+
+    # Enrolled cloning voices (Service.voice_*): enroll a session asset once with consent, then reuse
+    # its id in tts instead of passing a sample asset every call.
+    @tool
+    async def voice_enroll(
+        session_id: SessionId,
+        name: Annotated[str, Field(description="Voice id (letters, digits, '.', '_' or '-', max 128)")],
+        sample_asset: Annotated[AssetName, Field(description="Session audio asset (WAV/MP3/M4A, 3s-120s) to enroll")],
+        consent: Annotated[bool, Field(description="Must be true: confirm consent to clone this voice")] = False,
+        language: str | None = None,
+        note: str = "",
+    ) -> Voice:
+        """Enroll a cloning voice from a session asset. Requires consent=true; the clip must be 3s-120s."""
+        return await asyncio.to_thread(svc.voice_enroll, session_id, name, sample_asset, language, consent, note)
+
+    @tool
+    async def voice_list() -> list[Voice]:
+        """Enrolled cloning voices, ordered by name."""
+        return svc.voice_list()
+
+    @tool
+    async def voice_delete(name: str) -> dict[str, str]:
+        """Delete an enrolled voice and its sample file."""
+        await asyncio.to_thread(svc.voice_delete, name)
+        return {"deleted": name}
 
     @tool
     async def stt(

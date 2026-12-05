@@ -70,7 +70,7 @@ RUN groupadd --system --gid 10001 vicp \
  && useradd --system --uid 10001 --gid vicp --home-dir /data --no-create-home --shell /usr/sbin/nologin vicp
 COPY --from=builder /opt/venv /opt/venv
 RUN cp /opt/venv/nvidia-libs.conf /etc/ld.so.conf.d/zz-nvidia-wheels.conf && ldconfig \
- && mkdir -p /data/models /data/cache /import \
+ && mkdir -p /data/models /data/cache /data/uploads /data/fonts /data/logs /import \
  && chown -R vicp:vicp /data
 ENV PATH=/opt/venv/bin:$PATH \
     HOME=/data \

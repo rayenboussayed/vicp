@@ -50,7 +50,7 @@ TL = Timeline.model_validate(
 
 
 def test_probe_and_errors(media: dict[str, Path], tmp_path: Path) -> None:
-    ffmpeg._PROBE_CACHE.clear()
+    ffmpeg._probe_cached.cache_clear()
     info = ffmpeg.probe(FP, media["clip"])
     assert {s["codec_type"] for s in info["streams"]} == {"video", "audio"}
     assert ffmpeg.has_audio(FP, media["clip"]) and not ffmpeg.has_audio(FP, media["silent"])
@@ -66,7 +66,7 @@ def test_probe_memoizes_by_content_identity(
     media: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Repeated probes of an unchanged file spawn ffprobe once; edits re-probe."""
-    ffmpeg._PROBE_CACHE.clear()
+    ffmpeg._probe_cached.cache_clear()
     calls = 0
     real_run = subprocess.run
 
@@ -85,7 +85,7 @@ def test_probe_memoizes_by_content_identity(
         fh.write(b"\0")
     ffmpeg.probe(FP, clip)
     assert calls == 2, calls
-    ffmpeg._PROBE_CACHE.clear()
+    ffmpeg._probe_cached.cache_clear()
 
 
 def test_encoder_args_and_selection(monkeypatch: pytest.MonkeyPatch) -> None:
