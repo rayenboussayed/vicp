@@ -343,11 +343,13 @@ def create_app(svc: Service) -> FastAPI:
 
     # -------------------------------------------------------------------------------- editors/backlot
     from .backlot import router as backlot_router
+    from .canvas_editor import router as canvas_router
     from .edit_editor import router as edit_router
     from .editors import router as editors_router
     from .screening_editor import router as screening_router
 
     app.include_router(backlot_router)
+    app.include_router(canvas_router)
     app.include_router(edit_router)
     app.include_router(editors_router)
     app.include_router(screening_router)

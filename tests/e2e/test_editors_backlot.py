@@ -23,6 +23,14 @@ def client(tmp_path: Path) -> TestClient:
         yield c
 
 
+def test_canvas_endpoints(client: TestClient) -> None:
+    r = client.post("/api/canvas/board/validate", json={"items": [{"kind": "note"}, {"kind": "clip"}]})
+    assert r.status_code == 200
+    assert r.json()["item_count"] == 2
+    r2 = client.post("/api/canvas/film/inspect", json={"html": "<html><body><section></section></body></html>"})
+    assert r2.status_code == 200
+
+
 def test_screening_endpoints(client: TestClient) -> None:
     r = client.post("/api/screening/film/inspect", json={"html": "<html><body><section></section></body></html>"})
     assert r.status_code == 200
