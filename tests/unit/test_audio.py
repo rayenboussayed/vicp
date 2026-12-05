@@ -8,11 +8,11 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from vicp.media.audio import AUDIO_FX, SFX
 
 from tests.conftest import FF, FP
 from vicp.engines import pyo_worker
 from vicp.media import audio
-from vicp.media.audio import AUDIO_FX, SFX
 from vicp.schemas import Effect, Timeline
 
 TONE = audio.f32(np.stack([np.sin(np.arange(4800) / 10)] * 2, axis=1) * 0.5)

@@ -15,12 +15,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from vicp.media.compositor import Compositor
 
 from tests.conftest import FF, FP
 from tests.integration.test_explainer import short
 from vicp.db import Store
 from vicp.media import audio
-from vicp.media.compositor import Compositor
 from vicp.schemas import Timeline
 from vicp.service import Service
 

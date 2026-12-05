@@ -1,0 +1,27 @@
+# Similar Open-Source / Programmatic Video Production Tools — Feature Matrix
+
+Consolidated comparison of programmatic / open-source video editing & production tools, including those similar to OpenFilm, OpenMontage and fframes. Sources: official docs, GitHub repos, and the videobycode TPL-30 benchmark (2026-08-25).
+
+| Tool | License | Language | Render Speed | Editors | Pipelines | Providers | GPU | Open Source |
+|---|---|---|---|---|---|---|---|---|
+| Revideo | MIT | TypeScript (Node) | Fast: ~14s for 60s 1080p (WebCodecs); parallelizable across workers / Lambda | Browser preview player (`<Player>`); CLI `renderVideo()` | Headless render, serverless (GCF/AWS Lambda), parallelized `renderPartialVideo` | Self (no cloud); optional serverless | Browser WebCodecs (HW encoder when available) | Yes |
+| Motion Canvas | MIT | TypeScript | ~Real-time: 6s clip in ~6s (browser Canvas2D + FFmpeg mux) | Browser editor with scrubbable timeline, audio sync, Video Settings | Image sequence export; optional `@motion-canvas/ffmpeg` mux; `?render` headless flag | None | Canvas2D (no GPU accel) | Yes |
+| Kinetograph | Apache-2.0 | TypeScript (no browser; native ffmpeg) | Blazingly fast (no browser launch; native decode/encode) | Kinetograph Studio (local editor: preview, timeline, props/presets, export) | MP4/MOV/WebM/GIF/image-seq render; `still`/`strip`/`onion` checks | None | No browser; native ffmpeg (libx264/265) | Yes |
+| Foldline | PolyForm Noncommercial 1.0.0 (Foldline code); lemo-opuscar MIT | JavaScript/HTML/Python (Node + Chrome + ffmpeg) | Fast on Mac: 8.4min 1080p60 in 161s (WebCodecs HW H.264); fallback VideoToolbox/x264 | MCP server for Claude Code/Codex/Cursor; review stills | HTML canvas `render(t)` → H.264 MP4 | Local (Node/ffmpeg/Chrome); MCP agent integration | Mac hardware H.264 (VideoToolbox) via WebCodecs | Yes (non-commercial) |
+| Manim (Community) | MIT (double-licensed) | Python | CPU-bound; depends on scene complexity; OpenGL renderer uses GPU | None built-in (code-first; external editors) | CLI render to video/GIF; scene-based `self.play` | None | OpenGL/GLSL (ManimGL); CE uses Cairo/OpenGL | Yes |
+| MoviePy | MIT | Python | Slow: 86.6s for 30s TPL-30 (data import/export overhead) | None (library) | Compose/edit clips, overlays, effects | None (uses ffmpeg) | No (CPU ffmpeg) | Yes |
+| Shotstack | Proprietary cloud API (editor SDK source-available, PolyForm Shield) | JSON spec (language-agnostic) | ~20s per minute of video (cloud, low-level optimized) | Cloud dashboard + white-label editor SDK | Cloud render API, templates, webhooks | Shotstack cloud (their infra) | Cloud (multi-threaded CPU optimized) | No (source-available SDK) |
+| Creatomate | Proprietary (API service); Preview SDK MIT | JSON templates (language-agnostic) | Seconds–minutes (cloud; depends on length/complexity) | Web template editor | Cloud render API (MP4/GIF/JPEG/PNG) | Creatomate cloud | Cloud | No (Preview SDK MIT) |
+| LTX (LTX-2.x) | LTX-2.x Community License (free < $10M revenue) | Python (Diffusion Transformer) | Near real-time: 10s video in 6.8s on Nvidia superchips | LTX Desktop (NLE + on-device AI gen) | Text-to-video, image-to-video, retake/extend | Local GPU + cloud (Lightricks) | Yes (Nvidia, 32GB+ VRAM) | Open weights (community license) |
+| Remotion | Remotion License (free individuals/≤3 employees; paid above) | TypeScript/React | ~18s for 30s TPL-30 (browser + ffmpeg) | Remotion Studio (preview) | `renderMedia`/CLI, Lambda/Cloud Run, parallel encoding | Optional cloud (Lambda/Cloud Run) | Browser (WebCodecs optional) | Source-available (not OSI) |
+| HyperFrames | Apache-2.0 | HTML/CSS/GSAP (TypeScript CLI) | Headless Chrome + FFmpeg (varies by scene) | CLI preview; browser-based | Render MP4/WebM from HTML compositions | None (local) | Chrome (Puppeteer) | Yes |
+| OpenMontage | AGPL-3.0 | Python (73%), HTML/JS/TS | Depends on providers (local or cloud) | Agent-driven (no traditional editor; 12 pipelines) | 12 production pipelines, 100+ tools, 700+ skills | FAL/Runway/HeyGen/ElevenLabs/OpenAI/Google/xAI/Pexels + local (WAN/LTX/SD) | Local GPU optional | Yes |
+| OpenFilm | MIT | HTML/CSS (web pages) | Studio local render (varies) | OpenFilm Studio (browser: Assets/Layers/Viewer/Inspector/Timeline) | Code agent writes film as web pages; studio edits/export | Services: VO/music/pictures/video/transcripts | Browser | Yes |
+| fframes | MIT | Rust (SVG) | GPU-accelerated (fast: Skia/wgpu, layer caching) | Preview scrubber (scene jump with brackets) | Render MP4 via ffmpeg (CPU backend also available) | None | Yes (Skia/wgpu: Vulkan/Metal/DX12) | Yes |
+| FFmpeg | LGPL/GPL (libraries GPL for x264/265) | C | Fastest baseline: 7.5s for 30s TPL-30 | None (CLI) | Encode/decode/filter/mux; foundation for most tools | None (local) | Optional (NVENC/VideoToolbox/QSV via hwaccel) | Yes |
+
+Notes:
+- "Render Speed" figures come from the videobycode TPL-30 benchmark (30s 1080p, h264+aac) where available; otherwise from official docs/benchmarks.
+- Shotstack/Creatomate are cloud APIs (not self-hosted); LTX is an AI video generation model with an NLE desktop app.
+- OpenMontage/OpenFilm/fframes are agentic/code-first production systems; editors range from none (agent-driven) to local browser studios.
+- License column reflects the primary code license; some tools bundle components under different licenses (e.g., Foldline includes MIT lemo-opuscar; fframes MIT; FFmpeg GPL for x264).

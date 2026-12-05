@@ -1,0 +1,103 @@
+# Feature Matrix: openfilm/openfilm → vicp
+
+Source: https://github.com/openfilm/openfilm (cloned at `/tmp/opencode/refs/openfilm`, shallow). License: MIT. All rows inherit license MIT unless noted.
+
+## Legend
+
+- **Priority**: P0 = core parity / must-have for vicp's MCP video workflow; P1 = strong value, schedule next; P2 = nice-to-have / ecosystem.
+- **vicp mapping**: existing vicp capability or gap.
+- **Deps**: upstream/runtime dependencies.
+
+## Core film format & rendering
+
+| # | Feature | Description | vicp mapping | Priority | Deps |
+|---|---|---|---|---|---|
+| 1 | Film container (`film.html`) | HTML document: viewport stage, tracks as `<section>`, clips as `<iframe>/<video>/<img>/<audio>`, CSS for placement/look, `overrides` JSON for hand edits | vicp timeline JSON (layers) is the analog; film.html could become an import/export format | P1 | ffmpeg, browser |
+| 2 | Deterministic `frame(t)` page protocol | Page exposes `window.film = { frame(t, how), duration, ready, width, height }`; host calls frame at arbitrary t/sample/preview | vicp `preview_frame`/`still_save` and compositor; could adopt page-based rendering | P1 | Chromium, ffmpeg |
+| 3 | Host clock control | Host pins `performance.now`, `Date`, `Math.random`, CSS/Web Animations to frame `t`; prelude `FILM_CLOCK` | vicp frame-index determinism already; reuse concept for previews | P1 | Chromium |
+| 4 | Media fragments `#t=in,out` | Trim source seconds per clip; `#track=N` for multi-track audio | vicp layer start/end frames; asset trim | P0 | ffprobe |
+| 5 | Clip transforms (at, speed, reverse, volume, muted, disabled) | Placement, playback rate, reverse, gain, mute, disabled-but-timed | vicp transform/enter/exit; speed reverse gap | P1 | ffmpeg |
+| 6 | CSS placement & animation | `left/top/width/height/rotate`, CSS keyframes on clip time, `--clip-length`, `--fx-*` custom props | vicp transform JSON + enter/idle/exit motions | P1 | CSS engine |
+| 7 | 3D CSS pictures | `--fx-z/rx/ry/ax/ay` perspective camera for layered 3D | vicp 3D via Blender only; could add lightweight 3D | P2 | CSS 3D |
+| 8 | Color grading `--of-lut` | CTF/CLF/.cube LUT chains, HDR (HLG/PQ) handling, SDR output | vicp has no color grading tool; gap | P1 | OpenColorIO-ish |
+| 9 | Vision effects (cutout, beauty, chroma key) | Background removal, face retouch, chroma key with quality modes | vicp has no matting/beauty; gap | P2 | ONNX/MediaPipe models |
+| 10 | Overrides (hand edits) | Person's tweaks stored in clip `overrides` (text, style, t/s/r, fade, volume points, lock, split) applied after frame | vicp timeline has no separate override layer; gap | P1 | film lib |
+| 11 | WebVTT words & captions | Sidecar `.vtt` with word timestamps; caption tracks with CSS `::cue` styling and regions | vicp `captions_export` (SRT/VTT/ASS) | P0 | whisper |
+| 12 | Caption tracks | `<track kind="captions">` drawn by host over tracks below | vicp captions layer | P0 | WebVTT |
+| 13 | Sound mixing | Audio clips + video sound, volume automation points, fades, muted/hidden tracks | vicp audio array + audio_effects | P0 | ffmpeg/pyo |
+| 14 | Compound clips | A film as a clip of another film (`<iframe src=".../film.html">`) | vicp no nested timelines; gap | P2 | film lib |
+| 15 | Render (film→MP4) | Frame-by-frame render with device pixel ratio, motion-blur samples, parallel frames, resume/ranges | vicp `render` (parallel segments, GPU encoder, loudness) | P0 | ffmpeg, Chromium |
+| 16 | Render resume/ranges | Render a stretch `a-b` or resume partial renders | vicp render jobs can be cancelled/status; resume gap | P1 | ffmpeg |
+| 17 | Look / inspection | Contact sheet of whole film, single frame, stretch, cut checks, loudness vs target, determinism check | vicp `inspect_frame`, `contact_sheet`, `quality_check` | P0 | ffmpeg, Pillow |
+| 18 | Determinism rule | Same `t`+`how` → same picture; hosts scrub/render parallel | vicp frames are pure functions of index | P0 | - |
+
+## Editors
+
+| # | Feature | Description | vicp mapping | Priority | Deps |
+|---|---|---|---|---|---|
+| 19 | Screening | Watch film full size; point/circle regions; drag stretches; scrub/zoom strip; agent sees selections | vicp dashboard preview; no pointing UI | P2 | browser |
+| 20 | Edit (Cut) | Full timeline: trim, split, reorder, speed, volume, fades, crop, grade, subtitles, VO, export to NLE | vicp timeline editor + dashboard | P1 | film lib |
+| 21 | Canvas | Board for planning: notes, images, clips, voices; generate via services; send to timeline | vicp has no planning board | P2 | media |
+| 22 | Color | Scopes, wheels, curves, LUTs; preview=export | vicp no color grading; gap | P1 | color transforms |
+
+## Agent integration
+
+| # | Feature | Description | vicp mapping | Priority | Deps |
+|---|---|---|---|---|---|
+| 23 | MCP server (`openfilm mcp`) | Exposes plugin actions as MCP tools over stdio JSON-RPC; `_confirmed` for spend/send; tools re-listed on plugin changes | vicp is itself an MCP server (FastAPI/streamable HTTP) | P0 | MCP SDK |
+| 24 | Actions framework | Declarative actions with JSON Schema input, effects read/write/spend/send, command/agent/MCP surfaces | vicp MCP tools + catalog; could adopt action descriptors | P1 | zod-like |
+| 25 | Agent skills (SKILL.md) | Skills teach agents; `requires` dependency resolution; skills as plugins | vicp prompts (e.g. explainer_video) | P2 | - |
+| 26 | Agent pointing/refs | Chat references carry link/kind/label/facts/image; hover/reveal/frame | vicp no chat UI; N/A | P2 | - |
+| 27 | Overrides as hand edits | Studio saves user tweaks in `overrides`, not page code; agent can rewrite page safely | vicp timeline edits are direct; no separation | P1 | film lib |
+
+## Plugin & community ecosystem
+
+| # | Feature | Description | vicp mapping | Priority | Deps |
+|---|---|---|---|---|---|
+| 28 | Plugin manifest (Agent Plugin 1.0 + openfilm ns) | Manifest with requires, workbench, blocks, opens, shares, permissions, actions, services | vicp has no plugin system | P2 | - |
+| 29 | Plugin workbenches | Custom elements/programs/pages as editors with blocks | vicp dashboard could host plugins | P2 | React |
+| 30 | Plugin services | Media generation services with keys, models, door proxy | vicp has engines/models but no plugin services | P1 | - |
+| 31 | Connectors (mcp.json) | Remote/stdio MCP servers wired into agent | vicp could expose connectors | P2 | MCP |
+| 32 | Community (plugins/assets/skills/examples) | Sharing, review, install from Community | vicp no community; N/A | P2 | - |
+| 33 | Version history / 3-way merge | Project folder versions, kept files, state, summary, merge handlers, restore | vicp sessions/action log; merge gap | P1 | git-like |
+| 34 | Project folder model | `film.html` + assets + `.openfilm/` state; linked (not copied) media; found when moved | vicp SQLite + content-addressed blobs | P1 | fs |
+| 35 | Links (`film.html#clip-id`, `#t=`, `#xywh=`) | Uniform link form for clips/moments/regions | vicp could adopt for previews | P2 | - |
+
+## Media & assets
+
+| # | Feature | Description | vicp mapping | Priority | Deps |
+|---|---|---|---|---|---|
+| 36 | Media library (`openfilm get`) | Person's media + free library (music/SFX/stickers) + connected services | vicp asset_import + catalog | P1 | services |
+| 37 | Media facts (ffprobe) | Duration, dimensions, audio presence per file | vicp asset metadata | P0 | ffprobe |
+| 38 | Text-to-speech / voices | Service-based TTS (ElevenLabs etc.) + local | vicp `tts` (coqui) | P0 | coqui |
+| 39 | Speech-to-text | Whisper word timings | vicp `stt` (faster-whisper) | P0 | faster-whisper |
+| 40 | Background removal / matting | Cutout modes, edge softness, despill, chroma key | vicp no matting; gap | P2 | vision models |
+| 41 | Face beauty retouch | Beauty params (smooth, warm, slim, etc.) | vicp no beauty; gap | P2 | face models |
+
+## Color & look
+
+| # | Feature | Description | vicp mapping | Priority | Deps |
+|---|---|---|---|---|---|
+| 42 | Color transforms (.ctf/.clf/.cube) | OCIO-style LUTs applied to video at bit depth | vicp no LUT/color grading | P1 | color libs |
+| 43 | Color scopes/wheels/curves | Grade editor UI | vicp no grading UI | P2 | - |
+
+## Canvas/planning
+
+| # | Feature | Description | vicp mapping | Priority | Deps |
+|---|---|---|---|---|---|
+| 44 | Canvas board | Nodes (notes, files, make nodes with versions), wires, groups; apply ops | vicp no planning board | P2 | React |
+| 45 | Canvas generate | Make images/video/sound via services; versions | vicp asset generation via engines | P1 | services |
+
+## Additional
+
+| # | Feature | Description | vicp mapping | Priority | Deps |
+|---|---|---|---|---|---|
+| 46 | Overrides volume automation | Per-clip volume points with cubic easing | vicp audio gain; could adopt | P1 | ffmpeg |
+| 47 | Clip fades | Fade in/out seconds on picture+sound | vicp enter/exit motions | P1 | - |
+| 48 | Reverse playback | Reverse video picture+sound | vicp no reverse; gap | P2 | ffmpeg |
+| 49 | Disabled clips | Keep timing but skip draw/sound | vicp layer enable/disable gap | P2 | - |
+| 50 | Speed 0.1-100 | Playback rate with pitch-preserving sound | vicp no speed control; gap | P1 | ffmpeg |
+
+## Summary
+
+OpenFilm's most directly reusable ideas for vicp: deterministic frame(t) pages, film.html as a portable edit format, WebVTT word captions, LUT color grading, overrides separating hand edits from generated code, MCP action exposure, media facts, and look/inspection tooling.

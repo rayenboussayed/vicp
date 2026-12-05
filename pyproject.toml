@@ -51,13 +51,52 @@ dev = [
     "mypy>=2.4.1",
     "vulture>=2.14",
     "deptry>=0.20",
+    "import-linter>=2.0",
 ]
 
 [project.scripts]
-vicp = "vicp.__main__:main"
+vicp = "vicp.server.__main__:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["vicp"]
+
+[tool.importlinter]
+root_packages = ["vicp"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "core must not import server"
+type = "layers"
+layers = [
+    "vicp.server",
+    "vicp.core",
+]
+
+[[tool.importlinter.contracts]]
+name = "core must not import framework libs"
+type = "forbidden"
+source_modules = ["vicp.core"]
+forbidden_modules = [
+    "fastapi", "starlette", "uvicorn", "jinja2", "mcp",
+]
+
+[[tool.importlinter.contracts]]
+name = "media must not import engines"
+type = "forbidden"
+source_modules = ["vicp.core.media"]
+forbidden_modules = ["vicp.core.engines"]
+
+[[tool.importlinter.contracts]]
+name = "engines must not import service"
+type = "forbidden"
+source_modules = ["vicp.core.engines"]
+forbidden_modules = ["vicp.core.service"]
+
+[[tool.importlinter.contracts]]
+name = "media must not import service"
+type = "forbidden"
+source_modules = ["vicp.core.media"]
+forbidden_modules = ["vicp.core.service"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -102,7 +141,7 @@ ignore = ["PLR0913", "PLR0917", "PLR0915", "PLR2004", "S603", "S607", "PLR0911",
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S", "PLR", "ARG", "N", "PT011", "PT018", "PLW0108", "E731"]
 # registry entries share one call signature, whether or not each uses every argument
-"vicp/media/{fx,transitions,audio}.py" = ["ARG001"]
+"vicp/core/media/{fx,transitions,audio}.py" = ["ARG001"]
 
 [tool.mypy]
 python_version = "3.13"
@@ -142,7 +181,7 @@ ignore_decorators = [
 extend_exclude = ["tests/perf", "tests/e2e"]
 # Optional extras and dev tools are imported lazily or only in specific
 # environments; bmesh/mathutils ship inside the bpy wheel.
-per_rule_ignores = { DEP001 = ["bmesh", "mathutils"], DEP002 = ["httpx", "pytest", "pytest-cov", "coverage", "ruff", "mypy", "vulture", "deptry", "faster-whisper", "coqui-tts", "six", "jinja2", "python-multipart", "opentelemetry-api"], DEP003 = ["imageio-ffmpeg", "starlette"] }
+per_rule_ignores = { DEP001 = ["bmesh", "mathutils"], DEP002 = ["httpx", "pytest", "pytest-cov", "coverage", "ruff", "mypy", "vulture", "deptry", "import-linter", "faster-whisper", "coqui-tts", "six", "jinja2", "python-multipart", "opentelemetry-api"], DEP003 = ["imageio-ffmpeg", "starlette"] }
 
 [tool.deptry.package_module_name_map]
 Pillow = "PIL"

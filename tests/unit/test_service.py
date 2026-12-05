@@ -13,12 +13,12 @@ from typing import Any
 
 import pytest
 from PIL import Image
+from vicp.engines.blender import BlenderScene, Object3D
+from vicp.media.text import find_font
 
 from tests.conftest import b64
 from vicp import service as service_mod
 from vicp.db import FINISHED, Job, JobStatus, NotFoundError
-from vicp.engines.blender import BlenderScene, Object3D
-from vicp.media.text import find_font
 from vicp.sandbox import SourceError
 from vicp.schemas import Effect, Timeline
 from vicp.service import Service, lint_timeline

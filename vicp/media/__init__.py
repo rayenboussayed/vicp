@@ -1,11 +1,24 @@
-"""Media layer: compositing, effects, audio, captions, encoding and quality control."""
+# Backward-compat shim (remove in v0.5.0): re-exports vicp.core.media.
+import sys
 
-# Optional Skia backend (importable only when skia is installed).
-try:
-    from .skia_canvas import SkiaCanvas
-    from .skia_canvas import skia_available as _skia_available
-except ImportError:  # pragma: no cover - skia not installed
-    SkiaCanvas = None  # type: ignore[assignment,misc]
+import vicp.core.media as _impl
 
-    def _skia_available() -> bool:
-        return False
+sys.modules[__name__] = _impl
+
+_SUBMODULES = [
+    "audio",
+    "captions",
+    "colors",
+    "compositor",
+    "easing",
+    "ffmpeg",
+    "fx",
+    "qc",
+    "registry",
+    "text",
+    "transitions",
+]
+for _name in _SUBMODULES:
+    _mod = __import__(f"vicp.core.media.{_name}", fromlist=[_name])
+    sys.modules[f"vicp.media.{_name}"] = _mod
+    setattr(_impl, _name, _mod)

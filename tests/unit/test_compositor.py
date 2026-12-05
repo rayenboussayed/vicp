@@ -8,9 +8,9 @@ from typing import Any, get_args
 
 import numpy as np
 import pytest
+from vicp.media.compositor import Compositor, State, apply_idle, apply_motion, interpolate
 
 from vicp.media import compositor as comp_mod
-from vicp.media.compositor import Compositor, State, apply_idle, apply_motion, interpolate
 from vicp.schemas import IdleType, MotionType, Timeline
 
 W, H = 320, 180

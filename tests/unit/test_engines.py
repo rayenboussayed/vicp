@@ -15,10 +15,10 @@ from typing import Any, ClassVar
 import pytest
 from PIL import Image
 from pydantic import ValidationError
+from vicp.engines.models import ModelManager
 
 from tests.conftest import FF
 from vicp.engines import blender, models, speech
-from vicp.engines.models import ModelManager
 from vicp.jobs import ModelCache
 
 # Heavy optional engines: bpy wheel is ~430MB and Blender binaries are not

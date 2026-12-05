@@ -8,10 +8,10 @@ import numpy as np
 import pytest
 from PIL import Image
 from pydantic import ValidationError
+from vicp.media.fx import EFFECTS, FxTime
 
 from tests.conftest import rgba
 from vicp.media import captions, colors, easing, fx, text, transitions
-from vicp.media.fx import EFFECTS, FxTime
 from vicp.schemas import Ease, TextSource, Transition, Word
 
 FT = FxTime(f=3, t=0.1, u=0.5)

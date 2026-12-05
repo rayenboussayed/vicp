@@ -24,12 +24,12 @@ from pydantic import ValidationError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from ..assets import check_name
-from ..config import Encoder, PoolName, Preset
-from ..db import JsonValue, NotFoundError
-from ..engines.models import Engine
+from ...core.assets import check_name
+from ...core.config import Encoder, PoolName, Preset
+from ...core.db import JsonValue, NotFoundError
+from ...core.engines.models import Engine
+from ...core.service import Service
 from ..mcp_server import build_server
-from ..service import Service
 
 TEMPLATES = Jinja2Templates(directory=Path(__file__).with_name("templates"))
 COOKIE = "vicp_token"
