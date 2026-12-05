@@ -23,6 +23,18 @@ def client(tmp_path: Path) -> TestClient:
         yield c
 
 
+def test_edit_endpoints(client: TestClient) -> None:
+    r = client.post("/api/edit/grade/validate", json={"lut_path": None, "brightness": 1.2, "contrast": 1.1})
+    assert r.status_code == 200
+    assert r.json()["brightness"] == 1.2
+    r2 = client.post("/api/edit/captions/parse", json={"text": "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nhi\n"})
+    assert r2.status_code == 200
+    assert r2.json()["cue_count"] == 1
+    r3 = client.post("/api/edit/color/rgba", json={"hex_color": "#ff8800"})
+    assert r3.status_code == 200
+    assert r3.json()["r"] == 255
+
+
 def test_film_parse_and_backlot(client: TestClient, tmp_path: Path) -> None:
     r = client.post("/api/editors/film/parse", json={"html": "<html><body><section></section></body></html>"})
     assert r.status_code == 200

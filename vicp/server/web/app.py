@@ -343,9 +343,11 @@ def create_app(svc: Service) -> FastAPI:
 
     # -------------------------------------------------------------------------------- editors/backlot
     from .backlot import router as backlot_router
+    from .edit_editor import router as edit_router
     from .editors import router as editors_router
 
     app.include_router(backlot_router)
+    app.include_router(edit_router)
     app.include_router(editors_router)
 
     app.mount("/", mcp_app)  # serves /mcp; mounted last so the routes above win

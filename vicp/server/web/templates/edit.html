@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Edit editor{% endblock %}
+{% block content %}
+<section class="p-6">
+  <h1 class="text-2xl font-bold">Edit editor</h1>
+  <p class="text-sm opacity-70">Timeline, grade, subtitles and VO backed by core media.</p>
+  <form id="grade" class="mt-4 space-y-2" hx-post="/api/edit/grade/validate" hx-target="#grade-out">
+    <input name="lut_path" placeholder="path to .cube (optional)" class="input input-bordered w-full" />
+    <input name="brightness" type="number" step="0.1" value="1.0" class="input input-bordered" />
+    <input name="contrast" type="number" step="0.1" value="1.0" class="input input-bordered" />
+    <button class="btn btn-primary" type="submit">Validate grade</button>
+  </form>
+  <pre id="grade-out" class="mt-2 text-xs"></pre>
+</section>
+{% endblock %}
