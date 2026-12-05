@@ -1,13 +1,30 @@
 {% extends "base.html" %}
 {% block title %}Screening editor{% endblock %}
 {% block content %}
-<section class="p-6">
+<section class="p-6 space-y-4">
   <h1 class="text-2xl font-bold">Screening editor</h1>
   <p class="text-sm opacity-70">Watch a film full-size; point at a moment or region for the agent.</p>
-  <form class="mt-4 space-y-2" hx-post="/api/screening/film/inspect" hx-target="#out">
-    <textarea name="html" class="textarea textarea-bordered w-full" rows="6" placeholder="film.html"></textarea>
-    <button class="btn btn-primary" type="submit">Inspect film</button>
-  </form>
-  <pre id="out" class="mt-2 text-xs"></pre>
+
+  <div id="stage" class="relative border rounded-lg overflow-hidden bg-black" style="width:320px;height:180px">
+    <canvas id="canvas" width="320" height="180"></canvas>
+  </div>
+  <div class="flex gap-2">
+    <button class="btn btn-sm" onclick="inspect()">Inspect film</button>
+    <button class="btn btn-sm" onclick="point()">Point at center</button>
+  </div>
+  <textarea id="html" class="textarea textarea-bordered w-full" rows="6" placeholder="film.html"></textarea>
+  <pre id="out" class="text-xs bg-base-200 p-2 rounded"></pre>
 </section>
+<script>
+async function inspect() {
+  const html = document.getElementById('html').value;
+  const r = await fetch('/api/screening/film/inspect', {method:'POST', headers:{'Content-Type':'application/json','HX-Request':'true'}, body: JSON.stringify({html})});
+  document.getElementById('out').textContent = await r.text();
+}
+async function point() {
+  const html = document.getElementById('html').value;
+  const r = await fetch('/api/screening/point', {method:'POST', headers:{'Content-Type':'application/json','HX-Request':'true'}, body: JSON.stringify({html, x: 160, y: 90})});
+  document.getElementById('out').textContent = await r.text();
+}
+</script>
 {% endblock %}
