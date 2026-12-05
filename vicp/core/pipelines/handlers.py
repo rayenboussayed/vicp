@@ -135,6 +135,44 @@ def cinematic_compose_handler(cp: Checkpoint) -> StageResult:
     return StageResult(stage="compose", ok=True, data=cp.data)
 
 
+def clip_ingest_handler(cp: Checkpoint) -> StageResult:
+    source = cp.data.get("source", "source.mp4")
+    cp.data["ingest"] = {"source": source, "duration_s": 120.0, "scenes": 12}
+    return StageResult(stage="ingest", ok=True, data=cp.data)
+
+
+def clip_rank_handler(cp: Checkpoint) -> StageResult:
+    scenes = cp.data.get("ingest", {}).get("scenes", 0)
+    cp.data["rank"] = {"candidates": [{"id": i, "score": round(0.9 - i * 0.05, 2)} for i in range(min(scenes, 5))]}
+    return StageResult(stage="rank", ok=True, data=cp.data)
+
+
+def clip_cut_handler(cp: Checkpoint) -> StageResult:
+    cands = cp.data.get("rank", {}).get("candidates", [])
+    cp.data["cut"] = {"clips": [{"id": c["id"], "start": c["id"] * 10.0, "end": c["id"] * 10.0 + 30.0} for c in cands]}
+    return StageResult(stage="cut", ok=True, data=cp.data)
+
+
+def clip_caption_handler(cp: Checkpoint) -> StageResult:
+    clips = cp.data.get("cut", {}).get("clips", [])
+    cp.data["caption"] = {"clips": [{"id": c["id"], "captions": "auto"} for c in clips]}
+    return StageResult(stage="caption", ok=True, data=cp.data)
+
+
+def clip_compose_handler(cp: Checkpoint) -> StageResult:
+    cp.data["compose"] = {"outputs": ["clip_0.mp4", "clip_1.mp4"], "qc": "passed"}
+    return StageResult(stage="compose", ok=True, data=cp.data)
+
+
+CLIP_FACTORY_HANDLERS: dict[str, Any] = {
+    "ingest": clip_ingest_handler,
+    "rank": clip_rank_handler,
+    "cut": clip_cut_handler,
+    "caption": clip_caption_handler,
+    "compose": clip_compose_handler,
+}
+
+
 AVATAR_HANDLERS: dict[str, Any] = {
     "script": avatar_script_handler,
     "avatar_select": avatar_select_handler,

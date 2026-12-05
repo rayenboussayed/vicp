@@ -1,0 +1,43 @@
+"""E2E-ish: exercise cloned core modules via HTTP endpoints."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from vicp.core.config import Settings
+from vicp.core.service import Service
+from vicp.server.web.app import create_app
+
+
+@pytest.fixture
+def client(tmp_path: Path) -> TestClient:
+    settings = Settings(data_dir=tmp_path / "data", allowed_hosts=["testserver"])
+    svc = Service(settings)
+    with TestClient(create_app(svc)) as c:
+        yield c
+
+
+def test_film_parse_endpoint(client: TestClient) -> None:
+    r = client.post("/api/editors/film/parse", json={"html": "<html><body><section></section></body></html>"})
+    assert r.status_code == 200
+    assert r.json()["width"] == 1920
+
+
+def test_profiles_endpoint(client: TestClient) -> None:
+    r = client.get("/api/editors/profiles")
+    assert r.status_code == 200
+    assert any(p["name"] == "tiktok" for p in r.json())
+
+
+def test_qc_risk_endpoint(client: TestClient) -> None:
+    r = client.post("/api/editors/qc/slideshow-risk", json={"repetition": 0.5, "shot_intent": 0.8})
+    assert r.status_code == 200
+    assert 0 <= r.json()["score"] <= 1
+
+
+def test_lut_endpoint(client: TestClient) -> None:
+    r = client.post("/api/editors/lut/load", json={"path": "/nope.cube"})
+    assert r.status_code == 404

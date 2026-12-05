@@ -1,0 +1,29 @@
+name: clip_factory
+description: Clip factory pipeline (batch ranked short-form clips from one long source)
+render_runtime: remotion
+platform_profiles:
+  - youtube_shorts
+  - tiktok
+  - instagram_reels
+stages:
+  - name: ingest
+    director_skill: pipelines/clip_factory/ingest
+    tools: [transcribe, scene_detect]
+    human_gate: false
+  - name: rank
+    director_skill: pipelines/clip_factory/rank
+    tools: [clip_rank]
+    human_gate: false
+  - name: cut
+    director_skill: pipelines/clip_factory/cut
+    tools: [clip_cut]
+    human_gate: false
+  - name: caption
+    director_skill: pipelines/clip_factory/caption
+    tools: [captions]
+    human_gate: false
+  - name: compose
+    director_skill: pipelines/clip_factory/compose
+    tools: [render, quality_check]
+    human_gate: false
+    success_gate: delivery_promise
