@@ -23,6 +23,15 @@ def client(tmp_path: Path) -> TestClient:
         yield c
 
 
+def test_color_endpoints(client: TestClient) -> None:
+    r = client.post("/api/color/lut/inspect", json={"path": "/nope.cube"})
+    assert r.status_code == 200
+    assert r.json()["valid"] is False
+    r2 = client.post("/api/color/color/rgba", json={"hex_color": "#00ff00"})
+    assert r2.status_code == 200
+    assert r2.json()["g"] == 255
+
+
 def test_canvas_endpoints(client: TestClient) -> None:
     r = client.post("/api/canvas/board/validate", json={"items": [{"kind": "note"}, {"kind": "clip"}]})
     assert r.status_code == 200
