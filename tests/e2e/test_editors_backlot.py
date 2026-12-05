@@ -23,6 +23,12 @@ def client(tmp_path: Path) -> TestClient:
         yield c
 
 
+def test_screening_endpoints(client: TestClient) -> None:
+    r = client.post("/api/screening/film/inspect", json={"html": "<html><body><section></section></body></html>"})
+    assert r.status_code == 200
+    assert r.json()["width"] == 1920
+
+
 def test_edit_endpoints(client: TestClient) -> None:
     r = client.post("/api/edit/grade/validate", json={"lut_path": None, "brightness": 1.2, "contrast": 1.1})
     assert r.status_code == 200

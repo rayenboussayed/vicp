@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Screening editor{% endblock %}
+{% block content %}
+<section class="p-6">
+  <h1 class="text-2xl font-bold">Screening editor</h1>
+  <p class="text-sm opacity-70">Watch a film full-size; point at a moment or region for the agent.</p>
+  <form class="mt-4 space-y-2" hx-post="/api/screening/film/inspect" hx-target="#out">
+    <textarea name="html" class="textarea textarea-bordered w-full" rows="6" placeholder="film.html"></textarea>
+    <button class="btn btn-primary" type="submit">Inspect film</button>
+  </form>
+  <pre id="out" class="mt-2 text-xs"></pre>
+</section>
+{% endblock %}
