@@ -1,7 +1,7 @@
 # vicp continuous integration: lint, types, dead code, dependency hygiene,
 # tests and a Docker build check. Runs on every push to main and every PR.
 #
-# Python is pinned to 3.13 because the bpy wheel (vidmcp[blender] extra) only
+# Python is pinned to 3.13 because the bpy wheel (vicp[blender] extra) only
 # ships cp313 wheels; the runtime also targets 3.13 in Dockerfile.
 # Model-weight tests (marked `models`, ~215 MB download) are excluded from the
 # default run; run them explicitly with `-m models` on a machine with network.
