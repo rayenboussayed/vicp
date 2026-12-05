@@ -416,6 +416,26 @@ class Compositor:
             self._particles[key] = np.random.default_rng(spec.seed).random((spec.count, 5))
         x, y, radius, alpha = _particle_geometry(spec, self._particles[key], t * spec.speed, self.w, self.h)
         channel_red, channel_green, channel_blue, channel_alpha = rgba(spec.color)
+        # Optional Skia fast path: vector circle draw on a GPU/CPU Skia surface.
+        # Any failure (import, driver, readback) disables skia for the rest of the
+        # render and falls through to the numpy mask path below (identical output).
+        skia_canvas = self.skia_canvas
+        if skia_canvas is not None and self.backend == "skia":
+            try:
+                skia_canvas.clear((0, 0, 0, 0))
+                for x_px, y_px, radius_px, alpha_val in zip(x * self.w, y * self.h, radius, alpha, strict=True):
+                    if float(alpha_val) > 0.01 and float(radius_px) > 0:
+                        skia_canvas.draw_circle(
+                            float(x_px),
+                            float(y_px),
+                            float(radius_px),
+                            (channel_red, channel_green, channel_blue, int(channel_alpha * float(alpha_val))),
+                        )
+                arr = skia_canvas.to_numpy()
+                return Image.fromarray(np.ascontiguousarray(arr))
+            except Exception:  # pragma: no cover - skia environment dependent
+                self.backend = "pillow"
+                self._skia = None
         h, w = self.h, self.w
         xs = np.asarray(x, dtype=np.float64) * w
         ys = np.asarray(y, dtype=np.float64) * h

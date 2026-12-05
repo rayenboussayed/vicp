@@ -113,6 +113,17 @@ class Settings(BaseSettings):
         return "pillow"
 
     @property
+    def graphics_gpu(self) -> bool:
+        """Whether to attempt the Skia GPU (GrDirectContext) backend.
+
+        ``VICP_GRAPHICS_GPU`` accepts ``auto``/``1``/``true``/``0``/``false``/``cpu``.
+        GPU is attempted only when skia is available; any failure falls back to
+        the CPU raster surface, then to Pillow.
+        """
+        requested = os.environ.get("VICP_GRAPHICS_GPU", "auto").strip().lower()
+        return requested not in {"0", "false", "no", "off", "cpu"} and skia_available()
+
+    @property
     def work_dir(self) -> Path:
         return self.data_dir / "work"
 

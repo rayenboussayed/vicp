@@ -47,6 +47,11 @@ Skia needs the system `libegl1` (and `libgl1`) packages. They are already in the
 local install add them to your OS package manager (`apt install libegl1 libgl1`). The backend is
 selected at process start from `VICP_GRAPHICS_BACKEND` and is reported by `server_status`.
 
+GPU acceleration is attempted automatically when `VICP_GRAPHICS_BACKEND=skia` (set
+`VICP_GRAPHICS_GPU=0` to force the CPU raster surface). Any GPU failure (missing driver, context
+creation error, readback failure) falls back to the CPU raster surface, and any Skia failure falls
+back to Pillow, so a render never crashes because of the graphics backend.
+
 Claude Desktop or any stdio client:
 
 ```json

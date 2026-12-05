@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import math
 from typing import Any
@@ -22,6 +23,27 @@ def skia_available() -> bool:
     return _SKIA_AVAILABLE
 
 
+def _make_gpu_surface(width: int, height: int) -> tuple[Any, Any]:
+    """Best-effort GPU surface via GrDirectContext. Returns (surface, context) or (None, None).
+
+    Falls back to CPU raster on any failure. Never raises.
+    """
+    if not _SKIA_AVAILABLE:
+        return None, None
+    try:
+        context = skia.GrDirectContext.MakeGL()
+        if context is None:
+            return None, None
+        info = skia.ImageInfo.MakeN32Premul(width, height)
+        surface = skia.Surface.MakeRenderTarget(context, skia.Budgeted.kNo, info)
+        if surface is None:
+            context.abandonContext()
+            return None, None
+        return surface, context
+    except Exception:  # pragma: no cover
+        return None, None
+
+
 class SkiaCanvas:
     """A raster canvas that draws into a caller-owned RGBA numpy array.
 
@@ -29,27 +51,49 @@ class SkiaCanvas:
     same buffer (no copy), so the compositor frame pipeline is unchanged.
     """
 
-    def __init__(self, width: int, height: int) -> None:
+    def __init__(self, width: int, height: int, gpu: bool = False) -> None:
         if not _SKIA_AVAILABLE:
             raise RuntimeError("skia is not available; install vicp[graphics] and libegl1")
         self.width = width
         self.height = height
+        self.gpu = False
         self._array = np.zeros((height, width, 4), dtype=np.uint8)
-        self._surface = skia.Surface(self._array)
+        self._context: Any = None
+        self._surface: Any = None
+        if gpu:
+            self._surface, self._context = _make_gpu_surface(width, height)
+            if self._surface is not None:
+                self.gpu = True
+        if self._surface is None:
+            self._surface = skia.Surface(self._array)
+            self.gpu = False
         self._canvas = self._surface.getCanvas()
+
+    def close(self) -> None:
+        if self._context is not None:
+            with contextlib.suppress(Exception):  # pragma: no cover
+                self._context.abandonContext()
+        self._surface = None
+        self._canvas = None
+        self._context = None
 
     def clear(self, color: tuple[int, int, int, int] = (0, 0, 0, 0)) -> None:
         self._canvas.clear(skia.Color(*color))
 
     def to_numpy(self) -> NDArray[np.uint8]:
+        if self.gpu and self._surface is not None:
+            try:
+                img = self._surface.makeImageSnapshot()
+                if img is not None and hasattr(img, "toarray"):
+                    arr = img.toarray()
+                    if arr is not None and arr.shape == self._array.shape:
+                        np.copyto(self._array, arr)
+            except Exception:  # pragma: no cover
+                self.gpu = False
         return self._array
 
     def to_rgb(self) -> NDArray[np.uint8]:
         return self._array[..., :3]
-
-    def close(self) -> None:
-        self._surface = None
-        self._canvas = None
 
     def _paint(self, color: tuple[int, int, int, int], style: Any, stroke_width: float = 1.0) -> Any:
         return skia.Paint(
@@ -193,6 +237,21 @@ class SkiaCanvas:
             doc.close()
         except Exception:  # pragma: no cover
             self.save_png(path.replace(".pdf", ".png"))
+
+
+def make_canvas(width: int, height: int, gpu: bool = True) -> SkiaCanvas:
+    """Create a SkiaCanvas, trying GPU first (auto-detect), falling back to CPU raster.
+
+    Never raises on GPU failure: returns a CPU-raster canvas instead.
+    """
+    import os
+
+    requested = os.environ.get("VICP_GRAPHICS_GPU", "auto").strip().lower()
+    try_gpu = gpu and requested not in {"0", "false", "no", "off", "cpu"}
+    try:
+        return SkiaCanvas(width, height, gpu=try_gpu)
+    except Exception:  # pragma: no cover - defensive
+        return SkiaCanvas(width, height, gpu=False)
 
 
 SKIA_AVAILABLE = _SKIA_AVAILABLE

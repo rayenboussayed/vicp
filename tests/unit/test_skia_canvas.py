@@ -48,3 +48,22 @@ def test_skia_exports() -> None:
     from vicp.media import SkiaCanvas as exported
 
     assert exported is not None
+
+
+def test_make_canvas_cpu_fallback() -> None:
+    from vicp.media.skia_canvas import make_canvas, skia_available
+
+    if not skia_available():
+        pytest.skip("skia not available")
+    # Force CPU raster via env.
+    import os
+
+    os.environ["VICP_GRAPHICS_GPU"] = "0"
+    try:
+        canvas = make_canvas(16, 16, gpu=False)
+        assert canvas.gpu is False
+        arr = canvas.to_numpy()
+        assert arr.shape == (16, 16, 4)
+        canvas.close()
+    finally:
+        os.environ.pop("VICP_GRAPHICS_GPU", None)
