@@ -297,3 +297,25 @@ def test_style_playbook_load() -> None:
         # missing file
         pb2 = load_playbook(Path(d) / "nope.yaml")
         assert pb2.name == "nope"
+
+
+def test_artifacts_validate() -> None:
+    from vicp.core.artifacts import ARTIFACT_TYPES, list_types, validate
+
+    assert len(ARTIFACT_TYPES) == 20
+    assert "script" in list_types()
+    r = validate("script", {"lines": ["a"]})
+    assert r.valid is True
+    r2 = validate("script", {})
+    assert r2.valid is False
+    r3 = validate("bogus", {})
+    assert r3.valid is False
+
+
+def test_stock_sources() -> None:
+    from vicp.core.stock_sources import free_sources, list_sources, sources_for
+
+    assert len(list_sources()) == 17
+    assert all(s.requires_key is False for s in free_sources())
+    vids = sources_for("video")
+    assert len(vids) >= 10
