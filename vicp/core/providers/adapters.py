@@ -1,0 +1,160 @@
+"""Provider adapters (OpenMontage-style): capabilities, cost, latency per provider.
+
+Each adapter is a thin, typed descriptor; real HTTP calls live in engines.
+"""
+
+from __future__ import annotations
+
+from vicp.core.providers.selector import ProviderSpec
+
+# Video generation providers
+VIDEO_PROVIDERS: list[ProviderSpec] = [
+    ProviderSpec(
+        name="fal",
+        capabilities={"video_gen", "image_gen"},
+        quality=0.85,
+        cost_per_unit=0.05,
+        latency_ms=30000,
+        continuity=0.7,
+        agent_skills=["fal"],
+    ),
+    ProviderSpec(
+        name="atlas",
+        capabilities={"video_gen", "image_gen"},
+        quality=0.82,
+        cost_per_unit=0.04,
+        latency_ms=25000,
+        continuity=0.7,
+        agent_skills=["atlas"],
+    ),
+    ProviderSpec(
+        name="kling",
+        capabilities={"video_gen", "image_gen", "tts", "avatar", "lipsync"},
+        quality=0.88,
+        cost_per_unit=0.06,
+        latency_ms=40000,
+        continuity=0.8,
+        agent_skills=["kling"],
+    ),
+    ProviderSpec(
+        name="heygen",
+        capabilities={"video_gen", "avatar", "tts", "translate"},
+        quality=0.8,
+        cost_per_unit=0.07,
+        latency_ms=35000,
+        continuity=0.75,
+        agent_skills=["heygen"],
+    ),
+    ProviderSpec(
+        name="runway",
+        capabilities={"video_gen"},
+        quality=0.9,
+        cost_per_unit=0.10,
+        latency_ms=45000,
+        continuity=0.85,
+        agent_skills=["runway"],
+    ),
+    ProviderSpec(
+        name="ark",
+        capabilities={"video_gen"},
+        quality=0.86,
+        cost_per_unit=0.05,
+        latency_ms=30000,
+        continuity=0.75,
+        agent_skills=["ark"],
+    ),
+]
+
+# Image generation providers
+IMAGE_PROVIDERS: list[ProviderSpec] = [
+    ProviderSpec(
+        name="fal_flux", capabilities={"image_gen"}, quality=0.85, cost_per_unit=0.02, latency_ms=10000, continuity=0.6
+    ),
+    ProviderSpec(
+        name="atlas_seedream",
+        capabilities={"image_gen"},
+        quality=0.83,
+        cost_per_unit=0.015,
+        latency_ms=8000,
+        continuity=0.6,
+    ),
+    ProviderSpec(
+        name="openai_gpt_image",
+        capabilities={"image_gen"},
+        quality=0.9,
+        cost_per_unit=0.04,
+        latency_ms=15000,
+        continuity=0.7,
+    ),
+    ProviderSpec(
+        name="google_imagen",
+        capabilities={"image_gen"},
+        quality=0.87,
+        cost_per_unit=0.03,
+        latency_ms=12000,
+        continuity=0.7,
+    ),
+]
+
+# TTS providers
+TTS_PROVIDERS: list[ProviderSpec] = [
+    ProviderSpec(name="coqui", capabilities={"tts"}, quality=0.75, cost_per_unit=0.0, latency_ms=5000, continuity=0.5),
+    ProviderSpec(
+        name="elevenlabs",
+        capabilities={"tts", "sfx", "music"},
+        quality=0.92,
+        cost_per_unit=0.03,
+        latency_ms=3000,
+        continuity=0.8,
+    ),
+    ProviderSpec(
+        name="openai_tts", capabilities={"tts"}, quality=0.85, cost_per_unit=0.02, latency_ms=4000, continuity=0.7
+    ),
+    ProviderSpec(
+        name="google_tts", capabilities={"tts"}, quality=0.8, cost_per_unit=0.01, latency_ms=4000, continuity=0.7
+    ),
+    ProviderSpec(name="piper", capabilities={"tts"}, quality=0.7, cost_per_unit=0.0, latency_ms=2000, continuity=0.5),
+]
+
+# Music providers
+MUSIC_PROVIDERS: list[ProviderSpec] = [
+    ProviderSpec(
+        name="suno", capabilities={"music"}, quality=0.9, cost_per_unit=0.05, latency_ms=60000, continuity=0.8
+    ),
+    ProviderSpec(
+        name="elevenlabs_music",
+        capabilities={"music"},
+        quality=0.88,
+        cost_per_unit=0.04,
+        latency_ms=30000,
+        continuity=0.75,
+    ),
+]
+
+# Stock footage providers
+STOCK_PROVIDERS: list[ProviderSpec] = [
+    ProviderSpec(
+        name="pexels", capabilities={"stock"}, quality=0.7, cost_per_unit=0.0, latency_ms=2000, continuity=0.5
+    ),
+    ProviderSpec(
+        name="pixabay", capabilities={"stock"}, quality=0.68, cost_per_unit=0.0, latency_ms=2000, continuity=0.5
+    ),
+    ProviderSpec(
+        name="unsplash", capabilities={"stock"}, quality=0.72, cost_per_unit=0.0, latency_ms=2000, continuity=0.5
+    ),
+    ProviderSpec(
+        name="archive_org", capabilities={"stock"}, quality=0.6, cost_per_unit=0.0, latency_ms=3000, continuity=0.4
+    ),
+    ProviderSpec(name="nasa", capabilities={"stock"}, quality=0.75, cost_per_unit=0.0, latency_ms=3000, continuity=0.5),
+    ProviderSpec(
+        name="wikimedia", capabilities={"stock"}, quality=0.65, cost_per_unit=0.0, latency_ms=3000, continuity=0.4
+    ),
+]
+
+
+def all_providers() -> list[ProviderSpec]:
+    return VIDEO_PROVIDERS + IMAGE_PROVIDERS + TTS_PROVIDERS + MUSIC_PROVIDERS + STOCK_PROVIDERS
+
+
+def providers_for(capability: str) -> list[ProviderSpec]:
+    return [p for p in all_providers() if capability in p.capabilities]
