@@ -319,3 +319,19 @@ def test_stock_sources() -> None:
     assert all(s.requires_key is False for s in free_sources())
     vids = sources_for("video")
     assert len(vids) >= 10
+
+
+def test_composition_validator() -> None:
+    from vicp.core.composition_validator import validate_composition
+
+    r = validate_composition({"width": 1920, "height": 1080, "layers": [{"start": 0, "end": 10}]})
+    assert r.ok is True
+    r2 = validate_composition({"layers": [{"start": 5, "end": 3}]})
+    assert r2.ok is False
+
+
+def test_visual_qa_missing() -> None:
+    from vicp.core.visual_qa import visual_qa
+
+    r = visual_qa("/nonexistent.mp4")
+    assert r.ok is False
