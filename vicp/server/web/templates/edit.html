@@ -1,15 +1,49 @@
 {% extends "base.html" %}
 {% block title %}Edit editor{% endblock %}
 {% block content %}
-<section class="p-6">
+<section class="p-6 space-y-4">
   <h1 class="text-2xl font-bold">Edit editor</h1>
   <p class="text-sm opacity-70">Timeline, grade, subtitles and VO backed by core media.</p>
-  <form id="grade" class="mt-4 space-y-2" hx-post="/api/edit/grade/validate" hx-target="#grade-out">
-    <input name="lut_path" placeholder="path to .cube (optional)" class="input input-bordered w-full" />
-    <input name="brightness" type="number" step="0.1" value="1.0" class="input input-bordered" />
-    <input name="contrast" type="number" step="0.1" value="1.0" class="input input-bordered" />
-    <button class="btn btn-primary" type="submit">Validate grade</button>
-  </form>
-  <pre id="grade-out" class="mt-2 text-xs"></pre>
+
+  <div class="flex gap-2 flex-wrap">
+    <button class="btn btn-sm" onclick="validateGrade()">Validate grade</button>
+    <button class="btn btn-sm" onclick="parseCaptions()">Parse captions</button>
+    <button class="btn btn-sm" onclick="colorRgba()">Color RGBA</button>
+  </div>
+  <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+    <div>
+      <label class="label">LUT path</label>
+      <input id="lut" class="input input-bordered w-full" placeholder="/path/to.cube" />
+      <label class="label">Brightness</label>
+      <input id="brightness" type="number" step="0.1" value="1.0" class="input input-bordered w-full" />
+      <label class="label">Contrast</label>
+      <input id="contrast" type="number" step="0.1" value="1.0" class="input input-bordered w-full" />
+    </div>
+    <div>
+      <label class="label">VTT text</label>
+      <textarea id="vtt" class="textarea textarea-bordered w-full" rows="6" placeholder="WEBVTT..."></textarea>
+      <label class="label">Hex color</label>
+      <input id="hex" class="input input-bordered w-full" value="#ff8800" />
+    </div>
+  </div>
+  <pre id="out" class="text-xs bg-base-200 p-2 rounded mt-2"></pre>
 </section>
+<script>
+async function post(url, body) {
+  const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json','HX-Request':'true'}, body: JSON.stringify(body)});
+  return r.text();
+}
+async function validateGrade() {
+  const t = await post('/api/edit/grade/validate', {lut_path: document.getElementById('lut').value || null, brightness: parseFloat(document.getElementById('brightness').value), contrast: parseFloat(document.getElementById('contrast').value)});
+  document.getElementById('out').textContent = t;
+}
+async function parseCaptions() {
+  const t = await post('/api/edit/captions/parse', {text: document.getElementById('vtt').value});
+  document.getElementById('out').textContent = t;
+}
+async function colorRgba() {
+  const t = await post('/api/edit/color/rgba', {hex_color: document.getElementById('hex').value});
+  document.getElementById('out').textContent = t;
+}
+</script>
 {% endblock %}
