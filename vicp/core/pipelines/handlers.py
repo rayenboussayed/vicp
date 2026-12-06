@@ -264,12 +264,48 @@ def hybrid_compose_handler(cp: Checkpoint) -> StageResult:
     return StageResult(stage="compose", ok=True, data=cp.data)
 
 
+def character_animation_design_handler(cp: Checkpoint) -> StageResult:
+    name = cp.data.get("character", "hero")
+    cp.data["character_design"] = {"name": name, "style": "cartoon", "sheet": f"{name}_sheet.svg"}
+    return StageResult(stage="character_design", ok=True, data=cp.data)
+
+
+def character_animation_rig_handler(cp: Checkpoint) -> StageResult:
+    cp.data["rig_plan"] = {"rig": "svg_rig", "poses": ["idle", "walk", "talk"], "bones": 12}
+    return StageResult(stage="rig_plan", ok=True, data=cp.data)
+
+
+def character_animation_scene_handler(cp: Checkpoint) -> StageResult:
+    cp.data["scene_plan"] = {"scenes": [{"id": 1, "action": "idle"}, {"id": 2, "action": "walk"}]}
+    return StageResult(stage="scene_plan", ok=True, data=cp.data)
+
+
+def character_animation_assets_handler(cp: Checkpoint) -> StageResult:
+    scenes = cp.data.get("scene_plan", {}).get("scenes", [])
+    cp.data["assets"] = [{"scene": s["id"], "rig": "hero_rig.svg"} for s in scenes]
+    return StageResult(stage="assets", ok=True, data=cp.data)
+
+
+def character_animation_compose_handler(cp: Checkpoint) -> StageResult:
+    cp.data["compose"] = {"output": "character_animation.mp4", "qc": "passed"}
+    return StageResult(stage="compose", ok=True, data=cp.data)
+
+
 AVATAR_HANDLERS: dict[str, Any] = {
     "script": avatar_script_handler,
     "avatar_select": avatar_select_handler,
     "voice": avatar_voice_handler,
     "lip_sync": avatar_lipsync_handler,
     "compose": avatar_compose_handler,
+}
+
+
+CHARACTER_ANIMATION_HANDLERS: dict[str, Any] = {
+    "character_design": character_animation_design_handler,
+    "rig_plan": character_animation_rig_handler,
+    "scene_plan": character_animation_scene_handler,
+    "assets": character_animation_assets_handler,
+    "compose": character_animation_compose_handler,
 }
 
 
