@@ -164,6 +164,15 @@ def clip_compose_handler(cp: Checkpoint) -> StageResult:
     return StageResult(stage="compose", ok=True, data=cp.data)
 
 
+AVATAR_HANDLERS: dict[str, Any] = {
+    "script": avatar_script_handler,
+    "avatar_select": avatar_select_handler,
+    "voice": avatar_voice_handler,
+    "lip_sync": avatar_lipsync_handler,
+    "compose": avatar_compose_handler,
+}
+
+
 CLIP_FACTORY_HANDLERS: dict[str, Any] = {
     "ingest": clip_ingest_handler,
     "rank": clip_rank_handler,
@@ -173,12 +182,40 @@ CLIP_FACTORY_HANDLERS: dict[str, Any] = {
 }
 
 
-AVATAR_HANDLERS: dict[str, Any] = {
-    "script": avatar_script_handler,
-    "avatar_select": avatar_select_handler,
-    "voice": avatar_voice_handler,
-    "lip_sync": avatar_lipsync_handler,
-    "compose": avatar_compose_handler,
+def localization_transcribe_handler(cp: Checkpoint) -> StageResult:
+    source = cp.data.get("source", "source.mp4")
+    cp.data["transcribe"] = {"source": source, "language": "en", "segments": 12}
+    return StageResult(stage="transcribe", ok=True, data=cp.data)
+
+
+def localization_translate_handler(cp: Checkpoint) -> StageResult:
+    target = cp.data.get("target_language", "es")
+    cp.data["translate"] = {"target": target, "segments": cp.data.get("transcribe", {}).get("segments", 0)}
+    return StageResult(stage="translate", ok=True, data=cp.data)
+
+
+def localization_tts_handler(cp: Checkpoint) -> StageResult:
+    target = cp.data.get("translate", {}).get("target", "es")
+    cp.data["tts"] = {"language": target, "clips": ["vo_es_0.wav", "vo_es_1.wav"]}
+    return StageResult(stage="tts", ok=True, data=cp.data)
+
+
+def localization_lipsync_handler(cp: Checkpoint) -> StageResult:
+    cp.data["lipsync"] = {"video": "dubbed.mp4", "model": "sync-2.0"}
+    return StageResult(stage="lipsync", ok=True, data=cp.data)
+
+
+def localization_compose_handler(cp: Checkpoint) -> StageResult:
+    cp.data["compose"] = {"output": "localized_final.mp4", "qc": "passed"}
+    return StageResult(stage="compose", ok=True, data=cp.data)
+
+
+LOCALIZATION_HANDLERS: dict[str, Any] = {
+    "transcribe": localization_transcribe_handler,
+    "translate": localization_translate_handler,
+    "tts": localization_tts_handler,
+    "lipsync": localization_lipsync_handler,
+    "compose": localization_compose_handler,
 }
 
 

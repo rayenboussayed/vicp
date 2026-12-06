@@ -1,0 +1,27 @@
+name: localization
+description: Localization and dub pipeline (subtitle, dub, translate existing video)
+render_runtime: remotion
+platform_profiles:
+  - youtube_1080p
+stages:
+  - name: transcribe
+    director_skill: pipelines/localization/transcribe
+    tools: [stt]
+    human_gate: false
+  - name: translate
+    director_skill: pipelines/localization/translate
+    tools: [translate]
+    human_gate: true
+  - name: tts
+    director_skill: pipelines/localization/tts
+    tools: [tts]
+    human_gate: false
+  - name: lipsync
+    director_skill: pipelines/localization/lipsync
+    tools: [lip_sync]
+    human_gate: false
+  - name: compose
+    director_skill: pipelines/localization/compose
+    tools: [render, quality_check]
+    human_gate: false
+    success_gate: delivery_promise

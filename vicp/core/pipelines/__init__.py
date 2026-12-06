@@ -6,6 +6,7 @@ from vicp.core.pipelines.handlers import (
     CINEMATIC_HANDLERS,
     CLIP_FACTORY_HANDLERS,
     HANDLERS,
+    LOCALIZATION_HANDLERS,
 )
 from vicp.core.pipelines.manifest import PipelineManifest, Stage, load_manifest
 from vicp.core.pipelines.runner import PipelineRunner, StageResult
@@ -15,6 +16,7 @@ __all__ = [
     "CINEMATIC_HANDLERS",
     "CLIP_FACTORY_HANDLERS",
     "HANDLERS",
+    "LOCALIZATION_HANDLERS",
     "Checkpoint",
     "CheckpointStore",
     "PipelineManifest",
