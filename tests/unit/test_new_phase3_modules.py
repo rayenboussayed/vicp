@@ -261,3 +261,39 @@ def test_local_ai_store() -> None:
         assert m is not None and m.model_id == "foo/bar"
         store.clear("text_generation")
         assert store.read() == {}
+
+
+def test_compose_dispatcher() -> None:
+    from vicp.core.compose_dispatcher import ComposeDispatcher, RenderRuntime, RuntimeSwapError
+
+    d = ComposeDispatcher()
+    d.register(RenderRuntime.FFMPEG, lambda p: {"ok": True, "runtime": "ffmpeg"})
+    d.lock(RenderRuntime.FFMPEG)
+    assert d.dispatch(RenderRuntime.FFMPEG, {})["ok"] is True
+    try:
+        d.dispatch(RenderRuntime.HYPERFRAMES, {})
+    except RuntimeSwapError:
+        pass
+    else:
+        # no handler registered -> returns error dict, not exception
+        r = d.dispatch(RenderRuntime.HYPERFRAMES, {})
+        assert r["ok"] is False
+
+
+def test_style_playbook_load() -> None:
+    import tempfile
+    from pathlib import Path
+
+    from vicp.core.style_playbooks import StylePlaybook, list_playbooks, load_playbook
+
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "clean.yaml"
+        p.write_text("name: clean\ncolors:\n  bg: white\n")
+        pb = load_playbook(p)
+        assert isinstance(pb, StylePlaybook)
+        assert pb.name == "clean"
+        assert pb.colors.get("bg") == "white"
+        assert list_playbooks(d) == ["clean"]
+        # missing file
+        pb2 = load_playbook(Path(d) / "nope.yaml")
+        assert pb2.name == "nope"

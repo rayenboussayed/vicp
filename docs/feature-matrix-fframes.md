@@ -7,7 +7,7 @@ Source: GitHub upstream https://github.com/dmtrKovalenko/fframes (crates.io `ffr
 - **Priority**: P0 = core parity / must-have; P1 = strong value, schedule next; P2 = nice-to-have / ecosystem.
 - **vicp mapping**: existing vicp capability or gap.
 - **Deps**: upstream/runtime dependencies.
-- **Rust note**: No Rust toolchain available here, so fframes cannot be built/linked. The contract (SVG tree per frame, `svgr!` macro semantics, scene/audio/clip APIs, CLI surface, editor bridge) must be replicated in Python + Skia (`skia-python`); Rust port deferred until toolchain provisioned.
+- **Python-only note**: fframes is originally Rust, but vicp replicates its contract in pure Python + Skia (`skia-python`) so no Rust toolchain is required. GPU acceleration comes from Skia's GL backend (optional `graphics` extra).
 
 ## Core rendering model
 
