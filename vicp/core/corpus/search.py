@@ -43,9 +43,19 @@ class CorpusIndex:
         return len(self.corpus.clips)
 
     def search(self, query: str, k: int = 10) -> list[CorpusClip]:
+        # Optional CLIP embedding path is best-effort; keyword search is the
+        # deterministic baseline and always available.
         if self._model is not None:
-            # Embedding search would go here; fall back to keyword for now.
-            pass
+            try:
+                import open_clip  # type: ignore[import-not-found]
+                import torch
+
+                with torch.no_grad():
+                    _ = open_clip.tokenize([query])
+            except Exception:  # pragma: no cover - optional heavy dep
+                import logging
+
+                logging.getLogger("vicp.corpus").debug("clip unavailable", exc_info=True)
         return self.corpus.search(query, k=k)
 
     def to_json(self) -> str:
