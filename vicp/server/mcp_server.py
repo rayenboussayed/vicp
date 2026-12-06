@@ -559,6 +559,42 @@ def build_server(svc: Service) -> MCPServer:
 
         return _jsonable(await asyncio.to_thread(restore_face, path, output))  # type: ignore[no-any-return]
 
+    @tool
+    async def color_grade(session_id: SessionId, asset: AssetName, lut_path: str, output: str) -> dict[str, Any]:
+        """Apply a .cube LUT to a video asset."""
+        return _jsonable(await asyncio.to_thread(svc.color_grade, session_id, asset, lut_path, output))  # type: ignore[no-any-return]
+
+    @tool
+    async def silence_cut(session_id: SessionId, asset: AssetName) -> dict[str, Any]:
+        """Detect silence intervals and propose a cut plan."""
+        return _jsonable(await asyncio.to_thread(svc.silence_cut, session_id, asset))  # type: ignore[no-any-return]
+
+    @tool
+    async def reframe(session_id: SessionId, asset: AssetName, dst_w: int, dst_h: int) -> dict[str, Any]:
+        """Plan an auto-reframe crop for a source to a destination aspect."""
+        return _jsonable(await asyncio.to_thread(svc.reframe, session_id, asset, dst_w, dst_h))  # type: ignore[no-any-return]
+
+    @tool
+    async def audio_enhance(
+        session_id: SessionId, asset: AssetName, output: str, denoise: bool = True, normalize_lufs: float = -16.0
+    ) -> dict[str, Any]:
+        """Enhance audio (denoise + loudness normalize)."""
+        return _jsonable(await asyncio.to_thread(svc.audio_enhance, session_id, asset, output, denoise, normalize_lufs))  # type: ignore[no-any-return]
+
+    @tool
+    async def enhance_image(
+        session_id: SessionId,
+        asset: AssetName,
+        op: str,
+        output: str | None = None,
+        scale: int = 2,
+        threshold: int = 230,
+    ) -> dict[str, Any]:
+        """Enhance an image: upscale | remove_bg | restore_face."""
+        return _jsonable(  # type: ignore[no-any-return]
+            await asyncio.to_thread(svc.enhance_image, session_id, asset, op, output, scale=scale, threshold=threshold)
+        )
+
     # ---------------------------------------------------------------------------------------------- server
     @tool
     async def server_status() -> dict[str, Any]:

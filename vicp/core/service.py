@@ -799,3 +799,112 @@ class Service:
             "jobs": counts,
             "running": [job for job in jobs if job.status == JobStatus.RUNNING],
         }
+
+    # --- enhancement / grading / reframe (Phase 3) ---
+    def color_grade(self, session_id: str, asset: str, lut_path: str, output: str) -> dict[str, Any]:
+        from .color_grade import apply_lut
+
+        src = self.resolve(session_id, asset)
+        dest = self.settings.data_dir / "outputs" / output
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        result = apply_lut(src, lut_path, dest)
+        if not result.get("ok"):
+            return result
+        blob = self.assets.ingest_file(dest, 1 << 40, "video")
+        return {"ok": True, "asset": self.output_name(output, "mp4"), "sha256": blob.sha256, **result}
+
+    def silence_cut(self, session_id: str, asset: str) -> dict[str, Any]:
+        from .silence_cutter import cut_plan, detect_silence
+
+        src = self.resolve(session_id, asset)
+        import shutil
+        import subprocess
+
+        ffprobe = shutil.which("ffprobe")
+        dur = 0.0
+        if ffprobe:
+            try:
+                import json as _json
+
+                out = subprocess.run(
+                    [ffprobe, "-v", "error", "-show_format", "-of", "json", str(src)],
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    check=False,
+                )
+                dur = float((_json.loads(out.stdout or "{}").get("format", {}) or {}).get("duration", 0) or 0)
+            except Exception:
+                dur = 0.0
+        intervals = detect_silence(src)
+        plan = cut_plan(intervals, dur)
+        return {"ok": True, "duration_s": dur, "silence_intervals": intervals, "kept_ranges": plan}
+
+    def reframe(self, session_id: str, asset: str, dst_w: int, dst_h: int) -> dict[str, Any]:
+        from .reframe import plan_reframe
+
+        src = self.resolve(session_id, asset)
+        # probe source dims
+        import json as _json
+        import shutil
+        import subprocess
+
+        ffprobe = shutil.which("ffprobe")
+        sw, sh = 1920, 1080
+        if ffprobe:
+            try:
+                out = subprocess.run(
+                    [
+                        ffprobe,
+                        "-v",
+                        "error",
+                        "-select_streams",
+                        "v:0",
+                        "-show_entries",
+                        "stream=width,height",
+                        "-of",
+                        "json",
+                        str(src),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    check=False,
+                )
+                st = (_json.loads(out.stdout or "{}").get("streams", [{}]) or [{}])[0]
+                sw = int(st.get("width", sw))
+                sh = int(st.get("height", sh))
+            except Exception:
+                import logging
+
+                logging.getLogger("vicp.service").debug("probe failed", exc_info=True)
+        plan = plan_reframe(sw, sh, dst_w, dst_h)
+        return {"ok": True, "src": (sw, sh), "dst": (dst_w, dst_h), "ffmpeg_crop": plan.ffmpeg_crop()}
+
+    def audio_enhance(
+        self, session_id: str, asset: str, output: str, denoise: bool = True, normalize_lufs: float = -16.0
+    ) -> dict[str, Any]:
+        from .audio_enhance import enhance
+
+        src = self.resolve(session_id, asset)
+        dest = self.settings.data_dir / "outputs" / output
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        result = enhance(src, dest, denoise=denoise, normalize_lufs=normalize_lufs)
+        if not result.get("ok"):
+            return result
+        blob = self.assets.ingest_file(dest, 1 << 40, "audio")
+        return {"ok": True, "asset": self.output_name(output, "wav"), "sha256": blob.sha256, **result}
+
+    def enhance_image(
+        self, session_id: str, asset: str, op: str, output: str | None = None, **kwargs: Any
+    ) -> dict[str, Any]:
+        from .enhance import remove_background, restore_face, upscale
+
+        src = self.resolve(session_id, asset)
+        if op == "upscale":
+            return upscale(str(src), scale=int(kwargs.get("scale", 2)), output=output)
+        if op == "remove_bg":
+            return remove_background(str(src), output=output, threshold=int(kwargs.get("threshold", 230)))
+        if op == "restore_face":
+            return restore_face(str(src), output=output)
+        return {"ok": False, "error": f"unknown op: {op}"}
