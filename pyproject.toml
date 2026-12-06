@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "vicp"
-version = "0.4.24"
+version = "0.4.25"
 description = "Battery-included MCP server that lets any AI agent edit, animate, voice and render videos."
 readme = "README.md"
 license = "MIT"
@@ -29,6 +29,7 @@ dependencies = [
     # fastapi 0.165 calls otel get_logger positionally; otel-api 1.46 made
     # version/logger_provider keyword-only. Pin transitive api <1.46 until fastapi fixes.
     "opentelemetry-api>=1.26.0,<1.46",
+    "pyyaml>=6.0.2,<7",
 ]
 
 [project.optional-dependencies]
@@ -181,7 +182,7 @@ ignore_decorators = [
 extend_exclude = ["tests/perf", "tests/e2e"]
 # Optional extras and dev tools are imported lazily or only in specific
 # environments; bmesh/mathutils ship inside the bpy wheel.
-per_rule_ignores = { DEP001 = ["bmesh", "mathutils"], DEP002 = ["httpx", "pytest", "pytest-cov", "coverage", "ruff", "mypy", "vulture", "deptry", "import-linter", "faster-whisper", "coqui-tts", "six", "jinja2", "python-multipart", "opentelemetry-api"], DEP003 = ["imageio-ffmpeg", "starlette"] }
+per_rule_ignores = { DEP001 = ["bmesh", "mathutils", "open_clip"], DEP002 = ["httpx", "pytest", "pytest-cov", "coverage", "ruff", "mypy", "vulture", "deptry", "import-linter", "faster-whisper", "coqui-tts", "six", "jinja2", "python-multipart", "opentelemetry-api"], DEP003 = ["imageio-ffmpeg", "starlette"] }
 
 [tool.deptry.package_module_name_map]
 Pillow = "PIL"

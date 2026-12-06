@@ -1,0 +1,133 @@
+"""Tests for Phase 3 feature modules."""
+
+from __future__ import annotations
+
+import tempfile
+from pathlib import Path
+
+from vicp.core.audio_enhance import enhance
+from vicp.core.audio_mixer import MixPlan, Track
+from vicp.core.color_grade import apply_lut
+from vicp.core.cost_tracker import CostTracker
+from vicp.core.decision_log import Decision, DecisionLog
+from vicp.core.delivery_promise import classify_promise, validate_promise
+from vicp.core.enhance import available_tools, remove_background, restore_face, upscale
+from vicp.core.media_profiles import get_profile, list_profiles
+from vicp.core.playback import ClipTransform
+from vicp.core.reframe import plan_reframe
+from vicp.core.silence_cutter import cut_plan
+from vicp.core.source_media import planning_implications, probe
+from vicp.core.tool_registry import ToolRegistry, ToolSpec
+
+
+def test_delivery_promise_classify() -> None:
+    p = classify_promise(has_source_media=True)
+    assert p.promise_type.value == "source_led"
+    p2 = classify_promise(data_heavy=True)
+    assert p2.promise_type.value == "data_explainer"
+    assert validate_promise(p, motion_ratio=0.5, has_source=True) == []
+
+
+def test_delivery_promise_validate_fail() -> None:
+    p = classify_promise(has_avatar=True)
+    issues = validate_promise(p, motion_ratio=0.0, has_avatar=False)
+    assert issues
+
+
+def test_media_profiles() -> None:
+    assert "tiktok" in list_profiles()
+    prof = get_profile("tiktok")
+    assert prof is not None
+    assert prof.width == 1080
+    args = prof.ffmpeg_output_args()
+    assert "-c:v" in args
+
+
+def test_decision_log() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        log = DecisionLog(Path(d) / "dec.json")
+        log.append(Decision(stage="script", choice="A", alternatives=["B"], confidence=0.9))
+        assert len(log.read()) == 1
+        assert len(log.for_stage("script")) == 1
+        assert log.for_stage("other") == []
+
+
+def test_source_media_probe_missing() -> None:
+    facts = probe("/nonexistent/file.mp4")
+    assert facts["ok"] is False
+    notes = planning_implications(facts)
+    assert notes
+
+
+def test_enhance_available() -> None:
+    t = available_tools()
+    assert set(t.keys()) == {"realesrgan", "rembg", "codeformer", "gfpgan"}
+    r = upscale("/x.mp4")
+    assert "ok" in r
+    r2 = remove_background("/x.png")
+    assert "ok" in r2
+    r3 = restore_face("/x.png")
+    assert "ok" in r3
+
+
+def test_audio_mixer_filter() -> None:
+    plan = MixPlan(tracks=[Track(path="a.wav", gain_db=2.0, fade_in_s=0.5), Track(path="b.wav")])
+    f = plan.ffmpeg_filter()
+    assert "amix" in f
+    assert plan.to_dict()["tracks"]
+
+
+def test_color_grade_missing_lut() -> None:
+    r = apply_lut("/a.mp4", "/nope.cube", "/out.mp4")
+    assert r["ok"] is False
+
+
+def test_silence_cut_plan() -> None:
+    iv = [{"start": 1.0, "end": 2.0}]
+    kept = cut_plan(iv, 5.0)
+    assert kept == [(0.0, 1.0), (2.0, 5.0)]
+
+
+def test_reframe_plan() -> None:
+    p = plan_reframe(1920, 1080, 1080, 1920)
+    assert "crop=" in p.ffmpeg_crop()
+
+
+def test_playback_transform() -> None:
+    ct = ClipTransform(speed=2.0, reverse=True)
+    assert "areverse" in ct.ffmpeg_atempo()
+    assert ct.to_dict()["reverse"] is True
+
+
+def test_audio_enhance_no_ffmpeg(monkeypatch) -> None:
+    import shutil
+
+    monkeypatch.setattr(shutil, "which", lambda x: None)
+    r = enhance("/a.wav", "/out.wav")
+    assert r["ok"] is False
+
+
+def test_cost_tracker() -> None:
+    ct = CostTracker(cap_usd=1.0, approval_threshold=0.5)
+    e = ct.estimate("gen", 0.3)
+    assert ct.needs_approval(0.6) is True
+    assert ct.needs_approval(0.1) is False
+    assert ct.reserve(e, 0.3) is True
+    ct.reconcile(e, 0.25)
+    assert ct.total_spent() == 0.25
+    assert ct.over_cap() is False
+
+
+def test_tool_registry() -> None:
+    reg = ToolRegistry()
+    reg.register(ToolSpec(name="t1", capabilities={"video_gen"}, available=True, fallback=None))
+    assert reg.get("t1") is not None
+    assert len(reg.get_by_capability("video_gen")) == 1
+    assert len(reg.get_available()) == 1
+    assert reg.find_fallback("t1") is None
+    assert "t1" in reg.as_dict()
+
+
+def test_enhance_tools_dict() -> None:
+    t = available_tools()
+    assert isinstance(t, dict)
