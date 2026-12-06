@@ -357,3 +357,21 @@ def test_approval_gate() -> None:
     assert r2.allowed is True
     r3 = enforce_approval({"status": "completed"}, human_gate=False)
     assert r3.allowed is True
+
+
+def test_voice_enroll_upload() -> None:
+    import tempfile
+    from pathlib import Path
+
+    from vicp.core.db import Store
+    from vicp.core.uploads import UploadStore
+    from vicp.core.voice_enroll_upload import enroll_voice
+
+    with tempfile.TemporaryDirectory() as d:
+        store = Store(Path(d) / "db.sqlite")
+        us = UploadStore(Path(d) / "uploads", store)
+        sample = Path(d) / "sample.wav"
+        sample.write_bytes(b"RIFF" + b"\x00" * 10)
+        r = enroll_voice(us, "sess1", "sample.wav", sample)
+        assert r["ok"] is True
+        assert Path(r["path"]).exists()
