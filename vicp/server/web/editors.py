@@ -99,3 +99,61 @@ def lut_load_endpoint(body: LUTBody) -> dict[str, Any]:
     if lut is None:
         raise HTTPException(status_code=404, detail="invalid or missing .cube")
     return {"size": lut["size"]}
+
+
+class PrecomposeBody(BaseModel):
+    promise_type: str = "motion_led"
+    motion_ratio: float = 0.0
+    has_source: bool = False
+    has_avatar: bool = False
+    has_screen: bool = False
+    slideshow_risk: dict[str, float] | None = None
+    renderer_available: bool = True
+
+
+@router.post("/qc/precompose-gate")
+def precompose_gate_endpoint(body: PrecomposeBody) -> dict[str, Any]:
+    from ...core.delivery_promise import PROMISES, PromiseType
+    from ...core.precompose import precompose_gate
+
+    try:
+        promise = PROMISES[PromiseType(body.promise_type)]
+    except (KeyError, ValueError):
+        raise HTTPException(status_code=400, detail="unknown promise_type") from None
+    r = precompose_gate(
+        promise=promise,
+        motion_ratio=body.motion_ratio,
+        has_source=body.has_source,
+        has_avatar=body.has_avatar,
+        has_screen=body.has_screen,
+        slideshow_risk=body.slideshow_risk,
+        renderer_available=body.renderer_available,
+    )
+    return {"ok": r.ok, "blockers": r.blockers, "warnings": r.warnings}
+
+
+class ProfileBody(BaseModel):
+    name: str
+
+
+@router.post("/profiles/inspect")
+def profile_inspect_endpoint(body: ProfileBody) -> dict[str, Any]:
+    from ...core.media_profiles import get_profile
+
+    p = get_profile(body.name)
+    if p is None:
+        raise HTTPException(status_code=404, detail="unknown profile")
+    return {
+        "name": p.name,
+        "width": p.width,
+        "height": p.height,
+        "fps": p.fps,
+        "video_codec": p.video_codec,
+        "audio_codec": p.audio_codec,
+        "crf": p.crf,
+        "pixel_format": p.pixel_format,
+        "max_file_size_mb": p.max_file_size_mb,
+        "max_duration_s": p.max_duration_s,
+        "caption_format": p.caption_format,
+        "ffmpeg_output_args": p.ffmpeg_output_args(),
+    }

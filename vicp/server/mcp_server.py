@@ -457,6 +457,87 @@ def build_server(svc: Service) -> MCPServer:
         hits = await asyncio.to_thread(idx.search, query, k)
         return _jsonable({"hits": [{"source": c.source, "url": c.url, "tags": c.tags} for c in hits]})  # type: ignore[no-any-return]
 
+    @tool
+    async def media_profile_list() -> list[str]:
+        """List platform output profiles (resolution, aspect, codec, crf, caption format)."""
+        from ..core.media_profiles import list_profiles
+
+        return _jsonable(list_profiles())  # type: ignore[no-any-return]
+
+    @tool
+    async def media_profile_inspect(name: str) -> dict[str, Any]:
+        """Inspect a platform output profile and its ffmpeg output args."""
+        from ..core.media_profiles import get_profile
+
+        p = await asyncio.to_thread(get_profile, name)
+        if p is None:
+            raise ToolError("unknown profile")
+        return _jsonable(  # type: ignore[no-any-return]
+            {
+                "name": p.name,
+                "width": p.width,
+                "height": p.height,
+                "fps": p.fps,
+                "video_codec": p.video_codec,
+                "audio_codec": p.audio_codec,
+                "crf": p.crf,
+                "pixel_format": p.pixel_format,
+                "max_file_size_mb": p.max_file_size_mb,
+                "max_duration_s": p.max_duration_s,
+                "caption_format": p.caption_format,
+                "ffmpeg_output_args": p.ffmpeg_output_args(),
+            }
+        )
+
+    @tool
+    async def qc_precompose_gate(
+        promise_type: str = "motion_led",
+        motion_ratio: float = 0.0,
+        has_source: bool = False,
+        has_avatar: bool = False,
+        has_screen: bool = False,
+    ) -> dict[str, Any]:
+        """Run the pre-compose validation gate (delivery promise + slideshow risk)."""
+        from ..core.delivery_promise import PROMISES, PromiseType
+        from ..core.precompose import precompose_gate
+
+        try:
+            promise = PROMISES[PromiseType(promise_type)]
+        except (KeyError, ValueError):
+            raise ToolError("unknown promise_type") from None
+        r = await asyncio.to_thread(
+            precompose_gate,
+            promise=promise,
+            motion_ratio=motion_ratio,
+            has_source=has_source,
+            has_avatar=has_avatar,
+            has_screen=has_screen,
+        )
+        return _jsonable({"ok": r.ok, "blockers": r.blockers, "warnings": r.warnings})  # type: ignore[no-any-return]
+
+    @tool
+    async def silence_detect(path: str, noise_db: float = -35.0, min_silence_s: float = 0.5) -> list[dict[str, Any]]:
+        """Detect silence intervals in a media file."""
+        from ..core.silence_cutter import detect_silence
+
+        return _jsonable(await asyncio.to_thread(detect_silence, path, noise_db=noise_db, min_silence_s=min_silence_s))  # type: ignore[no-any-return]
+
+    @tool
+    async def reframe_plan(src_w: int, src_h: int, dst_w: int, dst_h: int) -> dict[str, Any]:
+        """Plan an auto-reframe crop for a source to a destination aspect."""
+        from ..core.reframe import plan_reframe
+
+        p = await asyncio.to_thread(plan_reframe, src_w, src_h, dst_w, dst_h)
+        return _jsonable(  # type: ignore[no-any-return]
+            {
+                "crop_w": p.crop_w,
+                "crop_h": p.crop_h,
+                "crop_x": p.crop_x,
+                "crop_y": p.crop_y,
+                "ffmpeg_crop": p.ffmpeg_crop(),
+            }
+        )
+
     # ---------------------------------------------------------------------------------------------- server
     @tool
     async def server_status() -> dict[str, Any]:
