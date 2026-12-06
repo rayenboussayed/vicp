@@ -61,7 +61,7 @@ def test_source_media_probe_missing() -> None:
 
 def test_enhance_available() -> None:
     t = available_tools()
-    assert set(t.keys()) == {"realesrgan", "rembg", "codeformer", "gfpgan"}
+    assert set(t.keys()) == {"realesrgan", "rembg", "codeformer", "gfpgan", "pillow"}
     r = upscale("/x.mp4")
     assert "ok" in r
     r2 = remove_background("/x.png")

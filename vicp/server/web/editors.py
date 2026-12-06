@@ -157,3 +157,31 @@ def profile_inspect_endpoint(body: ProfileBody) -> dict[str, Any]:
         "caption_format": p.caption_format,
         "ffmpeg_output_args": p.ffmpeg_output_args(),
     }
+
+
+class EnhanceBody(BaseModel):
+    path: str
+    scale: int = 2
+    threshold: int = 230
+    output: str | None = None
+
+
+@router.post("/enhance/upscale")
+def upscale_endpoint(body: EnhanceBody) -> dict[str, Any]:
+    from ...core.enhance import upscale
+
+    return upscale(body.path, body.scale, body.output)
+
+
+@router.post("/enhance/remove-bg")
+def remove_bg_endpoint(body: EnhanceBody) -> dict[str, Any]:
+    from ...core.enhance import remove_background
+
+    return remove_background(body.path, body.output, body.threshold)
+
+
+@router.post("/enhance/restore-face")
+def restore_face_endpoint(body: EnhanceBody) -> dict[str, Any]:
+    from ...core.enhance import restore_face
+
+    return restore_face(body.path, body.output)

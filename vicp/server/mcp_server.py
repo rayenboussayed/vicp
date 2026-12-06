@@ -538,6 +538,27 @@ def build_server(svc: Service) -> MCPServer:
             }
         )
 
+    @tool
+    async def enhance_upscale(path: str, scale: int = 2, output: str | None = None) -> dict[str, Any]:
+        """Upscale an image (Real-ESRGAN if available, else Lanczos)."""
+        from ..core.enhance import upscale
+
+        return _jsonable(await asyncio.to_thread(upscale, path, scale, output))  # type: ignore[no-any-return]
+
+    @tool
+    async def enhance_remove_bg(path: str, output: str | None = None, threshold: int = 230) -> dict[str, Any]:
+        """Remove image background (rembg if available, else luminance keying)."""
+        from ..core.enhance import remove_background
+
+        return _jsonable(await asyncio.to_thread(remove_background, path, output, threshold))  # type: ignore[no-any-return]
+
+    @tool
+    async def enhance_restore_face(path: str, output: str | None = None) -> dict[str, Any]:
+        """Restore/enhance a face (CodeFormer/GFPGAN if available, else unsharp)."""
+        from ..core.enhance import restore_face
+
+        return _jsonable(await asyncio.to_thread(restore_face, path, output))  # type: ignore[no-any-return]
+
     # ---------------------------------------------------------------------------------------------- server
     @tool
     async def server_status() -> dict[str, Any]:

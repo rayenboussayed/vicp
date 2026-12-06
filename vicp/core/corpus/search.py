@@ -47,7 +47,7 @@ class CorpusIndex:
         # deterministic baseline and always available.
         if self._model is not None:
             try:
-                import open_clip  # type: ignore[import-not-found]
+                import open_clip
                 import torch
 
                 with torch.no_grad():
