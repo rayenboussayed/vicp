@@ -1,0 +1,28 @@
+name: podcast
+description: Podcast repurpose pipeline (highlights to video)
+render_runtime: remotion
+platform_profiles:
+  - youtube_1080p
+  - youtube_shorts
+stages:
+  - name: transcribe
+    director_skill: pipelines/podcast/transcribe
+    tools: [stt]
+    human_gate: false
+  - name: highlights
+    director_skill: pipelines/podcast/highlights
+    tools: [clip_rank]
+    human_gate: false
+  - name: selects
+    director_skill: pipelines/podcast/selects
+    tools: [clip_cut]
+    human_gate: true
+  - name: audiogram
+    director_skill: pipelines/podcast/audiogram
+    tools: [audiogram]
+    human_gate: false
+  - name: compose
+    director_skill: pipelines/podcast/compose
+    tools: [render, quality_check]
+    human_gate: false
+    success_gate: delivery_promise

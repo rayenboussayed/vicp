@@ -1,0 +1,27 @@
+name: screen_demo
+description: Screen demo pipeline (polished software screen recordings)
+render_runtime: remotion
+platform_profiles:
+  - youtube_1080p
+stages:
+  - name: capture
+    director_skill: pipelines/screen_demo/capture
+    tools: [screen_record]
+    human_gate: false
+  - name: cut
+    director_skill: pipelines/screen_demo/cut
+    tools: [clip_cut]
+    human_gate: false
+  - name: zoom
+    director_skill: pipelines/screen_demo/zoom
+    tools: [focus_push]
+    human_gate: false
+  - name: captions
+    director_skill: pipelines/screen_demo/captions
+    tools: [captions]
+    human_gate: false
+  - name: compose
+    director_skill: pipelines/screen_demo/compose
+    tools: [render, quality_check]
+    human_gate: false
+    success_gate: delivery_promise

@@ -164,12 +164,76 @@ def clip_compose_handler(cp: Checkpoint) -> StageResult:
     return StageResult(stage="compose", ok=True, data=cp.data)
 
 
-AVATAR_HANDLERS: dict[str, Any] = {
-    "script": avatar_script_handler,
-    "avatar_select": avatar_select_handler,
-    "voice": avatar_voice_handler,
-    "lip_sync": avatar_lipsync_handler,
-    "compose": avatar_compose_handler,
+def podcast_transcribe_handler(cp: Checkpoint) -> StageResult:
+    source = cp.data.get("source", "podcast.mp3")
+    cp.data["transcribe"] = {"source": source, "segments": 20, "duration_s": 3600.0}
+    return StageResult(stage="transcribe", ok=True, data=cp.data)
+
+
+def podcast_highlights_handler(cp: Checkpoint) -> StageResult:
+    segs = cp.data.get("transcribe", {}).get("segments", 0)
+    cp.data["highlights"] = [{"id": i, "score": round(0.95 - i * 0.05, 2)} for i in range(min(segs, 8))]
+    return StageResult(stage="highlights", ok=True, data=cp.data)
+
+
+def podcast_selects_handler(cp: Checkpoint) -> StageResult:
+    highs = cp.data.get("highlights", [])
+    cp.data["selects"] = [{"id": h["id"]} for h in highs[:4]]
+    return StageResult(stage="selects", ok=True, data=cp.data)
+
+
+def podcast_audiogram_handler(cp: Checkpoint) -> StageResult:
+    cp.data["audiogram"] = {"format": "1:1", "waveform": True}
+    return StageResult(stage="audiogram", ok=True, data=cp.data)
+
+
+def podcast_compose_handler(cp: Checkpoint) -> StageResult:
+    cp.data["compose"] = {"outputs": ["podcast_highlight.mp4"], "qc": "passed"}
+    return StageResult(stage="compose", ok=True, data=cp.data)
+
+
+def screen_demo_capture_handler(cp: Checkpoint) -> StageResult:
+    url = cp.data.get("url", "https://example.com")
+    cp.data["capture"] = {"url": url, "frames": 1200, "duration_s": 60.0}
+    return StageResult(stage="capture", ok=True, data=cp.data)
+
+
+def screen_demo_cut_handler(cp: Checkpoint) -> StageResult:
+    frames = cp.data.get("capture", {}).get("frames", 0)
+    cp.data["cut"] = {"kept_frames": int(frames * 0.6)}
+    return StageResult(stage="cut", ok=True, data=cp.data)
+
+
+def screen_demo_zoom_handler(cp: Checkpoint) -> StageResult:
+    cp.data["zoom"] = {"focus_pushes": 5, "cursor_clicks": 8}
+    return StageResult(stage="zoom", ok=True, data=cp.data)
+
+
+def screen_demo_captions_handler(cp: Checkpoint) -> StageResult:
+    cp.data["captions"] = {"style": "step_chips", "count": 6}
+    return StageResult(stage="captions", ok=True, data=cp.data)
+
+
+def screen_demo_compose_handler(cp: Checkpoint) -> StageResult:
+    cp.data["compose"] = {"output": "screen_demo.mp4", "qc": "passed"}
+    return StageResult(stage="compose", ok=True, data=cp.data)
+
+
+PODCAST_HANDLERS: dict[str, Any] = {
+    "transcribe": podcast_transcribe_handler,
+    "highlights": podcast_highlights_handler,
+    "selects": podcast_selects_handler,
+    "audiogram": podcast_audiogram_handler,
+    "compose": podcast_compose_handler,
+}
+
+
+SCREEN_DEMO_HANDLERS: dict[str, Any] = {
+    "capture": screen_demo_capture_handler,
+    "cut": screen_demo_cut_handler,
+    "zoom": screen_demo_zoom_handler,
+    "captions": screen_demo_captions_handler,
+    "compose": screen_demo_compose_handler,
 }
 
 
@@ -216,6 +280,15 @@ LOCALIZATION_HANDLERS: dict[str, Any] = {
     "tts": localization_tts_handler,
     "lipsync": localization_lipsync_handler,
     "compose": localization_compose_handler,
+}
+
+
+AVATAR_HANDLERS: dict[str, Any] = {
+    "script": avatar_script_handler,
+    "avatar_select": avatar_select_handler,
+    "voice": avatar_voice_handler,
+    "lip_sync": avatar_lipsync_handler,
+    "compose": avatar_compose_handler,
 }
 
 
