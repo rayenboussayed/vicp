@@ -216,3 +216,48 @@ def test_overrides() -> None:
         assert merged["clips"]["c1"]["volume"] == 0.5
         o.remove("c1")
         assert o.get("c1") == {}
+
+
+def test_local_ai_catalog() -> None:
+    from vicp.core.local_ai import list_capabilities, model_for
+
+    assert "text_generation" in list_capabilities()
+    m = model_for("text_generation", "weak")
+    assert m is not None
+    assert m.tier == "weak"
+    m2 = model_for("text_generation", override=m.model_id)
+    assert m2 is not None
+
+
+def test_local_ai_device_info() -> None:
+    from vicp.core.local_ai import device_info
+
+    info = device_info()
+    assert "tier" in info
+    assert "transformers_available" in info
+
+
+def test_local_ai_run_unavailable() -> None:
+    from vicp.core.local_ai import LocalAI
+
+    ai = LocalAI()
+    r = ai.run("text_generation", "hello")
+    # transformers not installed in this env -> unavailable
+    assert r["ok"] is False
+
+
+def test_local_ai_store() -> None:
+    import tempfile
+    from pathlib import Path
+
+    from vicp.core.local_ai_store import LocalAIStore
+
+    with tempfile.TemporaryDirectory() as d:
+        store = LocalAIStore(Path(d) / "ai.json")
+        store.set("text_generation", "foo/bar")
+        assert store.read() == {"text_generation": "foo/bar"}
+        ai = store.build()
+        m = ai.resolve("text_generation")
+        assert m is not None and m.model_id == "foo/bar"
+        store.clear("text_generation")
+        assert store.read() == {}
