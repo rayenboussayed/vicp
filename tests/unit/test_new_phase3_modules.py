@@ -131,3 +131,24 @@ def test_tool_registry() -> None:
 def test_enhance_tools_dict() -> None:
     t = available_tools()
     assert isinstance(t, dict)
+
+
+def test_events_log() -> None:
+    import tempfile
+    from pathlib import Path
+
+    from vicp.core.events import EventLog
+
+    with tempfile.TemporaryDirectory() as d:
+        log = EventLog(Path(d) / "events.json")
+        log.emit("stage_started", {"stage": "script"})
+        assert len(log.read()) == 1
+        assert len(log.since(0)) == 1
+
+
+def test_backlot_sim() -> None:
+    from vicp.core.backlot_sim import simulate_run
+
+    run = simulate_run("demo", ["research", "script", "render"])
+    assert len(run.stages) == 3
+    assert run.total_cost_usd > 0
