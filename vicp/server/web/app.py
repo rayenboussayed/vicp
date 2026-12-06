@@ -345,6 +345,7 @@ def create_app(svc: Service) -> FastAPI:
     from .backlot import router as backlot_router
     from .canvas_editor import router as canvas_router
     from .color_editor import router as color_router
+    from .corpus_editor import router as corpus_router
     from .edit_editor import router as edit_router
     from .editors import router as editors_router
     from .pipeline_editor import router as pipeline_router
@@ -353,6 +354,7 @@ def create_app(svc: Service) -> FastAPI:
     app.include_router(backlot_router)
     app.include_router(canvas_router)
     app.include_router(color_router)
+    app.include_router(corpus_router)
     app.include_router(edit_router)
     app.include_router(editors_router)
     app.include_router(pipeline_router)

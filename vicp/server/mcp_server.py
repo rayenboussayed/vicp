@@ -448,6 +448,15 @@ def build_server(svc: Service) -> MCPServer:
         concepts = propose_concepts(analysis, topic) if topic else []
         return _jsonable({"facts": analysis.facts, "concepts": concepts})  # type: ignore[no-any-return]
 
+    @tool
+    async def corpus_search(query: str, k: int = 10, index_json: str = "[]") -> dict[str, Any]:
+        """Search a corpus index (JSON) by keyword."""
+        from ..core.corpus.search import CorpusIndex
+
+        idx = await asyncio.to_thread(CorpusIndex.from_json, index_json)
+        hits = await asyncio.to_thread(idx.search, query, k)
+        return _jsonable({"hits": [{"source": c.source, "url": c.url, "tags": c.tags} for c in hits]})  # type: ignore[no-any-return]
+
     # ---------------------------------------------------------------------------------------------- server
     @tool
     async def server_status() -> dict[str, Any]:

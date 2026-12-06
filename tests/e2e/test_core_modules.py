@@ -38,6 +38,18 @@ def test_qc_risk_endpoint(client: TestClient) -> None:
     assert 0 <= r.json()["score"] <= 1
 
 
+def test_corpus_endpoints(client: TestClient) -> None:
+    import json
+
+    clips = [{"source": "pexels", "url": "u", "tags": ["rain"]}]
+    r = client.post("/api/corpus/build", json={"clips": clips})
+    assert r.status_code == 200
+    assert r.json()["count"] == 1
+    r2 = client.post("/api/corpus/search", json={"query": "rain", "k": 5, "index_json": json.dumps(clips)})
+    assert r2.status_code == 200
+    assert len(r2.json()["hits"]) == 1
+
+
 def test_lut_endpoint(client: TestClient) -> None:
     r = client.post("/api/editors/lut/load", json={"path": "/nope.cube"})
     assert r.status_code == 404
