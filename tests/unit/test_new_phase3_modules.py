@@ -335,3 +335,25 @@ def test_visual_qa_missing() -> None:
 
     r = visual_qa("/nonexistent.mp4")
     assert r.ok is False
+
+
+def test_contract_tests() -> None:
+    from vicp.core.contract_tests import check_tool_contract, run_contracts
+
+    r = check_tool_contract(name="t", has_execute=True, input_schema={}, output_schema={}, dependencies_ok=True)
+    assert r.ok is True
+    r2 = check_tool_contract(name="", has_execute=False, input_schema=None, output_schema=None)
+    assert r2.ok is False
+    out = run_contracts([{"name": "a", "has_execute": True, "input_schema": {}, "output_schema": {}}])
+    assert out[0].ok is True
+
+
+def test_approval_gate() -> None:
+    from vicp.core.approval_gate import enforce_approval
+
+    r = enforce_approval({"status": "completed", "approved": False}, human_gate=True)
+    assert r.allowed is False
+    r2 = enforce_approval({"status": "completed", "approved": True}, human_gate=True)
+    assert r2.allowed is True
+    r3 = enforce_approval({"status": "completed"}, human_gate=False)
+    assert r3.allowed is True
