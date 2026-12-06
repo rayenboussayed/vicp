@@ -174,3 +174,11 @@ def test_video_analysis_brief() -> None:
 
     b = analyze("/nonexistent.mp4")
     assert b.path == "/nonexistent.mp4"
+
+
+def test_self_review_missing_file() -> None:
+    from vicp.core.self_review import self_review
+
+    r = self_review("/nonexistent.mp4", has_subtitles=True)
+    assert r.ok is False
+    assert r.issues
