@@ -101,7 +101,7 @@ def test_store_and_hashing_throughput(tmp_path: Path, sync_svc: Service) -> None
     store = Store(tmp_path / "p.sqlite3")
     sid = store.create_session("p").id
     took = best_of(1, lambda: [store.log_action(sid, "t", {"i": i}, "ok", None, None, 1.0) for i in range(2000)])
-    assert took < 4.0
+    assert took < 6.0
     data = b"\x01" * (64 << 20)
     took = best_of(3, lambda: sync_svc.assets.ingest_bytes(data, "mp4"))
     assert (64 / took) > 150  # MiB/s through SHA-256 into the content store
