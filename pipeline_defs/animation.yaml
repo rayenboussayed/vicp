@@ -1,0 +1,25 @@
+name: animation
+description: Animation pipeline (motion graphics, kinetic typography, animated sequences)
+render_runtime: hyperframes
+platform_profiles:
+  - youtube_1080p
+  - youtube_shorts
+  - instagram_reels
+stages:
+  - name: research
+    director_skill: pipelines/animation/research
+    tools: [web_search]
+    human_gate: false
+  - name: storyboard
+    director_skill: pipelines/animation/storyboard
+    tools: [storyboard_architect]
+    human_gate: true
+  - name: asset_gen
+    director_skill: pipelines/animation/asset_gen
+    tools: [image_gen, music]
+    human_gate: false
+  - name: compose
+    director_skill: pipelines/animation/compose
+    tools: [render, quality_check]
+    human_gate: false
+    success_gate: delivery_promise

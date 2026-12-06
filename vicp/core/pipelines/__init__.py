@@ -2,11 +2,13 @@
 
 from vicp.core.pipelines.checkpoint import Checkpoint, CheckpointStore
 from vicp.core.pipelines.handlers import (
+    ANIMATION_HANDLERS,
     AVATAR_HANDLERS,
     CINEMATIC_HANDLERS,
     CLIP_FACTORY_HANDLERS,
     DOCUMENTARY_MONTAGE_HANDLERS,
     HANDLERS,
+    HYBRID_HANDLERS,
     LOCALIZATION_HANDLERS,
     PODCAST_HANDLERS,
     SCREEN_DEMO_HANDLERS,
@@ -16,11 +18,13 @@ from vicp.core.pipelines.manifest import PipelineManifest, Stage, load_manifest
 from vicp.core.pipelines.runner import PipelineRunner, StageResult
 
 __all__ = [
+    "ANIMATION_HANDLERS",
     "AVATAR_HANDLERS",
     "CINEMATIC_HANDLERS",
     "CLIP_FACTORY_HANDLERS",
     "DOCUMENTARY_MONTAGE_HANDLERS",
     "HANDLERS",
+    "HYBRID_HANDLERS",
     "LOCALIZATION_HANDLERS",
     "PODCAST_HANDLERS",
     "SCREEN_DEMO_HANDLERS",

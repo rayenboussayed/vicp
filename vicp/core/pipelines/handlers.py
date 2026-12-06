@@ -219,12 +219,72 @@ def screen_demo_compose_handler(cp: Checkpoint) -> StageResult:
     return StageResult(stage="compose", ok=True, data=cp.data)
 
 
+def animation_research_handler(cp: Checkpoint) -> StageResult:
+    topic = cp.data.get("topic", "topic")
+    cp.data["research"] = {"topic": topic, "motion_style": "kinetic", "palette": "bold"}
+    return StageResult(stage="research", ok=True, data=cp.data)
+
+
+def animation_storyboard_handler(cp: Checkpoint) -> StageResult:
+    cp.data["storyboard"] = {
+        "shots": [
+            {"id": 1, "type": "title"},
+            {"id": 2, "type": "kinetic_text"},
+            {"id": 3, "type": "outro"},
+        ]
+    }
+    return StageResult(stage="storyboard", ok=True, data=cp.data)
+
+
+def animation_asset_gen_handler(cp: Checkpoint) -> StageResult:
+    shots = cp.data.get("storyboard", {}).get("shots", [])
+    cp.data["assets"] = [{"shot": s["id"], "graphic": f"gfx_{s['id']}.svg"} for s in shots]
+    return StageResult(stage="asset_gen", ok=True, data=cp.data)
+
+
+def animation_compose_handler(cp: Checkpoint) -> StageResult:
+    cp.data["compose"] = {"output": "animation.mp4", "qc": "passed"}
+    return StageResult(stage="compose", ok=True, data=cp.data)
+
+
+def hybrid_source_ingest_handler(cp: Checkpoint) -> StageResult:
+    source = cp.data.get("source", "footage.mp4")
+    cp.data["source_ingest"] = {"source": source, "scenes": 8, "duration_s": 90.0}
+    return StageResult(stage="source_ingest", ok=True, data=cp.data)
+
+
+def hybrid_support_visuals_handler(cp: Checkpoint) -> StageResult:
+    scenes = cp.data.get("source_ingest", {}).get("scenes", 0)
+    cp.data["support_visuals"] = [{"scene": i, "graphic": f"overlay_{i}.png"} for i in range(min(scenes, 4))]
+    return StageResult(stage="support_visuals", ok=True, data=cp.data)
+
+
+def hybrid_compose_handler(cp: Checkpoint) -> StageResult:
+    cp.data["compose"] = {"output": "hybrid.mp4", "qc": "passed"}
+    return StageResult(stage="compose", ok=True, data=cp.data)
+
+
 AVATAR_HANDLERS: dict[str, Any] = {
     "script": avatar_script_handler,
     "avatar_select": avatar_select_handler,
     "voice": avatar_voice_handler,
     "lip_sync": avatar_lipsync_handler,
     "compose": avatar_compose_handler,
+}
+
+
+ANIMATION_HANDLERS: dict[str, Any] = {
+    "research": animation_research_handler,
+    "storyboard": animation_storyboard_handler,
+    "asset_gen": animation_asset_gen_handler,
+    "compose": animation_compose_handler,
+}
+
+
+HYBRID_HANDLERS: dict[str, Any] = {
+    "source_ingest": hybrid_source_ingest_handler,
+    "support_visuals": hybrid_support_visuals_handler,
+    "compose": hybrid_compose_handler,
 }
 
 

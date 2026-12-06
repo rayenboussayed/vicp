@@ -1,0 +1,19 @@
+name: hybrid
+description: Hybrid pipeline (source footage plus AI-generated support visuals)
+render_runtime: remotion
+platform_profiles:
+  - youtube_1080p
+stages:
+  - name: source_ingest
+    director_skill: pipelines/hybrid/source_ingest
+    tools: [transcribe, scene_detect]
+    human_gate: false
+  - name: support_visuals
+    director_skill: pipelines/hybrid/support_visuals
+    tools: [image_gen, graphics]
+    human_gate: false
+  - name: compose
+    director_skill: pipelines/hybrid/compose
+    tools: [render, quality_check]
+    human_gate: false
+    success_gate: delivery_promise
