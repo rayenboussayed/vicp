@@ -152,3 +152,25 @@ def test_backlot_sim() -> None:
     run = simulate_run("demo", ["research", "script", "render"])
     assert len(run.stages) == 3
     assert run.total_cost_usd > 0
+
+
+def test_export_bundle() -> None:
+    import tempfile
+    from pathlib import Path
+
+    from vicp.core.export_bundle import build_bundle
+
+    with tempfile.TemporaryDirectory() as d:
+        src = Path(d) / "a.txt"
+        src.write_text("hi")
+        out = Path(d) / "bundle"
+        build_bundle(out, [src], manifest={"x": 1})
+        assert (out / "a.txt").exists()
+        assert (out / "manifest.json").exists()
+
+
+def test_video_analysis_brief() -> None:
+    from vicp.core.video_analysis_brief import analyze
+
+    b = analyze("/nonexistent.mp4")
+    assert b.path == "/nonexistent.mp4"
