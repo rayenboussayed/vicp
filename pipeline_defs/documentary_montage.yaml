@@ -1,0 +1,27 @@
+name: documentary_montage
+description: Documentary montage pipeline (thematic montage from CLIP-indexed corpus)
+render_runtime: remotion
+platform_profiles:
+  - youtube_1080p
+stages:
+  - name: corpus
+    director_skill: pipelines/documentary_montage/corpus
+    tools: [corpus_build]
+    human_gate: false
+  - name: search
+    director_skill: pipelines/documentary_montage/search
+    tools: [corpus_search]
+    human_gate: false
+  - name: select
+    director_skill: pipelines/documentary_montage/select
+    tools: [clip_rank]
+    human_gate: false
+  - name: grade
+    director_skill: pipelines/documentary_montage/grade
+    tools: [color_grade]
+    human_gate: false
+  - name: compose
+    director_skill: pipelines/documentary_montage/compose
+    tools: [render, quality_check]
+    human_gate: false
+    success_gate: delivery_promise

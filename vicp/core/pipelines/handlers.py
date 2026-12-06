@@ -219,6 +219,15 @@ def screen_demo_compose_handler(cp: Checkpoint) -> StageResult:
     return StageResult(stage="compose", ok=True, data=cp.data)
 
 
+AVATAR_HANDLERS: dict[str, Any] = {
+    "script": avatar_script_handler,
+    "avatar_select": avatar_select_handler,
+    "voice": avatar_voice_handler,
+    "lip_sync": avatar_lipsync_handler,
+    "compose": avatar_compose_handler,
+}
+
+
 PODCAST_HANDLERS: dict[str, Any] = {
     "transcribe": podcast_transcribe_handler,
     "highlights": podcast_highlights_handler,
@@ -283,12 +292,74 @@ LOCALIZATION_HANDLERS: dict[str, Any] = {
 }
 
 
-AVATAR_HANDLERS: dict[str, Any] = {
-    "script": avatar_script_handler,
-    "avatar_select": avatar_select_handler,
-    "voice": avatar_voice_handler,
-    "lip_sync": avatar_lipsync_handler,
-    "compose": avatar_compose_handler,
+def talking_head_transcribe_handler(cp: Checkpoint) -> StageResult:
+    source = cp.data.get("source", "talk.mp4")
+    cp.data["transcribe"] = {"source": source, "segments": 15}
+    return StageResult(stage="transcribe", ok=True, data=cp.data)
+
+
+def talking_head_selects_handler(cp: Checkpoint) -> StageResult:
+    segs = cp.data.get("transcribe", {}).get("segments", 0)
+    cp.data["selects"] = [{"id": i, "score": round(0.9 - i * 0.04, 2)} for i in range(min(segs, 6))]
+    return StageResult(stage="selects", ok=True, data=cp.data)
+
+
+def talking_head_grade_handler(cp: Checkpoint) -> StageResult:
+    cp.data["grade"] = {"look": "cinematic", "lut": "beach.ctf"}
+    return StageResult(stage="grade", ok=True, data=cp.data)
+
+
+def talking_head_captions_handler(cp: Checkpoint) -> StageResult:
+    cp.data["captions"] = {"style": "word_by_word", "count": 12}
+    return StageResult(stage="captions", ok=True, data=cp.data)
+
+
+def talking_head_compose_handler(cp: Checkpoint) -> StageResult:
+    cp.data["compose"] = {"output": "talking_head.mp4", "qc": "passed"}
+    return StageResult(stage="compose", ok=True, data=cp.data)
+
+
+def documentary_montage_corpus_handler(cp: Checkpoint) -> StageResult:
+    cp.data["corpus"] = {"sources": ["pexels", "archive_org", "nasa"], "clips": 42}
+    return StageResult(stage="corpus", ok=True, data=cp.data)
+
+
+def documentary_montage_search_handler(cp: Checkpoint) -> StageResult:
+    cp.data["search"] = {"query": cp.data.get("topic", "topic"), "hits": 8}
+    return StageResult(stage="search", ok=True, data=cp.data)
+
+
+def documentary_montage_select_handler(cp: Checkpoint) -> StageResult:
+    hits = cp.data.get("search", {}).get("hits", 0)
+    cp.data["select"] = [{"id": i} for i in range(min(hits, 5))]
+    return StageResult(stage="select", ok=True, data=cp.data)
+
+
+def documentary_montage_grade_handler(cp: Checkpoint) -> StageResult:
+    cp.data["grade"] = {"look": "filmic", "lut": "doc.ctf"}
+    return StageResult(stage="grade", ok=True, data=cp.data)
+
+
+def documentary_montage_compose_handler(cp: Checkpoint) -> StageResult:
+    cp.data["compose"] = {"output": "doc_montage.mp4", "qc": "passed"}
+    return StageResult(stage="compose", ok=True, data=cp.data)
+
+
+TALKING_HEAD_HANDLERS: dict[str, Any] = {
+    "transcribe": talking_head_transcribe_handler,
+    "selects": talking_head_selects_handler,
+    "grade": talking_head_grade_handler,
+    "captions": talking_head_captions_handler,
+    "compose": talking_head_compose_handler,
+}
+
+
+DOCUMENTARY_MONTAGE_HANDLERS: dict[str, Any] = {
+    "corpus": documentary_montage_corpus_handler,
+    "search": documentary_montage_search_handler,
+    "select": documentary_montage_select_handler,
+    "grade": documentary_montage_grade_handler,
+    "compose": documentary_montage_compose_handler,
 }
 
 

@@ -1,0 +1,28 @@
+name: talking_head
+description: Talking head pipeline (footage-led speaker videos)
+render_runtime: remotion
+platform_profiles:
+  - youtube_1080p
+  - youtube_shorts
+stages:
+  - name: transcribe
+    director_skill: pipelines/talking_head/transcribe
+    tools: [stt]
+    human_gate: false
+  - name: selects
+    director_skill: pipelines/talking_head/selects
+    tools: [clip_rank]
+    human_gate: false
+  - name: grade
+    director_skill: pipelines/talking_head/grade
+    tools: [color_grade]
+    human_gate: false
+  - name: captions
+    director_skill: pipelines/talking_head/captions
+    tools: [captions]
+    human_gate: false
+  - name: compose
+    director_skill: pipelines/talking_head/compose
+    tools: [render, quality_check]
+    human_gate: false
+    success_gate: delivery_promise
