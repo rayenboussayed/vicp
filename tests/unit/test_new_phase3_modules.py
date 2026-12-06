@@ -182,3 +182,37 @@ def test_self_review_missing_file() -> None:
     r = self_review("/nonexistent.mp4", has_subtitles=True)
     assert r.ok is False
     assert r.issues
+
+
+def test_version_store() -> None:
+    import tempfile
+    from pathlib import Path
+
+    from vicp.core.version_history import VersionStore
+
+    with tempfile.TemporaryDirectory() as d:
+        vs = VersionStore(Path(d) / "versions")
+        src = Path(d) / "a.txt"
+        src.write_text("hi")
+        vs.snapshot("v1", [src], summary="first")
+        assert len(vs.list_versions()) == 1
+        dest = Path(d) / "restore"
+        assert vs.restore("v1", dest) is True
+        assert (dest / "a.txt").exists()
+
+
+def test_overrides() -> None:
+    import tempfile
+    from pathlib import Path
+
+    from vicp.core.overrides import OverrideStore
+
+    with tempfile.TemporaryDirectory() as d:
+        o = OverrideStore(Path(d) / "ov.json")
+        o.set("c1", {"volume": 0.5})
+        assert o.get("c1") == {"volume": 0.5}
+        base = {"clips": {"c1": {"volume": 1.0}}}
+        merged = o.apply(base)
+        assert merged["clips"]["c1"]["volume"] == 0.5
+        o.remove("c1")
+        assert o.get("c1") == {}
