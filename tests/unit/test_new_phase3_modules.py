@@ -2412,3 +2412,26 @@ def test_project_scan() -> None:
     # missing dir
     inv2 = scan_project("/nonexistent/path")
     assert inv2.files == []
+
+
+def test_render_queue_plan() -> None:
+    from vicp.core.render_queue import plan_queue
+
+    q = plan_queue(
+        [
+            {"id": "a", "timeline_path": "t.json", "output_path": "a.mp4"},
+            {"timeline_path": "t2.json", "output_path": "b.mp4"},
+        ]
+    )
+    assert q.summary()["total"] == 2
+    assert q.pending()[0].id == "a"
+    q.mark("a", "done")
+    assert q.summary()["done"] == 1
+    assert q.summary()["pending"] == 1
+
+
+def test_subtitle_burn_missing() -> None:
+    from vicp.core.subtitle_burn import burn_subtitles
+
+    r = burn_subtitles("/nonexistent.mp4", "/nonexistent.srt", "/tmp/out.mp4")
+    assert r["ok"] is False
