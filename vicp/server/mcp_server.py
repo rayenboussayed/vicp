@@ -1091,6 +1091,20 @@ def build_server(svc: Service) -> MCPServer:
             }
         )
 
+    @tool
+    async def film_html_parse(html: str) -> dict[str, Any]:
+        """Parse a film.html (OpenFilm format) into width/height/duration/clips."""
+        from ..core.film_html import parse_film_html
+
+        return _jsonable(await asyncio.to_thread(parse_film_html, html))  # type: ignore[no-any-return]
+
+    @tool
+    async def film_html_overrides(html: str) -> dict[str, Any]:
+        """Extract the overrides JSON block from a film.html."""
+        from ..core.film_html import extract_overrides
+
+        return _jsonable(await asyncio.to_thread(extract_overrides, html))  # type: ignore[no-any-return]
+
     # ---------------------------------------------------------------------------------------------- server
     @tool
     async def server_status() -> dict[str, Any]:

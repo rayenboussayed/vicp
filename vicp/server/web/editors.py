@@ -850,3 +850,21 @@ def version_diff_endpoint(body: VersionDiffBody) -> dict[str, Any]:
         "unchanged": d.unchanged,
         "summary": summarize(d),
     }
+
+
+class FilmHtmlBody(BaseModel):
+    html: str
+
+
+@router.post("/film/html/parse")
+def film_html_parse_endpoint(body: FilmHtmlBody) -> dict[str, Any]:
+    from ...core.film_html import parse_film_html
+
+    return parse_film_html(body.html)
+
+
+@router.post("/film/html/overrides")
+def film_html_overrides_endpoint(body: FilmHtmlBody) -> dict[str, Any]:
+    from ...core.film_html import extract_overrides
+
+    return extract_overrides(body.html)

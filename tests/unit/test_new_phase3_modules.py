@@ -2435,3 +2435,23 @@ def test_subtitle_burn_missing() -> None:
 
     r = burn_subtitles("/nonexistent.mp4", "/nonexistent.srt", "/tmp/out.mp4")
     assert r["ok"] is False
+
+
+def test_film_html_roundtrip() -> None:
+    from vicp.core.film_html import extract_overrides, parse_film_html, timeline_to_film_html
+    from vicp.core.schemas import Layer, TextSource, Timeline
+
+    tl = Timeline(
+        fps=30,
+        width=320,
+        height=180,
+        duration_f=30,
+        layers=[Layer(id="t", start_f=0, end_f=30, source=TextSource(text="Hi"))],
+    )
+    html = timeline_to_film_html(tl, "t")
+    assert "stage" in html
+    parsed = parse_film_html(html)
+    assert parsed["width"] == 320 and parsed["height"] == 180
+    ov = extract_overrides(html)
+    assert ov.get("version") == 1
+    assert extract_overrides("<html></html>") == {}
