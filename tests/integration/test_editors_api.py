@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from vicp.core.service import Service
 
 
@@ -26,3 +28,28 @@ def test_editors_endpoints() -> None:
     assert p["width"] == 1080
     risk = slideshow_risk_endpoint(RiskBody(repetition=1.0))
     assert 0 <= risk["score"] <= 1
+
+
+def test_color_scope_endpoints(tmp_path: Path) -> None:
+    from PIL import Image
+
+    from vicp.server.web.editors import (
+        CurveBody,
+        ScopeBody,
+        curve_endpoint,
+        histogram_endpoint,
+        vectorscope_endpoint,
+        waveform_endpoint,
+    )
+
+    src = tmp_path / "img.png"
+    Image.new("RGB", (8, 8), (100, 50, 25)).save(src)
+    h = histogram_endpoint(ScopeBody(path=str(src)))
+    assert len(h["bins"]) == 256
+    w = waveform_endpoint(ScopeBody(path=str(src), bins=32, size=32))
+    assert w["columns"] == 32
+    v = vectorscope_endpoint(ScopeBody(path=str(src), size=32))
+    assert v["size"] == 32
+    out = tmp_path / "out.png"
+    c = curve_endpoint(CurveBody(path=str(src), output=str(out), points=[(0.0, 0.0), (1.0, 1.0)]))
+    assert c["ok"] is True

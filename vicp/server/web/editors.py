@@ -185,3 +185,46 @@ def restore_face_endpoint(body: EnhanceBody) -> dict[str, Any]:
     from ...core.enhance import restore_face
 
     return restore_face(body.path, body.output)
+
+
+class ScopeBody(BaseModel):
+    path: str
+    bins: int = 256
+    size: int = 256
+
+
+@router.post("/color/histogram")
+def histogram_endpoint(body: ScopeBody) -> dict[str, Any]:
+    from ...core.color_scopes import histogram
+
+    h = histogram(body.path, body.bins)
+    return {"bins": h.bins, "red": h.red, "green": h.green, "blue": h.blue}
+
+
+@router.post("/color/waveform")
+def waveform_endpoint(body: ScopeBody) -> dict[str, Any]:
+    from ...core.color_scopes import waveform
+
+    w = waveform(body.path, body.bins, body.size)
+    return {"columns": w.columns, "rows": w.rows, "data": w.data}
+
+
+@router.post("/color/vectorscope")
+def vectorscope_endpoint(body: ScopeBody) -> dict[str, Any]:
+    from ...core.color_scopes import vectorscope
+
+    v = vectorscope(body.path, body.size)
+    return {"size": v.size, "data": v.data}
+
+
+class CurveBody(BaseModel):
+    path: str
+    output: str
+    points: list[tuple[float, float]] = [(0.0, 0.0), (1.0, 1.0)]
+
+
+@router.post("/color/curve")
+def curve_endpoint(body: CurveBody) -> dict[str, Any]:
+    from ...core.color_scopes import apply_curve
+
+    return apply_curve(body.path, body.output, body.points)

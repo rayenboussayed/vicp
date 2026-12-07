@@ -646,3 +646,28 @@ def test_analysis_tools_branches() -> None:
     assert visual_qa_summary(SimpleNamespace(status="nope"))["passed"] == 0
     assert visual_qa_summary(5)["passed"] == 0
     assert visual_qa_summary("passed")["passed"] == 1
+
+
+def test_color_scopes() -> None:
+    import tempfile
+    from pathlib import Path
+
+    from PIL import Image
+
+    from vicp.core.color_scopes import apply_curve, curve_lut, histogram, vectorscope, waveform
+
+    with tempfile.TemporaryDirectory() as d:
+        src = Path(d) / "img.png"
+        Image.new("RGB", (16, 8), (128, 64, 32)).save(src)
+        h = histogram(str(src))
+        assert len(h.bins) == 256
+        assert sum(h.red) == 16 * 8
+        w = waveform(str(src))
+        assert len(w.data) == 256
+        v = vectorscope(str(src))
+        assert len(v.data) == 256
+        lut = curve_lut([(0.0, 0.0), (1.0, 1.0)])
+        assert lut[0] == 0 and lut[-1] == 255
+        out = Path(d) / "out.png"
+        r = apply_curve(str(src), str(out), [(0.0, 0.0), (1.0, 1.0)])
+        assert r["ok"] is True and out.exists()

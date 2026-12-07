@@ -595,6 +595,21 @@ def build_server(svc: Service) -> MCPServer:
             await asyncio.to_thread(svc.enhance_image, session_id, asset, op, output, scale=scale, threshold=threshold)
         )
 
+    @tool
+    async def color_histogram(path: str, bins: int = 256) -> dict[str, Any]:
+        """Compute luminance + RGB histograms for an image."""
+        from ..core.color_scopes import histogram
+
+        h = await asyncio.to_thread(histogram, path, bins)
+        return _jsonable({"bins": h.bins, "red": h.red, "green": h.green, "blue": h.blue})  # type: ignore[no-any-return]
+
+    @tool
+    async def color_apply_curve(path: str, output: str, points: list[tuple[float, float]]) -> dict[str, Any]:
+        """Apply a tone curve to an image and save it."""
+        from ..core.color_scopes import apply_curve
+
+        return _jsonable(await asyncio.to_thread(apply_curve, path, output, points))  # type: ignore[no-any-return]
+
     # ---------------------------------------------------------------------------------------------- server
     @tool
     async def server_status() -> dict[str, Any]:
