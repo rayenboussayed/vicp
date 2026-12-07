@@ -753,3 +753,100 @@ def color_match_endpoint(body: ColorMatchBody) -> dict[str, Any]:
 
     gains = match_gains(stats_from_pixels(body.src), stats_from_pixels(body.ref))
     return {"gains": gains, "filter": ffmpeg_colorbalance(gains), "summary": summarize(gains)}
+
+
+class LocalizeBody(BaseModel):
+    source_lang: str
+    target_langs: list[str]
+    dub: bool = True
+    subtitle_formats: list[str] | None = None
+
+
+@router.post("/localize/plan")
+def localize_plan_endpoint(body: LocalizeBody) -> dict[str, Any]:
+    from ...core.localize import plan_localization
+
+    plan = plan_localization(body.source_lang, body.target_langs, dub=body.dub, subtitle_formats=body.subtitle_formats)
+    return {"plan": plan.__dict__}
+
+
+@router.get("/localize/locales")
+def locales_endpoint() -> dict[str, Any]:
+    from ...core.localize import LOCALES
+
+    return {"locales": {k: v.__dict__ for k, v in LOCALES.items()}}
+
+
+class RenderReportBody(BaseModel):
+    path: str
+    expected_duration_s: float | None = None
+    expected_fps: float | None = None
+    has_subtitles: bool = False
+
+
+@router.post("/render/report")
+def render_report_endpoint(body: RenderReportBody) -> dict[str, Any]:
+    from ...core.render_report import build_report, to_dict
+
+    r = build_report(
+        body.path,
+        expected_duration_s=body.expected_duration_s,
+        expected_fps=body.expected_fps,
+        has_subtitles=body.has_subtitles,
+    )
+    return to_dict(r)
+
+
+class ShotListBody(BaseModel):
+    text: str
+
+
+@router.post("/storyboard/shot-list")
+def shot_list_endpoint(body: ShotListBody) -> dict[str, Any]:
+    from ...core.shot_list import parse_shot_list, to_markdown, total_duration
+
+    shots = parse_shot_list(body.text)
+    return {
+        "shots": [s.__dict__ for s in shots],
+        "markdown": to_markdown(shots),
+        "total_duration": total_duration(shots),
+    }
+
+
+class PublishLogBody(BaseModel):
+    platform: str
+    title: str
+    url: str = ""
+    status: str = "queued"
+    error: str = ""
+
+
+@router.post("/publish/log")
+def publish_log_endpoint(body: PublishLogBody) -> dict[str, Any]:
+    from pathlib import Path
+
+    from ...core.publish_log import PublishEntry, PublishLog
+
+    log = PublishLog(Path("/tmp/vicp-publish.json"))  # noqa: S108
+    entry = PublishEntry(platform=body.platform, title=body.title, url=body.url, status=body.status, error=body.error)
+    log.append(entry)
+    return {"count": log.count(), "entries": log.read()}
+
+
+class VersionDiffBody(BaseModel):
+    old_files: list[str]
+    new_files: list[str]
+
+
+@router.post("/versions/diff")
+def version_diff_endpoint(body: VersionDiffBody) -> dict[str, Any]:
+    from ...core.version_diff import diff_versions, summarize
+
+    d = diff_versions(body.old_files, body.new_files)
+    return {
+        "added": d.added,
+        "removed": d.removed,
+        "changed": d.changed,
+        "unchanged": d.unchanged,
+        "summary": summarize(d),
+    }

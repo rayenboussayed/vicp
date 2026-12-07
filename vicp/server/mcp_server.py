@@ -1029,6 +1029,68 @@ def build_server(svc: Service) -> MCPServer:
             {"errors": validate(wm), "args": ffmpeg_args(wm, width, height)}
         )
 
+    @tool
+    async def publish_localize(source_lang: str, target_langs: list[str], dub: bool = True) -> dict[str, Any]:
+        """Plan a localization/dub run for a source language into target languages."""
+        from ..core.localize import plan_localization
+
+        plan = await asyncio.to_thread(plan_localization, source_lang, target_langs, dub=dub)
+        return _jsonable(plan.__dict__)  # type: ignore[no-any-return]
+
+    @tool
+    async def publish_render_report(
+        path: str, expected_duration_s: float | None = None, has_subtitles: bool = False
+    ) -> dict[str, Any]:
+        """Build a post-render verification report (ffprobe facts, loudness, subtitles)."""
+        from ..core.render_report import build_report, to_dict
+
+        report = await asyncio.to_thread(
+            build_report, path, expected_duration_s=expected_duration_s, has_subtitles=has_subtitles
+        )
+        return _jsonable(to_dict(report))  # type: ignore[no-any-return]
+
+    @tool
+    async def publish_log_entry(platform: str, title: str, url: str = "", status: str = "queued") -> dict[str, Any]:
+        """Append an entry to the publish log."""
+        from pathlib import Path
+
+        from ..core.publish_log import PublishEntry, PublishLog
+
+        log = PublishLog(Path("/tmp/vicp-publish.json"))  # noqa: S108
+        entry = PublishEntry(platform=platform, title=title, url=url, status=status)
+        await asyncio.to_thread(log.append, entry)
+        return _jsonable({"count": log.count(), "entries": log.read()})  # type: ignore[no-any-return]
+
+    @tool
+    async def version_diff(old_files: list[str], new_files: list[str]) -> dict[str, Any]:
+        """Diff two project version file lists."""
+        from ..core.version_diff import diff_versions, summarize
+
+        diff = await asyncio.to_thread(diff_versions, old_files, new_files)
+        return _jsonable(  # type: ignore[no-any-return]
+            {
+                "added": diff.added,
+                "removed": diff.removed,
+                "changed": diff.changed,
+                "unchanged": diff.unchanged,
+                "summary": summarize(diff),
+            }
+        )
+
+    @tool
+    async def storyboard_shot_list(text: str) -> dict[str, Any]:
+        """Parse a markdown shot list into structured shots."""
+        from ..core.shot_list import parse_shot_list, to_markdown, total_duration
+
+        shots = await asyncio.to_thread(parse_shot_list, text)
+        return _jsonable(  # type: ignore[no-any-return]
+            {
+                "shots": [s.__dict__ for s in shots],
+                "markdown": to_markdown(shots),
+                "total_duration": total_duration(shots),
+            }
+        )
+
     # ---------------------------------------------------------------------------------------------- server
     @tool
     async def server_status() -> dict[str, Any]:

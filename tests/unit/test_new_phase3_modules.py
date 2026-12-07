@@ -17,6 +17,14 @@ from vicp.core.decision_log import Decision, DecisionLog
 from vicp.core.delivery_promise import classify_promise, validate_promise
 from vicp.core.enhance import available_tools, remove_background, restore_face, upscale
 from vicp.core.layouts import LAYOUTS, Box, Layout, get_layout, list_layouts, to_pixels, validate_layout
+from vicp.core.localize import (
+    LOCALES,
+    DubPlan,
+    estimate_cost,
+    plan_localization,
+    rtl_locales,
+    validate_locale,
+)
 from vicp.core.logo_anim import REVEALS, get_reveal, keyframes, list_reveals
 from vicp.core.media_profiles import get_profile, list_profiles
 from vicp.core.palettes import (
@@ -29,7 +37,9 @@ from vicp.core.palettes import (
     validate_hex,
 )
 from vicp.core.playback import ClipTransform
+from vicp.core.publish_log import PublishEntry, PublishLog
 from vicp.core.reframe import plan_reframe
+from vicp.core.shot_list import Shot, parse_shot_list, to_markdown, total_duration
 from vicp.core.silence_cutter import cut_plan
 from vicp.core.source_media import planning_implications, probe
 from vicp.core.thumbnails import candidate_frames, choose, plan_thumbnail
@@ -1944,3 +1954,206 @@ def test_music_sync() -> None:
     m = nearest_beat_for_cuts([1.0, 2.5], [1.0, 3.0])
     assert m["1.0"] == 0.0
     assert m["2.5"] == 0.5
+
+
+def test_render_report() -> None:
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    from vicp.core.render_report import build_report, to_dict, verify_promise
+
+    # missing file
+    r = build_report("/nonexistent/render.mp4")
+    assert r.ok is False
+    assert r.issues
+    assert to_dict(r)["ok"] is False
+
+    # ffprobe unavailable (monkeypatch)
+    orig_which = shutil.which
+
+    def fake_which(name):
+        if name == "ffprobe":
+            return None
+        return orig_which(name)
+
+    # monkeypatch module-level shutil reference
+    import shutil as _shutil
+
+    old = _shutil.which
+    _shutil.which = fake_which  # type: ignore[assignment]
+    try:
+        build_report("/tmp/does_not_matter.mp4")
+    finally:
+        _shutil.which = old  # type: ignore[assignment]
+    # file doesn't exist anyway -> missing file; force existing path trick
+    # Instead test ffprobe path by creating an empty file
+    p = Path("/tmp/rr_empty.mp4")
+    p.write_bytes(b"")
+    old = _shutil.which
+    _shutil.which = fake_which  # type: ignore[assignment]
+    try:
+        r3 = build_report(p)
+    finally:
+        _shutil.which = old  # type: ignore[assignment]
+    assert r3.ok is False
+    assert any("ffprobe" in i.lower() or "unavailable" in i.lower() for i in r3.issues)
+
+    # real small video if ffmpeg+ffprobe available
+    ffmpeg = shutil.which("ffmpeg")
+    ffprobe = shutil.which("ffprobe")
+    if not ffmpeg or not ffprobe:
+        return
+    out = Path("/tmp/rr_test.mp4")
+    subprocess.run(
+        [
+            ffmpeg,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=320x240:d=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=44100:cl=mono",
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "aac",
+            str(out),
+        ],
+        capture_output=True,
+        check=False,
+    )
+    if not out.exists():
+        return
+    r4 = build_report(out, has_subtitles=False)
+    assert r4.ok is True or r4.has_video
+    assert r4.duration_s > 0
+    assert r4.fps is not None
+    assert r4.width == 320
+    assert r4.height == 240
+    assert r4.has_audio is True
+    assert r4.frame_count >= 1
+    # verify_promise
+    v = verify_promise(r4, min_duration_s=0.5)
+    assert v == []
+    v2 = verify_promise(r4, min_duration_s=10.0)
+    assert v2
+
+
+def test_shot_list() -> None:
+    text = (
+        "1. Intro wide shot (dur: 4s) [wide]\n"
+        "2. Detail close-up (dur: 2.5s) [close]\n"
+        "3. Outro with no duration or camera\n"
+    )
+    shots = parse_shot_list(text)
+    assert len(shots) == 3
+    assert shots[0] == Shot(index=1, description="Intro wide shot", duration_s=4.0, camera="wide")
+    assert shots[1].duration_s == 2.5
+    assert shots[1].camera == "close"
+    assert shots[2].description == "Outro with no duration or camera"
+    assert shots[2].duration_s == 0.0
+    assert shots[2].camera == ""
+
+    # camera/duration may appear in any order
+    alt = parse_shot_list("1. Foo [cam] (dur: 3s)")
+    assert alt[0].description == "Foo"
+    assert alt[0].duration_s == 3.0
+    assert alt[0].camera == "cam"
+
+    # unnumbered lines get sequential indices
+    unnumbered = parse_shot_list("First shot\nSecond shot (dur: 1s)")
+    assert [s.index for s in unnumbered] == [1, 2]
+
+    # roundtrip-ish: serialised output re-parses to equivalent shots
+    md = to_markdown(shots)
+    assert parse_shot_list(md) == shots
+
+    assert total_duration(shots) == 6.5
+    assert total_duration([]) == 0.0
+
+    # empty input yields no shots
+    assert parse_shot_list("") == []
+    assert parse_shot_list("   \n\n  \n") == []
+    assert to_markdown([]) == ""
+
+
+def test_localize_dub() -> None:
+    assert len(LOCALES) >= 12
+    assert "ar" in LOCALES
+    assert LOCALES["ar"].rtl is True
+    assert validate_locale("en") is True
+    assert validate_locale("zz") is False
+    assert "ar" in rtl_locales()
+
+    plan = plan_localization("en", ["es", "fr"], dub=True, subtitle_formats=["srt"])
+    assert isinstance(plan, DubPlan)
+    assert plan.source_lang == "en"
+    assert plan.target_langs == ["es", "fr"]
+    assert plan.dub is True
+    assert plan.subtitle_formats == ["srt"]
+    assert plan.translate is True
+
+    default_plan = plan_localization("en", ["es"])
+    assert default_plan.subtitle_formats == ["srt", "vtt"]
+
+    cost = estimate_cost(plan, 2.0, 0.05)
+    assert cost == pytest.approx(0.2)
+
+    same = plan_localization("en", ["en"])
+    assert same.translate is False
+
+
+def test_publish_log() -> None:
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as d:
+        log = PublishLog(Path(d) / "pub.json")
+        log.append(
+            PublishEntry(
+                platform="youtube",
+                title="t",
+                url="http://x",
+                status="published",
+            )
+        )
+        assert len(log.read()) == 1
+        assert len(log.for_platform("youtube")) == 1
+        assert log.for_platform("tiktok") == []
+        assert log.count() == 1
+        assert log.count("youtube") == 1
+        log.clear()
+        assert log.read() == []
+        assert log.count() == 0
+
+
+def test_version_diff() -> None:
+    from vicp.core.version_diff import VersionDiff, diff_content, diff_versions, summarize
+
+    diff = diff_versions(["a.txt", "b.txt", "b.txt"], ["b.txt", "c.txt"])
+    assert diff.added == ["c.txt"]
+    assert diff.removed == ["a.txt"]
+    assert diff.unchanged == ["b.txt"]
+    assert diff.changed == []
+    assert isinstance(diff, VersionDiff)
+
+    content = diff_content("alpha\nbeta\ngamma\n", "beta\ngamma\ndelta\n")
+    assert content["added_lines"] == ["delta"]
+    assert content["removed_lines"] == ["alpha"]
+    assert content["unchanged_lines"] == ["beta", "gamma"]
+
+    # empty inputs are handled gracefully
+    empty = diff_versions([], [])
+    assert empty.added == [] and empty.removed == [] and empty.changed == [] and empty.unchanged == []
+    assert diff_content("", "") == {
+        "added_lines": [],
+        "removed_lines": [],
+        "unchanged_lines": [],
+    }
+
+    assert summarize(diff) == "added 1, removed 1, changed 0, unchanged 1"
