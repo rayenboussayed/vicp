@@ -102,7 +102,7 @@ def test_playback_transform() -> None:
 def test_audio_enhance_no_ffmpeg(monkeypatch) -> None:
     import shutil
 
-    monkeypatch.setattr(shutil, "which", lambda x: None)
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
     r = enhance("/a.wav", "/out.wav")
     assert r["ok"] is False
 
@@ -375,3 +375,274 @@ def test_voice_enroll_upload() -> None:
         r = enroll_voice(us, "sess1", "sample.wav", sample)
         assert r["ok"] is True
         assert Path(r["path"]).exists()
+
+
+def test_storyboard_gate() -> None:
+
+    from vicp.core.storyboard_gate import (
+        GateStatus,
+        StoryboardGate,
+        approve,
+        check_approval,
+    )
+
+    gate = StoryboardGate(scene_id="s1")
+    assert check_approval(gate) is False
+    assert gate.status == GateStatus.PENDING
+
+    approve(gate, by="alice")
+    assert check_approval(gate) is True
+    assert gate.status == "approved"
+    assert gate.approved_by == "alice"
+
+
+def test_paste_video_plan() -> None:
+    from vicp.core.paste_video import (
+        PasteVideoInput,
+        PasteVideoPlan,
+        estimate_cost,
+        plan_from_reference,
+    )
+    from vicp.core.storyboard_gate import GateStatus, GateStore, StoryboardGate, check_approval, reject
+
+    inp = PasteVideoInput(path="x.mp4", topic="t", target_duration_s=10.0)
+    assert inp.target_duration_s == 10.0
+    plan = plan_from_reference({"scenes": []}, "black holes", 10.0)
+    assert isinstance(plan, PasteVideoPlan)
+    assert plan.keeps
+    assert plan.changes
+    assert plan.look
+    assert plan.tool_path
+    assert estimate_cost(plan, 0.1) == 1.0
+    gate2 = StoryboardGate(scene_id="s2", status="rejected")
+    assert check_approval(gate2) is False
+    reject(gate2, reason="bad")
+    assert gate2.status == GateStatus.REJECTED
+    assert gate2.rejected_reason == "bad"
+
+    with tempfile.TemporaryDirectory() as d:
+        store = GateStore(Path(d) / "gates.json")
+        g = StoryboardGate(
+            scene_id="s3",
+            contact_sheet_path="/x.png",
+            takes=["t1"],
+            prompts=["p"],
+            per_asset_cost={"a": 1.0},
+            quality_scores={"q": 0.9},
+        )
+        store.save(g)
+        loaded = store.get("s3")
+        assert loaded is not None
+        assert loaded.scene_id == "s3"
+        assert loaded.contact_sheet_path == "/x.png"
+        assert loaded.takes == ["t1"]
+        assert loaded.per_asset_cost == {"a": 1.0}
+        assert loaded.quality_scores == {"q": 0.9}
+        assert len(store.list()) == 1
+        assert len(store.read()) == 1
+        # update replaces
+        g2 = StoryboardGate(scene_id="s3", status="approved")
+        store.append(g2)
+        assert len(store.list()) == 1
+        assert store.load("s3") is not None
+        assert store.load() is not None
+        assert store.delete("s3") is True
+        assert store.get("s3") is None
+
+
+def test_clip_retrieval_rank_and_topk() -> None:
+    from vicp.core.clip_retrieval import ClipCandidate, RetrievalResult, rank_clips, top_k
+
+    cands = [
+        ClipCandidate(clip_id="a", tags=["action", "fight"], score=0.5),
+        ClipCandidate(clip_id="b", tags=["drama"], score=0.9),
+        ClipCandidate(clip_id="c", tags=["action"], score=0.2),
+    ]
+    res = rank_clips(cands, "action scene")
+    assert isinstance(res, RetrievalResult)
+    assert res[0].clip_id == "a"
+    assert len(res) == 3
+    assert res.metadata["query_tags"] == ["action", "scene"]
+    top = top_k(res, 2)
+    assert [c.clip_id for c in top] == ["a", "c"]
+    top2 = top_k(cands, 1)
+    assert len(top2) == 1
+
+
+def test_analysis_tools() -> None:
+    from vicp.core.analysis_tools import (
+        frame_sampler_plan,
+        scene_summary,
+        transcript_stats,
+        visual_qa_summary,
+    )
+
+    stats = transcript_stats("Hello world. Foo bar baz!")
+    assert stats["word_count"] == 5
+    assert stats["sentence_count"] == 2
+    assert stats["reading_time_s"] == 5 / 150.0 * 60.0
+
+    ss = scene_summary([{"duration": 2.0}, {"duration": 4.0}, 3.0])
+    assert ss["count"] == 3
+    assert ss["total_duration"] == 9.0
+    assert ss["avg_duration"] == 3.0
+
+    plan = frame_sampler_plan(10.0, 3)
+    assert plan == [0.0, 5.0, 10.0]
+
+    res = visual_qa_summary(
+        [
+            {"ok": True, "issues": []},
+            {"ok": False, "issues": ["black frames", "freeze"]},
+        ]
+    )
+    assert res["total"] == 2
+    assert res["passed"] == 1
+    assert res["failed"] == 1
+    assert res["issue_count"] == 2
+
+
+def test_analysis_tools_extra() -> None:
+    from types import SimpleNamespace
+
+    from vicp.core.analysis_tools import (
+        frame_sampler_plan,
+        scene_summary,
+        transcript_stats,
+        visual_qa_summary,
+    )
+
+    empty = transcript_stats("")
+    assert empty["word_count"] == 0
+    assert empty["sentence_count"] == 0
+    assert empty["avg_word_length"] == 0.0
+    assert empty["reading_time_s"] == 0.0
+
+    s = transcript_stats("One two three")
+    assert s["sentence_count"] == 1
+    assert s["word_count"] == 3
+
+    assert scene_summary(None)["count"] == 0
+    assert scene_summary([])["total_duration"] == 0.0
+    obj = SimpleNamespace(duration=7.0)
+    ss = scene_summary([{"duration": 2.0}, (1.0, 4.0), 3.0, "5", obj, {"start": 0, "end": 2}])
+    assert ss["count"] == 6
+    assert ss["total_duration"] == 2 + 3 + 3 + 5 + 7 + 2
+
+    assert frame_sampler_plan(10.0, 0) == []
+    assert frame_sampler_plan(0.0, 3) == []
+    assert frame_sampler_plan(10.0, 1) == [0.0]
+    assert frame_sampler_plan(10.0, 2) == [0.0, 10.0]
+    assert frame_sampler_plan(-5.0, 3) == []
+    assert frame_sampler_plan(10.0, 3) == [0.0, 5.0, 10.0]
+
+    r = visual_qa_summary(None)
+    assert r["total"] == 0 and r["passed"] == 0 and r["failed"] == 0
+
+    r_obj = SimpleNamespace(ok=True, issues=["x"])
+
+    res = visual_qa_summary(
+        [
+            r_obj,
+            {"passed": "ok", "errors": "boom"},
+            {"status": "failed", "problems": ["a", "a"]},
+            "bad",
+            True,
+        ]
+    )
+    assert res["total"] == 5
+    assert res["passed"] >= 2
+    assert "boom" in res["issues"]
+    assert res["issue_counts"].get("a") == 2
+
+
+def test_paste_video() -> None:
+    from vicp.core.paste_video import PasteVideoPlan, estimate_cost, plan_from_reference
+
+    plan = plan_from_reference({"facts": {}}, "AI tools", 30.0)
+    assert isinstance(plan, PasteVideoPlan)
+    assert plan.cost_usd > 0
+    assert estimate_cost(plan, 0.05) >= 0
+
+
+def test_analysis_tools_branches() -> None:
+    from types import SimpleNamespace
+
+    from vicp.core.analysis_tools import (
+        _issue_text,
+        _result_issues,
+        _scene_duration,
+        frame_sampler_plan,
+        scene_summary,
+        transcript_stats,
+        visual_qa_summary,
+    )
+
+    # transcript_stats punctuation-only -> sentence_count 1
+    assert transcript_stats("...")["sentence_count"] == 1
+
+    # _scene_duration branches
+    assert _scene_duration(True) == 0.0
+    assert _scene_duration(3) == 3.0
+    assert _scene_duration("bad") == 0.0
+    assert _scene_duration("4.5") == 4.5
+    assert _scene_duration([1.0, 4.0]) == 3.0
+    assert _scene_duration((1.0, 4.0)) == 3.0
+    assert _scene_duration(("a", "b")) == 0.0
+    assert _scene_duration([1, 2, 3]) == 0.0
+    assert _scene_duration({"duration": "2"}) == 2.0
+    assert _scene_duration({"duration": "bad"}) == 0.0
+    assert _scene_duration({"start": 1, "end": 4}) == 3.0
+    assert _scene_duration({"begin": 0, "finish": 2}) == 2.0
+    assert _scene_duration({"foo": "bar"}) == 0.0
+    o = SimpleNamespace(duration="3", extra=1)
+    assert _scene_duration(o) == 3.0
+    o2 = SimpleNamespace(seconds="bad")
+    assert _scene_duration(o2) == 0.0
+    assert _scene_duration(object()) == 0.0
+
+    # scene_summary single non-collection
+    assert scene_summary(5)["count"] == 1
+    assert scene_summary((1, 2))["count"] == 2
+
+    # frame_sampler_plan bool
+    assert frame_sampler_plan(10.0, True) == []
+
+    # _issue_text branches
+    assert _issue_text("hi") == "hi"
+    assert _issue_text({"message": "m"}) == "m"
+    assert _issue_text({"foo": "bar"}) == "{'foo': 'bar'}"
+    ns = SimpleNamespace(description="d")
+    assert _issue_text(ns) == "d"
+    assert _issue_text(42) == "42"
+
+    # _result_issues branches
+    assert _result_issues({"issues": "single"}) == ["single"]
+    assert _result_issues({"issues": None}) == []
+    assert _result_issues(SimpleNamespace(errors=["e"])) == ["e"]
+    assert _result_issues(SimpleNamespace()) == []
+    from vicp.core.analysis_tools import _as_list
+
+    assert _as_list(None) == []
+    assert _as_list(5) == [5]
+
+    # _is_passed dict value int / status int
+    assert visual_qa_summary({"ok": 5})["passed"] == 1
+    assert visual_qa_summary({"status": 5})["passed"] == 0
+    assert visual_qa_summary(SimpleNamespace(ok=5))["passed"] == 1
+    assert visual_qa_summary(SimpleNamespace(status="ok"))["passed"] == 1
+    assert visual_qa_summary(SimpleNamespace(status=5))["passed"] == 0
+    assert visual_qa_summary(SimpleNamespace(status=True))["passed"] == 1
+
+    # visual_qa_summary branches
+    assert visual_qa_summary("bad")["total"] == 1
+    assert visual_qa_summary(({"ok": False, "issues": ["z"]},))["issue_count"] == 1
+
+    # _is_passed branches via visual_qa_summary
+    assert visual_qa_summary({"status": "passed"})["passed"] == 1
+    assert visual_qa_summary({"status": True})["passed"] == 1
+    assert visual_qa_summary({"result": "ok"})["passed"] == 1
+    assert visual_qa_summary(SimpleNamespace(passed="ok"))["passed"] == 1
+    assert visual_qa_summary(SimpleNamespace(status="nope"))["passed"] == 0
+    assert visual_qa_summary(5)["passed"] == 0
+    assert visual_qa_summary("passed")["passed"] == 1
