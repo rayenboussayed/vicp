@@ -53,3 +53,71 @@ class ColorBody(BaseModel):
 def color_rgba(body: ColorBody) -> dict[str, Any]:
     r, g, b, a = rgba(body.hex_color)
     return {"r": r, "g": g, "b": b, "a": a}
+
+
+class TimelineBody(BaseModel):
+    timeline: dict[str, Any]
+
+
+@router.post("/timeline/summary")
+def timeline_summary(body: TimelineBody) -> dict[str, Any]:
+    from ...core.schemas import Timeline
+    from ...core.timeline_edit import summary
+
+    return summary(Timeline.model_validate(body.timeline))
+
+
+class TrimBody(BaseModel):
+    timeline: dict[str, Any]
+    layer_id: str
+    start_f: int
+    end_f: int
+
+
+@router.post("/timeline/trim")
+def timeline_trim(body: TrimBody) -> dict[str, Any]:
+    from ...core.schemas import Timeline
+    from ...core.timeline_edit import summary, trim
+
+    return summary(trim(Timeline.model_validate(body.timeline), body.layer_id, body.start_f, body.end_f))
+
+
+class SplitBody(BaseModel):
+    timeline: dict[str, Any]
+    layer_id: str
+    at_f: int
+
+
+@router.post("/timeline/split")
+def timeline_split(body: SplitBody) -> dict[str, Any]:
+    from ...core.schemas import Timeline
+    from ...core.timeline_edit import split, summary
+
+    return summary(split(Timeline.model_validate(body.timeline), body.layer_id, body.at_f))
+
+
+class ReorderBody(BaseModel):
+    timeline: dict[str, Any]
+    order: list[str]
+
+
+@router.post("/timeline/reorder")
+def timeline_reorder(body: ReorderBody) -> dict[str, Any]:
+    from ...core.schemas import Timeline
+    from ...core.timeline_edit import reorder, summary
+
+    return summary(reorder(Timeline.model_validate(body.timeline), body.order))
+
+
+class GainBody(BaseModel):
+    timeline: dict[str, Any]
+    index: int
+    volume_db: float
+
+
+@router.post("/timeline/audio-gain")
+def timeline_gain(body: GainBody) -> dict[str, Any]:
+    from ...core.schemas import Timeline
+    from ...core.timeline_edit import set_audio_gain, summary
+
+    return summary(set_audio_gain(Timeline.model_validate(body.timeline), body.index, body.volume_db))

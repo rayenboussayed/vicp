@@ -768,3 +768,44 @@ def test_pacing_analysis() -> None:
     slow = analyze_pacing([25.0])
     assert slow.rhythm == "slow"
     assert slow.issues
+
+
+def test_timeline_edit_operations() -> None:
+    from vicp.core.schemas import AudioTrack, Layer, TextSource, Timeline
+    from vicp.core.timeline_edit import (
+        add_fade,
+        append_audio,
+        reorder,
+        set_audio_gain,
+        set_enabled,
+        split,
+        summary,
+        trim,
+    )
+
+    tl = Timeline(
+        fps=30,
+        width=320,
+        height=180,
+        duration_f=90,
+        layers=[
+            Layer(id="a", start_f=0, end_f=30, source=TextSource(text="A")),
+            Layer(id="b", start_f=10, end_f=40, source=TextSource(text="B")),
+        ],
+        audio=[AudioTrack(asset="vo.wav", role="voice")],
+    )
+    t = trim(tl, "a", 5, 20)
+    assert t.layers[0].start_f == 5 and t.layers[0].end_f == 20
+    s = split(tl, "a", 15)
+    assert [layer.id for layer in s.layers] == ["a", "a_b", "b"]
+    r = reorder(tl, ["b", "a"])
+    assert [layer.id for layer in r.layers] == ["b", "a"]
+    d = set_enabled(tl, "a", False)
+    assert d.layers[0].z < 0
+    g = set_audio_gain(tl, 0, -6.0)
+    assert g.audio[0].volume_db == -6.0
+    f = add_fade(tl, 0, 0.5, 1.0)
+    assert f.audio[0].fade_in_s == 0.5
+    a = append_audio(tl, AudioTrack(asset="music.wav", role="music"))
+    assert len(a.audio) == 2
+    assert summary(tl)["duration_f"] == 90

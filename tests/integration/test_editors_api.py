@@ -82,3 +82,40 @@ def test_stock_and_pacing_endpoints() -> None:
     assert len(s["queries"]) == 1
     p = pacing_endpoint(PacingBody(shot_durations=[2.0, 3.0]))
     assert p["rhythm"] == "medium"
+
+
+def test_timeline_edit_endpoints() -> None:
+    from vicp.server.web.edit_editor import (
+        GainBody,
+        ReorderBody,
+        SplitBody,
+        TimelineBody,
+        TrimBody,
+        timeline_gain,
+        timeline_reorder,
+        timeline_split,
+        timeline_summary,
+        timeline_trim,
+    )
+
+    tl = {
+        "fps": 30,
+        "width": 320,
+        "height": 180,
+        "duration_f": 90,
+        "layers": [
+            {"id": "a", "start_f": 0, "end_f": 30, "source": {"kind": "text", "text": "A"}},
+            {"id": "b", "start_f": 10, "end_f": 40, "source": {"kind": "text", "text": "B"}},
+        ],
+        "audio": [{"asset": "vo.wav", "role": "voice"}],
+    }
+    s = timeline_summary(TimelineBody(timeline=tl))
+    assert s["duration_f"] == 90
+    t = timeline_trim(TrimBody(timeline=tl, layer_id="a", start_f=5, end_f=20))
+    assert t["layers"][0]["start_f"] == 5
+    sp = timeline_split(SplitBody(timeline=tl, layer_id="a", at_f=15))
+    assert [layer["id"] for layer in sp["layers"]] == ["a", "a_b", "b"]
+    r = timeline_reorder(ReorderBody(timeline=tl, order=["b", "a"]))
+    assert [layer["id"] for layer in r["layers"]] == ["b", "a"]
+    g = timeline_gain(GainBody(timeline=tl, index=0, volume_db=-3.0))
+    assert g["audio"][0]["volume_db"] == -3.0

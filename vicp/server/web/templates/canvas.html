@@ -1,8 +1,98 @@
 {% extends "base.html" %}
 {% block title %}Canvas editor{% endblock %}
 {% block content %}
-<section class="p-6">
+<section class="p-6 space-y-4">
   <h1 class="text-2xl font-bold">Canvas editor</h1>
-  <p class="text-sm opacity-70">Planning board: notes, images, clips and voices side by side.</p>
+  <p class="text-sm opacity-70">Planning board: notes, images, clips and voices side by side. Drag nodes to arrange the story.</p>
+
+  <div class="flex gap-2 flex-wrap">
+    <button class="btn btn-sm" onclick="addNode('note')">+ Note</button>
+    <button class="btn btn-sm" onclick="addNode('image')">+ Image</button>
+    <button class="btn btn-sm" onclick="addNode('clip')">+ Clip</button>
+    <button class="btn btn-sm" onclick="addNode('voice')">+ Voice</button>
+    <button class="btn btn-sm" onclick="clearBoard()">Clear</button>
+    <button class="btn btn-sm" onclick="saveBoard()">Save JSON</button>
+  </div>
+
+  <div id="board" class="relative rounded-lg border border-base-300 bg-base-100" style="height:520px; overflow:hidden">
+    <svg id="wires" class="absolute inset-0 w-full h-full pointer-events-none"></svg>
+  </div>
+  <pre id="out" class="text-xs bg-base-200 p-2 rounded max-h-40 overflow-auto"></pre>
 </section>
+<script>
+const board = document.getElementById('board');
+const wires = document.getElementById('wires');
+let nodes = [];
+let seq = 1;
+const COLORS = {note:'#f2b33d', image:'#57b4ad', clip:'#7ba7e0', voice:'#e5566f'};
+
+function addNode(kind) {
+  const id = 'n' + (seq++);
+  const el = document.createElement('div');
+  el.className = 'absolute rounded-lg border border-base-300 bg-base-200 p-2 text-xs cursor-move select-none';
+  el.style.width = '160px';
+  el.style.left = (40 + Math.random()*380) + 'px';
+  el.style.top = (40 + Math.random()*360) + 'px';
+  el.style.borderLeft = '4px solid ' + COLORS[kind];
+  el.innerHTML = `<div class="flex justify-between items-center"><b>${kind}</b><button class="opacity-60">×</button></div>
+    <input class="input input-xs input-bordered w-full mt-1" placeholder="${kind}…" />`;
+  el.querySelector('button').onclick = () => { el.remove(); nodes = nodes.filter(n => n.id !== id); drawWires(); };
+  board.appendChild(el);
+  const node = {id, kind, el, x: parseFloat(el.style.left), y: parseFloat(el.style.top)};
+  nodes.push(node);
+  makeDraggable(node);
+  drawWires();
+  return node;
+}
+
+function makeDraggable(node) {
+  let sx=0, sy=0, ox=0, oy=0, dragging=false;
+  node.el.addEventListener('pointerdown', e => {
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'BUTTON') return;
+    dragging = true; sx = e.clientX; sy = e.clientY; ox = node.x; oy = node.y;
+    node.el.setPointerCapture(e.pointerId);
+  });
+  node.el.addEventListener('pointermove', e => {
+    if (!dragging) return;
+    node.x = Math.max(0, Math.min(board.clientWidth-160, ox + e.clientX - sx));
+    node.y = Math.max(0, Math.min(board.clientHeight-60, oy + e.clientY - sy));
+    node.el.style.left = node.x + 'px'; node.el.style.top = node.y + 'px';
+    drawWires();
+  });
+  node.el.addEventListener('pointerup', () => { dragging = false; });
+}
+
+function drawWires() {
+  const parts = [];
+  for (let i=0;i<nodes.length-1;i++) {
+    const a = nodes[i], b = nodes[i+1];
+    parts.push(`<line x1="${a.x+80}" y1="${a.y+30}" x2="${b.x+80}" y2="${b.y+30}" stroke="#57b4ad" stroke-width="1.5" stroke-dasharray="4 3" opacity="0.6"/>`);
+  }
+  wires.innerHTML = parts.join('');
+}
+
+function clearBoard() { nodes.forEach(n => n.el.remove()); nodes = []; drawWires(); }
+
+function saveBoard() {
+  const data = nodes.map(n => ({id: n.id, kind: n.kind, x: Math.round(n.x), y: Math.round(n.y), text: n.el.querySelector('input').value}));
+  document.getElementById('out').textContent = JSON.stringify({nodes: data}, null, 2);
+  localStorage.setItem('vicp_canvas', JSON.stringify(data));
+}
+
+function loadBoard() {
+  const raw = localStorage.getItem('vicp_canvas');
+  if (!raw) return;
+  try {
+    for (const d of JSON.parse(raw)) {
+      const n = addNode(d.kind);
+      n.x = d.x; n.y = d.y;
+      n.el.style.left = d.x+'px'; n.el.style.top = d.y+'px';
+      n.el.querySelector('input').value = d.text || '';
+    }
+    drawWires();
+  } catch (e) { /* ignore malformed local state */ }
+}
+window.addEventListener('resize', drawWires);
+loadBoard();
+</script>
 {% endblock %}

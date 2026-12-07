@@ -682,6 +682,21 @@ def build_server(svc: Service) -> MCPServer:
             }
         )
 
+    @tool
+    async def timeline_summary(timeline: Timeline) -> dict[str, Any]:
+        """Summarise a timeline: layers, audio and duration (no rendering)."""
+        from ..core.timeline_edit import summary
+
+        return _jsonable(await asyncio.to_thread(summary, timeline))  # type: ignore[no-any-return]
+
+    @tool
+    async def timeline_trim(timeline: Timeline, layer_id: str, start_f: int, end_f: int) -> dict[str, Any]:
+        """Trim a layer's frame range and return the updated timeline summary."""
+        from ..core.timeline_edit import summary, trim
+
+        updated = await asyncio.to_thread(trim, timeline, layer_id, start_f, end_f)
+        return _jsonable(await asyncio.to_thread(summary, updated))  # type: ignore[no-any-return]
+
     # ---------------------------------------------------------------------------------------------- server
     @tool
     async def server_status() -> dict[str, Any]:
