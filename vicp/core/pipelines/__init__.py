@@ -4,8 +4,10 @@ from vicp.core.pipelines.checkpoint import Checkpoint, CheckpointStore
 from vicp.core.pipelines.handlers import (
     ANALYSIS_HANDLERS,
     ANIMATION_HANDLERS,
+    AVATAR_ARTIFACT_HANDLERS,
     AVATAR_HANDLERS,
     CHARACTER_ANIMATION_HANDLERS,
+    CHARACTER_HANDLERS,
     CINEMATIC_HANDLERS,
     CLIP_FACTORY_HANDLERS,
     DOCUMENTARY_MONTAGE_HANDLERS,
@@ -23,8 +25,10 @@ from vicp.core.pipelines.runner import PipelineRunner, StageResult
 __all__ = [
     "ANALYSIS_HANDLERS",
     "ANIMATION_HANDLERS",
+    "AVATAR_ARTIFACT_HANDLERS",
     "AVATAR_HANDLERS",
     "CHARACTER_ANIMATION_HANDLERS",
+    "CHARACTER_HANDLERS",
     "CINEMATIC_HANDLERS",
     "CLIP_FACTORY_HANDLERS",
     "DOCUMENTARY_MONTAGE_HANDLERS",

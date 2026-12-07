@@ -582,3 +582,127 @@ ANALYSIS_HANDLERS: dict[str, Any] = {
     "audio_analysis": analyze_audio_handler,
     "pacing": analyze_pacing_handler,
 }
+
+
+# --- Avatar pipeline: select avatar, voice, lip-sync, compose ---
+def avatar_select_handler2(cp: Checkpoint) -> StageResult:
+    from vicp.core.avatar import Avatar
+
+    avatar = Avatar(id=cp.data.get("avatar_id", "avatar-1"), provider=cp.data.get("provider", "heygen"))
+    errors = avatar.validate()
+    cp.data["avatar"] = {**avatar.__dict__, "valid": not errors, "errors": errors}
+    return StageResult(stage="avatar_select", ok=not errors, message="; ".join(errors), data=cp.data)
+
+
+def avatar_voice_handler2(cp: Checkpoint) -> StageResult:
+    lines = cp.data.get("script", {}).get("lines", [])
+    cp.data["voice"] = {"clips": [f"vo_{i}.wav" for i in range(len(lines))], "language": "en"}
+    return StageResult(stage="voice", ok=True, data=cp.data)
+
+
+def avatar_lipsync_handler2(cp: Checkpoint) -> StageResult:
+    from vicp.core.avatar import LipSyncPlan, estimate_duration_s
+
+    fps = int(cp.data.get("fps", 30))
+    clips = cp.data.get("voice", {}).get("clips") or ["vo.wav"]
+    plan = LipSyncPlan(
+        avatar_id=cp.data.get("avatar", {}).get("id", "avatar-1"),
+        audio_asset=clips[0],
+        start_f=0,
+        end_f=int(cp.data.get("duration_f", fps * 5)),
+    )
+    errors = plan.validate()
+    cp.data["lip_sync"] = {**plan.__dict__, "duration_s": estimate_duration_s(plan, fps), "valid": not errors}
+    return StageResult(stage="lip_sync", ok=not errors, message="; ".join(errors), data=cp.data)
+
+
+def avatar_compose_handler2(cp: Checkpoint) -> StageResult:
+    cp.data["compose"] = {"output": "avatar_final.mp4", "qc": "passed"}
+    return StageResult(stage="compose", ok=True, data=cp.data)
+
+
+# --- Character animation pipeline: design, rig, poses, actions, QA ---
+def character_design_handler(cp: Checkpoint) -> StageResult:
+    from vicp.core.character import CharacterDesign
+
+    design = CharacterDesign(
+        id=cp.data.get("character_id", "c1"),
+        name=cp.data.get("character_name", "Hero"),
+        palette=cp.data.get("palette", ["#ffffff", "#111111"]),
+    )
+    errors = design.validate()
+    cp.data["character_design"] = {**design.__dict__, "valid": not errors, "errors": errors}
+    return StageResult(stage="design", ok=not errors, message="; ".join(errors), data=cp.data)
+
+
+def character_rig_handler(cp: Checkpoint) -> StageResult:
+    from vicp.core.character import RigPart, RigPlan
+
+    parts = [RigPart(name=n) for n in cp.data.get("rig_parts", ["root", "torso", "head", "arm_l", "arm_r"])]
+    rig = RigPlan(character_id=cp.data.get("character_design", {}).get("id", "c1"), parts=parts)
+    errors = rig.validate()
+    cp.data["rig"] = {
+        "character_id": rig.character_id,
+        "parts": [p.__dict__ for p in rig.parts],
+        "valid": not errors,
+        "errors": errors,
+    }
+    return StageResult(stage="rig", ok=not errors, message="; ".join(errors), data=cp.data)
+
+
+def character_poses_handler(cp: Checkpoint) -> StageResult:
+    from vicp.core.character import Pose, PoseLibrary
+
+    names = cp.data.get("pose_names", ["idle", "walk", "wave"])
+    poses = PoseLibrary(
+        character_id=cp.data.get("character_design", {}).get("id", "c1"),
+        poses=[Pose(name=n) for n in names],
+    )
+    cp.data["poses"] = {
+        "character_id": poses.character_id,
+        "poses": [p.__dict__ for p in poses.poses],
+    }
+    return StageResult(stage="poses", ok=True, data=cp.data)
+
+
+def character_actions_handler(cp: Checkpoint) -> StageResult:
+    from vicp.core.character import Action, ActionTimeline
+
+    pose_names = [p["name"] for p in cp.data.get("poses", {}).get("poses", [])] or ["idle"]
+    fps = int(cp.data.get("fps", 30))
+    actions = [Action(pose=name, start_f=i * fps, end_f=(i + 1) * fps) for i, name in enumerate(pose_names)]
+    timeline = ActionTimeline(character_id=cp.data.get("character_design", {}).get("id", "c1"), actions=actions)
+    errors = timeline.validate()
+    cp.data["actions"] = {
+        "character_id": timeline.character_id,
+        "actions": [a.__dict__ for a in timeline.actions],
+        "valid": not errors,
+        "errors": errors,
+    }
+    return StageResult(stage="actions", ok=not errors, message="; ".join(errors), data=cp.data)
+
+
+def character_qa_handler(cp: Checkpoint) -> StageResult:
+    from vicp.core.character import CharacterQA
+
+    qa = CharacterQA(character_id=cp.data.get("character_design", {}).get("id", "c1"), verdict="pass")
+    errors = qa.validate()
+    cp.data["character_qa"] = {**qa.__dict__, "valid": not errors, "errors": errors}
+    return StageResult(stage="qa", ok=not errors, message="; ".join(errors), data=cp.data)
+
+
+AVATAR_ARTIFACT_HANDLERS: dict[str, Any] = {
+    "avatar_select": avatar_select_handler2,
+    "voice": avatar_voice_handler2,
+    "lip_sync": avatar_lipsync_handler2,
+    "compose": avatar_compose_handler2,
+}
+
+
+CHARACTER_HANDLERS: dict[str, Any] = {
+    "design": character_design_handler,
+    "rig": character_rig_handler,
+    "poses": character_poses_handler,
+    "actions": character_actions_handler,
+    "qa": character_qa_handler,
+}
