@@ -725,3 +725,19 @@ def test_finish_missing_input() -> None:
     assert apply_reframe("/nonexistent.mp4", "/tmp/o.mp4", "crop=1:1:0:0")["ok"] is False
     assert apply_silence_cut("/nonexistent.mp4", "/tmp/o.mp4", [])["ok"] is False
     assert apply_audio_mix("/nonexistent.mp4", [], "/tmp/o.mp4")["ok"] is False
+
+
+def test_scene_detect_missing() -> None:
+    from vicp.core.scene_detect import detect_scenes
+
+    r = detect_scenes("/nonexistent.mp4")
+    assert r.count == 0
+    assert r.threshold == 0.3
+
+
+def test_audio_analysis_missing() -> None:
+    from vicp.core.audio_analysis import analyze_audio
+
+    r = analyze_audio("/nonexistent.wav")
+    assert r.ok is False
+    assert r.errors

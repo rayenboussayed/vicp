@@ -629,6 +629,32 @@ def build_server(svc: Service) -> MCPServer:
         """Replace a video's audio with a mix of tracks [{"asset": name, "gain_db": dB}]."""
         return _jsonable(await asyncio.to_thread(svc.finish_audio_mix, session_id, video, tracks, output))  # type: ignore[no-any-return]
 
+    @tool
+    async def analysis_scenes(path: str, threshold: float = 0.3) -> dict[str, Any]:
+        """Detect scene boundaries in a video."""
+        from ..core.scene_detect import detect_scenes
+
+        r = await asyncio.to_thread(detect_scenes, path, threshold)
+        return _jsonable({"count": r.count, "scenes": [{"start": s.start_s, "end": s.end_s} for s in r.scenes]})  # type: ignore[no-any-return]
+
+    @tool
+    async def analysis_audio(path: str, silence_db: float = -35.0, min_silence_s: float = 0.5) -> dict[str, Any]:
+        """Measure loudness, true peak, clipping and silence ratio."""
+        from ..core.audio_analysis import analyze_audio
+
+        r = await asyncio.to_thread(analyze_audio, path, silence_db=silence_db, min_silence_s=min_silence_s)
+        return _jsonable(  # type: ignore[no-any-return]
+            {
+                "ok": r.ok,
+                "lufs": r.lufs,
+                "true_peak_db": r.true_peak_db,
+                "lra": r.lra,
+                "clipping": r.clipping,
+                "silence_ratio": r.silence_ratio,
+                "errors": r.errors,
+            }
+        )
+
     # ---------------------------------------------------------------------------------------------- server
     @tool
     async def server_status() -> dict[str, Any]:

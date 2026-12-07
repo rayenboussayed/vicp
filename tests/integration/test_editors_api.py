@@ -64,3 +64,12 @@ def test_finish_endpoints_missing_input() -> None:
     assert s["ok"] is False
     m = audio_mix(MixBody(input_path="/nope.mp4", output_path="/tmp/o.mp4", tracks=[]))
     assert m["ok"] is False
+
+
+def test_analysis_endpoints_missing() -> None:
+    from vicp.server.web.editors import AudioBody, DetectBody, audio_endpoint, scenes_endpoint
+
+    s = scenes_endpoint(DetectBody(path="/nope.mp4"))
+    assert s["count"] == 0
+    a = audio_endpoint(AudioBody(path="/nope.wav"))
+    assert a["ok"] is False

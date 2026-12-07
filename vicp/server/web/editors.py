@@ -228,3 +228,38 @@ def curve_endpoint(body: CurveBody) -> dict[str, Any]:
     from ...core.color_scopes import apply_curve
 
     return apply_curve(body.path, body.output, body.points)
+
+
+class DetectBody(BaseModel):
+    path: str
+    threshold: float = 0.3
+
+
+@router.post("/analysis/scenes")
+def scenes_endpoint(body: DetectBody) -> dict[str, Any]:
+    from ...core.scene_detect import detect_scenes
+
+    r = detect_scenes(body.path, body.threshold)
+    return {"count": r.count, "scenes": [{"start": s.start_s, "end": s.end_s} for s in r.scenes]}
+
+
+class AudioBody(BaseModel):
+    path: str
+    silence_db: float = -35.0
+    min_silence_s: float = 0.5
+
+
+@router.post("/analysis/audio")
+def audio_endpoint(body: AudioBody) -> dict[str, Any]:
+    from ...core.audio_analysis import analyze_audio
+
+    r = analyze_audio(body.path, silence_db=body.silence_db, min_silence_s=body.min_silence_s)
+    return {
+        "ok": r.ok,
+        "lufs": r.lufs,
+        "true_peak_db": r.true_peak_db,
+        "lra": r.lra,
+        "clipping": r.clipping,
+        "silence_ratio": r.silence_ratio,
+        "errors": r.errors,
+    }
