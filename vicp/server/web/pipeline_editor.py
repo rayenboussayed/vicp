@@ -1,4 +1,4 @@
-"""Pipeline editor: run an OpenMontage-style pipeline end-to-end."""
+"""Pipeline editor: list and run OpenMontage-style pipelines end-to-end."""
 
 from __future__ import annotations
 
@@ -9,10 +9,56 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from ...core.budget import Budget, BudgetMode
-from ...core.pipelines import HANDLERS, CheckpointStore, PipelineRunner, load_manifest
+from ...core.pipelines import (
+    ANIMATION_HANDLERS,
+    AVATAR_HANDLERS,
+    CHARACTER_ANIMATION_HANDLERS,
+    CINEMATIC_HANDLERS,
+    CLIP_FACTORY_HANDLERS,
+    DOCUMENTARY_MONTAGE_HANDLERS,
+    HANDLERS,
+    HYBRID_HANDLERS,
+    LOCALIZATION_HANDLERS,
+    PODCAST_HANDLERS,
+    POLISH_HANDLERS,
+    SCREEN_DEMO_HANDLERS,
+    TALKING_HEAD_HANDLERS,
+    CheckpointStore,
+    PipelineRunner,
+    load_manifest,
+)
 from ...core.providers import ProviderSpec
 
 router = APIRouter(prefix="/api/pipeline", tags=["pipeline"])
+
+# Registry of pipeline name -> handler table. Keeps the editor generic while
+# each pipeline keeps its own stage names.
+PIPELINE_HANDLERS: dict[str, dict[str, Any]] = {
+    "animated_explainer": HANDLERS,
+    "animation": ANIMATION_HANDLERS,
+    "avatar_spokesperson": AVATAR_HANDLERS,
+    "character_animation": CHARACTER_ANIMATION_HANDLERS,
+    "cinematic": CINEMATIC_HANDLERS,
+    "clip_factory": CLIP_FACTORY_HANDLERS,
+    "documentary_montage": DOCUMENTARY_MONTAGE_HANDLERS,
+    "hybrid": HYBRID_HANDLERS,
+    "localization": LOCALIZATION_HANDLERS,
+    "podcast": PODCAST_HANDLERS,
+    "polish": POLISH_HANDLERS,
+    "screen_demo": SCREEN_DEMO_HANDLERS,
+    "talking_head": TALKING_HEAD_HANDLERS,
+}
+
+
+def _defs_dir() -> Path:
+    return Path(__file__).resolve().parents[3] / "pipeline_defs"
+
+
+@router.get("/list")
+def list_pipelines() -> dict[str, Any]:
+    root = _defs_dir()
+    items = sorted(p.stem for p in root.glob("*.yaml")) if root.is_dir() else []
+    return {"pipelines": items, "handlers": sorted(PIPELINE_HANDLERS)}
 
 
 class RunBody(BaseModel):
@@ -20,6 +66,7 @@ class RunBody(BaseModel):
     project_dir: str
     topic: str = "topic"
     approve_gates: bool = True
+    pipeline: str | None = None
 
 
 @router.post("/run")
@@ -28,15 +75,14 @@ def run_pipeline(body: RunBody) -> dict[str, Any]:
     if not path.is_file():
         raise HTTPException(status_code=404, detail="manifest not found")
     manifest = load_manifest(path)
+    handlers = PIPELINE_HANDLERS.get(body.pipeline or manifest.name, HANDLERS)
     store = CheckpointStore(Path(body.project_dir))
     budget = Budget(cap_usd=10.0, mode=BudgetMode.CAP)
-    # default providers: one per stage
     providers = {
         s.name: [ProviderSpec(name=f"{s.name}-provider", capabilities={s.name}, cost_per_unit=0.1)]
         for s in manifest.stages
     }
     runner = PipelineRunner(manifest, store, budget=budget, providers=providers)
-    # seed topic into first checkpoint
     cp0 = store.load(manifest.stages[0].name)
     if cp0 is None:
         from vicp.core.pipelines import Checkpoint
@@ -46,8 +92,7 @@ def run_pipeline(body: RunBody) -> dict[str, Any]:
     else:
         cp0.data = {**(cp0.data or {}), "topic": body.topic}
         store.save(cp0)
-    # propagate topic through handlers by storing in checkpoint data (handlers read cp.data)
-    results = runner.run(HANDLERS, stop_on_gate=not body.approve_gates)
+    results = runner.run(handlers, stop_on_gate=not body.approve_gates)
     if body.approve_gates:
         for r in results:
             if r.ok:

@@ -684,3 +684,36 @@ def test_onnx_runner_registry() -> None:
     assert ENHANCE_MODELS["u2net"].input_size == 320
     assert isinstance(onnx_available(), bool)
     assert isinstance(hf_available(), bool)
+
+
+def test_polish_pipeline_handlers() -> None:
+    from vicp.core.pipelines.checkpoint import Checkpoint
+    from vicp.core.pipelines.handlers import POLISH_HANDLERS, audio_mix_handler, reframe_handler, silence_cut_handler
+
+    cp = Checkpoint(stage="audio_mix")
+    r = audio_mix_handler(cp)
+    assert r.ok is True
+    assert "amix" in cp.data["audio_mix"]["filter"]
+
+    cp2 = Checkpoint(stage="silence_cut")
+    cp2.data["silence_intervals"] = [{"start": 1.0, "end": 2.0}]
+    cp2.data["duration_s"] = 5.0
+    r2 = silence_cut_handler(cp2)
+    assert r2.ok is True
+    assert cp2.data["silence_cut"]["kept_ranges"] == [(0.0, 1.0), (2.0, 5.0)]
+
+    cp3 = Checkpoint(stage="reframe")
+    r3 = reframe_handler(cp3)
+    assert r3.ok is True
+    assert "crop=" in cp3.data["reframe"]["ffmpeg_crop"]
+    assert set(POLISH_HANDLERS) == {"audio_mix", "silence_cut", "reframe"}
+
+
+def test_polish_pipeline_manifest() -> None:
+    from pathlib import Path
+
+    from vicp.core.pipelines.manifest import load_manifest
+
+    m = load_manifest(Path("pipeline_defs/polish.yaml"))
+    assert m.name == "polish"
+    assert [s.name for s in m.stages] == ["audio_mix", "silence_cut", "reframe"]

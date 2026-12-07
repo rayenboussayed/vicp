@@ -1,0 +1,16 @@
+name: polish
+title: Polish (audio mix, silence cut, auto-reframe)
+description: Final-pass pipeline that mixes audio, trims silence and reframes to the target aspect.
+stages:
+  - name: audio_mix
+    director_skill: polish/audio-mix
+    tools: [audio_mixer]
+    review_criteria: [ducking applied, fades applied]
+  - name: silence_cut
+    director_skill: polish/silence-cut
+    tools: [silence_cutter]
+    review_criteria: [no speech clipped]
+  - name: reframe
+    director_skill: polish/reframe
+    tools: [reframe]
+    review_criteria: [target aspect met, subject centered]

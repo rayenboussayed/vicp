@@ -466,3 +466,65 @@ CINEMATIC_HANDLERS: dict[str, Any] = {
     "asset_gen": cinematic_asset_gen_handler,
     "compose": cinematic_compose_handler,
 }
+
+
+# --- Phase 3 polish handlers: audio mix, silence cut, auto-reframe ---
+def audio_mix_handler(cp: Checkpoint) -> StageResult:
+    """Plan a multi-track audio mix (ducking + fades) for the compose stage."""
+    from vicp.core.audio_mixer import MixPlan, Track
+
+    tracks = cp.data.get("audio_tracks") or [
+        {"path": "vo.wav", "gain_db": 0.0},
+        {"path": "music.wav", "gain_db": -18.0, "duck_under": "vo", "duck_amount_db": -12.0},
+    ]
+    plan = MixPlan(
+        tracks=[
+            Track(
+                path=str(t.get("path", "")),
+                gain_db=float(t.get("gain_db", 0.0)),
+                fade_in_s=float(t.get("fade_in_s", 0.0)),
+                fade_out_s=float(t.get("fade_out_s", 0.0)),
+                duck_under=t.get("duck_under"),
+            )
+            for t in tracks
+        ]
+    )
+    cp.data["audio_mix"] = {"filter": plan.ffmpeg_filter(), "tracks": len(plan.tracks)}
+    return StageResult(stage="audio_mix", ok=True, data=cp.data)
+
+
+def silence_cut_handler(cp: Checkpoint) -> StageResult:
+    """Detect silence and record a cut plan for the edit stage."""
+    from vicp.core.silence_cutter import cut_plan, detect_silence
+
+    source = cp.data.get("source")
+    duration = float(cp.data.get("duration_s", 0.0))
+    intervals = detect_silence(source) if source else cp.data.get("silence_intervals", [])
+    cp.data["silence_cut"] = {
+        "intervals": intervals,
+        "kept_ranges": cut_plan(intervals, duration) if duration else [],
+    }
+    return StageResult(stage="silence_cut", ok=True, data=cp.data)
+
+
+def reframe_handler(cp: Checkpoint) -> StageResult:
+    """Plan an auto-reframe crop to the target aspect."""
+    from vicp.core.reframe import plan_reframe
+
+    sw, sh = int(cp.data.get("src_width", 1920)), int(cp.data.get("src_height", 1080))
+    dw, dh = int(cp.data.get("dst_width", 1080)), int(cp.data.get("dst_height", 1920))
+    plan = plan_reframe(sw, sh, dw, dh)
+    cp.data["reframe"] = {
+        "src": [sw, sh],
+        "dst": [dw, dh],
+        "crop": [plan.crop_w, plan.crop_h, plan.crop_x, plan.crop_y],
+        "ffmpeg_crop": plan.ffmpeg_crop(),
+    }
+    return StageResult(stage="reframe", ok=True, data=cp.data)
+
+
+POLISH_HANDLERS: dict[str, Any] = {
+    "audio_mix": audio_mix_handler,
+    "silence_cut": silence_cut_handler,
+    "reframe": reframe_handler,
+}
