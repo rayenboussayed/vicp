@@ -148,6 +148,25 @@ IMAGE_PROVIDERS: list[ProviderSpec] = [
         latency_ms=12000,
         continuity=0.7,
     ),
+    ProviderSpec(
+        name="fal_flux_pro",
+        capabilities={"image_gen"},
+        quality=0.88,
+        cost_per_unit=0.04,
+        latency_ms=12000,
+        continuity=0.7,
+    ),
+    ProviderSpec(
+        name="recraft", capabilities={"image_gen"}, quality=0.86, cost_per_unit=0.03, latency_ms=10000, continuity=0.65
+    ),
+    ProviderSpec(
+        name="local_diffusion",
+        capabilities={"image_gen"},
+        quality=0.8,
+        cost_per_unit=0.0,
+        latency_ms=20000,
+        continuity=0.6,
+    ),
 ]
 
 # TTS providers
@@ -168,6 +187,15 @@ TTS_PROVIDERS: list[ProviderSpec] = [
         name="google_tts", capabilities={"tts"}, quality=0.8, cost_per_unit=0.01, latency_ms=4000, continuity=0.7
     ),
     ProviderSpec(name="piper", capabilities={"tts"}, quality=0.7, cost_per_unit=0.0, latency_ms=2000, continuity=0.5),
+    ProviderSpec(
+        name="azure_tts", capabilities={"tts"}, quality=0.84, cost_per_unit=0.01, latency_ms=4000, continuity=0.7
+    ),
+    ProviderSpec(
+        name="fish_audio", capabilities={"tts"}, quality=0.86, cost_per_unit=0.02, latency_ms=5000, continuity=0.72
+    ),
+    ProviderSpec(
+        name="dashscope_tts", capabilities={"tts"}, quality=0.82, cost_per_unit=0.01, latency_ms=4000, continuity=0.7
+    ),
 ]
 
 # Music providers

@@ -102,3 +102,31 @@ def test_editor_pages_render(server: str) -> None:
             r = web.get(path)
             assert r.status_code == 200, path
             assert marker in r.text, path
+
+
+def test_phase3_endpoints_over_http(server: str) -> None:
+    with httpx.Client(base_url=server, follow_redirects=False) as web:
+        web.post("/login", data={"token": TOKEN})
+        # providers + gpu
+        assert web.get("/api/editors/providers/contracts").json()["providers"]
+        assert "available" in web.get("/api/editors/gpu").json()
+        # pacing + stock plan
+        pacing = web.post("/api/editors/analysis/pacing", json={"shot_durations": [2.0, 3.0]}).json()
+        assert pacing["rhythm"] == "medium"
+        stock = web.post("/api/editors/stock/search-plan", json={"query": "ocean"}).json()
+        assert stock["queries"]
+        # transcript round-trip
+        srt = "1\n00:00:01,000 --> 00:00:02,000\nHi there\n"
+        parsed = web.post("/api/editors/transcript/parse", json={"text": srt}).json()
+        assert parsed["cues"]
+        # character bundle
+        bundle = web.post(
+            "/api/editors/character/bundle",
+            json={
+                "design": {"id": "c1", "name": "Hero"},
+                "rig": {"parts": [{"name": "root"}]},
+                "poses": {"poses": [{"name": "idle"}]},
+                "actions": {"actions": [{"pose": "idle", "start_f": 0, "end_f": 30}]},
+            },
+        ).json()
+        assert bundle["ok"] is True
