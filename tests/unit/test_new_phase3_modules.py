@@ -873,3 +873,28 @@ def test_transcript_parse_srt_vtt() -> None:
     out = to_srt(cues)
     assert "00:00:01,000 --> 00:00:03,000" in out
     assert parse_transcript("") == []
+
+
+def test_character_artifacts() -> None:
+    from vicp.core.character import (
+        Action,
+        ActionTimeline,
+        CharacterDesign,
+        Pose,
+        PoseLibrary,
+        RigPart,
+        RigPlan,
+        build_character_bundle,
+    )
+
+    design = CharacterDesign(id="c1", name="Hero", palette=["#fff", "#000"])
+    rig = RigPlan(character_id="c1", parts=[RigPart("root"), RigPart("arm", parent="root")])
+    poses = PoseLibrary(character_id="c1", poses=[Pose("idle"), Pose("wave", {"arm": 30.0})])
+    timeline = ActionTimeline(character_id="c1", actions=[Action("idle", 0, 30), Action("wave", 30, 60)])
+    bundle = build_character_bundle(design, rig, poses, timeline)
+    assert bundle["ok"] is True
+    assert poses.get("wave") is not None
+    bad_rig = RigPlan(character_id="c1", parts=[RigPart("arm", parent="missing")])
+    assert bad_rig.validate()
+    bad_tl = ActionTimeline(character_id="c1", actions=[Action("x", 10, 10)])
+    assert bad_tl.validate()

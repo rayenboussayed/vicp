@@ -168,3 +168,17 @@ def test_transcript_endpoints() -> None:
     assert len(r["cues"]) == 1 and len(r["words"]) == 2
     e = transcript_srt_endpoint(TranscriptExportBody(text=srt))
     assert "Hi there" in e["srt"]
+
+
+def test_character_bundle_endpoint() -> None:
+    from vicp.server.web.editors import CharacterBundleBody, character_bundle_endpoint
+
+    body = CharacterBundleBody(
+        design={"id": "c1", "name": "Hero"},
+        rig={"parts": [{"name": "root"}]},
+        poses={"poses": [{"name": "idle"}]},
+        actions={"actions": [{"pose": "idle", "start_f": 0, "end_f": 30}]},
+    )
+    r = character_bundle_endpoint(body)
+    assert r["ok"] is True
+    assert r["design"]["id"] == "c1"

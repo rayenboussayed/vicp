@@ -384,3 +384,40 @@ def transcript_srt_endpoint(body: TranscriptExportBody) -> dict[str, Any]:
     from ...core.transcript import parse_transcript, to_srt
 
     return {"srt": to_srt(parse_transcript(body.text))}
+
+
+class CharacterBundleBody(BaseModel):
+    design: dict[str, Any]
+    rig: dict[str, Any]
+    poses: dict[str, Any]
+    actions: dict[str, Any]
+
+
+@router.post("/character/bundle")
+def character_bundle_endpoint(body: CharacterBundleBody) -> dict[str, Any]:
+    from ...core.character import (
+        Action,
+        ActionTimeline,
+        CharacterDesign,
+        Pose,
+        PoseLibrary,
+        RigPart,
+        RigPlan,
+        build_character_bundle,
+    )
+
+    design = CharacterDesign(**body.design)
+    rig = RigPlan(
+        character_id=body.rig.get("character_id", design.id),
+        parts=[RigPart(**p) for p in body.rig.get("parts", [])],
+        constraints=body.rig.get("constraints", {}),
+    )
+    poses = PoseLibrary(
+        character_id=body.poses.get("character_id", design.id),
+        poses=[Pose(**p) for p in body.poses.get("poses", [])],
+    )
+    timeline = ActionTimeline(
+        character_id=body.actions.get("character_id", design.id),
+        actions=[Action(**a) for a in body.actions.get("actions", [])],
+    )
+    return build_character_bundle(design, rig, poses, timeline)

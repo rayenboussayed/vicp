@@ -756,6 +756,41 @@ def build_server(svc: Service) -> MCPServer:
             }
         )
 
+    @tool
+    async def character_bundle(
+        design: dict[str, Any],
+        rig: dict[str, Any],
+        poses: dict[str, Any],
+        actions: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Validate and bundle character design, rig, poses and action timeline artifacts."""
+        from ..core.character import (
+            Action,
+            ActionTimeline,
+            CharacterDesign,
+            Pose,
+            PoseLibrary,
+            RigPart,
+            RigPlan,
+            build_character_bundle,
+        )
+
+        d = CharacterDesign(**design)
+        r = RigPlan(
+            character_id=rig.get("character_id", d.id),
+            parts=[RigPart(**p) for p in rig.get("parts", [])],
+            constraints=rig.get("constraints", {}),
+        )
+        p = PoseLibrary(
+            character_id=poses.get("character_id", d.id),
+            poses=[Pose(**item) for item in poses.get("poses", [])],
+        )
+        t = ActionTimeline(
+            character_id=actions.get("character_id", d.id),
+            actions=[Action(**item) for item in actions.get("actions", [])],
+        )
+        return _jsonable(await asyncio.to_thread(build_character_bundle, d, r, p, t))  # type: ignore[no-any-return]
+
     # ---------------------------------------------------------------------------------------------- server
     @tool
     async def server_status() -> dict[str, Any]:
