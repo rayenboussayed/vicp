@@ -16,6 +16,7 @@ from vicp.core.cost_tracker import CostTracker
 from vicp.core.decision_log import Decision, DecisionLog
 from vicp.core.delivery_promise import classify_promise, validate_promise
 from vicp.core.enhance import available_tools, remove_background, restore_face, upscale
+from vicp.core.frame_sampler import SamplePlan, clamp_positions, contact_sheet_grid, plan_samples
 from vicp.core.layouts import LAYOUTS, Box, Layout, get_layout, list_layouts, to_pixels, validate_layout
 from vicp.core.localize import (
     LOCALES,
@@ -40,6 +41,7 @@ from vicp.core.playback import ClipTransform
 from vicp.core.publish_log import PublishEntry, PublishLog
 from vicp.core.reframe import plan_reframe
 from vicp.core.shot_list import Shot, parse_shot_list, to_markdown, total_duration
+from vicp.core.shot_validator import ShotValidation, fix_shot, validate_shot, validate_shot_list
 from vicp.core.silence_cutter import cut_plan
 from vicp.core.source_media import planning_implications, probe
 from vicp.core.thumbnails import candidate_frames, choose, plan_thumbnail
@@ -2157,3 +2159,231 @@ def test_version_diff() -> None:
     }
 
     assert summarize(diff) == "added 1, removed 1, changed 0, unchanged 1"
+
+
+def test_script_check() -> None:
+    from vicp.core.script_check import (
+        ScriptReport,
+        check_script,
+        hook_score,
+        reading_time,
+    )
+
+    assert reading_time(["hello world"], 150.0) == 2 / 150.0 * 60.0
+    assert reading_time([], 150.0) == 0.0
+    assert reading_time(["a b c"], 0.0) == 0.0
+
+    assert 0.0 <= hook_score("") <= 1.0
+    assert 0.0 <= hook_score("What is 5?") <= 1.0
+    assert hook_score("Short?") >= hook_score("this is a very long hook line with many words in it")
+
+    lines = ["", " ".join(["word"] * 45), "no cta here"]
+    report = check_script(lines)
+    assert isinstance(report, ScriptReport)
+    assert report.word_count == 48
+    assert report.reading_time_s == 48 / 150.0 * 60.0
+    assert report.has_hook is False
+    assert any("empty" in i.lower() for i in report.issues)
+    assert any("too long" in i.lower() for i in report.issues)
+    assert any("cta" in i.lower() for i in report.issues)
+
+    clean = ["Short hook?", "Some body text here.", "Subscribe now!"]
+    r2 = check_script(clean)
+    assert r2.has_hook is True
+    assert r2.issues == []
+
+    r3 = check_script(["one two three four five", "body", "like"], hook_max_words=3)
+    assert r3.has_hook is False
+
+
+def test_batch_render() -> None:
+    from vicp.core.batch_render import BatchPlan, RenderJob, partition, plan_batch, validate_jobs
+
+    jobs = [
+        {"id": "a", "timeline_path": "t1.json", "output_path": "out1.mp4", "start_f": 0, "end_f": 30},
+        {"id": "b", "timeline_path": "t2.json", "output_path": "out2.mp4", "start_f": 10, "end_f": 40},
+    ]
+    assert validate_jobs(jobs) == []
+    assert validate_jobs([{"id": "x"}])  # missing fields
+    plan = plan_batch(jobs)
+    assert isinstance(plan, BatchPlan)
+    assert len(plan.jobs) == 2
+    assert all(isinstance(j, RenderJob) for j in plan.jobs)
+    assert plan.total_frames == 30 + 30
+    assert plan.estimated_seconds == 60 / 30.0
+    # invalid raises
+    try:
+        plan_batch([{"id": "z"}])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("expected ValueError")
+    # partition round-robin
+    buckets = partition(jobs, 2)
+    assert len(buckets) == 2
+    assert [j["id"] for j in buckets[0]] == ["a"]
+    assert [j["id"] for j in buckets[1]] == ["b"]
+    buckets3 = partition(jobs, 3)
+    assert len(buckets3) == 3
+    assert buckets3[2] == []
+
+
+def test_frame_sampler() -> None:
+    plan = plan_samples(10.0, 5, "uniform")
+    assert isinstance(plan, SamplePlan)
+    assert plan.count == 5
+    assert plan.positions[0] == 0.0
+    assert plan.positions[-1] == 10.0
+    assert len(plan.positions) == 5
+
+    kf = plan_samples(10.0, 5, "keyframes")
+    assert kf.positions[0] == 0.0
+    assert kf.positions[-1] == 10.0
+    assert 2.5 in kf.positions
+    assert 5.0 in kf.positions
+    assert 7.5 in kf.positions
+
+    # clamp
+    clamped = clamp_positions([-1.0, 3.0, 100.0], 10.0)
+    assert clamped == [0.0, 3.0, 10.0]
+
+    # grid
+    assert contact_sheet_grid(1) == (1, 1)
+    assert contact_sheet_grid(4) == (2, 2)
+    assert contact_sheet_grid(9) == (3, 3)
+    assert contact_sheet_grid(10)[0] == 4
+
+
+def test_shot_validator() -> None:
+    # valid shot
+    r = validate_shot({"description": "intro", "shot_type": "wide", "duration_s": 4.0, "start": 0, "end": 4})
+    assert isinstance(r, ShotValidation)
+    assert r.ok is True
+    assert r.errors == []
+
+    # missing description
+    r2 = validate_shot({})
+    assert r2.ok is False
+    assert any("description" in e for e in r2.errors)
+
+    # invalid shot_type
+    r3 = validate_shot({"description": "x", "shot_type": "bogus"})
+    assert r3.ok is False
+    assert any("shot_type" in e for e in r3.errors)
+
+    # non-positive duration
+    r4 = validate_shot({"description": "x", "duration_s": 0})
+    assert r4.ok is False
+    assert any("duration_s" in e for e in r4.errors)
+
+    # negative start/end
+    r5 = validate_shot({"description": "x", "start": -1})
+    assert r5.ok is False
+    r6 = validate_shot({"description": "x", "end": -2})
+    assert r6.ok is False
+
+    # list aggregation
+    res = validate_shot_list([{"description": "a"}, {"shot_type": "bogus"}])
+    assert res["count"] == 2
+    assert res["ok"] is False
+    assert any("shot[1]" in e for e in res["errors"])
+    ok_res = validate_shot_list([{"description": "a"}, {"description": "b"}])
+    assert ok_res["ok"] is True
+    assert ok_res["errors"] == []
+
+    # fix_shot
+    fixed = fix_shot({})
+    assert fixed["description"] == "untitled"
+    assert fixed["shot_type"] == "medium"
+    assert fixed["duration_s"] == 3.0
+    assert fix_shot({"description": "x"})["description"] == "x"
+    # does not mutate original
+    orig = {"description": ""}
+    out = fix_shot(orig)
+    assert orig["description"] == ""
+    assert out is not orig
+
+
+def test_palette_match() -> None:
+    import tempfile
+    from pathlib import Path
+
+    from PIL import Image
+
+    from vicp.core.palette_match import PaletteMatch, distance, dominant_colors, match_palette
+
+    with tempfile.TemporaryDirectory() as d:
+        src = Path(d) / "img.png"
+        Image.new("RGB", (32, 24), (128, 64, 32)).save(src)
+        # dominant colors count
+        doms = dominant_colors(str(src), k=5)
+        assert len(doms) == 5
+        assert all(isinstance(c, tuple) and len(c) == 3 for c in doms)
+
+        red_palette = [(255, 0, 0), (128, 0, 0), (64, 0, 0), (32, 0, 0), (16, 0, 0)]
+        blue_palette = [(0, 0, 255), (0, 0, 128), (0, 0, 64), (0, 0, 32), (0, 0, 16)]
+        palettes = {"red": red_palette, "blue": blue_palette}
+        # image is brownish/orange; neither exact, but match returns a PaletteMatch
+        m = match_palette(str(src), palettes)
+        assert isinstance(m, PaletteMatch)
+        assert m.palette_name in palettes
+        assert m.distance >= 0.0
+        assert len(m.dominant_colors) == 5
+        assert 0.0 <= m.confidence <= 1.0
+
+        # distance identical sets is zero
+        assert distance(red_palette, red_palette) == 0.0
+        # distance different sets is positive
+        assert distance(red_palette, blue_palette) > 0.0
+
+
+def test_transition_planner() -> None:
+    from vicp.core.transition_planner import (
+        TransitionChoice,
+        by_name,
+        plan_transitions,
+        validate_choices,
+    )
+
+    shots = [
+        {"id": 1, "tags": ["a"]},
+        {"id": 2, "tags": ["a"]},
+        {"id": 3, "tags": ["b"]},
+        {"id": 4, "tags": ["b"], "transition": "zoom_punch"},
+    ]
+    choices = plan_transitions(shots)
+    assert len(choices) == 3
+    assert isinstance(choices[0], TransitionChoice)
+    assert choices[0].transition == "crossfade"
+    assert choices[0].from_shot == shots[0]
+    assert choices[0].to_shot == shots[1]
+    assert choices[1].transition == "whip_pan"
+    assert choices[2].transition == "zoom_punch"
+
+    # explicit transition on outgoing shot wins
+    shots2 = [{"tags": ["x"], "transition": "flash"}, {"tags": ["y"]}]
+    c2 = plan_transitions(shots2)
+    assert c2[0].transition == "flash"
+
+    # last pair fades to black when same topic
+    shots3 = [{"tags": ["z"]}, {"tags": ["z"]}]
+    c3 = plan_transitions(shots3, default="crossfade")
+    assert c3[0].transition == "fade_black"
+
+    # validate
+    assert validate_choices(choices[:2]) == []
+    bad = TransitionChoice(
+        from_shot=shots[0],
+        to_shot=shots[1],
+        transition="nope",
+        duration_f=0,
+        reason="test",
+    )
+    errs = validate_choices([bad])
+    assert errs
+    assert any("unknown" in e for e in errs)
+    assert any("non-positive" in e for e in errs)
+
+    # by_name
+    assert by_name("whip_pan") == "whip_pan"
+    assert by_name("totally_unknown") == "crossfade"
