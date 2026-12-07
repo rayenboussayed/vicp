@@ -142,14 +142,29 @@ def clip_ingest_handler(cp: Checkpoint) -> StageResult:
 
 
 def clip_rank_handler(cp: Checkpoint) -> StageResult:
+    from vicp.core.clip_retrieval import ClipCandidate, rank_clips
+
     scenes = cp.data.get("ingest", {}).get("scenes", 0)
-    cp.data["rank"] = {"candidates": [{"id": i, "score": round(0.9 - i * 0.05, 2)} for i in range(min(scenes, 5))]}
+    candidates = [
+        ClipCandidate(
+            clip_id=str(i),
+            source="source",
+            url="",
+            tags=[cp.data.get("topic", "topic")],
+            score=round(0.9 - i * 0.05, 2),
+        )
+        for i in range(min(scenes, 8))
+    ]
+    ranked = rank_clips(candidates, cp.data.get("topic", "topic"))
+    cp.data["rank"] = {"candidates": [{"id": c.clip_id, "score": c.score, "relevance": c.relevance} for c in ranked]}
     return StageResult(stage="rank", ok=True, data=cp.data)
 
 
 def clip_cut_handler(cp: Checkpoint) -> StageResult:
     cands = cp.data.get("rank", {}).get("candidates", [])
-    cp.data["cut"] = {"clips": [{"id": c["id"], "start": c["id"] * 10.0, "end": c["id"] * 10.0 + 30.0} for c in cands]}
+    cp.data["cut"] = {
+        "clips": [{"id": c["id"], "start": int(c["id"]) * 10.0, "end": int(c["id"]) * 10.0 + 30.0} for c in cands]
+    }
     return StageResult(stage="cut", ok=True, data=cp.data)
 
 
@@ -421,7 +436,16 @@ def documentary_montage_corpus_handler(cp: Checkpoint) -> StageResult:
 
 
 def documentary_montage_search_handler(cp: Checkpoint) -> StageResult:
-    cp.data["search"] = {"query": cp.data.get("topic", "topic"), "hits": 8}
+    from vicp.core.stock_search import plan_search
+
+    topic = cp.data.get("topic", "topic")
+    queries = plan_search(topic, "video")
+    cp.data["search"] = {
+        "query": topic,
+        "hits": len(queries),
+        "sources": [q.source for q in queries],
+        "urls": [q.url for q in queries],
+    }
     return StageResult(stage="search", ok=True, data=cp.data)
 
 
