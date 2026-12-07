@@ -1,8 +1,110 @@
 {% extends "base.html" %}
 {% block title %}Color editor{% endblock %}
 {% block content %}
-<section class="p-6">
+<section class="p-6 space-y-4">
   <h1 class="text-2xl font-bold">Color editor</h1>
-  <p class="text-sm opacity-70">Grade clips with scopes, wheels, curves and LUTs.</p>
+  <p class="text-sm opacity-70">Grade clips with scopes, curves and LUTs. All processing stays local.</p>
+
+  <div class="flex gap-2 flex-wrap">
+    <button class="btn btn-sm" onclick="loadLut()">Load LUT</button>
+    <button class="btn btn-sm" onclick="runScopes()">Run scopes</button>
+    <button class="btn btn-sm" onclick="applyCurve()">Apply curve</button>
+    <button class="btn btn-sm" onclick="loadImage()">Load image</button>
+  </div>
+
+  <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <div class="space-y-2">
+      <label class="label">Image path</label>
+      <input id="path" class="input input-bordered w-full" placeholder="/path/to/image.png" />
+      <label class="label">LUT path (.cube)</label>
+      <input id="lut" class="input input-bordered w-full" placeholder="/path/to.cube" />
+      <label class="label">Curve points (x,y pairs)</label>
+      <input id="points" class="input input-bordered w-full" value="0,0 1,1" />
+      <label class="label">Output path</label>
+      <input id="output" class="input input-bordered w-full" placeholder="/path/to/out.png" />
+    </div>
+    <div class="space-y-2">
+      <div class="grid grid-cols-2 gap-2">
+        <div class="rounded border border-base-300 p-2">
+          <div class="text-xs uppercase opacity-60">Histogram</div>
+          <canvas id="hist" width="256" height="120" class="w-full"></canvas>
+        </div>
+        <div class="rounded border border-base-300 p-2">
+          <div class="text-xs uppercase opacity-60">Waveform</div>
+          <canvas id="wave" width="256" height="120" class="w-full"></canvas>
+        </div>
+      </div>
+      <div class="rounded border border-base-300 p-2">
+        <div class="text-xs uppercase opacity-60">Vectorscope</div>
+        <canvas id="vec" width="256" height="256" class="w-full max-w-xs mx-auto"></canvas>
+      </div>
+    </div>
+  </div>
+  <pre id="out" class="text-xs bg-base-200 p-2 rounded mt-2"></pre>
 </section>
+<script>
+const OUT = document.getElementById('out');
+function log(x) { OUT.textContent = typeof x === 'string' ? x : JSON.stringify(x, null, 2); }
+async function post(url, body) {
+  const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json','HX-Request':'true'}, body: JSON.stringify(body)});
+  return r.json();
+}
+function drawHistogram(h) {
+  const c = document.getElementById('hist'); const ctx = c.getContext('2d');
+  ctx.clearRect(0,0,c.width,c.height);
+  const max = Math.max(...h.bins, 1);
+  ctx.fillStyle = '#888'; ctx.beginPath();
+  for (let i=0;i<h.bins.length;i++){ const x=i*c.width/h.bins.length; const y=c.height-(h.bins[i]/max)*c.height; i?ctx.lineTo(x,y):ctx.moveTo(x,y); }
+  ctx.stroke();
+  const colors = [['red','#f44'],['green','#4f4'],['blue','#48f']];
+  for (const [k,col] of colors) {
+    ctx.strokeStyle = col; ctx.beginPath();
+    const arr = h[k]; const m = Math.max(...arr,1);
+    for (let i=0;i<arr.length;i++){ const x=i*c.width/arr.length; const y=c.height-(arr[i]/m)*c.height; i?ctx.lineTo(x,y):ctx.moveTo(x,y); }
+    ctx.stroke();
+  }
+}
+function drawWaveform(w) {
+  const c = document.getElementById('wave'); const ctx = c.getContext('2d');
+  ctx.clearRect(0,0,c.width,c.height);
+  const max = Math.max(...w.data.flat(), 1);
+  for (let y=0;y<w.rows;y++) for (let x=0;x<w.columns;x++) {
+    const v = w.data[y][x]; if (!v) continue;
+    const a = Math.min(1, v/max*8);
+    ctx.fillStyle = `rgba(255,255,255,${a})`;
+    ctx.fillRect(x*c.width/w.columns, y*c.height/w.rows, 1, 1);
+  }
+}
+function drawVectorscope(v) {
+  const c = document.getElementById('vec'); const ctx = c.getContext('2d');
+  ctx.clearRect(0,0,c.width,c.height);
+  const max = Math.max(...v.data.flat(), 1);
+  for (let y=0;y<v.size;y++) for (let x=0;x<v.size;x++) {
+    const n = v.data[y][x]; if (!n) continue;
+    const a = Math.min(1, n/max*8);
+    ctx.fillStyle = `rgba(255,255,255,${a})`;
+    ctx.fillRect(x*c.width/v.size, y*c.height/v.size, 1, 1);
+  }
+}
+async function runScopes() {
+  const path = document.getElementById('path').value;
+  const [h,w,v] = await Promise.all([
+    post('/api/editors/color/histogram', {path}),
+    post('/api/editors/color/waveform', {path, bins:128, size:128}),
+    post('/api/editors/color/vectorscope', {path, size:256}),
+  ]);
+  drawHistogram(h); drawWaveform(w); drawVectorscope(v);
+  log('scopes updated');
+}
+async function loadLut() {
+  const r = await post('/api/editors/lut/load', {path: document.getElementById('lut').value});
+  log(r);
+}
+async function applyCurve() {
+  const pts = document.getElementById('points').value.trim().split(/\s+/).map(p => p.split(',').map(Number));
+  const r = await post('/api/editors/color/curve', {path: document.getElementById('path').value, output: document.getElementById('output').value, points: pts});
+  log(r);
+}
+async function loadImage() { await runScopes(); }
+</script>
 {% endblock %}

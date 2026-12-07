@@ -88,3 +88,17 @@ def test_dashboard_requires_login(server: str) -> None:
         assert web.get("/").headers["location"] == "/login"
         assert web.post("/login", data={"token": TOKEN}).status_code == 303
         assert "Queues" in web.get("/ui/overview").text
+
+
+def test_editor_pages_render(server: str) -> None:
+    with httpx.Client(base_url=server, follow_redirects=False) as web:
+        web.post("/login", data={"token": TOKEN})
+        for path, marker in (
+            ("/ui/screening", "Screening"),
+            ("/ui/edit", "Edit editor"),
+            ("/ui/canvas", "Canvas"),
+            ("/ui/color", "Color editor"),
+        ):
+            r = web.get(path)
+            assert r.status_code == 200, path
+            assert marker in r.text, path

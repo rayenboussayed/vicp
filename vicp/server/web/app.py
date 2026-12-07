@@ -341,6 +341,23 @@ def create_app(svc: Service) -> FastAPI:
             return JSONResponse({"error": str(exc)}, status_code=400)
         return FileResponse(svc.resolve(session_id, name), filename=name)
 
+    # -------------------------------------------------------------------------------- editor pages
+    @app.get("/ui/screening", response_class=HTMLResponse)
+    async def screening_page(request: Request) -> HTMLResponse:
+        return page(request, "screening.html")
+
+    @app.get("/ui/edit", response_class=HTMLResponse)
+    async def edit_page(request: Request) -> HTMLResponse:
+        return page(request, "edit.html")
+
+    @app.get("/ui/canvas", response_class=HTMLResponse)
+    async def canvas_page(request: Request) -> HTMLResponse:
+        return page(request, "canvas.html")
+
+    @app.get("/ui/color", response_class=HTMLResponse)
+    async def color_page(request: Request) -> HTMLResponse:
+        return page(request, "color.html")
+
     # -------------------------------------------------------------------------------- editors/backlot
     from .backlot import router as backlot_router
     from .canvas_editor import router as canvas_router
