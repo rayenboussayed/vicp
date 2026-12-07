@@ -182,3 +182,28 @@ def test_character_bundle_endpoint() -> None:
     r = character_bundle_endpoint(body)
     assert r["ok"] is True
     assert r["design"]["id"] == "c1"
+
+
+def test_provider_gpu_avatar_endpoints() -> None:
+    from vicp.server.web.editors import (
+        AvatarBundleBody,
+        AvatarSceneBody,
+        avatar_bundle_endpoint,
+        gpu_endpoint,
+        provider_contract_endpoint,
+        provider_contracts_endpoint,
+    )
+
+    assert provider_contracts_endpoint()["providers"]
+    assert provider_contract_endpoint("fal")["provider"] == "fal"
+    assert "available" in gpu_endpoint()
+    body = AvatarBundleBody(
+        scenes=[
+            AvatarSceneBody(
+                avatar={"id": "a1", "provider": "heygen"},
+                lip_sync={"avatar_id": "a1", "audio_asset": "vo.wav", "start_f": 0, "end_f": 30},
+            )
+        ]
+    )
+    r = avatar_bundle_endpoint(body)
+    assert r["ok"] is True

@@ -421,3 +421,56 @@ def character_bundle_endpoint(body: CharacterBundleBody) -> dict[str, Any]:
         actions=[Action(**a) for a in body.actions.get("actions", [])],
     )
     return build_character_bundle(design, rig, poses, timeline)
+
+
+@router.get("/providers/contracts")
+def provider_contracts_endpoint() -> dict[str, Any]:
+    from ...core.provider_contracts import CONTRACTS, to_dict
+
+    return {"providers": [to_dict(c) for c in CONTRACTS.values()]}
+
+
+@router.get("/providers/{name}")
+def provider_contract_endpoint(name: str) -> dict[str, Any]:
+    from fastapi import HTTPException
+
+    from ...core.provider_contracts import get_contract, to_dict
+
+    c = get_contract(name)
+    if c is None:
+        raise HTTPException(status_code=404, detail="unknown provider")
+    return to_dict(c)
+
+
+@router.get("/gpu")
+def gpu_endpoint() -> dict[str, Any]:
+    from ...core.gpu import summary
+
+    return summary()
+
+
+class AvatarSceneBody(BaseModel):
+    avatar: dict[str, Any]
+    lip_sync: dict[str, Any]
+    background: str | None = None
+    captions: bool = True
+
+
+class AvatarBundleBody(BaseModel):
+    scenes: list[AvatarSceneBody]
+
+
+@router.post("/avatar/bundle")
+def avatar_bundle_endpoint(body: AvatarBundleBody) -> dict[str, Any]:
+    from ...core.avatar import Avatar, AvatarScene, LipSyncPlan, build_avatar_bundle
+
+    scenes = [
+        AvatarScene(
+            avatar=Avatar(**s.avatar),
+            lip_sync=LipSyncPlan(**s.lip_sync),
+            background=s.background,
+            captions=s.captions,
+        )
+        for s in body.scenes
+    ]
+    return build_avatar_bundle(scenes)

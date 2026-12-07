@@ -898,3 +898,43 @@ def test_character_artifacts() -> None:
     assert bad_rig.validate()
     bad_tl = ActionTimeline(character_id="c1", actions=[Action("x", 10, 10)])
     assert bad_tl.validate()
+
+
+def test_provider_contracts() -> None:
+    from vicp.core.provider_contracts import cheapest, contracts_for, get_contract, list_contracts, to_dict
+
+    assert "fal" in list_contracts()
+    c = get_contract("elevenlabs")
+    assert c is not None and "tts" in c.capabilities
+    assert get_contract("nope") is None
+    assert contracts_for("video_gen")
+    free = cheapest("stock")
+    assert free is not None and free.requires_key is False
+    d = to_dict(get_contract("fal"))
+    assert d["provider"] == "fal" and d["models"]
+
+
+def test_gpu_detection() -> None:
+    from vicp.core.gpu import GpuInfo, detect_gpu, runnable_models, summary
+
+    info = detect_gpu()
+    assert isinstance(info, GpuInfo)
+    assert info.backend in {"cuda", "mps", "rocm", "none"}
+    fake = GpuInfo(available=True, backend="cuda", name="Fake", vram_gb=24.0)
+    models = runnable_models(fake)
+    assert any(m.model == "wan-2.2" for m in models)
+    assert runnable_models(GpuInfo(available=False)) == []
+    s = summary(fake)
+    assert s["available"] is True and s["vram_gb"] == 24.0
+
+
+def test_avatar_bundle() -> None:
+    from vicp.core.avatar import Avatar, AvatarScene, LipSyncPlan, build_avatar_bundle, estimate_duration_s
+
+    avatar = Avatar(id="a1", provider="heygen", voice_id="v1")
+    plan = LipSyncPlan(avatar_id="a1", audio_asset="vo.wav", start_f=0, end_f=90)
+    bundle = build_avatar_bundle([AvatarScene(avatar=avatar, lip_sync=plan)])
+    assert bundle["ok"] is True
+    assert estimate_duration_s(plan) == 3.0
+    bad = LipSyncPlan(avatar_id="", audio_asset="", start_f=5, end_f=5)
+    assert bad.validate()

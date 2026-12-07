@@ -791,6 +791,36 @@ def build_server(svc: Service) -> MCPServer:
         )
         return _jsonable(await asyncio.to_thread(build_character_bundle, d, r, p, t))  # type: ignore[no-any-return]
 
+    @tool
+    async def provider_contracts() -> dict[str, Any]:
+        """List provider contracts (models, pricing, capabilities, key requirements)."""
+        from ..core.provider_contracts import CONTRACTS, to_dict
+
+        return _jsonable({"providers": [to_dict(c) for c in CONTRACTS.values()]})  # type: ignore[no-any-return]
+
+    @tool
+    async def gpu_info() -> dict[str, Any]:
+        """Detect the local GPU and which local video/image models can run."""
+        from ..core.gpu import summary
+
+        return _jsonable(await asyncio.to_thread(summary))  # type: ignore[no-any-return]
+
+    @tool
+    async def avatar_bundle(scenes: list[dict[str, Any]]) -> dict[str, Any]:
+        """Validate avatar + lip-sync scenes and return a bundle."""
+        from ..core.avatar import Avatar, AvatarScene, LipSyncPlan, build_avatar_bundle
+
+        parsed = [
+            AvatarScene(
+                avatar=Avatar(**s.get("avatar", {})),
+                lip_sync=LipSyncPlan(**s.get("lip_sync", {})),
+                background=s.get("background"),
+                captions=bool(s.get("captions", True)),
+            )
+            for s in scenes
+        ]
+        return _jsonable(await asyncio.to_thread(build_avatar_bundle, parsed))  # type: ignore[no-any-return]
+
     # ---------------------------------------------------------------------------------------------- server
     @tool
     async def server_status() -> dict[str, Any]:
