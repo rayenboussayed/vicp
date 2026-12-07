@@ -887,6 +887,71 @@ def build_server(svc: Service) -> MCPServer:
 
         return _jsonable({"reveals": [r.__dict__ for r in REVEALS.values()]})  # type: ignore[no-any-return]
 
+    @tool
+    async def library_caption_styles() -> dict[str, Any]:
+        """List caption style presets (clean, karaoke, tiktok, ...)."""
+        from ..core.caption_styles import STYLES
+
+        return _jsonable({"styles": [s.__dict__ for s in STYLES.values()]})  # type: ignore[no-any-return]
+
+    @tool
+    async def library_palettes() -> dict[str, Any]:
+        """List color palettes as CSS variables."""
+        from ..core.palettes import PALETTES, to_css_vars
+
+        return _jsonable({"palettes": {name: to_css_vars(p) for name, p in PALETTES.items()}})  # type: ignore[no-any-return]
+
+    @tool
+    async def library_layouts() -> dict[str, Any]:
+        """List scene composition layouts."""
+        from ..core.layouts import LAYOUTS
+
+        return _jsonable(  # type: ignore[no-any-return]
+            {
+                "layouts": [
+                    {
+                        "name": lay.name,
+                        "description": lay.description,
+                        "boxes": {k: b.__dict__ for k, b in lay.boxes.items()},
+                    }
+                    for lay in LAYOUTS.values()
+                ]
+            }
+        )
+
+    @tool
+    async def library_routes() -> dict[str, Any]:
+        """List provider routing chains with fallbacks."""
+        from ..core.routing import ROUTES
+
+        return _jsonable({"routes": [r.__dict__ for r in ROUTES.values()]})  # type: ignore[no-any-return]
+
+    @tool
+    async def bundle_build(entries: list[dict[str, Any]], manifest: dict[str, Any], out_zip: str) -> dict[str, Any]:
+        """Build a zip export bundle (media + manifest.json)."""
+        from ..core.bundle import BundleEntry, build_bundle
+
+        parsed = [BundleEntry(**e) for e in entries]
+        return _jsonable(await asyncio.to_thread(build_bundle, parsed, manifest, out_zip))  # type: ignore[no-any-return]
+
+    @tool
+    async def audio_ducking_plan(
+        voice_segments: list[tuple[float, float]],
+        music_gain_db: float,
+        total_s: float,
+        depth_db: float = -12.0,
+    ) -> dict[str, Any]:
+        """Plan music ducking under voice with an attack/release envelope."""
+        from ..core.ducking import DuckConfig, ffmpeg_sidechain_filter, plan_ducking
+
+        cfg = DuckConfig(depth_db=depth_db)
+        return _jsonable(  # type: ignore[no-any-return]
+            {
+                "points": plan_ducking(voice_segments, music_gain_db, cfg, total_s),
+                "filter": ffmpeg_sidechain_filter(cfg),
+            }
+        )
+
     # ---------------------------------------------------------------------------------------------- server
     @tool
     async def server_status() -> dict[str, Any]:

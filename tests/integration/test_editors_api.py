@@ -244,3 +244,21 @@ def test_library_endpoints() -> None:
         TemplateFillBody(template="title_card", fills={"title": "Hello", "subtitle": "World"})
     )
     assert "timeline" in r or "slots" in r or isinstance(r, dict)
+
+
+def test_library_v2_endpoints() -> None:
+    from vicp.server.web.editors import (
+        DuckingBody,
+        caption_styles_endpoint,
+        ducking_plan_endpoint,
+        layouts_endpoint,
+        palettes_endpoint,
+        routes_endpoint,
+    )
+
+    assert caption_styles_endpoint()["styles"]
+    assert palettes_endpoint()["palettes"]
+    assert layouts_endpoint()["layouts"]
+    assert routes_endpoint()["routes"]
+    d = ducking_plan_endpoint(DuckingBody(voice_segments=[(1.0, 2.0)], total_s=5.0))
+    assert d["points"] and "sidechaincompress" in d["filter"]

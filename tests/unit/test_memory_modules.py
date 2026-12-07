@@ -93,3 +93,24 @@ def test_subtitle_sync_memory() -> None:
     _, peak = tracemalloc.get_traced_memory()
     tracemalloc.stop()
     assert peak < 50 * 1024 * 1024
+
+
+def test_library_modules_memory() -> None:
+    from vicp.core.logo_anim import get_reveal, keyframes
+    from vicp.core.sound_design import get_pack
+    from vicp.core.templates import get_template
+    from vicp.core.transition_lib import get_transition
+    from vicp.core.typography import get_animation
+
+    reveal = get_reveal("pop")
+    assert reveal is not None
+    tracemalloc.start()
+    for _ in range(2_000):
+        keyframes(reveal, 30)
+        get_animation("typewriter")
+        get_transition("crossfade")
+        get_pack("minimal")
+        get_template("intro_10s")
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert peak < 50 * 1024 * 1024

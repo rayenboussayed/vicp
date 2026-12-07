@@ -9,13 +9,24 @@ import pytest
 
 from vicp.core.audio_enhance import enhance
 from vicp.core.audio_mixer import MixPlan, Track
+from vicp.core.caption_styles import STYLES, CaptionStyle, get_style, list_styles, resolve_size, to_ass_header
 from vicp.core.color_grade import apply_lut
 from vicp.core.cost_tracker import CostTracker
 from vicp.core.decision_log import Decision, DecisionLog
 from vicp.core.delivery_promise import classify_promise, validate_promise
 from vicp.core.enhance import available_tools, remove_background, restore_face, upscale
+from vicp.core.layouts import LAYOUTS, Box, Layout, get_layout, list_layouts, to_pixels, validate_layout
 from vicp.core.logo_anim import REVEALS, get_reveal, keyframes, list_reveals
 from vicp.core.media_profiles import get_profile, list_profiles
+from vicp.core.palettes import (
+    PALETTES,
+    Palette,
+    blend,
+    get_palette,
+    list_palettes,
+    to_css_vars,
+    validate_hex,
+)
 from vicp.core.playback import ClipTransform
 from vicp.core.reframe import plan_reframe
 from vicp.core.silence_cutter import cut_plan
@@ -1161,3 +1172,389 @@ def test_logo_reveal_presets() -> None:
 
     slower = keyframes(pop, 15)
     assert slower[-1]["f"] < frames[-1]["f"]
+
+
+def test_export_bundle_zip() -> None:
+    import tempfile
+    import zipfile
+    from pathlib import Path
+
+    from vicp.core.bundle import BundleEntry, build_bundle, list_entries, read_manifest
+
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        clip = root / "clip.mp4"
+        clip.write_bytes(b"\x00\x01" * 32)
+        notes = root / "notes.txt"
+        notes.write_text("hello bundle", encoding="utf-8")
+        out = root / "export" / "bundle.zip"
+
+        result = build_bundle(
+            [
+                BundleEntry(path="media/clip.mp4", source=clip, kind="video"),
+                BundleEntry(path="notes.txt", source=notes, kind="text"),
+                BundleEntry(path="audio/missing.wav", source=root / "nope.wav", kind="audio"),
+                BundleEntry(path="not-a-file", source=root, kind="other"),
+                BundleEntry(path="too-long.bin", source=root / ("x" * 5000), kind="other"),
+            ],
+            {"project": "demo", "version": 1},
+            out,
+        )
+
+        assert result["ok"] is True
+        assert result["path"] == str(out)
+        assert result["files"] == ["media/clip.mp4", "notes.txt"]
+        assert result["skipped"] == [str(root / "nope.wav"), str(root), str(root / ("x" * 5000))]
+        assert result["bytes"] == out.stat().st_size
+        assert out.is_file()
+
+        assert read_manifest(out) == {"project": "demo", "version": 1}
+        assert list_entries(out) == ["media/clip.mp4", "notes.txt", "manifest.json"]
+        with zipfile.ZipFile(out) as archive:
+            assert archive.read("notes.txt") == b"hello bundle"
+            assert archive.read("media/clip.mp4") == clip.read_bytes()
+
+        # unreadable archives and a non-object manifest degrade to None / []
+        assert read_manifest(root / "absent.zip") is None
+        assert list_entries(root / "absent.zip") == []
+        junk = root / "junk.zip"
+        junk.write_text("not a zip", encoding="utf-8")
+        assert read_manifest(junk) is None
+        assert list_entries(junk) == []
+        list_manifest = root / "list-manifest.zip"
+        with zipfile.ZipFile(list_manifest, "w") as archive:
+            archive.writestr("manifest.json", "[1, 2]")
+        assert read_manifest(list_manifest) is None
+
+        # guards: size cap, unsafe member names, reserved names, unwritable target
+        capped = build_bundle(
+            [BundleEntry(path="clip.mp4", source=clip, kind="video")], {}, root / "big.zip", max_bytes=1
+        )
+        assert capped["ok"] is False
+        assert "exceeds" in capped["error"]
+        assert not (root / "big.zip").exists()
+        escape = build_bundle([BundleEntry(path="../escape.mp4", source=clip, kind="video")], {}, root / "e.zip")
+        assert escape["ok"] is False
+        assert "unsafe" in escape["error"]
+        reserved = build_bundle([BundleEntry(path="manifest.json", source=clip, kind="video")], {}, root / "r.zip")
+        assert reserved["ok"] is False
+        blocked = build_bundle([BundleEntry(path="clip.mp4", source=clip, kind="video")], {}, root)
+        assert blocked["ok"] is False
+
+        # a cyclic manifest cannot be serialized; no archive is left behind
+        cyclic: dict[str, object] = {}
+        cyclic["self"] = cyclic
+        assert build_bundle([], cyclic, root / "cyclic.zip")["ok"] is False
+        assert not (root / "cyclic.zip").exists()
+
+
+def test_palettes() -> None:
+    expected = {"suite", "midnight", "paper", "forest", "ember", "ocean", "mono", "candy"}
+    assert expected <= set(PALETTES)
+    assert list_palettes() == sorted(PALETTES)
+    for name, palette in PALETTES.items():
+        assert isinstance(palette, Palette)
+        assert palette.name == name
+        assert all(
+            validate_hex(color)
+            for color in (palette.background, palette.foreground, palette.accent, palette.muted, palette.highlight)
+        )
+
+    assert get_palette("suite") is PALETTES["suite"]
+    assert get_palette("missing") is None
+
+    assert validate_hex("#fff")
+    assert validate_hex("#FFFFFF")
+    assert validate_hex("#11223344")
+    assert not validate_hex("#ffff")
+    assert not validate_hex("ffffff")
+    assert not validate_hex("#12345")
+    assert not validate_hex("#1234567")
+    assert not validate_hex("#gggggg")
+    assert not validate_hex("")
+
+    assert blend("#000000", "#ffffff", 0.0) == "#000000"
+    assert blend("#000000", "#ffffff", 1.0) == "#ffffff"
+    assert blend("#000000", "#ffffff", 0.5) == "#808080"
+    assert blend("#fff", "#000", 0.5) == "#808080"
+    assert blend("#ff000080", "#0000ff", 0.0) == "#ff0000"
+    assert blend("#000000", "#ffffff", 2.0) == "#ffffff"
+    assert blend("#000000", "#ffffff", -1.0) == "#000000"
+    with pytest.raises(ValueError):
+        blend("nope", "#ffffff", 0.5)
+
+    css = to_css_vars(PALETTES["suite"])
+    assert css == {
+        "--color-bg": PALETTES["suite"].background,
+        "--color-fg": PALETTES["suite"].foreground,
+        "--color-accent": PALETTES["suite"].accent,
+        "--color-muted": PALETTES["suite"].muted,
+        "--color-highlight": PALETTES["suite"].highlight,
+    }
+    assert set(css) == {"--color-bg", "--color-fg", "--color-accent", "--color-muted", "--color-highlight"}
+
+
+def test_caption_styles() -> None:
+    expected = {"clean", "karaoke", "tiktok", "documentary", "bold_yellow", "minimal", "neon", "boxed"}
+    assert len(STYLES) >= 8
+    assert expected <= set(list_styles())
+    assert list_styles() == sorted(STYLES)
+
+    clean = get_style("clean")
+    assert clean is not None
+    assert clean.position == "bottom"
+    assert 0.0 < clean.size_ratio < 0.2
+    assert clean.max_words > 0
+    assert get_style("missing") is None
+
+    for name, style in STYLES.items():
+        assert isinstance(style, CaptionStyle)
+        assert style.name == name
+        assert style.font
+        assert style.position in {"bottom", "center", "top"}
+        assert len(style.color) == 7 and style.color.startswith("#")
+        assert len(style.highlight) == 7 and style.highlight.startswith("#")
+        assert style.background is None or (len(style.background) == 7 and style.background.startswith("#"))
+
+    assert resolve_size(clean, 1080) == round(1080 * clean.size_ratio) == 49
+    assert resolve_size(clean, 1920) > resolve_size(clean, 1080)
+    assert resolve_size(clean, 1) == 1
+    with pytest.raises(ValueError, match="height"):
+        resolve_size(clean, 0)
+
+    header = to_ass_header(clean, 1920, 1080)
+    assert header.startswith("Style: clean,Inter SemiBold,49,")
+    fields = header.removeprefix("Style: ").split(",")
+    assert len(fields) == 23
+    assert fields[2] == "49"
+    assert fields[3] == "&H00FFFFFF"
+    assert fields[4] == "&H004AD5FF"
+    assert fields[5] == "&H00000000"
+    assert fields[6] == "&H80000000"
+    assert fields[15] == "1"
+    assert fields[16] == str(clean.stroke)
+    assert fields[18] == "2"
+    assert fields[19] == str(round(1920 * 0.06)) == fields[20]
+    assert fields[21] == str(round(1080 * 0.07))
+    assert fields[22] == "1"
+
+    boxed = get_style("boxed")
+    assert boxed is not None
+    assert boxed.background == "#111111"
+    boxed_fields = to_ass_header(boxed, 1080, 1920).removeprefix("Style: ").split(",")
+    assert boxed_fields[6] == "&H80111111"
+    assert boxed_fields[15] == "3"
+
+    tiktok = get_style("tiktok")
+    assert tiktok is not None
+    assert tiktok.uppercase is True
+    tiktok_fields = to_ass_header(tiktok, 1080, 1920).removeprefix("Style: ").split(",")
+    assert tiktok_fields[15] == "1"
+    assert tiktok_fields[18] == "5"
+
+    top = to_ass_header(get_style("documentary") or clean, 1920, 1080)
+    assert top.removeprefix("Style: ").split(",")[18] == "2"
+
+    with pytest.raises(ValueError, match="width"):
+        to_ass_header(clean, 0, 1080)
+    invalid = CaptionStyle("bad", "Inter", 0.05, "white", "#FFFFFF", 0, None, 4, "bottom", False)
+    with pytest.raises(ValueError, match="colour"):
+        to_ass_header(invalid, 1920, 1080)
+
+
+def test_provider_routing(monkeypatch: pytest.MonkeyPatch) -> None:
+    from vicp.core.routing import (
+        CAPABILITIES,
+        ROUTES,
+        Route,
+        chain_for,
+        get_route,
+        list_routes,
+        next_available,
+        validate_routes,
+    )
+
+    expected = {"video_gen", "image_gen", "tts", "music", "stock", "avatar"}
+    assert set(CAPABILITIES) == expected
+    assert list_routes() == sorted(ROUTES)
+    assert set(list_routes()) == expected
+    assert validate_routes() == []
+
+    for capability, route in ROUTES.items():
+        assert route.capability == capability
+        assert route.chain
+        assert len(set(route.chain)) == len(route.chain)
+        assert isinstance(route.require_key, bool)
+        assert route.budget_per_unit is None or route.budget_per_unit >= 0
+
+    video = get_route("video_gen")
+    assert video is ROUTES["video_gen"]
+    assert get_route("missing") is None
+
+    chain = ROUTES["video_gen"].chain
+    assert next_available("video_gen", set()) == chain[0]
+    assert next_available("video_gen", {chain[0]}) == chain[1]
+    assert next_available("video_gen", set(chain)) is None
+    assert next_available("missing", set()) is None
+
+    assert chain_for("video_gen") == chain
+    assert chain_for("video_gen", set()) == chain
+    assert chain_for("video_gen", {chain[0], chain[1]}) == chain[2:]
+    assert chain_for("video_gen", set(chain)) == []
+    assert chain_for("missing") == []
+
+    monkeypatch.setitem(ROUTES, "tts", Route("voice", ["piper"]))
+    monkeypatch.setitem(ROUTES, "stock", Route("stock", []))
+    monkeypatch.setitem(ROUTES, "holo_gen", Route("holo_gen", ["fal"]))
+    assert validate_routes() == [
+        "route 'tts' declares capability 'voice'",
+        "empty provider chain: stock",
+        "unknown capability: holo_gen",
+    ]
+
+
+def test_layouts() -> None:
+    expected = {
+        "full",
+        "split_horizontal",
+        "split_vertical",
+        "pip_corner",
+        "lower_third",
+        "title_center",
+        "grid_2x2",
+        "sidebar",
+    }
+    assert len(LAYOUTS) >= 8
+    assert expected <= set(list_layouts())
+    assert list_layouts() == sorted(LAYOUTS)
+    assert get_layout("does_not_exist") is None
+
+    full = get_layout("full")
+    assert full is not None
+    assert full.boxes["frame"] == Box(0.0, 0.0, 1.0, 1.0)
+
+    grid = get_layout("grid_2x2")
+    assert grid is not None
+    assert len(grid.boxes) == 4
+    assert to_pixels(grid.boxes["bottom_right"], 1080, 1920) == {"x": 540, "y": 960, "w": 540, "h": 960}
+
+    pip = get_layout("pip_corner")
+    assert pip is not None
+    assert set(pip.boxes) == {"main", "pip"}
+    assert validate_layout(pip) == []  # a layered inset overlaps the main region on purpose
+
+    for layout in LAYOUTS.values():
+        assert layout.name
+        assert layout.description
+        assert layout.boxes
+        assert validate_layout(layout) == []
+
+    frame = to_pixels(Box(0.0, 0.0, 1.0, 1.0), 1920, 1080)
+    assert frame == {"x": 0, "y": 0, "w": 1920, "h": 1080}
+    assert all(isinstance(value, int) for value in frame.values())
+    assert to_pixels(Box(0.25, 0.5, 0.5, 0.25), 1080, 1920) == {"x": 270, "y": 960, "w": 540, "h": 480}
+
+    bad = Layout(
+        name="bad",
+        description="geometry outside the frame",
+        boxes={
+            "negative": Box(-0.1, 0.0, 0.5, 0.5),
+            "too_wide": Box(0.0, 0.0, 1.5, 0.5),
+            "past_x": Box(0.8, 0.0, 0.5, 0.5),
+            "past_y": Box(0.0, 0.8, 0.5, 0.5),
+        },
+    )
+    errors = validate_layout(bad)
+    assert any("negative" in error and "x=" in error for error in errors)
+    assert any("too_wide" in error and "w=" in error for error in errors)
+    assert any("past_x" in error and "x + w" in error for error in errors)
+    assert any("past_y" in error and "y + h" in error for error in errors)
+
+    edge = Layout(
+        name="edge",
+        description="far edges on the unit square stay valid",
+        boxes={"a": Box(0.7, 0.0, 0.3, 0.5), "b": Box(0.0, 0.7, 0.5, 0.3)},
+    )
+    assert validate_layout(edge) == []
+
+
+def test_ducking_automation() -> None:
+    from vicp.core.ducking import DuckConfig, duck_envelope, ffmpeg_sidechain_filter, plan_ducking
+
+    # defaults mirror the timeline ducking schema
+    config = DuckConfig()
+    assert (config.depth_db, config.attack_s, config.release_s, config.threshold_db) == (-12.0, 0.05, 0.35, -30.0)
+    with pytest.raises(ValueError):
+        DuckConfig(depth_db=1.0)
+    with pytest.raises(ValueError):
+        DuckConfig(attack_s=0.0)
+    with pytest.raises(ValueError):
+        DuckConfig(release_s=-0.1)
+    with pytest.raises(ValueError):
+        DuckConfig(threshold_db=0.0)
+
+    # no voice: a flat bed from start to end; an empty timeline has no automation
+    assert duck_envelope([], config, 3.0) == [(0.0, 0.0), (3.0, 0.0)]
+    assert plan_ducking([], -18.0, config, 3.0) == [
+        {"t": 0.0, "gain_db": -18.0},
+        {"t": 3.0, "gain_db": -18.0},
+    ]
+    assert duck_envelope([(0.0, 1.0)], config, 0.0) == []
+    assert plan_ducking([(0.0, 1.0)], -18.0, config, -1.0) == []
+
+    # attack pre-rolls so the bed is already down when speech starts; release eases it back
+    assert duck_envelope([(1.0, 2.0)], config, 3.0) == [
+        (0.0, 0.0),
+        (0.95, 0.0),
+        (1.0, -12.0),
+        (2.0, -12.0),
+        (2.35, 0.0),
+        (3.0, 0.0),
+    ]
+    assert plan_ducking([(1.0, 2.0)], -18.0, config, 3.0) == [
+        {"t": 0.0, "gain_db": -18.0},
+        {"t": 0.95, "gain_db": -18.0},
+        {"t": 1.0, "gain_db": -30.0},
+        {"t": 2.0, "gain_db": -30.0},
+        {"t": 2.35, "gain_db": -18.0},
+        {"t": 3.0, "gain_db": -18.0},
+    ]
+
+    # out-of-range and overlapping segments clamp and merge
+    assert duck_envelope([(-1.0, 0.5), (0.2, 0.8)], config, 2.0) == [
+        (0.0, -12.0),
+        (0.8, -12.0),
+        (1.15, 0.0),
+        (2.0, 0.0),
+    ]
+    # a pause shorter than attack + release holds the duck; a longer one re-opens the bed
+    assert duck_envelope([(0.0, 1.0), (1.2, 2.0)], config, 3.0) == [
+        (0.0, -12.0),
+        (2.0, -12.0),
+        (2.35, 0.0),
+        (3.0, 0.0),
+    ]
+    assert duck_envelope([(0.0, 1.0), (1.5, 2.0)], config, 3.0) == [
+        (0.0, -12.0),
+        (1.0, -12.0),
+        (1.35, 0.0),
+        (1.45, 0.0),
+        (1.5, -12.0),
+        (2.0, -12.0),
+        (2.35, 0.0),
+        (3.0, 0.0),
+    ]
+    # a segment touching the end has no room to release
+    assert duck_envelope([(2.0, 3.0)], config, 3.0) == [
+        (0.0, 0.0),
+        (1.95, 0.0),
+        (2.0, -12.0),
+        (3.0, -12.0),
+    ]
+
+    # ffmpeg filter: dB threshold -> linear amplitude, attack/release -> ms, ratio from depth
+    assert ffmpeg_sidechain_filter(config) == "sidechaincompress=threshold=0.0316:ratio=2:attack=50:release=350"
+    deep = DuckConfig(depth_db=-18.0, attack_s=0.02, release_s=0.5, threshold_db=-20.0)
+    assert ffmpeg_sidechain_filter(deep) == "sidechaincompress=threshold=0.1:ratio=4:attack=20:release=500"
+    assert "ratio=20:" in ffmpeg_sidechain_filter(DuckConfig(depth_db=-60.0))
+    assert "ratio=1:" in ffmpeg_sidechain_filter(DuckConfig(depth_db=0.0))

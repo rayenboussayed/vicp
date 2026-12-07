@@ -571,3 +571,81 @@ def logo_reveals_endpoint() -> dict[str, Any]:
     from ...core.logo_anim import REVEALS
 
     return {"reveals": [r.__dict__ for r in REVEALS.values()]}
+
+
+@router.get("/library/caption-styles")
+def caption_styles_endpoint() -> dict[str, Any]:
+    from ...core.caption_styles import STYLES
+
+    return {"styles": [s.__dict__ for s in STYLES.values()]}
+
+
+@router.get("/library/palettes")
+def palettes_endpoint() -> dict[str, Any]:
+    from ...core.palettes import PALETTES, to_css_vars
+
+    return {"palettes": {name: to_css_vars(p) for name, p in PALETTES.items()}}
+
+
+@router.get("/library/routes")
+def routes_endpoint() -> dict[str, Any]:
+    from ...core.routing import ROUTES
+
+    return {"routes": [r.__dict__ for r in ROUTES.values()]}
+
+
+class BundleBody(BaseModel):
+    entries: list[dict[str, Any]]
+    manifest: dict[str, Any]
+    out_zip: str
+
+
+@router.post("/bundle/build")
+def bundle_build_endpoint(body: BundleBody) -> dict[str, Any]:
+    from ...core.bundle import BundleEntry, build_bundle
+
+    entries = [BundleEntry(**e) for e in body.entries]
+    return build_bundle(entries, body.manifest, body.out_zip)
+
+
+class BundlePathBody(BaseModel):
+    zip_path: str
+
+
+@router.post("/bundle/manifest")
+def bundle_manifest_endpoint(body: BundlePathBody) -> dict[str, Any]:
+    from ...core.bundle import read_manifest
+
+    return {"manifest": read_manifest(body.zip_path)}
+
+
+@router.get("/library/layouts")
+def layouts_endpoint() -> dict[str, Any]:
+    from ...core.layouts import LAYOUTS
+
+    return {
+        "layouts": [
+            {"name": lay.name, "description": lay.description, "boxes": {k: b.__dict__ for k, b in lay.boxes.items()}}
+            for lay in LAYOUTS.values()
+        ]
+    }
+
+
+class DuckingBody(BaseModel):
+    voice_segments: list[tuple[float, float]]
+    music_gain_db: float = -18.0
+    total_s: float
+    depth_db: float = -12.0
+    attack_s: float = 0.05
+    release_s: float = 0.35
+
+
+@router.post("/audio/ducking-plan")
+def ducking_plan_endpoint(body: DuckingBody) -> dict[str, Any]:
+    from ...core.ducking import DuckConfig, ffmpeg_sidechain_filter, plan_ducking
+
+    cfg = DuckConfig(depth_db=body.depth_db, attack_s=body.attack_s, release_s=body.release_s)
+    return {
+        "points": plan_ducking(body.voice_segments, body.music_gain_db, cfg, body.total_s),
+        "filter": ffmpeg_sidechain_filter(cfg),
+    }
