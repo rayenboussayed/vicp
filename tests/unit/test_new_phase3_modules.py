@@ -5,6 +5,8 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
+import pytest
+
 from vicp.core.audio_enhance import enhance
 from vicp.core.audio_mixer import MixPlan, Track
 from vicp.core.color_grade import apply_lut
@@ -12,12 +14,21 @@ from vicp.core.cost_tracker import CostTracker
 from vicp.core.decision_log import Decision, DecisionLog
 from vicp.core.delivery_promise import classify_promise, validate_promise
 from vicp.core.enhance import available_tools, remove_background, restore_face, upscale
+from vicp.core.logo_anim import REVEALS, get_reveal, keyframes, list_reveals
 from vicp.core.media_profiles import get_profile, list_profiles
 from vicp.core.playback import ClipTransform
 from vicp.core.reframe import plan_reframe
 from vicp.core.silence_cutter import cut_plan
 from vicp.core.source_media import planning_implications, probe
 from vicp.core.tool_registry import ToolRegistry, ToolSpec
+from vicp.core.typography import (
+    ANIMATIONS,
+    TextAnimation,
+    get_animation,
+    list_animations,
+    stagger_offsets,
+    word_times,
+)
 
 
 def test_delivery_promise_classify() -> None:
@@ -973,3 +984,180 @@ def test_storyboard_generation() -> None:
     assert board.total_s > 0
     d = to_dict(board)
     assert d["shots"][0]["prompt"].startswith("wide shot")
+
+
+def test_sound_design_packs() -> None:
+    from vicp.core.sound_design import KINDS, PACKS, cue_plan, get_pack, list_packs, total_duration
+
+    assert list_packs() == sorted(PACKS)
+    assert set(list_packs()) == {"minimal", "documentary", "commercial", "playful"}
+
+    for name, cues in PACKS.items():
+        assert cues, name
+        assert len({cue.name for cue in cues}) == len(cues)
+        assert {cue.kind for cue in cues} <= set(KINDS)
+        assert all(cue.duration_s > 0 and cue.gain_db <= 0 for cue in cues)
+        assert total_duration(name) == round(sum(cue.duration_s for cue in cues), 3)
+
+    assert get_pack("minimal") is PACKS["minimal"]
+    assert get_pack("nope") is None
+
+    # the long whoosh fits the 1.2 s gap; the final event takes the shortest whoosh
+    plan = cue_plan("commercial", [{"t": 0.0, "kind": "whoosh"}, {"t": 1.2, "kind": "whoosh"}])
+    assert [entry["name"] for entry in plan] == ["swell_whoosh", "snap_whoosh"]
+    assert [entry["t"] for entry in plan] == [0.0, 1.2]
+    snap = next(cue for cue in PACKS["commercial"] if cue.name == "snap_whoosh")
+    assert plan[1]["gain_db"] == snap.gain_db
+
+    # events are sorted into timeline order, unknown kinds and packs are dropped
+    assert cue_plan("minimal", [{"t": 2.0, "kind": "click"}, {"t": 0.5, "kind": "impact"}]) == [
+        {"t": 0.5, "name": "sub_impact", "gain_db": -10.0},
+        {"t": 2.0, "name": "tick", "gain_db": -18.0},
+    ]
+    assert cue_plan("minimal", [{"t": 0.0, "kind": "laser"}]) == []
+    assert cue_plan("nope", [{"t": 0.0, "kind": "click"}]) == []
+    assert cue_plan("minimal", []) == []
+    # a missing, non-numeric or boolean t defaults to zero
+    tick = {"name": "tick", "gain_db": -18.0}
+    assert cue_plan("minimal", [{"kind": "click"}, {"t": "soon", "kind": "click"}, {"t": True, "kind": "click"}]) == [
+        {"t": 0.0, **tick},
+        {"t": 0.0, **tick},
+        {"t": 0.0, **tick},
+    ]
+    assert total_duration("nope") == 0.0
+
+
+def test_transition_library() -> None:
+    from vicp.core.transition_lib import (
+        TRANSITIONS,
+        by_family,
+        ffmpeg_filter,
+        get_transition,
+        list_transitions,
+    )
+
+    assert len(TRANSITIONS) == 12
+    names = list_transitions()
+    assert names == sorted(names)
+    assert "crossfade" in names
+    assert all(spec.name == name for name, spec in TRANSITIONS.items())
+    assert all(spec.duration_f > 0 for spec in TRANSITIONS.values())
+    assert all(spec.family in {"dissolve", "wipe", "slide", "zoom", "glitch", "light"} for spec in TRANSITIONS.values())
+
+    spec = get_transition("crossfade")
+    assert spec is not None
+    assert spec.family == "dissolve"
+    assert get_transition("nope") is None
+
+    for family in ("dissolve", "wipe", "slide", "zoom", "glitch", "light"):
+        members = by_family(family)
+        assert members
+        assert all(member.family == family for member in members)
+    assert by_family("unknown") == []
+
+    assert ffmpeg_filter(spec, 1.5) == "xfade=transition=fade:duration=0.4:offset=1.5"
+    assert ffmpeg_filter(spec, 2, fps=24) == "xfade=transition=fade:duration=0.5:offset=2"
+    punch = get_transition("zoom_punch")
+    assert punch is not None
+    assert ffmpeg_filter(punch, 0.0) == "xfade=transition=zoomin:duration=0.2:offset=0"
+
+
+def test_typography_presets() -> None:
+    assert len(ANIMATIONS) >= 8
+    names = list_animations()
+    assert names == sorted(names)
+    assert {
+        "typewriter",
+        "word_pop",
+        "slide_mask",
+        "blur_in",
+        "scale_snap",
+        "letter_wave",
+        "highlight_sweep",
+        "caption_karaoke",
+    } <= set(names)
+
+    anim = get_animation("typewriter")
+    assert isinstance(anim, TextAnimation)
+    assert anim.name == "typewriter"
+    assert anim.enter and anim.exit and anim.ease
+    assert anim.duration_f > 0
+    assert get_animation("missing") is None
+
+    times = word_times(["one", "two", "three"], start_s=1.0, wps=2.0)
+    assert [t["w"] for t in times] == ["one", "two", "three"]
+    assert [t["start_s"] for t in times] == [1.0, 1.5, 2.0]
+    assert [t["end_s"] for t in times] == [1.5, 2.0, 2.5]
+    assert word_times([], start_s=0.0) == []
+    assert word_times(["solo"], start_s=0.0)[0]["end_s"] == 0.4  # default 2.5 wps
+    try:
+        word_times(["x"], start_s=0.0, wps=0.0)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("wps must be positive")
+
+    assert stagger_offsets(3, 0.1) == [0.0, 0.1, 0.2]
+    assert stagger_offsets(0, 0.5) == []
+    assert stagger_offsets(-2, 0.5) == []
+
+
+def test_timeline_templates() -> None:
+    from vicp.core.templates import TEMPLATES, get_template, instantiate, list_templates, required_roles
+
+    expected = {"intro_10s", "outro_15s", "lower_third", "end_card", "title_card"}
+    assert len(TEMPLATES) >= 5
+    assert expected <= set(list_templates())
+    assert list_templates() == sorted(TEMPLATES)
+
+    intro = get_template("intro_10s")
+    assert intro is not None
+    assert intro.fps == 30 and intro.duration_f == 300
+    assert get_template("missing") is None
+
+    roles = required_roles("intro_10s")
+    assert roles == ["title", "subtitle", "logo"]
+    assert required_roles("title_card") == ["title", "subtitle"]
+
+    timeline = instantiate("intro_10s", {"title": "Hello", "subtitle": "World", "logo": "logo.png"})
+    assert timeline["name"] == "intro_10s"
+    assert timeline["duration_f"] == 300
+    assert timeline["slots"][0] == {"role": "title", "start_f": 0, "end_f": 90, "content": "Hello"}
+    assert timeline["filled"] == {"title": "Hello", "subtitle": "World", "logo": "logo.png"}
+
+    with pytest.raises(ValueError, match="missing fills"):
+        instantiate("intro_10s", {"title": "Hello"})
+    with pytest.raises(KeyError):
+        instantiate("missing", {})
+    with pytest.raises(KeyError):
+        required_roles("missing")
+
+    for tpl in TEMPLATES.values():
+        assert tpl.slots and tpl.duration_f > 0
+        for slot in tpl.slots:
+            assert 0 <= slot["start_f"] < slot["end_f"] <= tpl.duration_f
+            assert slot["role"] in required_roles(tpl.name)
+
+
+def test_logo_reveal_presets() -> None:
+    assert len(REVEALS) >= 6
+    assert {"fade", "pop", "spin", "slide_up", "zoom_blur", "draw"} <= set(list_reveals())
+    assert list_reveals() == sorted(REVEALS)
+
+    pop = get_reveal("pop")
+    assert pop is not None
+    assert pop.scale_from < pop.scale_to == 1.0
+    assert get_reveal("does_not_exist") is None
+
+    frames = keyframes(pop, 30)
+    assert len(frames) == 8
+    assert frames[0]["f"] == 0
+    assert frames[0]["opacity"] == 0.0
+    assert frames[-1]["opacity"] == 1.0
+    assert frames[-1]["scale"] == 1.0
+    assert [frame["f"] for frame in frames] == sorted(frame["f"] for frame in frames)
+    assert all(0.0 <= frame["opacity"] <= 1.0 for frame in frames)
+    assert max(frame["scale"] for frame in frames) > 1.0  # outBack overshoots
+
+    slower = keyframes(pop, 15)
+    assert slower[-1]["f"] < frames[-1]["f"]

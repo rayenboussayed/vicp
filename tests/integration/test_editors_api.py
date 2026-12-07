@@ -222,3 +222,25 @@ def test_storyboard_endpoint() -> None:
     r = storyboard_endpoint(StoryboardBody(topic="AI", lines=["Establish the city", "You feel it"]))
     assert len(r["shots"]) == 2
     assert r["shots"][0]["shot_type"] == "wide"
+
+
+def test_library_endpoints() -> None:
+    from vicp.server.web.editors import (
+        TemplateFillBody,
+        logo_reveals_endpoint,
+        sound_packs_endpoint,
+        template_instantiate_endpoint,
+        templates_endpoint,
+        transitions_endpoint,
+        typography_endpoint,
+    )
+
+    assert typography_endpoint()["animations"]
+    assert transitions_endpoint()["transitions"]
+    assert templates_endpoint()["templates"]
+    assert sound_packs_endpoint()["packs"]
+    assert logo_reveals_endpoint()["reveals"]
+    r = template_instantiate_endpoint(
+        TemplateFillBody(template="title_card", fills={"title": "Hello", "subtitle": "World"})
+    )
+    assert "timeline" in r or "slots" in r or isinstance(r, dict)

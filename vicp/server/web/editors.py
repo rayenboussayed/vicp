@@ -517,3 +517,57 @@ def storyboard_endpoint(body: StoryboardBody) -> dict[str, Any]:
     from ...core.storyboard import generate_storyboard, to_dict
 
     return to_dict(generate_storyboard(body.topic, body.lines, body.words_per_second))
+
+
+@router.get("/library/typography")
+def typography_endpoint() -> dict[str, Any]:
+    from ...core.typography import ANIMATIONS
+
+    return {"animations": [a.__dict__ for a in ANIMATIONS.values()]}
+
+
+@router.get("/library/transitions")
+def transitions_endpoint() -> dict[str, Any]:
+    from ...core.transition_lib import TRANSITIONS
+
+    return {"transitions": [t.__dict__ for t in TRANSITIONS.values()]}
+
+
+@router.get("/library/templates")
+def templates_endpoint() -> dict[str, Any]:
+    from ...core.templates import TEMPLATES
+
+    return {"templates": [t.__dict__ for t in TEMPLATES.values()]}
+
+
+@router.get("/library/sound-packs")
+def sound_packs_endpoint() -> dict[str, Any]:
+    from ...core.sound_design import PACKS
+
+    return {"packs": {name: [c.__dict__ for c in cues] for name, cues in PACKS.items()}}
+
+
+class TemplateFillBody(BaseModel):
+    template: str
+    fills: dict[str, str]
+
+
+@router.post("/library/template/instantiate")
+def template_instantiate_endpoint(body: TemplateFillBody) -> dict[str, Any]:
+    from fastapi import HTTPException
+
+    from ...core.templates import instantiate
+
+    try:
+        return instantiate(body.template, body.fills)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="unknown template") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+@router.get("/library/logo-reveals")
+def logo_reveals_endpoint() -> dict[str, Any]:
+    from ...core.logo_anim import REVEALS
+
+    return {"reveals": [r.__dict__ for r in REVEALS.values()]}

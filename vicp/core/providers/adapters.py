@@ -211,6 +211,12 @@ MUSIC_PROVIDERS: list[ProviderSpec] = [
         latency_ms=30000,
         continuity=0.75,
     ),
+    ProviderSpec(
+        name="mureka", capabilities={"music"}, quality=0.84, cost_per_unit=0.03, latency_ms=45000, continuity=0.7
+    ),
+    ProviderSpec(
+        name="local_musicgen", capabilities={"music"}, quality=0.75, cost_per_unit=0.0, latency_ms=60000, continuity=0.6
+    ),
 ]
 
 # Stock footage providers
@@ -230,6 +236,15 @@ STOCK_PROVIDERS: list[ProviderSpec] = [
     ProviderSpec(name="nasa", capabilities={"stock"}, quality=0.75, cost_per_unit=0.0, latency_ms=3000, continuity=0.5),
     ProviderSpec(
         name="wikimedia", capabilities={"stock"}, quality=0.65, cost_per_unit=0.0, latency_ms=3000, continuity=0.4
+    ),
+    ProviderSpec(
+        name="openverse", capabilities={"stock"}, quality=0.64, cost_per_unit=0.0, latency_ms=3000, continuity=0.4
+    ),
+    ProviderSpec(
+        name="mixkit", capabilities={"stock"}, quality=0.66, cost_per_unit=0.0, latency_ms=3000, continuity=0.45
+    ),
+    ProviderSpec(
+        name="coverr", capabilities={"stock"}, quality=0.67, cost_per_unit=0.0, latency_ms=3000, continuity=0.45
     ),
 ]
 

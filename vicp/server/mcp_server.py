@@ -852,6 +852,41 @@ def build_server(svc: Service) -> MCPServer:
         board = await asyncio.to_thread(generate_storyboard, topic, lines, words_per_second)
         return _jsonable(to_dict(board))  # type: ignore[no-any-return]
 
+    @tool
+    async def library_typography() -> dict[str, Any]:
+        """List kinetic-typography presets."""
+        from ..core.typography import ANIMATIONS
+
+        return _jsonable({"animations": [a.__dict__ for a in ANIMATIONS.values()]})  # type: ignore[no-any-return]
+
+    @tool
+    async def library_transitions() -> dict[str, Any]:
+        """List transition presets."""
+        from ..core.transition_lib import TRANSITIONS
+
+        return _jsonable({"transitions": [t.__dict__ for t in TRANSITIONS.values()]})  # type: ignore[no-any-return]
+
+    @tool
+    async def library_templates() -> dict[str, Any]:
+        """List timeline templates (intro, outro, lower third, end card, title card)."""
+        from ..core.templates import TEMPLATES
+
+        return _jsonable({"templates": [t.__dict__ for t in TEMPLATES.values()]})  # type: ignore[no-any-return]
+
+    @tool
+    async def library_sound_packs() -> dict[str, Any]:
+        """List procedural sound-design packs."""
+        from ..core.sound_design import PACKS
+
+        return _jsonable({"packs": {name: [c.__dict__ for c in cues] for name, cues in PACKS.items()}})  # type: ignore[no-any-return]
+
+    @tool
+    async def library_logo_reveals() -> dict[str, Any]:
+        """List logo/intro reveal presets."""
+        from ..core.logo_anim import REVEALS
+
+        return _jsonable({"reveals": [r.__dict__ for r in REVEALS.values()]})  # type: ignore[no-any-return]
+
     # ---------------------------------------------------------------------------------------------- server
     @tool
     async def server_status() -> dict[str, Any]:
