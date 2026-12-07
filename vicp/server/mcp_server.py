@@ -610,6 +610,25 @@ def build_server(svc: Service) -> MCPServer:
 
         return _jsonable(await asyncio.to_thread(apply_curve, path, output, points))  # type: ignore[no-any-return]
 
+    @tool
+    async def finish_reframe(
+        session_id: SessionId, asset: AssetName, dst_w: int, dst_h: int, output: str
+    ) -> dict[str, Any]:
+        """Apply an auto-reframe crop to a video and save the result."""
+        return _jsonable(await asyncio.to_thread(svc.finish_reframe, session_id, asset, dst_w, dst_h, output))  # type: ignore[no-any-return]
+
+    @tool
+    async def finish_silence_cut(session_id: SessionId, asset: AssetName, output: str) -> dict[str, Any]:
+        """Cut silence from a video and save the trimmed result."""
+        return _jsonable(await asyncio.to_thread(svc.finish_silence_cut, session_id, asset, output))  # type: ignore[no-any-return]
+
+    @tool
+    async def finish_audio_mix(
+        session_id: SessionId, video: AssetName, tracks: list[dict[str, Any]], output: str
+    ) -> dict[str, Any]:
+        """Replace a video's audio with a mix of tracks [{"asset": name, "gain_db": dB}]."""
+        return _jsonable(await asyncio.to_thread(svc.finish_audio_mix, session_id, video, tracks, output))  # type: ignore[no-any-return]
+
     # ---------------------------------------------------------------------------------------------- server
     @tool
     async def server_status() -> dict[str, Any]:

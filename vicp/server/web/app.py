@@ -365,6 +365,7 @@ def create_app(svc: Service) -> FastAPI:
     from .corpus_editor import router as corpus_router
     from .edit_editor import router as edit_router
     from .editors import router as editors_router
+    from .finish_editor import router as finish_router
     from .pipeline_editor import router as pipeline_router
     from .screening_editor import router as screening_router
 
@@ -374,6 +375,7 @@ def create_app(svc: Service) -> FastAPI:
     app.include_router(corpus_router)
     app.include_router(edit_router)
     app.include_router(editors_router)
+    app.include_router(finish_router)
     app.include_router(pipeline_router)
     app.include_router(screening_router)
 

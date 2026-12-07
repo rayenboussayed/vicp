@@ -908,3 +908,73 @@ class Service:
         if op == "restore_face":
             return restore_face(str(src), output=output)
         return {"ok": False, "error": f"unknown op: {op}"}
+
+    # --- post-render finishing: reframe / silence cut / audio mix ---
+    def finish_reframe(self, session_id: str, asset: str, dst_w: int, dst_h: int, output: str) -> dict[str, Any]:
+        from .media.finish import apply_reframe
+        from .reframe import plan_reframe
+
+        src = self.resolve(session_id, asset)
+        info = self.store.get_asset(session_id, asset) if not asset.startswith("sha256:") else None
+        sw, sh = 1920, 1080
+        if info is not None and info.meta.get("width"):
+            sw, sh = int(info.meta["width"]), int(info.meta["height"])
+        plan = plan_reframe(sw, sh, dst_w, dst_h)
+        dest = self.settings.data_dir / "outputs" / output
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        result = apply_reframe(src, dest, plan.ffmpeg_crop())
+        if not result.get("ok"):
+            return result
+        blob = self.assets.ingest_file(dest, 1 << 40, "video")
+        return {"ok": True, "asset": self.output_name(output, "mp4"), "sha256": blob.sha256, **result}
+
+    def finish_silence_cut(self, session_id: str, asset: str, output: str) -> dict[str, Any]:
+        from .media.finish import apply_silence_cut
+        from .silence_cutter import cut_plan, detect_silence
+
+        src = self.resolve(session_id, asset)
+        intervals = detect_silence(src)
+        # Probe duration via ffprobe.
+        import json as _json
+        import shutil
+        import subprocess
+
+        ffprobe = shutil.which("ffprobe")
+        duration = 0.0
+        if ffprobe:
+            try:
+                out = subprocess.run(
+                    [ffprobe, "-v", "error", "-show_format", "-of", "json", str(src)],
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    check=False,
+                )
+                duration = float((_json.loads(out.stdout or "{}").get("format", {}) or {}).get("duration", 0) or 0)
+            except Exception:
+                duration = 0.0
+        ranges = cut_plan(intervals, duration)
+        dest = self.settings.data_dir / "outputs" / output
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        result = apply_silence_cut(src, dest, ranges)
+        if not result.get("ok"):
+            return result
+        blob = self.assets.ingest_file(dest, 1 << 40, "video")
+        return {"ok": True, "asset": self.output_name(output, "mp4"), "sha256": blob.sha256, "ranges": ranges, **result}
+
+    def finish_audio_mix(
+        self, session_id: str, video: str, tracks: list[dict[str, Any]], output: str
+    ) -> dict[str, Any]:
+        from .media.finish import apply_audio_mix
+
+        src = self.resolve(session_id, video)
+        resolved: list[tuple[str, float]] = []
+        for t in tracks:
+            resolved.append((str(self.resolve(session_id, str(t.get("asset", "")))), float(t.get("gain_db", 0.0))))
+        dest = self.settings.data_dir / "outputs" / output
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        result = apply_audio_mix(src, resolved, dest)
+        if not result.get("ok"):
+            return result
+        blob = self.assets.ingest_file(dest, 1 << 40, "video")
+        return {"ok": True, "asset": self.output_name(output, "mp4"), "sha256": blob.sha256, **result}

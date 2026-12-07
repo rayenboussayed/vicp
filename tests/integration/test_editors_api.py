@@ -53,3 +53,14 @@ def test_color_scope_endpoints(tmp_path: Path) -> None:
     out = tmp_path / "out.png"
     c = curve_endpoint(CurveBody(path=str(src), output=str(out), points=[(0.0, 0.0), (1.0, 1.0)]))
     assert c["ok"] is True
+
+
+def test_finish_endpoints_missing_input() -> None:
+    from vicp.server.web.finish_editor import MixBody, ReframeBody, SilenceBody, audio_mix, reframe, silence_cut
+
+    r = reframe(ReframeBody(input_path="/nope.mp4", output_path="/tmp/o.mp4"))
+    assert r["ok"] is False
+    s = silence_cut(SilenceBody(input_path="/nope.mp4", output_path="/tmp/o.mp4", duration_s=0.0))
+    assert s["ok"] is False
+    m = audio_mix(MixBody(input_path="/nope.mp4", output_path="/tmp/o.mp4", tracks=[]))
+    assert m["ok"] is False

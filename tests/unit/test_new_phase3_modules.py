@@ -717,3 +717,11 @@ def test_polish_pipeline_manifest() -> None:
     m = load_manifest(Path("pipeline_defs/polish.yaml"))
     assert m.name == "polish"
     assert [s.name for s in m.stages] == ["audio_mix", "silence_cut", "reframe"]
+
+
+def test_finish_missing_input() -> None:
+    from vicp.core.media.finish import apply_audio_mix, apply_reframe, apply_silence_cut
+
+    assert apply_reframe("/nonexistent.mp4", "/tmp/o.mp4", "crop=1:1:0:0")["ok"] is False
+    assert apply_silence_cut("/nonexistent.mp4", "/tmp/o.mp4", [])["ok"] is False
+    assert apply_audio_mix("/nonexistent.mp4", [], "/tmp/o.mp4")["ok"] is False
