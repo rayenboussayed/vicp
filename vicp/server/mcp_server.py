@@ -821,6 +821,29 @@ def build_server(svc: Service) -> MCPServer:
         ]
         return _jsonable(await asyncio.to_thread(build_avatar_bundle, parsed))  # type: ignore[no-any-return]
 
+    @tool
+    async def stock_search_live(query: str, limit: int = 10) -> dict[str, Any]:
+        """Search NASA and Wikimedia Commons for free media (no API key)."""
+        from ..core.stock_fetch import nasa_search, wikimedia_search
+
+        hits = await asyncio.to_thread(nasa_search, query, limit)
+        hits += await asyncio.to_thread(wikimedia_search, query, limit)
+        return _jsonable(  # type: ignore[no-any-return]
+            {
+                "hits": [
+                    {"source": h.source, "title": h.title, "url": h.url, "thumb": h.thumb, "license": h.license}
+                    for h in hits
+                ]
+            }
+        )
+
+    @tool
+    async def stock_download(url: str, dest: str, max_bytes: int = 209715200) -> dict[str, Any]:
+        """Download a stock media URL to disk with a hard size cap."""
+        from ..core.stock_fetch import download
+
+        return _jsonable(await asyncio.to_thread(download, url, dest, max_bytes))  # type: ignore[no-any-return]
+
     # ---------------------------------------------------------------------------------------------- server
     @tool
     async def server_status() -> dict[str, Any]:

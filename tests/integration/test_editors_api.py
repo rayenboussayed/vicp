@@ -207,3 +207,10 @@ def test_provider_gpu_avatar_endpoints() -> None:
     )
     r = avatar_bundle_endpoint(body)
     assert r["ok"] is True
+
+
+def test_stock_fetch_endpoints() -> None:
+    from vicp.server.web.editors import StockFetchBody, stock_download_endpoint
+
+    r = stock_download_endpoint(StockFetchBody(url="file:///etc/passwd", dest="/tmp/nope.bin"))
+    assert r["ok"] is False

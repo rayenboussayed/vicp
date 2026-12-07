@@ -938,3 +938,25 @@ def test_avatar_bundle() -> None:
     assert estimate_duration_s(plan) == 3.0
     bad = LipSyncPlan(avatar_id="", audio_asset="", start_f=5, end_f=5)
     assert bad.validate()
+
+
+def test_stock_fetch_validation() -> None:
+    from vicp.core.stock_fetch import _validate_url, download
+
+    assert _validate_url("https://example.com/x") == "https://example.com/x"
+    try:
+        _validate_url("file:///etc/passwd")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("file scheme should be rejected")
+    r = download("file:///etc/passwd", "/tmp/should-not-exist")
+    assert r["ok"] is False
+
+
+def test_provider_adapters_expanded() -> None:
+    from vicp.core.providers.adapters import all_providers, providers_for
+
+    names = {p.name for p in all_providers()}
+    assert {"veo", "seedance", "grok", "minimax", "higgsfield", "local_wan"} <= names
+    assert len(providers_for("video_gen")) >= 12
