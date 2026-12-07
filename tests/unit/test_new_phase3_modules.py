@@ -10,6 +10,7 @@ import pytest
 from vicp.core.audio_enhance import enhance
 from vicp.core.audio_mixer import MixPlan, Track
 from vicp.core.caption_styles import STYLES, CaptionStyle, get_style, list_styles, resolve_size, to_ass_header
+from vicp.core.chapters import Chapter, build_chapters, format_timestamp, validate_chapters, youtube_timestamps
 from vicp.core.color_grade import apply_lut
 from vicp.core.cost_tracker import CostTracker
 from vicp.core.decision_log import Decision, DecisionLog
@@ -31,6 +32,7 @@ from vicp.core.playback import ClipTransform
 from vicp.core.reframe import plan_reframe
 from vicp.core.silence_cutter import cut_plan
 from vicp.core.source_media import planning_implications, probe
+from vicp.core.thumbnails import candidate_frames, choose, plan_thumbnail
 from vicp.core.tool_registry import ToolRegistry, ToolSpec
 from vicp.core.typography import (
     ANIMATIONS,
@@ -40,6 +42,7 @@ from vicp.core.typography import (
     stagger_offsets,
     word_times,
 )
+from vicp.core.watermark import Watermark, ffmpeg_args, overlay_filter, validate
 
 
 def test_delivery_promise_classify() -> None:
@@ -1558,3 +1561,366 @@ def test_ducking_automation() -> None:
     assert ffmpeg_sidechain_filter(deep) == "sidechaincompress=threshold=0.1:ratio=4:attack=20:release=500"
     assert "ratio=20:" in ffmpeg_sidechain_filter(DuckConfig(depth_db=-60.0))
     assert "ratio=1:" in ffmpeg_sidechain_filter(DuckConfig(depth_db=0.0))
+
+
+def test_watermark_overlay() -> None:
+    wm = Watermark("logo.png", position="bottom_right", opacity=0.8, scale=0.12, margin_px=24)
+    assert validate(wm) == []
+    assert validate(Watermark("logo.png")) == []
+    # 0 opacity and scale 1 sit on the closed boundary and stay valid
+    assert validate(Watermark("logo.png", opacity=0.0, scale=1.0, margin_px=0)) == []
+
+    bad = Watermark("logo.png", position="middle", opacity=1.5, scale=0.0, margin_px=-1)
+    errors = validate(bad)
+    assert any("position" in error for error in errors)
+    assert any("opacity" in error for error in errors)
+    assert any("scale" in error for error in errors)
+    assert any("margin" in error for error in errors)
+    assert validate(Watermark("logo.png", opacity=-0.1))
+    assert validate(Watermark("logo.png", scale=1.5))
+
+    fragment = (
+        "[1:v]format=rgba,colorchannelmixer=aa=0.8,scale=230:-1[wm_src];[0:v][wm_src]overlay=x=W-w-24:y=H-h-24[wm]"
+    )
+    assert overlay_filter(wm, 1920, 1080) == fragment
+
+    centered = overlay_filter(Watermark("logo.png", position="center", opacity=1.0, scale=0.25), 640, 360)
+    assert "colorchannelmixer=aa=1," in centered
+    assert "scale=160:-1" in centered
+    assert "overlay=x=(W-w)/2:y=(H-h)/2" in centered
+
+    corners = {
+        "top_left": "x=10:y=10",
+        "top_right": "x=W-w-10:y=10",
+        "bottom_left": "x=10:y=H-h-10",
+        "bottom_right": "x=W-w-10:y=H-h-10",
+    }
+    for position, xy in corners.items():
+        assert f"overlay={xy}" in overlay_filter(Watermark("logo.png", position=position, margin_px=10), 1000, 500)
+
+    custom = overlay_filter(wm, 1920, 1080, input_label="2:v", output_label="brand")
+    assert custom.startswith("[2:v]")
+    assert "[brand_src]" in custom
+    assert custom.endswith("[brand]")
+
+    with pytest.raises(ValueError, match="dimensions"):
+        overlay_filter(wm, 0, 1080)
+    with pytest.raises(ValueError, match="dimensions"):
+        overlay_filter(wm, 1920, 0)
+    with pytest.raises(ValueError, match="unknown position"):
+        overlay_filter(Watermark("logo.png", position="middle"), 1920, 1080)
+
+    args = ffmpeg_args(wm, 1920, 1080)
+    assert args == ["-i", "logo.png", "-filter_complex", fragment, "-map", "[wm]"]
+
+
+def test_thumbnail_plan() -> None:
+    # even spacing samples slice midpoints, never the black first/last frame
+    assert candidate_frames(100.0, 5) == [10.0, 30.0, 50.0, 70.0, 90.0]
+    assert candidate_frames(10.0, 1) == [5.0]
+    assert candidate_frames(10.0, 0) == []
+    assert candidate_frames(0.0, 5) == []
+
+    # default poster lands on the 30% mark
+    plan = plan_thumbnail(100.0)
+    assert plan.candidate_times == [10.0, 30.0, 50.0, 70.0, 90.0]
+    assert plan.chosen_s == 30.0
+    assert plan.score == 1.0
+    assert "30%" in plan.reason
+
+    # scene midpoints replace the even grid; the nearest midpoint wins
+    scenes = [(10.0, 20.0), (40.0, 80.0)]
+    scene_plan = plan_thumbnail(100.0, scenes)
+    assert scene_plan.candidate_times == [15.0, 60.0]
+    assert scene_plan.chosen_s == 15.0
+    assert 0.0 <= scene_plan.score < 1.0
+    assert "30%" in scene_plan.reason
+
+    # a midpoint past the end is clamped to the duration, and empty scenes fall back
+    assert plan_thumbnail(100.0, [(90.0, 130.0)]).candidate_times == [100.0]
+    assert plan_thumbnail(100.0, []).candidate_times == candidate_frames(100.0)
+
+    # choose: empty, zero-duration and tie-break cases
+    assert choose([], 10.0) == (0.0, "no candidates")
+    assert choose([4.0], 0.0) == (4.0, "zero duration; first candidate")
+    tied_s, tied_reason = choose([5.0, 9.0, 1.0], 10.0)
+    assert tied_s == 1.0
+    assert "3.000s" in tied_reason
+
+    # zero duration degrades safely instead of raising
+    empty_plan = plan_thumbnail(0.0)
+    assert empty_plan.candidate_times == []
+    assert empty_plan.chosen_s == 0.0
+    assert empty_plan.score == 0.0
+    assert empty_plan.reason == "no candidates"
+    zero_scene_plan = plan_thumbnail(0.0, [(0.0, 4.0)])
+    assert zero_scene_plan.candidate_times == [0.0]
+    assert zero_scene_plan.chosen_s == 0.0
+    assert zero_scene_plan.score == 0.0
+    assert "zero duration" in zero_scene_plan.reason
+
+
+def test_loudness_profiles() -> None:
+    from vicp.core.loudness import (
+        PROFILES,
+        LoudnessProfile,
+        get_profile,
+        list_profiles,
+        loudnorm_filter,
+        validate_profile,
+    )
+
+    expected = {
+        "youtube": (-14.0, -1.0, 11.0),
+        "youtube_shorts": (-14.0, -1.0, 11.0),
+        "tiktok": (-14.0, -1.0, 11.0),
+        "instagram": (-14.0, -1.0, 11.0),
+        "podcast": (-16.0, -1.0, 11.0),
+        "broadcast_ebu": (-23.0, -1.0, 15.0),
+        "broadcast_atsc": (-24.0, -2.0, 7.0),
+        "cinema": (-27.0, -2.0, 20.0),
+    }
+    assert len(PROFILES) >= 8
+    assert set(expected) <= set(PROFILES)
+    assert list_profiles() == sorted(PROFILES)
+    assert set(list_profiles()) == set(expected)
+    for name, targets in expected.items():
+        profile = PROFILES[name]
+        assert isinstance(profile, LoudnessProfile)
+        assert profile.name == name
+        assert (profile.target_lufs, profile.true_peak_db, profile.lra) == targets
+        assert validate_profile(profile) == []
+
+    assert get_profile("tiktok") is PROFILES["tiktok"]
+    assert get_profile("missing") is None
+
+    assert loudnorm_filter(PROFILES["youtube"]) == "loudnorm=I=-14:TP=-1:LRA=11"
+    assert loudnorm_filter(PROFILES["cinema"]) == "loudnorm=I=-27:TP=-2:LRA=20"
+    fractional = LoudnessProfile("custom", -19.5, -1.5, 9.0)
+    assert loudnorm_filter(fractional) == "loudnorm=I=-19.5:TP=-1.5:LRA=9"
+    assert validate_profile(fractional) == []
+
+    # every out-of-range value and an empty name are reported
+    bad = LoudnessProfile("", 1.0, 2.0, 60.0)
+    errors = validate_profile(bad)
+    assert len(errors) == 4
+    assert any("name" in error for error in errors)
+    assert any("target_lufs" in error for error in errors)
+    assert any("true_peak_db" in error for error in errors)
+    assert any("lra" in error for error in errors)
+
+    # non-finite values are rejected rather than silently compared
+    assert len(validate_profile(LoudnessProfile("nan", float("nan"), float("inf"), float("-inf")))) == 3
+
+    # the ffmpeg ranges are inclusive
+    assert validate_profile(LoudnessProfile("low", -70.0, -9.0, 0.0)) == []
+    assert validate_profile(LoudnessProfile("high", -5.0, 0.0, 50.0)) == []
+
+
+def test_color_match() -> None:
+    from vicp.core.color_match import ffmpeg_colorbalance, match_gains, stats_from_pixels, summarize
+
+    stats = stats_from_pixels([(0, 0, 0), (200, 100, 0)])
+    assert (stats.mean_r, stats.mean_g, stats.mean_b) == (100.0, 50.0, 0.0)
+    assert stats.mean_luma == pytest.approx(57.02)
+    assert stats.std_luma == pytest.approx(57.02)
+    with pytest.raises(ValueError, match="empty"):
+        stats_from_pixels([])
+
+    ref = stats_from_pixels([(10, 20, 30), (110, 120, 130)])
+    assert match_gains(ref, ref) == {"r": 1.0, "g": 1.0, "b": 1.0, "luma_offset": 0.0}
+
+    dark = stats_from_pixels([(50, 50, 50)])
+    bright = stats_from_pixels([(100, 100, 100)])
+    gains = match_gains(dark, bright)
+    assert gains == {"r": 2.0, "g": 2.0, "b": 2.0, "luma_offset": 0.0}
+    assert all(gains[channel] > 1.0 for channel in ("r", "g", "b"))
+
+    # gains clamp at 4x and the rest of the gap is left to the luma offset
+    clamped = match_gains(stats_from_pixels([(1, 1, 1)]), stats_from_pixels([(200, 200, 200)]))
+    assert clamped["r"] == 4.0
+    assert clamped["luma_offset"] == pytest.approx(196.0)
+
+    # a black source channel keeps a neutral gain
+    assert match_gains(stats, stats_from_pixels([(100, 50, 80)]))["b"] == 1.0
+
+    assert ffmpeg_colorbalance({"r": 1.1, "g": 0.9, "b": 1.0, "luma_offset": 3.0}) == (
+        "colorbalance=rs=0.100:gs=-0.100:bs=0.000"
+    )
+    # missing channels default to neutral and shifts clamp to +-1
+    assert ffmpeg_colorbalance({"r": 9.0}) == "colorbalance=rs=1.000:gs=0.000:bs=0.000"
+
+    assert summarize(match_gains(ref, ref)).startswith("color match: neutral")
+    text = summarize(gains)
+    assert "r x2.000" in text and "g x2.000" in text and "b x2.000" in text
+    assert "luma +0.0" in text
+
+
+def test_chapters() -> None:
+    # cues are sorted, the opening cue is pulled to 0 and blank cues cannot title a chapter
+    cues = [
+        (12.0, 14.0, "  Getting   started "),
+        (2.0, 4.0, "Intro to the tool"),
+        (5.0, 7.0, "Too soon"),
+        (31.0, 33.0, "   "),
+        (44.0, 46.0, "  Setup\n  the   scene "),
+        (75.0, 77.0, "First render"),
+    ]
+    assert build_chapters(cues, min_gap_s=30.0) == [
+        Chapter(0.0, "Intro to the tool"),
+        Chapter(44.0, "Setup the scene"),
+        Chapter(75.0, "First render"),
+    ]
+
+    # no cues means no chapters; a blank opening cue falls back to "Intro"
+    assert build_chapters([]) == []
+    assert build_chapters([(1.0, 2.0, "   ")]) == [Chapter(0.0, "Intro")]
+
+    # a zero gap still refuses duplicate start times
+    deduped = build_chapters([(0.0, 1.0, "A"), (0.0, 1.0, "B"), (1.0, 2.0, "C")], min_gap_s=0.0)
+    assert deduped == [Chapter(0.0, "A"), Chapter(1.0, "C")]
+
+    with pytest.raises(ValueError):
+        build_chapters([(0.0, 1.0, "A")], min_gap_s=-1.0)
+
+    # timestamps use m:ss and switch to h:mm:ss; fractions floor and negatives clamp
+    assert format_timestamp(0.0) == "0:00"
+    assert format_timestamp(59.9) == "0:59"
+    assert format_timestamp(60.0) == "1:00"
+    assert format_timestamp(3599.9) == "59:59"
+    assert format_timestamp(3600.0) == "1:00:00"
+    assert format_timestamp(3661.5) == "1:01:01"
+    assert format_timestamp(-4.0) == "0:00"
+
+    assert youtube_timestamps([]) == ""
+    assert youtube_timestamps([Chapter(0.0, "Intro"), Chapter(90.0, "Setup"), Chapter(3661.0, "Wrap-up")]) == (
+        "0:00 Intro\n1:30 Setup\n1:01:01 Wrap-up"
+    )
+
+    # ordered, in-range chapters from 0 pass; an empty list is vacuously valid
+    assert validate_chapters([Chapter(0.0, "Intro"), Chapter(30.0, "Setup")], 120.0) == []
+    assert validate_chapters([], 120.0) == []
+
+    # each rule reports its own problem
+    not_zero = validate_chapters([Chapter(5.0, "Intro")], 120.0)
+    assert len(not_zero) == 1
+    assert "must start at 0.0s" in not_zero[0]
+
+    out_of_order = validate_chapters([Chapter(0.0, "Intro"), Chapter(50.0, "B"), Chapter(40.0, "C")], 120.0)
+    assert any("before chapter 1" in error for error in out_of_order)
+
+    duplicate = validate_chapters([Chapter(0.0, "Intro"), Chapter(30.0, "A"), Chapter(30.0, "B")], 120.0)
+    assert len(duplicate) == 1
+    assert "repeats the start time" in duplicate[0]
+
+    assert any("outside" in error for error in validate_chapters([Chapter(-1.0, "Intro")], 120.0))
+    at_end = validate_chapters([Chapter(0.0, "Intro"), Chapter(120.0, "End")], 120.0)
+    assert any("outside" in error for error in at_end)
+
+
+def test_publish_metadata() -> None:
+    from vicp.core.metadata import PLATFORM_LIMITS, PublishMetadata, build_metadata, to_dict, validate_metadata
+
+    assert set(PLATFORM_LIMITS) == {"youtube", "tiktok", "instagram", "linkedin"}
+    for limits in PLATFORM_LIMITS.values():
+        assert set(limits) == {"title_max", "desc_max", "tags_max"}
+        assert all(value > 0 for value in limits.values())
+        assert limits["title_max"] >= 100
+
+    topic = "AI video editing without a timeline"
+    summary = (
+        "AI video editing turns raw footage into a finished cut. "
+        "The editor removes silence, adds captions and music. "
+        "AI video editing keeps the speaker's own voice."
+    )
+    meta = build_metadata(topic, summary)
+    assert isinstance(meta, PublishMetadata)
+    assert meta.title == topic
+    assert meta.tags[:3] == ["ai", "video", "editing"]
+    assert meta.tags == [tag.lower() for tag in meta.tags]
+    assert len(meta.tags) == len(set(meta.tags))
+    assert {"the", "and", "into"}.isdisjoint(meta.tags)
+    assert summary.split(". ", maxsplit=1)[0] in meta.description
+    assert meta.description.endswith(" ".join(meta.hashtags))
+    assert validate_metadata(meta, "youtube") == []
+
+    # every platform keeps the same payload inside its own caps and hashtags
+    hashtags_by_platform: dict[str, tuple[str, ...]] = {}
+    for platform, limits in PLATFORM_LIMITS.items():
+        built = build_metadata(topic, summary, platform=platform, max_tags=4)
+        hashtags_by_platform[platform] = tuple(built.hashtags)
+        assert built.hashtags
+        assert all(tag.startswith("#") for tag in built.hashtags)
+        assert len(built.tags) == 4
+        assert len(built.title) <= min(100, limits["title_max"])
+        assert len(built.description) <= limits["desc_max"]
+        assert validate_metadata(built, platform) == []
+    assert len(set(hashtags_by_platform.values())) == len(PLATFORM_LIMITS)
+
+    # titles clip to 100 characters at a word boundary, or mid-word when there is none
+    clipped = build_metadata("word " * 40, summary)
+    assert len(clipped.title) <= 100
+    assert clipped.title.endswith("…")
+    assert " " in clipped.title
+    unbroken = build_metadata("x" * 150, summary)
+    assert len(unbroken.title) == 100
+    assert unbroken.title.endswith("…")
+
+    # a long summary is clipped so the hashtag line still fits inside desc_max
+    long_summary = " ".join(["sentence"] * 1200)
+    for platform, limits in PLATFORM_LIMITS.items():
+        long_meta = build_metadata("Long summary", long_summary, platform=platform)
+        assert len(long_meta.description) <= limits["desc_max"]
+        assert long_meta.description.endswith(" ".join(long_meta.hashtags))
+        assert "\n\n" in long_meta.description
+
+    # no summary leaves just the platform hashtags
+    bare = build_metadata("Topic", "")
+    assert bare.tags == []
+    assert bare.description == " ".join(bare.hashtags)
+
+    # tag count honours max_tags and never exceeds the platform cap
+    many = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon"
+    assert build_metadata("Topic", many, max_tags=0).tags == []
+    assert len(build_metadata("Topic", many, max_tags=3).tags) == 3
+    assert len(build_metadata("Topic", many, max_tags=99).tags) == PLATFORM_LIMITS["youtube"]["tags_max"]
+    tiktok_tags = build_metadata("Topic", many, platform="tiktok", max_tags=99).tags
+    assert len(tiktok_tags) == PLATFORM_LIMITS["tiktok"]["tags_max"]
+
+    # limits are checked per platform; unknown platforms are a violation, not a crash
+    over = PublishMetadata(
+        title="t" * 101,
+        description="d" * 5001,
+        tags=[f"tag{index}" for index in range(16)],
+        hashtags=["#video"],
+    )
+    issues = validate_metadata(over, "youtube")
+    assert len(issues) == 3
+    assert issues[0].startswith("title:")
+    assert issues[1].startswith("description:")
+    assert issues[2].startswith("tags:")
+    at_cap = PublishMetadata(
+        title="t" * 100,
+        description="d" * 5000,
+        tags=[f"tag{index}" for index in range(15)],
+        hashtags=[],
+    )
+    assert validate_metadata(at_cap, "youtube") == []
+    assert len(validate_metadata(over, "tiktok")) == 2  # title and description
+    assert len(validate_metadata(over, "linkedin")) == 2  # description and tags
+    assert validate_metadata(over, "myspace") == ["unknown platform: 'myspace'"]
+
+    with pytest.raises(ValueError, match="unknown platform"):
+        build_metadata(topic, summary, platform="myspace")
+
+    # to_dict is JSON-ready and the lists are copies
+    payload = to_dict(meta)
+    assert payload == {
+        "title": meta.title,
+        "description": meta.description,
+        "tags": meta.tags,
+        "hashtags": meta.hashtags,
+    }
+    payload["tags"].append("mutation")
+    assert "mutation" not in meta.tags
+    assert to_dict(meta)["tags"] == meta.tags

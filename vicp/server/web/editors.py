@@ -649,3 +649,107 @@ def ducking_plan_endpoint(body: DuckingBody) -> dict[str, Any]:
         "points": plan_ducking(body.voice_segments, body.music_gain_db, cfg, body.total_s),
         "filter": ffmpeg_sidechain_filter(cfg),
     }
+
+
+class ThumbnailBody(BaseModel):
+    duration_s: float
+    scenes: list[tuple[float, float]] | None = None
+    n: int = 5
+
+
+@router.post("/thumbnails/plan")
+def thumbnails_plan_endpoint(body: ThumbnailBody) -> dict[str, Any]:
+    from ...core.thumbnails import plan_thumbnail
+
+    plan = plan_thumbnail(body.duration_s, body.scenes, body.n)
+    return {"candidates": plan.candidate_times, "chosen_s": plan.chosen_s, "score": plan.score, "reason": plan.reason}
+
+
+class ChaptersBody(BaseModel):
+    cues: list[tuple[float, float, str]]
+    min_gap_s: float = 30.0
+
+
+@router.post("/publish/chapters")
+def chapters_endpoint(body: ChaptersBody) -> dict[str, Any]:
+    from ...core.chapters import build_chapters, youtube_timestamps
+
+    chapters = build_chapters(body.cues, body.min_gap_s)
+    return {
+        "chapters": [{"start_s": c.start_s, "title": c.title} for c in chapters],
+        "youtube": youtube_timestamps(chapters),
+    }
+
+
+class MetadataBody(BaseModel):
+    topic: str
+    summary: str
+    platform: str = "youtube"
+    max_tags: int = 8
+
+
+@router.post("/publish/metadata")
+def metadata_endpoint(body: MetadataBody) -> dict[str, Any]:
+    from ...core.metadata import build_metadata, to_dict, validate_metadata
+
+    meta = build_metadata(body.topic, body.summary, body.platform, body.max_tags)
+    return {"metadata": to_dict(meta), "errors": validate_metadata(meta, body.platform)}
+
+
+class LoudnessBody(BaseModel):
+    name: str
+
+
+@router.post("/publish/loudness")
+def loudness_endpoint(body: LoudnessBody) -> dict[str, Any]:
+    from fastapi import HTTPException
+
+    from ...core.loudness import get_profile, loudnorm_filter
+
+    p = get_profile(body.name)
+    if p is None:
+        raise HTTPException(status_code=404, detail="unknown profile")
+    return {
+        "name": p.name,
+        "target_lufs": p.target_lufs,
+        "true_peak_db": p.true_peak_db,
+        "lra": p.lra,
+        "filter": loudnorm_filter(p),
+    }
+
+
+class WatermarkBody(BaseModel):
+    image_path: str
+    position: str = "bottom_right"
+    opacity: float = 1.0
+    scale: float = 0.15
+    margin_px: int = 24
+    width: int = 1920
+    height: int = 1080
+
+
+@router.post("/watermark/args")
+def watermark_endpoint(body: WatermarkBody) -> dict[str, Any]:
+    from ...core.watermark import Watermark, ffmpeg_args, validate
+
+    wm = Watermark(
+        image_path=body.image_path,
+        position=body.position,  # type: ignore[arg-type]
+        opacity=body.opacity,
+        scale=body.scale,
+        margin_px=body.margin_px,
+    )
+    return {"errors": validate(wm), "args": ffmpeg_args(wm, body.width, body.height)}
+
+
+class ColorMatchBody(BaseModel):
+    src: list[tuple[int, int, int]]
+    ref: list[tuple[int, int, int]]
+
+
+@router.post("/color/match")
+def color_match_endpoint(body: ColorMatchBody) -> dict[str, Any]:
+    from ...core.color_match import ffmpeg_colorbalance, match_gains, stats_from_pixels, summarize
+
+    gains = match_gains(stats_from_pixels(body.src), stats_from_pixels(body.ref))
+    return {"gains": gains, "filter": ffmpeg_colorbalance(gains), "summary": summarize(gains)}

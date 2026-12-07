@@ -952,6 +952,83 @@ def build_server(svc: Service) -> MCPServer:
             }
         )
 
+    @tool
+    async def thumbnails_plan(
+        duration_s: float, scenes: list[tuple[float, float]] | None = None, n: int = 5
+    ) -> dict[str, Any]:
+        """Plan thumbnail/poster frame candidates and pick the best poster time."""
+        from ..core.thumbnails import plan_thumbnail
+
+        plan = await asyncio.to_thread(plan_thumbnail, duration_s, scenes, n)
+        return _jsonable(  # type: ignore[no-any-return]
+            {"candidates": plan.candidate_times, "chosen_s": plan.chosen_s, "score": plan.score, "reason": plan.reason}
+        )
+
+    @tool
+    async def publish_chapters(cues: list[tuple[float, float, str]], min_gap_s: float = 30.0) -> dict[str, Any]:
+        """Build chapter markers from transcript cues and YouTube timestamps."""
+        from ..core.chapters import build_chapters, youtube_timestamps
+
+        chapters = await asyncio.to_thread(build_chapters, cues, min_gap_s)
+        return _jsonable(  # type: ignore[no-any-return]
+            {
+                "chapters": [{"start_s": c.start_s, "title": c.title} for c in chapters],
+                "youtube": youtube_timestamps(chapters),
+            }
+        )
+
+    @tool
+    async def publish_metadata(
+        topic: str, summary: str, platform: str = "youtube", max_tags: int = 8
+    ) -> dict[str, Any]:
+        """Generate publish metadata (title, description, tags, hashtags) with platform limits."""
+        from ..core.metadata import build_metadata, to_dict, validate_metadata
+
+        meta = await asyncio.to_thread(build_metadata, topic, summary, platform, max_tags)
+        return _jsonable({"metadata": to_dict(meta), "errors": validate_metadata(meta, platform)})  # type: ignore[no-any-return]
+
+    @tool
+    async def publish_loudness(name: str = "youtube") -> dict[str, Any]:
+        """Return a loudness profile and its ffmpeg loudnorm filter."""
+        from ..core.loudness import get_profile, loudnorm_filter
+
+        p = get_profile(name)
+        if p is None:
+            return {"error": "unknown profile"}
+        return _jsonable(  # type: ignore[no-any-return]
+            {
+                "name": p.name,
+                "target_lufs": p.target_lufs,
+                "true_peak_db": p.true_peak_db,
+                "lra": p.lra,
+                "filter": loudnorm_filter(p),
+            }
+        )
+
+    @tool
+    async def watermark_args(
+        image_path: str,
+        position: str = "bottom_right",
+        opacity: float = 1.0,
+        scale: float = 0.15,
+        margin_px: int = 24,
+        width: int = 1920,
+        height: int = 1080,
+    ) -> dict[str, Any]:
+        """Build ffmpeg watermark overlay args for a logo image."""
+        from ..core.watermark import Watermark, ffmpeg_args, validate
+
+        wm = Watermark(
+            image_path=image_path,
+            position=position,  # type: ignore[arg-type]
+            opacity=opacity,
+            scale=scale,
+            margin_px=margin_px,
+        )
+        return _jsonable(  # type: ignore[no-any-return]
+            {"errors": validate(wm), "args": ffmpeg_args(wm, width, height)}
+        )
+
     # ---------------------------------------------------------------------------------------------- server
     @tool
     async def server_status() -> dict[str, Any]:
