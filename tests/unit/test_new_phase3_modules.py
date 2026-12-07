@@ -1924,3 +1924,23 @@ def test_publish_metadata() -> None:
     payload["tags"].append("mutation")
     assert "mutation" not in meta.tags
     assert to_dict(meta)["tags"] == meta.tags
+
+
+def test_music_sync() -> None:
+    from vicp.core.music_sync import beat_aligned_durations, nearest_beat_for_cuts, snap_cuts_to_beats
+
+    cuts = [1.1, 2.9, 5.0]
+    beats = [1.0, 3.0, 5.0]
+    plan = snap_cuts_to_beats(cuts, beats, max_snap_s=0.25)
+    assert plan.cuts_s == [1.0, 3.0, 5.0]
+    assert plan.snapped is True
+    assert plan.off_beat == []
+    # no beats
+    p2 = snap_cuts_to_beats([1.0], [], 0.2)
+    assert p2.cuts_s == [1.0] and p2.snapped is False
+    # durations
+    d = beat_aligned_durations([1.0, 3.0, 5.0], 5.0)
+    assert d == [1.0, 2.0, 2.0, 0.0]
+    m = nearest_beat_for_cuts([1.0, 2.5], [1.0, 3.0])
+    assert m["1.0"] == 0.0
+    assert m["2.5"] == 0.5
