@@ -49,3 +49,47 @@ def test_qc_risk_memory() -> None:
     _, peak = tracemalloc.get_traced_memory()
     tracemalloc.stop()
     assert peak < 50 * 1024 * 1024
+
+
+def test_pacing_and_stock_memory() -> None:
+    from vicp.core.pacing import analyze_pacing
+    from vicp.core.stock_search import plan_search
+
+    tracemalloc.start()
+    for _ in range(2000):
+        analyze_pacing([1.0, 2.0, 3.0])
+        plan_search("ocean")
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert peak < 50 * 1024 * 1024
+
+
+def test_timeline_edit_memory() -> None:
+    from vicp.core.schemas import Layer, TextSource, Timeline
+    from vicp.core.timeline_edit import split, summary
+
+    tl = Timeline(
+        fps=30,
+        width=320,
+        height=180,
+        duration_f=90,
+        layers=[Layer(id="a", start_f=0, end_f=30, source=TextSource(text="A"))],
+    )
+    tracemalloc.start()
+    for _ in range(1000):
+        summary(split(tl, "a", 15))
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert peak < 50 * 1024 * 1024
+
+
+def test_subtitle_sync_memory() -> None:
+    from vicp.core.subtitle_sync import Cue, check_sync
+
+    cues = [Cue(i * 1.0, i * 1.0 + 0.8, "hello world") for i in range(50)]
+    tracemalloc.start()
+    for _ in range(500):
+        check_sync(cues)
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert peak < 50 * 1024 * 1024

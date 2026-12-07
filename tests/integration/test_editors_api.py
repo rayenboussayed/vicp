@@ -153,3 +153,18 @@ def test_beats_and_subtitle_sync_endpoints() -> None:
     assert b["bpm"] == 0.0
     s = subtitle_sync_endpoint(SyncBody(cues=[CueBody(start_s=0.0, end_s=1.0, text="hi")]))
     assert s["cues"] == 1 and s["ok"] is True
+
+
+def test_transcript_endpoints() -> None:
+    from vicp.server.web.editors import (
+        TranscriptBody,
+        TranscriptExportBody,
+        transcript_parse_endpoint,
+        transcript_srt_endpoint,
+    )
+
+    srt = "1\n00:00:01,000 --> 00:00:02,000\nHi there\n"
+    r = transcript_parse_endpoint(TranscriptBody(text=srt))
+    assert len(r["cues"]) == 1 and len(r["words"]) == 2
+    e = transcript_srt_endpoint(TranscriptExportBody(text=srt))
+    assert "Hi there" in e["srt"]

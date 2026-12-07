@@ -358,3 +358,29 @@ def subtitle_sync_endpoint(body: SyncBody) -> dict[str, Any]:
         "too_fast": r.too_fast,
         "gaps": r.gaps,
     }
+
+
+class TranscriptBody(BaseModel):
+    text: str
+
+
+@router.post("/transcript/parse")
+def transcript_parse_endpoint(body: TranscriptBody) -> dict[str, Any]:
+    from ...core.transcript import parse_transcript, to_words
+
+    cues = parse_transcript(body.text)
+    return {
+        "cues": [{"start_s": c.start_s, "end_s": c.end_s, "text": c.text} for c in cues],
+        "words": [{"w": w.w, "start_s": w.start_s, "end_s": w.end_s} for w in to_words(cues)],
+    }
+
+
+class TranscriptExportBody(BaseModel):
+    text: str
+
+
+@router.post("/transcript/to-srt")
+def transcript_srt_endpoint(body: TranscriptExportBody) -> dict[str, Any]:
+    from ...core.transcript import parse_transcript, to_srt
+
+    return {"srt": to_srt(parse_transcript(body.text))}

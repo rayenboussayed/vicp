@@ -856,3 +856,20 @@ def test_subtitle_sync() -> None:
     assert r2.ok is False
     assert r2.overlaps
     assert r2.too_short
+
+
+def test_transcript_parse_srt_vtt() -> None:
+    from vicp.core.transcript import parse_transcript, to_srt, to_words
+
+    srt = "1\n00:00:01,000 --> 00:00:03,000\nHello world\n\n2\n00:00:04,500 --> 00:00:06,000\nSecond cue\n"
+    cues = parse_transcript(srt)
+    assert len(cues) == 2
+    assert cues[0].start_s == 1.0 and cues[0].end_s == 3.0
+    assert len(cues[0].words) == 2
+    assert len(to_words(cues)) == 4
+    vtt = "WEBVTT\n\n00:01.000 --> 00:02.000\nHi there\n"
+    v2 = parse_transcript(vtt)
+    assert len(v2) == 1 and v2[0].text == "Hi there"
+    out = to_srt(cues)
+    assert "00:00:01,000 --> 00:00:03,000" in out
+    assert parse_transcript("") == []

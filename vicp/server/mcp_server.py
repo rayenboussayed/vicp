@@ -743,6 +743,19 @@ def build_server(svc: Service) -> MCPServer:
             }
         )
 
+    @tool
+    async def transcript_parse(text: str) -> dict[str, Any]:
+        """Parse SRT/VTT text into cues and timed words."""
+        from ..core.transcript import parse_transcript, to_words
+
+        cues = await asyncio.to_thread(parse_transcript, text)
+        return _jsonable(  # type: ignore[no-any-return]
+            {
+                "cues": [{"start_s": c.start_s, "end_s": c.end_s, "text": c.text} for c in cues],
+                "words": [{"w": w.w, "start_s": w.start_s, "end_s": w.end_s} for w in to_words(cues)],
+            }
+        )
+
     # ---------------------------------------------------------------------------------------------- server
     @tool
     async def server_status() -> dict[str, Any]:
