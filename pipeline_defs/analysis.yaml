@@ -1,0 +1,16 @@
+name: analysis
+title: Media analysis (scenes, audio, pacing)
+description: Inspect a source video for scene cuts, loudness/clipping and cut rhythm.
+stages:
+  - name: scenes
+    director_skill: analysis/scenes
+    tools: [scene_detect]
+    review_criteria: [scene count sane]
+  - name: audio_analysis
+    director_skill: analysis/audio
+    tools: [audio_analysis]
+    review_criteria: [no clipping, loudness in range]
+  - name: pacing
+    director_skill: analysis/pacing
+    tools: [pacing]
+    review_criteria: [rhythm matches delivery promise]

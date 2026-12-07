@@ -2,6 +2,7 @@
 
 from vicp.core.pipelines.checkpoint import Checkpoint, CheckpointStore
 from vicp.core.pipelines.handlers import (
+    ANALYSIS_HANDLERS,
     ANIMATION_HANDLERS,
     AVATAR_HANDLERS,
     CHARACTER_ANIMATION_HANDLERS,
@@ -20,6 +21,7 @@ from vicp.core.pipelines.manifest import PipelineManifest, Stage, load_manifest
 from vicp.core.pipelines.runner import PipelineRunner, StageResult
 
 __all__ = [
+    "ANALYSIS_HANDLERS",
     "ANIMATION_HANDLERS",
     "AVATAR_HANDLERS",
     "CHARACTER_ANIMATION_HANDLERS",

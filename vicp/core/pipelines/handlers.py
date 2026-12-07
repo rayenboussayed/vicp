@@ -528,3 +528,57 @@ POLISH_HANDLERS: dict[str, Any] = {
     "silence_cut": silence_cut_handler,
     "reframe": reframe_handler,
 }
+
+
+# --- Analysis pipeline: scene detect, audio analysis, pacing, image metrics ---
+def analyze_scenes_handler(cp: Checkpoint) -> StageResult:
+    from vicp.core.scene_detect import detect_scenes
+
+    source = cp.data.get("source")
+    existing = cp.data.get("scenes", {})
+    if source:
+        detection = detect_scenes(source)
+        cp.data["scenes"] = {
+            "count": detection.count,
+            "scenes": [{"start": s.start_s, "end": s.end_s} for s in detection.scenes],
+        }
+    else:
+        cp.data["scenes"] = existing or {"count": 0, "scenes": []}
+    return StageResult(stage="scenes", ok=True, data=cp.data)
+
+
+def analyze_audio_handler(cp: Checkpoint) -> StageResult:
+    from vicp.core.audio_analysis import analyze_audio
+
+    source = cp.data.get("source")
+    r = analyze_audio(source) if source else None
+    cp.data["audio_analysis"] = {
+        "ok": r.ok if r else False,
+        "lufs": r.lufs if r else None,
+        "true_peak_db": r.true_peak_db if r else None,
+        "clipping": r.clipping if r else False,
+        "silence_ratio": r.silence_ratio if r else 0.0,
+    }
+    return StageResult(stage="audio_analysis", ok=True, data=cp.data)
+
+
+def analyze_pacing_handler(cp: Checkpoint) -> StageResult:
+    from vicp.core.pacing import analyze_pacing
+
+    scenes = cp.data.get("scenes", {}).get("scenes", [])
+    durations = [float(s.get("end", 0)) - float(s.get("start", 0)) for s in scenes]
+    report = analyze_pacing(durations)
+    cp.data["pacing"] = {
+        "shots": report.shots,
+        "avg_shot_s": report.avg_shot_s,
+        "rhythm": report.rhythm,
+        "issues": report.issues,
+    }
+    return StageResult(stage="pacing", ok=True, data=cp.data)
+
+
+ANALYSIS_HANDLERS: dict[str, Any] = {
+    "scenes": analyze_scenes_handler,
+    "audio_analysis": analyze_audio_handler,
+    "pacing": analyze_pacing_handler,
+}

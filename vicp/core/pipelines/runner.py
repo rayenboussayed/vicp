@@ -45,8 +45,12 @@ class PipelineRunner:
         stop_on_gate: bool = True,
     ) -> list[StageResult]:
         results: list[StageResult] = []
+        carried: dict[str, Any] = {}
         for stage in self.manifest.stages:
             cp = self.store.load(stage.name) or Checkpoint(stage=stage.name)
+            # Carry data forward so later stages see earlier outputs.
+            if carried:
+                cp.data = {**carried, **(cp.data or {})}
             handler = handlers.get(stage.name)
             if handler is None:
                 results.append(StageResult(stage=stage.name, ok=False, message="no handler"))
@@ -84,6 +88,7 @@ class PipelineRunner:
             if chosen_provider and cands:
                 cand = next(c for c in cands if c.name == chosen_provider)
                 self.budget.reconcile(cand.cost_per_unit, cand.cost_per_unit if res.ok else 0.0)
+            carried = {**(cp.data or {})}
             results.append(
                 StageResult(stage=stage.name, ok=res.ok, message=res.message, data=res.data, provider=chosen_provider)
             )

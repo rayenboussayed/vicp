@@ -10,6 +10,7 @@ from pydantic import BaseModel
 
 from ...core.budget import Budget, BudgetMode
 from ...core.pipelines import (
+    ANALYSIS_HANDLERS,
     ANIMATION_HANDLERS,
     AVATAR_HANDLERS,
     CHARACTER_ANIMATION_HANDLERS,
@@ -34,6 +35,7 @@ router = APIRouter(prefix="/api/pipeline", tags=["pipeline"])
 # Registry of pipeline name -> handler table. Keeps the editor generic while
 # each pipeline keeps its own stage names.
 PIPELINE_HANDLERS: dict[str, dict[str, Any]] = {
+    "analysis": ANALYSIS_HANDLERS,
     "animated_explainer": HANDLERS,
     "animation": ANIMATION_HANDLERS,
     "avatar_spokesperson": AVATAR_HANDLERS,
