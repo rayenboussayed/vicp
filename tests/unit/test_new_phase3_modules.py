@@ -741,3 +741,30 @@ def test_audio_analysis_missing() -> None:
     r = analyze_audio("/nonexistent.wav")
     assert r.ok is False
     assert r.errors
+
+
+def test_stock_search_plan() -> None:
+    from vicp.core.stock_search import plan_search, search_sources
+
+    results = plan_search("black holes", "video")
+    assert len(results) >= 10
+    assert all(r.query == "black holes" for r in results)
+    assert any(r.source == "nasa" for r in results)
+    assert "pexels" in search_sources("video")
+    subset = plan_search("x", "video", sources=["nasa"])
+    assert len(subset) == 1
+
+
+def test_pacing_analysis() -> None:
+    from vicp.core.pacing import analyze_pacing
+
+    r = analyze_pacing([2.0, 3.0, 4.0])
+    assert r.shots == 3
+    assert r.total_s == 9.0
+    assert r.rhythm == "medium"
+    assert analyze_pacing([]).rhythm == "unknown"
+    fast = analyze_pacing([0.5, 0.5])
+    assert fast.rhythm == "fast"
+    slow = analyze_pacing([25.0])
+    assert slow.rhythm == "slow"
+    assert slow.issues

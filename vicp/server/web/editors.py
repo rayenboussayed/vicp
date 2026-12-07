@@ -263,3 +263,38 @@ def audio_endpoint(body: AudioBody) -> dict[str, Any]:
         "silence_ratio": r.silence_ratio,
         "errors": r.errors,
     }
+
+
+class StockBody(BaseModel):
+    query: str
+    media_type: str = "video"
+    sources: list[str] | None = None
+
+
+@router.post("/stock/search-plan")
+def stock_search_endpoint(body: StockBody) -> dict[str, Any]:
+    from ...core.stock_search import plan_search
+
+    results = plan_search(body.query, body.media_type, body.sources)
+    return {"queries": [{"source": r.source, "url": r.url, "media_type": r.media_type} for r in results]}
+
+
+class PacingBody(BaseModel):
+    shot_durations: list[float]
+
+
+@router.post("/analysis/pacing")
+def pacing_endpoint(body: PacingBody) -> dict[str, Any]:
+    from ...core.pacing import analyze_pacing
+
+    r = analyze_pacing(body.shot_durations)
+    return {
+        "shots": r.shots,
+        "total_s": r.total_s,
+        "avg_shot_s": r.avg_shot_s,
+        "min_shot_s": r.min_shot_s,
+        "max_shot_s": r.max_shot_s,
+        "cuts_per_minute": r.cuts_per_minute,
+        "rhythm": r.rhythm,
+        "issues": r.issues,
+    }

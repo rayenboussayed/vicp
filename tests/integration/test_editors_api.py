@@ -73,3 +73,12 @@ def test_analysis_endpoints_missing() -> None:
     assert s["count"] == 0
     a = audio_endpoint(AudioBody(path="/nope.wav"))
     assert a["ok"] is False
+
+
+def test_stock_and_pacing_endpoints() -> None:
+    from vicp.server.web.editors import PacingBody, StockBody, pacing_endpoint, stock_search_endpoint
+
+    s = stock_search_endpoint(StockBody(query="ocean", sources=["nasa"]))
+    assert len(s["queries"]) == 1
+    p = pacing_endpoint(PacingBody(shot_durations=[2.0, 3.0]))
+    assert p["rhythm"] == "medium"

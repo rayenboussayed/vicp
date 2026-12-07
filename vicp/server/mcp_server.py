@@ -655,6 +655,33 @@ def build_server(svc: Service) -> MCPServer:
             }
         )
 
+    @tool
+    async def stock_search_plan(query: str, media_type: str = "video") -> dict[str, Any]:
+        """Build canonical free-archive search URLs for a query (no network, no keys)."""
+        from ..core.stock_search import plan_search
+
+        results = await asyncio.to_thread(plan_search, query, media_type)
+        return _jsonable({"queries": [{"source": r.source, "url": r.url, "media_type": r.media_type} for r in results]})  # type: ignore[no-any-return]
+
+    @tool
+    async def analysis_pacing(shot_durations: list[float]) -> dict[str, Any]:
+        """Summarise shot lengths, cuts per minute and rhythm (slow/medium/fast)."""
+        from ..core.pacing import analyze_pacing
+
+        r = await asyncio.to_thread(analyze_pacing, shot_durations)
+        return _jsonable(  # type: ignore[no-any-return]
+            {
+                "shots": r.shots,
+                "total_s": r.total_s,
+                "avg_shot_s": r.avg_shot_s,
+                "min_shot_s": r.min_shot_s,
+                "max_shot_s": r.max_shot_s,
+                "cuts_per_minute": r.cuts_per_minute,
+                "rhythm": r.rhythm,
+                "issues": r.issues,
+            }
+        )
+
     # ---------------------------------------------------------------------------------------------- server
     @tool
     async def server_status() -> dict[str, Any]:
