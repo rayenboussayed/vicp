@@ -61,7 +61,7 @@ def test_source_media_probe_missing() -> None:
 
 def test_enhance_available() -> None:
     t = available_tools()
-    assert set(t.keys()) == {"realesrgan", "rembg", "codeformer", "gfpgan", "pillow"}
+    assert {"realesrgan", "rembg", "codeformer", "gfpgan", "pillow"} <= set(t.keys())
     r = upscale("/x.mp4")
     assert "ok" in r
     r2 = remove_background("/x.png")
@@ -671,3 +671,16 @@ def test_color_scopes() -> None:
         out = Path(d) / "out.png"
         r = apply_curve(str(src), str(out), [(0.0, 0.0), (1.0, 1.0)])
         assert r["ok"] is True and out.exists()
+
+
+def test_onnx_runner_registry() -> None:
+    from vicp.core.enhance import available_models, model_info
+    from vicp.core.enhance.onnx_runner import ENHANCE_MODELS, hf_available, onnx_available
+
+    assert "realesrgan_x2" in available_models()
+    info = model_info("realesrgan_x2")
+    assert info is not None and info["scale"] == 2
+    assert model_info("nope") is None
+    assert ENHANCE_MODELS["u2net"].input_size == 320
+    assert isinstance(onnx_available(), bool)
+    assert isinstance(hf_available(), bool)

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "vicp"
-version = "0.4.41"
+version = "0.4.42"
 description = "Battery-included MCP server that lets any AI agent edit, animate, voice and render videos."
 readme = "README.md"
 license = "MIT"
@@ -45,7 +45,7 @@ blender = ["bpy==5.3.0; python_version == '3.13'"]
 graphics = ["skia-python>=144.1,<145"]
 # Local AI models via HuggingFace transformers (optional; works fully offline).
 # torch must be installed separately for your hardware (CPU/CUDA/ROCm).
-ai = ["transformers>=4.46.0,<5", "torch>=2.4.0", "accelerate>=1.0.0", "sentencepiece>=0.2.0", "safetensors>=0.4.0"]
+ai = ["transformers>=4.46.0,<5", "torch>=2.4.0", "accelerate>=1.0.0", "sentencepiece>=0.2.0", "safetensors>=0.4.0", "onnxruntime>=1.20.0,<2", "huggingface-hub>=0.26.0,<3"]
 dev = [
     "pytest>=9.2",
     "pytest-cov>=7.1",
@@ -185,7 +185,7 @@ ignore_decorators = [
 extend_exclude = ["tests/perf", "tests/e2e"]
 # Optional extras and dev tools are imported lazily or only in specific
 # environments; bmesh/mathutils ship inside the bpy wheel.
-per_rule_ignores = { DEP001 = ["bmesh", "mathutils", "open_clip"], DEP002 = ["httpx", "pytest", "pytest-cov", "coverage", "ruff", "mypy", "vulture", "deptry", "import-linter", "faster-whisper", "coqui-tts", "six", "jinja2", "python-multipart", "opentelemetry-api"], DEP003 = ["imageio-ffmpeg", "starlette"] }
+per_rule_ignores = { DEP001 = ["bmesh", "mathutils", "open_clip"], DEP002 = ["httpx", "pytest", "pytest-cov", "coverage", "ruff", "mypy", "vulture", "deptry", "import-linter", "faster-whisper", "coqui-tts", "six", "jinja2", "python-multipart", "opentelemetry-api", "accelerate", "sentencepiece", "safetensors", "onnxruntime", "huggingface-hub"], DEP003 = ["imageio-ffmpeg", "starlette"] }
 
 [tool.deptry.package_module_name_map]
 Pillow = "PIL"
