@@ -2387,3 +2387,28 @@ def test_transition_planner() -> None:
     # by_name
     assert by_name("whip_pan") == "whip_pan"
     assert by_name("totally_unknown") == "crossfade"
+
+
+def test_project_scan() -> None:
+    import tempfile
+    from pathlib import Path
+
+    from vicp.core.project_scan import scan_project, summary
+
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "a.mp4").write_bytes(b"\x00" * 10)
+        (root / "b.wav").write_bytes(b"\x00" * 5)
+        (root / "c.png").write_bytes(b"\x00" * 3)
+        (root / "script.txt").write_text("hi")
+        inv = scan_project(root)
+        assert len(inv.files) == 4
+        assert len(inv.by_kind("video")) == 1
+        assert len(inv.by_kind("audio")) == 1
+        assert len(inv.by_kind("image")) == 1
+        s = summary(inv)
+        assert s["total_files"] == 4
+        assert s["by_kind"]["video"] == 1
+    # missing dir
+    inv2 = scan_project("/nonexistent/path")
+    assert inv2.files == []
