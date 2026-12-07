@@ -1,7 +1,8 @@
 """Model weights: what can be installed, what is installed, where it lives, and how big it is.
 
-Speech-to-text uses faster-whisper (CTranslate2) checkpoints; text-to-speech uses coqui-tts (the maintained
-idiap fork). Both are optional extras, imported only when used, so the server runs without them.
+Speech-to-text uses faster-whisper (CTranslate2) checkpoints; text-to-speech uses coqui-tts from the
+maintained idiap/coqui-ai-TTS fork (PyPI: coqui-tts, import module: TTS). Both are optional extras,
+imported only when used, so the server runs without them.
 """
 
 from __future__ import annotations
