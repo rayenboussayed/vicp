@@ -826,3 +826,33 @@ def test_image_metrics() -> None:
         assert m.width == 32 and m.height == 24
         assert 120 <= m.brightness <= 136
         assert "low contrast" in m.issues
+
+
+def test_beat_detection_missing_and_silent(tmp_path) -> None:
+    from vicp.core.beats import detect_beats, nearest_beat
+
+    assert detect_beats("/nonexistent.wav").bpm == 0.0
+    assert nearest_beat([1.0, 2.0], 1.4) == 1.0
+    # silent wav -> no beats
+    import wave
+
+    p = tmp_path / "silent.wav"
+    with wave.open(str(p), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(8000)
+        w.writeframes(b"\x00\x00" * 8000)
+    assert detect_beats(str(p)).bpm == 0.0
+
+
+def test_subtitle_sync() -> None:
+    from vicp.core.subtitle_sync import Cue, check_sync
+
+    cues = [Cue(0.0, 1.0, "hello"), Cue(1.0, 2.0, "world")]
+    r = check_sync(cues)
+    assert r.cues == 2 and r.ok is True
+    bad = [Cue(0.0, 0.2, "too short"), Cue(0.1, 1.0, "overlap")]
+    r2 = check_sync(bad)
+    assert r2.ok is False
+    assert r2.overlaps
+    assert r2.too_short

@@ -320,3 +320,41 @@ def image_metrics_endpoint(body: ImageMetricsBody) -> dict[str, Any]:
         "underexposed_ratio": m.underexposed_ratio,
         "issues": m.issues,
     }
+
+
+class BeatsBody(BaseModel):
+    path: str
+
+
+@router.post("/analysis/beats")
+def beats_endpoint(body: BeatsBody) -> dict[str, Any]:
+    from ...core.beats import detect_beats
+
+    g = detect_beats(body.path)
+    return {"bpm": g.bpm, "beats_s": g.beats_s, "confidence": g.confidence}
+
+
+class CueBody(BaseModel):
+    start_s: float
+    end_s: float
+    text: str
+
+
+class SyncBody(BaseModel):
+    cues: list[CueBody]
+
+
+@router.post("/analysis/subtitle-sync")
+def subtitle_sync_endpoint(body: SyncBody) -> dict[str, Any]:
+    from ...core.subtitle_sync import Cue, check_sync
+
+    cues = [Cue(c.start_s, c.end_s, c.text) for c in body.cues]
+    r = check_sync(cues)
+    return {
+        "cues": r.cues,
+        "ok": r.ok,
+        "overlaps": r.overlaps,
+        "too_short": r.too_short,
+        "too_fast": r.too_fast,
+        "gaps": r.gaps,
+    }

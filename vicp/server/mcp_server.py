@@ -717,6 +717,32 @@ def build_server(svc: Service) -> MCPServer:
             }
         )
 
+    @tool
+    async def analysis_beats(path: str) -> dict[str, Any]:
+        """Estimate tempo (BPM) and beat positions from a WAV file."""
+        from ..core.beats import detect_beats
+
+        g = await asyncio.to_thread(detect_beats, path)
+        return _jsonable({"bpm": g.bpm, "beats_s": g.beats_s, "confidence": g.confidence})  # type: ignore[no-any-return]
+
+    @tool
+    async def analysis_subtitle_sync(cues: list[dict[str, Any]]) -> dict[str, Any]:
+        """Check subtitle timing: overlaps, too-short cues, fast reading, gaps."""
+        from ..core.subtitle_sync import Cue, check_sync
+
+        parsed = [Cue(float(c.get("start_s", 0)), float(c.get("end_s", 0)), str(c.get("text", ""))) for c in cues]
+        r = await asyncio.to_thread(check_sync, parsed)
+        return _jsonable(  # type: ignore[no-any-return]
+            {
+                "cues": r.cues,
+                "ok": r.ok,
+                "overlaps": r.overlaps,
+                "too_short": r.too_short,
+                "too_fast": r.too_fast,
+                "gaps": r.gaps,
+            }
+        )
+
     # ---------------------------------------------------------------------------------------------- server
     @tool
     async def server_status() -> dict[str, Any]:

@@ -144,3 +144,12 @@ def test_screening_timeline_endpoint() -> None:
     )
     r = film_timeline(FilmBody(html=html))
     assert "clips" in r and "duration" in r
+
+
+def test_beats_and_subtitle_sync_endpoints() -> None:
+    from vicp.server.web.editors import BeatsBody, CueBody, SyncBody, beats_endpoint, subtitle_sync_endpoint
+
+    b = beats_endpoint(BeatsBody(path="/nope.wav"))
+    assert b["bpm"] == 0.0
+    s = subtitle_sync_endpoint(SyncBody(cues=[CueBody(start_s=0.0, end_s=1.0, text="hi")]))
+    assert s["cues"] == 1 and s["ok"] is True
