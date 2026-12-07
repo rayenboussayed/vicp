@@ -960,3 +960,16 @@ def test_provider_adapters_expanded() -> None:
     names = {p.name for p in all_providers()}
     assert {"veo", "seedance", "grok", "minimax", "higgsfield", "local_wan"} <= names
     assert len(providers_for("video_gen")) >= 12
+
+
+def test_storyboard_generation() -> None:
+    from vicp.core.storyboard import generate_storyboard, to_dict
+
+    board = generate_storyboard("AI", ["Establish the city at dawn", "You feel the change", "42 percent growth"])
+    assert len(board.shots) == 3
+    assert board.shots[0].shot_type == "wide"
+    assert board.shots[1].shot_type == "close"
+    assert board.shots[2].shot_type == "detail"
+    assert board.total_s > 0
+    d = to_dict(board)
+    assert d["shots"][0]["prompt"].startswith("wide shot")

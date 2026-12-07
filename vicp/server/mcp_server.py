@@ -844,6 +844,14 @@ def build_server(svc: Service) -> MCPServer:
 
         return _jsonable(await asyncio.to_thread(download, url, dest, max_bytes))  # type: ignore[no-any-return]
 
+    @tool
+    async def storyboard_generate(topic: str, lines: list[str], words_per_second: float = 2.5) -> dict[str, Any]:
+        """Turn script lines into shot cards with shot types, durations and prompts."""
+        from ..core.storyboard import generate_storyboard, to_dict
+
+        board = await asyncio.to_thread(generate_storyboard, topic, lines, words_per_second)
+        return _jsonable(to_dict(board))  # type: ignore[no-any-return]
+
     # ---------------------------------------------------------------------------------------------- server
     @tool
     async def server_status() -> dict[str, Any]:

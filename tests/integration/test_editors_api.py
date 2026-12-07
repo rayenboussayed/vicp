@@ -214,3 +214,11 @@ def test_stock_fetch_endpoints() -> None:
 
     r = stock_download_endpoint(StockFetchBody(url="file:///etc/passwd", dest="/tmp/nope.bin"))
     assert r["ok"] is False
+
+
+def test_storyboard_endpoint() -> None:
+    from vicp.server.web.editors import StoryboardBody, storyboard_endpoint
+
+    r = storyboard_endpoint(StoryboardBody(topic="AI", lines=["Establish the city", "You feel it"]))
+    assert len(r["shots"]) == 2
+    assert r["shots"][0]["shot_type"] == "wide"

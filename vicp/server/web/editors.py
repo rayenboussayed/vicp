@@ -504,3 +504,16 @@ def stock_search_live_endpoint(body: StockSearchBody) -> dict[str, Any]:
             {"source": h.source, "title": h.title, "url": h.url, "thumb": h.thumb, "license": h.license} for h in hits
         ]
     }
+
+
+class StoryboardBody(BaseModel):
+    topic: str
+    lines: list[str]
+    words_per_second: float = 2.5
+
+
+@router.post("/storyboard/generate")
+def storyboard_endpoint(body: StoryboardBody) -> dict[str, Any]:
+    from ...core.storyboard import generate_storyboard, to_dict
+
+    return to_dict(generate_storyboard(body.topic, body.lines, body.words_per_second))

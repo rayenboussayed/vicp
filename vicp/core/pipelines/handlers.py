@@ -37,18 +37,22 @@ def script_handler(cp: Checkpoint) -> StageResult:
 
 
 def scene_plan_handler(cp: Checkpoint) -> StageResult:
+    from vicp.core.storyboard import generate_storyboard, to_dict
+
     lines = cp.data.get("script", {}).get("lines", [])
-    cp.data["scene_plan"] = {"scenes": [{"id": i, "line": ln} for i, ln in enumerate(lines)]}
+    board = generate_storyboard(cp.data.get("topic", "topic"), lines)
+    cp.data["scene_plan"] = to_dict(board)
     risk = slideshow_risk_score(shot_intent=0.8)
     cp.data["slideshow_risk"] = risk.score
     return StageResult(stage="scene_plan", ok=True, data=cp.data)
 
 
 def assets_handler(cp: Checkpoint) -> StageResult:
-    scenes = cp.data.get("scene_plan", {}).get("scenes", [])
-    cp.data["assets"] = [
-        {"scene": s["id"], "image": f"img_{s['id']}.png", "audio": f"vo_{s['id']}.wav"} for s in scenes
-    ]
+    plan = cp.data.get("scene_plan", {})
+    # Support both the storyboard ("shots" + "index") and legacy ("scenes" + "id") shapes.
+    scenes = plan.get("shots") or plan.get("scenes") or []
+    ids = [s.get("index", s.get("id")) for s in scenes]
+    cp.data["assets"] = [{"scene": sid, "image": f"img_{sid}.png", "audio": f"vo_{sid}.wav"} for sid in ids]
     return StageResult(stage="assets", ok=True, data=cp.data)
 
 
