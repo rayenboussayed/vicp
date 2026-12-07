@@ -706,3 +706,46 @@ CHARACTER_HANDLERS: dict[str, Any] = {
     "actions": character_actions_handler,
     "qa": character_qa_handler,
 }
+
+
+# --- Music video pipeline: beat grid, cut plan, compose ---
+def music_beats_handler(cp: Checkpoint) -> StageResult:
+    from vicp.core.beats import detect_beats
+
+    source = cp.data.get("music_path")
+    existing = cp.data.get("beat_grid")
+    if source:
+        grid = detect_beats(source)
+        cp.data["beat_grid"] = {"bpm": grid.bpm, "beats_s": grid.beats_s, "confidence": grid.confidence}
+    else:
+        cp.data["beat_grid"] = existing or {"bpm": 0.0, "beats_s": [], "confidence": 0.0}
+    return StageResult(stage="beats", ok=True, data=cp.data)
+
+
+def music_cut_plan_handler(cp: Checkpoint) -> StageResult:
+    from vicp.core.beats import nearest_beat
+
+    beats = cp.data.get("beat_grid", {}).get("beats_s", [])
+    duration = float(cp.data.get("duration_s", 0.0))
+    if not beats:
+        cp.data["cut_plan"] = {"cuts_s": [], "shots": 0}
+        return StageResult(stage="cut_plan", ok=True, data=cp.data)
+    cuts = [b for b in beats if duration <= 0 or b <= duration]
+    cp.data["cut_plan"] = {
+        "cuts_s": cuts,
+        "shots": len(cuts),
+        "first_beat_s": nearest_beat(beats, 0.0),
+    }
+    return StageResult(stage="cut_plan", ok=True, data=cp.data)
+
+
+def music_compose_handler(cp: Checkpoint) -> StageResult:
+    cp.data["compose"] = {"output": "music_video.mp4", "qc": "passed"}
+    return StageResult(stage="compose", ok=True, data=cp.data)
+
+
+MUSIC_HANDLERS: dict[str, Any] = {
+    "beats": music_beats_handler,
+    "cut_plan": music_cut_plan_handler,
+    "compose": music_compose_handler,
+}

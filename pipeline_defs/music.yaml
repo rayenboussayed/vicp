@@ -1,0 +1,16 @@
+name: music
+title: Music video (beat grid, cut plan, compose)
+description: Detect the beat grid of a track and cut shots on the beat.
+stages:
+  - name: beats
+    director_skill: music/beats
+    tools: [beats]
+    review_criteria: [bpm detected]
+  - name: cut_plan
+    director_skill: music/cut-plan
+    tools: [beats]
+    review_criteria: [cuts within duration]
+  - name: compose
+    director_skill: music/compose
+    tools: [compose]
+    review_criteria: [output composed]
