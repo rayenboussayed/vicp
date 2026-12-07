@@ -809,3 +809,20 @@ def test_timeline_edit_operations() -> None:
     a = append_audio(tl, AudioTrack(asset="music.wav", role="music"))
     assert len(a.audio) == 2
     assert summary(tl)["duration_f"] == 90
+
+
+def test_image_metrics() -> None:
+    import tempfile
+    from pathlib import Path
+
+    from PIL import Image
+
+    from vicp.core.image_metrics import analyze_image
+
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "img.png"
+        Image.new("RGB", (32, 24), (128, 128, 128)).save(p)
+        m = analyze_image(str(p))
+        assert m.width == 32 and m.height == 24
+        assert 120 <= m.brightness <= 136
+        assert "low contrast" in m.issues

@@ -697,6 +697,26 @@ def build_server(svc: Service) -> MCPServer:
         updated = await asyncio.to_thread(trim, timeline, layer_id, start_f, end_f)
         return _jsonable(await asyncio.to_thread(summary, updated))  # type: ignore[no-any-return]
 
+    @tool
+    async def analysis_image_metrics(path: str) -> dict[str, Any]:
+        """Compute sharpness, brightness, contrast, colorfulness and exposure issues for an image."""
+        from ..core.image_metrics import analyze_image
+
+        m = await asyncio.to_thread(analyze_image, path)
+        return _jsonable(  # type: ignore[no-any-return]
+            {
+                "width": m.width,
+                "height": m.height,
+                "sharpness": m.sharpness,
+                "brightness": m.brightness,
+                "contrast": m.contrast,
+                "colorfulness": m.colorfulness,
+                "overexposed_ratio": m.overexposed_ratio,
+                "underexposed_ratio": m.underexposed_ratio,
+                "issues": m.issues,
+            }
+        )
+
     # ---------------------------------------------------------------------------------------------- server
     @tool
     async def server_status() -> dict[str, Any]:

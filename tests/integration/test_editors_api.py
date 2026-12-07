@@ -119,3 +119,28 @@ def test_timeline_edit_endpoints() -> None:
     assert [layer["id"] for layer in r["layers"]] == ["b", "a"]
     g = timeline_gain(GainBody(timeline=tl, index=0, volume_db=-3.0))
     assert g["audio"][0]["volume_db"] == -3.0
+
+
+def test_image_metrics_endpoint(tmp_path: Path) -> None:
+    from PIL import Image
+
+    from vicp.server.web.editors import ImageMetricsBody, image_metrics_endpoint
+
+    p = tmp_path / "i.png"
+    Image.new("RGB", (16, 16), (128, 128, 128)).save(p)
+    m = image_metrics_endpoint(ImageMetricsBody(path=str(p)))
+    assert m["width"] == 16
+    assert isinstance(m["issues"], list)
+
+
+def test_screening_timeline_endpoint() -> None:
+    from vicp.server.web.screening_editor import FilmBody, film_timeline
+
+    html = (
+        '<html><body><section data-at="0">'
+        '<iframe data-clip="c1" data-at="0" src="a.mp4" '
+        'style="left:0;top:0;width:100px;height:50px"></iframe>'
+        "</section></body></html>"
+    )
+    r = film_timeline(FilmBody(html=html))
+    assert "clips" in r and "duration" in r

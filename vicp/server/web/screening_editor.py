@@ -50,3 +50,25 @@ def point_at_region(body: PointBody) -> dict[str, Any]:
             if left <= body.x <= left + width and top <= body.y <= top + height:
                 return {"clip_id": clip.clip_id, "tag": clip.tag, "at": clip.at}
     return {"clip_id": None, "tag": None, "at": None}
+
+
+@router.post("/film/timeline")
+def film_timeline(body: FilmBody) -> dict[str, Any]:
+    """Return a flat timeline strip: every clip with its time range and box."""
+    film = parse_film(body.html)
+    clips: list[dict[str, Any]] = []
+    for track_index, track in enumerate(film.tracks):
+        for clip in track.clips:
+            clips.append(
+                {
+                    "track": track_index,
+                    "clip_id": clip.clip_id,
+                    "tag": clip.tag,
+                    "at": clip.at,
+                    "left": clip.left,
+                    "top": clip.top,
+                    "width": clip.width,
+                    "height": clip.height,
+                }
+            )
+    return {"duration": film.duration(), "width": film.width, "height": film.height, "clips": clips}

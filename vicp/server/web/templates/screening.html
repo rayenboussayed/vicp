@@ -3,28 +3,101 @@
 {% block content %}
 <section class="p-6 space-y-4">
   <h1 class="text-2xl font-bold">Screening editor</h1>
-  <p class="text-sm opacity-70">Watch a film full-size; point at a moment or region for the agent.</p>
+  <p class="text-sm opacity-70">Paste a film.html to inspect it, scrub its timeline and point at a clip.</p>
 
-  <div id="stage" class="relative border rounded-lg overflow-hidden bg-black" style="width:320px;height:180px">
-    <canvas id="canvas" width="320" height="180"></canvas>
-  </div>
-  <div class="flex gap-2">
+  <textarea id="html" class="textarea textarea-bordered w-full font-mono text-xs" rows="6" placeholder="<html><body><section>...</section></body></html>"></textarea>
+
+  <div class="flex gap-2 flex-wrap">
     <button class="btn btn-sm" onclick="inspect()">Inspect film</button>
-    <button class="btn btn-sm" onclick="point()">Point at center</button>
+    <button class="btn btn-sm" onclick="loadTimeline()">Load timeline</button>
+    <button class="btn btn-sm" onclick="pointCenter()">Point at centre</button>
   </div>
-  <textarea id="html" class="textarea textarea-bordered w-full" rows="6" placeholder="film.html"></textarea>
-  <pre id="out" class="text-xs bg-base-200 p-2 rounded"></pre>
+
+  <div class="rounded border border-base-300 p-3">
+    <div class="flex justify-between text-xs uppercase opacity-60"><span>Timeline</span><span id="dur">–</span></div>
+    <div id="strip" class="relative h-16 mt-2 rounded bg-base-100 track-lane"></div>
+  </div>
+
+  <div class="rounded border border-base-300 p-3">
+    <div class="text-xs uppercase opacity-60 mb-1">Stage (click to point)</div>
+    <canvas id="stage" width="640" height="360" class="w-full max-w-2xl bg-black rounded cursor-crosshair"></canvas>
+  </div>
+
+  <pre id="out" class="text-xs bg-base-200 p-2 rounded max-h-48 overflow-auto"></pre>
 </section>
 <script>
+const OUT = document.getElementById('out');
+let duration = 0;
+let width = 1920, height = 1080;
+const COLORS = ['#f2b33d','#57b4ad','#7ba7e0','#e5566f','#b07be0'];
+function log(x) { OUT.textContent = typeof x === 'string' ? x : JSON.stringify(x, null, 2); }
+async function post(url, body) {
+  const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json','HX-Request':'true'}, body: JSON.stringify(body)});
+  return r.json();
+}
 async function inspect() {
   const html = document.getElementById('html').value;
-  const r = await fetch('/api/screening/film/inspect', {method:'POST', headers:{'Content-Type':'application/json','HX-Request':'true'}, body: JSON.stringify({html})});
-  document.getElementById('out').textContent = await r.text();
+  const r = await post('/api/screening/film/inspect', {html});
+  duration = r.duration; width = r.width; height = r.height;
+  document.getElementById('dur').textContent = `${duration.toFixed(2)}s · ${r.clips} clips`;
+  log(r);
 }
-async function point() {
+async function loadTimeline() {
   const html = document.getElementById('html').value;
-  const r = await fetch('/api/screening/point', {method:'POST', headers:{'Content-Type':'application/json','HX-Request':'true'}, body: JSON.stringify({html, x: 160, y: 90})});
-  document.getElementById('out').textContent = await r.text();
+  const r = await post('/api/screening/film/timeline', {html});
+  duration = r.duration; width = r.width; height = r.height;
+  document.getElementById('dur').textContent = `${duration.toFixed(2)}s · ${r.clips.length} clips`;
+  const strip = document.getElementById('strip');
+  strip.innerHTML = '';
+  const lanes = new Map();
+  for (const c of r.clips) {
+    const lane = c.track || 0;
+    if (!lanes.has(lane)) lanes.set(lane, document.createElement('div'));
+  }
+  const laneH = Math.max(16, Math.floor(60 / Math.max(1, lanes.size)));
+  for (const c of r.clips) {
+    const el = document.createElement('div');
+    el.className = 'absolute rounded text-[10px] px-1 truncate text-black';
+    el.style.background = COLORS[(c.track || 0) % COLORS.length];
+    const start = Math.max(0, c.at || 0);
+    const len = Math.max(0.1, c.duration || Math.max(0.5, duration / Math.max(1, r.clips.length)));
+    el.style.left = (100 * start / Math.max(duration, 0.001)) + '%';
+    el.style.width = (100 * len / Math.max(duration, 0.001)) + '%';
+    el.style.top = ((c.track || 0) * laneH + 2) + 'px';
+    el.style.height = (laneH - 4) + 'px';
+    el.textContent = c.tag + (c.clip_id ? ' #' + c.clip_id : '');
+    el.title = JSON.stringify(c);
+    strip.appendChild(el);
+  }
+  drawStage(r.clips);
+  log(r);
 }
+function drawStage(clips) {
+  const c = document.getElementById('stage'); const ctx = c.getContext('2d');
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, c.width, c.height);
+  for (const clip of clips) {
+    const x = ((clip.left || 0) / width) * c.width;
+    const y = ((clip.top || 0) / height) * c.height;
+    const w = ((clip.width || width) / width) * c.width;
+    const h = ((clip.height || height) / height) * c.height;
+    ctx.strokeStyle = COLORS[(clip.track || 0) % COLORS.length];
+    ctx.lineWidth = 2; ctx.strokeRect(x, y, w, h);
+    ctx.fillStyle = '#fff'; ctx.font = '12px sans-serif';
+    ctx.fillText(clip.tag + ' #' + (clip.clip_id || '?'), x + 4, y + 14);
+  }
+}
+async function pointCenter() {
+  const html = document.getElementById('html').value;
+  const r = await post('/api/screening/point', {html, x: width / 2, y: height / 2});
+  log(r);
+}
+document.getElementById('stage').addEventListener('click', async (e) => {
+  const c = e.target; const rect = c.getBoundingClientRect();
+  const x = (e.clientX - rect.left) * (width / rect.width);
+  const y = (e.clientY - rect.top) * (height / rect.height);
+  const html = document.getElementById('html').value;
+  const r = await post('/api/screening/point', {html, x, y});
+  log(r);
+});
 </script>
 {% endblock %}

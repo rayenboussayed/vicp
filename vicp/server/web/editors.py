@@ -298,3 +298,25 @@ def pacing_endpoint(body: PacingBody) -> dict[str, Any]:
         "rhythm": r.rhythm,
         "issues": r.issues,
     }
+
+
+class ImageMetricsBody(BaseModel):
+    path: str
+
+
+@router.post("/analysis/image-metrics")
+def image_metrics_endpoint(body: ImageMetricsBody) -> dict[str, Any]:
+    from ...core.image_metrics import analyze_image
+
+    m = analyze_image(body.path)
+    return {
+        "width": m.width,
+        "height": m.height,
+        "sharpness": m.sharpness,
+        "brightness": m.brightness,
+        "contrast": m.contrast,
+        "colorfulness": m.colorfulness,
+        "overexposed_ratio": m.overexposed_ratio,
+        "underexposed_ratio": m.underexposed_ratio,
+        "issues": m.issues,
+    }
