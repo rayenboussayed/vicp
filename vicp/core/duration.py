@@ -8,7 +8,12 @@ construction, and stay correct when combined at another frame rate.
 
 :func:`resolve` turns any kind into seconds once the surrounding context is
 available, :func:`add`/:func:`sub` combine durations and :func:`to_frames`
-snaps a resolved duration onto an integer frame grid. Framework-free: only the
+snaps a resolved duration onto an integer frame grid.
+
+:class:`AudioTimestamp` is the audio-placement counterpart: a position on the
+timeline authored as a second, a frame, a wall-clock time, the end of the audio
+or the audio's full duration. :func:`resolve_ts` turns it into seconds given
+the timeline ``fps`` and the measured audio length. Framework-free: only the
 standard library is used.
 """
 
@@ -190,22 +195,166 @@ def clamp_duration(start_s: float, end_s: float | None, duration_s: float) -> fl
     return min(duration_s, fragment_span(start_s, end_s))
 
 
-def to_dict(d: Duration) -> dict[str, object]:
-    """Serialise ``d`` to a plain, JSON-friendly dict."""
-    return {"kind": d.kind, "value": d.value}
+AudioTimestampKind = Literal["second", "frame", "time", "eof", "duration_of_audio"]
+
+_TS_KINDS: tuple[AudioTimestampKind, ...] = ("second", "frame", "time", "eof", "duration_of_audio")
 
 
-def from_dict(data: dict[str, object]) -> Duration:
-    """Build a :class:`Duration` from a dict produced by :func:`to_dict`.
+@dataclass
+class AudioTimestamp:
+    """A position or length on an audio timeline together with its provenance.
+
+    Attributes:
+        kind: How the timestamp was authored (see :func:`resolve_ts`).
+        value: Seconds for ``second``/``time``, a frame count for ``frame``,
+            and ``0.0`` for ``eof``/``duration_of_audio``, whose length is only
+            known from the audio context.
+    """
+
+    kind: AudioTimestampKind
+    value: float
+
+
+def second(s: float) -> AudioTimestamp:
+    """Timestamp exactly ``s`` seconds into the timeline."""
+    return AudioTimestamp(kind="second", value=float(s))
+
+
+def frame(n: float, fps: float) -> AudioTimestamp:
+    """Timestamp at frame ``n``, resolved against a timeline's frame rate.
+
+    The frame count is kept as-is in ``value``; :func:`resolve_ts` divides it
+    by the target timeline ``fps``, so the same timestamp can land at different
+    seconds on timelines with different rates.
+
+    Args:
+        n: Frame index.
+        fps: Frame rate the frame index was authored at; must be positive.
+
+    Returns:
+        The ``frame`` timestamp.
 
     Raises:
-        ValueError: ``kind`` is not a known duration kind or ``value`` is not
-            a number.
+        ValueError: ``fps`` is not positive.
+    """
+    if fps <= 0:
+        raise ValueError(f"fps must be positive, got {fps}")
+    return AudioTimestamp(kind="frame", value=float(n))
+
+
+def time(t: float) -> AudioTimestamp:
+    """Timestamp at ``t`` seconds, read like a wall-clock position."""
+    return AudioTimestamp(kind="time", value=float(t))
+
+
+def eof() -> AudioTimestamp:
+    """Timestamp at the end of the audio being placed."""
+    return AudioTimestamp(kind="eof", value=0.0)
+
+
+def duration_of_audio() -> AudioTimestamp:
+    """Timestamp at the full duration of the audio being placed."""
+    return AudioTimestamp(kind="duration_of_audio", value=0.0)
+
+
+def resolve_ts(ts: AudioTimestamp, *, fps: float, audio_duration_s: float | None = None) -> float:
+    """Return ``ts`` in seconds.
+
+    ``second`` and ``time`` already carry seconds, ``frame`` is divided by
+    ``fps``, and ``eof``/``duration_of_audio`` both resolve to the measured
+    ``audio_duration_s``.
+
+    Args:
+        ts: Timestamp to resolve.
+        fps: Frame rate of the target timeline; must be positive.
+        audio_duration_s: Measured length of the audio, required by ``eof``
+            and ``duration_of_audio``.
+
+    Returns:
+        The timestamp in seconds.
+
+    Raises:
+        ValueError: ``fps`` is not positive, or an audio-relative timestamp
+            has no ``audio_duration_s``.
+    """
+    if fps <= 0:
+        raise ValueError(f"fps must be positive, got {fps}")
+    if ts.kind in ("second", "time"):
+        return ts.value
+    if ts.kind == "frame":
+        return ts.value / fps
+    if ts.kind in ("eof", "duration_of_audio"):
+        if audio_duration_s is None:
+            raise ValueError(f"{ts.kind} timestamp requires audio_duration_s")
+        return audio_duration_s
+    raise ValueError(f"unknown timestamp kind {ts.kind!r}")
+
+
+def compare(a: AudioTimestamp, b: AudioTimestamp, *, fps: float, audio_duration_s: float | None = None) -> int:
+    """Compare two timestamps by their resolved seconds.
+
+    Args:
+        a: Left timestamp.
+        b: Right timestamp.
+        fps: Frame rate used to resolve frame timestamps; must be positive.
+        audio_duration_s: Measured audio length for ``eof``/``duration_of_audio``.
+
+    Returns:
+        ``-1`` when ``a`` resolves before ``b``, ``0`` when they are equal and
+        ``1`` when ``a`` resolves after ``b``.
+
+    Raises:
+        ValueError: As :func:`resolve_ts`.
+    """
+    left = resolve_ts(a, fps=fps, audio_duration_s=audio_duration_s)
+    right = resolve_ts(b, fps=fps, audio_duration_s=audio_duration_s)
+    return (left > right) - (left < right)
+
+
+def add_ts(
+    a: AudioTimestamp, b: AudioTimestamp, *, fps: float, audio_duration_s: float | None = None
+) -> AudioTimestamp:
+    """Sum of two timestamps, as a ``second`` timestamp of the resolved total.
+
+    Args:
+        a: Left timestamp.
+        b: Right timestamp.
+        fps: Frame rate used to resolve frame timestamps; must be positive.
+        audio_duration_s: Measured audio length for ``eof``/``duration_of_audio``.
+
+    Returns:
+        ``second(resolve_ts(a) + resolve_ts(b))``.
+
+    Raises:
+        ValueError: As :func:`resolve_ts`.
+    """
+    total = resolve_ts(a, fps=fps, audio_duration_s=audio_duration_s) + resolve_ts(
+        b, fps=fps, audio_duration_s=audio_duration_s
+    )
+    return second(total)
+
+
+def to_dict(value: Duration | AudioTimestamp) -> dict[str, object]:
+    """Serialise a :class:`Duration` or :class:`AudioTimestamp` to a plain, JSON-friendly dict."""
+    return {"kind": value.kind, "value": value.value}
+
+
+def from_dict(data: dict[str, object]) -> Duration | AudioTimestamp:
+    """Build a :class:`Duration` or :class:`AudioTimestamp` from :func:`to_dict` output.
+
+    The two ``kind`` vocabularies are disjoint, so the stored kind decides which
+    type is rebuilt.
+
+    Raises:
+        ValueError: ``kind`` is not a known duration/timestamp kind or ``value``
+            is not a number.
     """
     kind = data.get("kind")
     value = data.get("value")
-    if kind not in _KINDS:
-        raise ValueError(f"unknown duration kind {kind!r}; expected one of {', '.join(_KINDS)}")
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise ValueError(f"duration value must be a number, got {value!r}")
+    if kind in _TS_KINDS:
+        return AudioTimestamp(kind=kind, value=float(value))
+    if kind not in _KINDS:
+        raise ValueError(f"unknown duration kind {kind!r}; expected one of {', '.join(_KINDS)}")
     return Duration(kind=kind, value=float(value))

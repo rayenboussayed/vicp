@@ -866,6 +866,47 @@ def version_diff_endpoint(body: VersionDiffBody) -> dict[str, Any]:
     }
 
 
+_VERSIONS_ROOT = "/tmp/vicp-versions"  # noqa: S108
+
+
+class VersionRestoreBody(BaseModel):
+    version_id: str
+    root: str = _VERSIONS_ROOT
+
+
+class VersionMergeBody(BaseModel):
+    base: dict[str, Any]
+    ours: dict[str, Any]
+    theirs: dict[str, Any]
+
+
+@router.get("/versions/list")
+def version_list_endpoint(root: str = _VERSIONS_ROOT) -> dict[str, Any]:
+    from ...core.version_history import VersionStore, list_versions
+
+    versions = list_versions(VersionStore(Path(root)))
+    return {"versions": versions, "count": len(versions)}
+
+
+@router.post("/versions/restore")
+def version_restore_endpoint(body: VersionRestoreBody) -> dict[str, Any]:
+    from ...core.version_history import VersionStore, restore_version
+
+    try:
+        restored = restore_version(VersionStore(Path(body.root)), body.version_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="unknown version") from exc
+    return {"ok": True, "version": restored}
+
+
+@router.post("/versions/merge")
+def version_merge_endpoint(body: VersionMergeBody) -> dict[str, Any]:
+    from ...core.version_history import merge3
+
+    merged, conflicts = merge3(body.base, body.ours, body.theirs)
+    return {"merged": merged, "conflicts": conflicts}
+
+
 class FilmHtmlBody(BaseModel):
     html: str
 

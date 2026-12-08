@@ -38,6 +38,7 @@ from ..schemas import (
 )
 from ..svg_scene import SubtreeCache, SvgNode
 from ..svg_scene import render as render_svg
+from ..video_spec import reversed_source_frames
 from . import ffmpeg, transitions
 from .captions import CaptionTrack, load_words
 from .colors import rgba
@@ -416,9 +417,27 @@ class Compositor:
         clip = self._videos.get(key)
         if clip is None:
             clip = self._videos[key] = VideoFileClip(str(self.resolve(src.asset)), audio=False)
-        local = src.start_s + src.clamped_duration(t * src.speed)
+        local = self._video_time(src, clip, t)
         local = local % clip.duration if src.loop else min(local, clip.duration - 0.5 / clip.fps)
         return Image.fromarray(clip.get_frame(local)).convert("RGBA")
+
+    def _video_time(self, src: VideoSource, clip: Any, t: float) -> float:
+        """Source time for local time ``t``: start offset, speed and, when asked, reverse.
+
+        Reverse plays the fragment ``[start_s, end_s)`` backwards, so local
+        frame ``n`` shows source frame ``reversed_source_frames(start, end, n)``
+        - the fragment's last frame first. A fragment shorter than one frame
+        holds its start.
+        """
+        offset = src.clamped_duration(t * src.speed)
+        if not src.reverse:
+            return src.start_s + offset
+        end_s = min(src.end_s if src.end_s is not None else clip.duration, clip.duration)
+        start_f, end_f = round(src.start_s * clip.fps), round(end_s * clip.fps)
+        if end_f <= start_f:
+            return src.start_s
+        source_f = reversed_source_frames(start_f, end_f, min(round(offset * clip.fps), end_f - start_f - 1))
+        return float(source_f / clip.fps)
 
     def _gradient(self, src: GradientSource, t: float) -> Image.Image:
         # Gradients are smooth: project a quarter-size mask, then upscale.

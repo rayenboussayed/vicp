@@ -136,6 +136,7 @@ class VideoSource(Strict):
     start_s: float = Field(0.0, ge=0, description="Offset into the source")
     end_s: float | None = Field(None, description="Out point into the source (exclusive); default: to the end")
     speed: float = Field(1.0, gt=0, le=16)
+    reverse: bool = Field(False, description="Play the fragment backwards (from end_s down to start_s)")
     loop: bool = False
     audio: bool = Field(True, description="Mix the clip's own sound")
     volume_db: float = 0.0

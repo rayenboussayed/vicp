@@ -6,13 +6,20 @@ import math
 from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 import pytest
 
+from vicp.config import Settings
+from vicp.core.media.audio import render_video_layer_audio
+from vicp.core.media.compositor import Compositor
+from vicp.core.schemas import Timeline, VideoSource
 from vicp.core.video_spec import (
     FrameContext,
     VideoSpec,
     duration_frames,
     frame_context,
+    reverse_range,
+    reversed_source_frames,
     text_context,
     to_dict,
     validate,
@@ -221,3 +228,148 @@ def test_to_dict_serialises_every_field() -> None:
         "audio_path": "track.mp3",
     }
     assert to_dict(BASE)["audio_path"] is None
+
+
+# ------------------------------------------------------------------------------- reverse frame mapping
+
+
+def test_reverse_range_returns_frames_last_first() -> None:
+    assert reverse_range(0, 5) == [4, 3, 2, 1, 0]
+    assert reverse_range(2, 4) == [3, 2]
+    assert reverse_range(7, 8) == [7]
+    assert reverse_range(3, 3) == []
+
+
+def test_reverse_range_rejects_an_inverted_range() -> None:
+    with pytest.raises(ValueError, match="start_f must be <= end_f"):
+        reverse_range(5, 4)
+
+
+def test_reversed_source_frames_is_the_inverse_of_reverse_range() -> None:
+    start, end = 10, 17
+    assert [reversed_source_frames(start, end, local) for local in range(end - start)] == reverse_range(start, end)
+    assert reversed_source_frames(0, 5, 0) == 4  # the first local frame is the last source frame
+    assert reversed_source_frames(0, 5, 4) == 0
+
+
+def test_reversed_source_frames_rejects_out_of_range_input() -> None:
+    with pytest.raises(ValueError, match="source_start_f must be <= source_end_f"):
+        reversed_source_frames(9, 8, 0)
+    for local in (-1, 5):
+        with pytest.raises(ValueError, match=r"local_f must be in \[0, 5\)"):
+            reversed_source_frames(0, 5, local)
+    with pytest.raises(ValueError):
+        reversed_source_frames(4, 4, 0)  # an empty range has no local frames
+
+
+# ------------------------------------------------------------------------------- synced video API
+
+
+def test_get_video_synced_appends_the_frame_time(tmp_path: Path) -> None:
+    media = tmp_path / "media"
+    clip = _write(media / "clip.mp4")
+    ctx = frame_context(BASE, 0, media_dir=str(media))
+    assert ctx.get_video_synced("clip", 45) == f"{clip.resolve()}#t=1.5"
+    assert ctx.get_video_synced("clip.mp4", 0) == f"{clip.resolve()}#t=0.0"
+    assert ctx.get_video_synced("clip", -3) == f"{clip.resolve()}#t=0.0"  # negative frames read as frame 0
+    unusable = frame_context(replace(BASE, fps=0.0), 0, media_dir=str(media))
+    assert unusable.get_video_synced("clip", 10) == f"{clip.resolve()}#t=0.0"
+
+
+def test_get_video_synced_rejects_wrong_kind_and_missing(tmp_path: Path) -> None:
+    media = tmp_path / "media"
+    _write(media / "subs.srt")
+    ctx = frame_context(BASE, 0, media_dir=str(media))
+    assert ctx.get_video_synced("missing", 0) is None
+    assert ctx.get_video_synced("subs.srt", 0) is None
+    assert frame_context(BASE, 0).get_video_synced("clip", 0) is None
+
+
+def test_get_video_synced_rejects_traversal_and_absolute(tmp_path: Path) -> None:
+    media = tmp_path / "media"
+    media.mkdir()
+    secret = _write(tmp_path / "secret.mp4")
+    ctx = frame_context(BASE, 0, media_dir=str(media))
+    assert ctx.get_video_synced("../secret.mp4", 0) is None
+    assert ctx.get_video_synced("sub/../secret.mp4", 0) is None
+    assert ctx.get_video_synced("..", 0) is None
+    assert ctx.get_video_synced(str(secret), 0) is None  # posix absolute
+    assert ctx.get_video_synced("C:\\secret.mp4", 0) is None  # windows absolute
+
+
+# ------------------------------------------------------------------------------- compositor reverse path
+
+
+def _video_timeline(*, reverse: bool, start_s: float = 0.0, end_s: float | None = 0.5) -> Timeline:
+    """One 30-frame video layer over the 1 s, 30 fps test clip, fragment [start_s, end_s)."""
+    return Timeline.model_validate(
+        {
+            "width": 160,
+            "height": 90,
+            "duration_f": 30,
+            "background": "#000000",
+            "layers": [
+                {
+                    "id": "v",
+                    "start_f": 0,
+                    "end_f": 30,
+                    "source": {
+                        "kind": "video",
+                        "asset": "clip",
+                        "start_s": start_s,
+                        "end_s": end_s,
+                        "reverse": reverse,
+                    },
+                }
+            ],
+        }
+    )
+
+
+def _composited_frame(timeline: Timeline, f: int, media: dict[str, Path]) -> np.ndarray:
+    compositor = Compositor(timeline, media.__getitem__)
+    try:
+        return compositor.frame(f)
+    finally:
+        compositor.close()
+
+
+def test_video_source_reverse_defaults_to_forward() -> None:
+    assert VideoSource(asset="clip.mp4").reverse is False
+    assert VideoSource(asset="clip.mp4", reverse=True).reverse is True
+
+
+def test_compositor_reverse_plays_the_fragment_backwards(media: dict[str, Path]) -> None:
+    # The 15-frame fragment [0, 0.5 s) at 30 fps: local frame n shows source frame 14 - n.
+    for f in (0, 6, 14):
+        backwards = _composited_frame(_video_timeline(reverse=True), f, media)
+        forwards = _composited_frame(_video_timeline(reverse=False), 14 - f, media)
+        np.testing.assert_array_equal(backwards, forwards)
+    assert not np.array_equal(
+        _composited_frame(_video_timeline(reverse=True), 0, media),
+        _composited_frame(_video_timeline(reverse=False), 0, media),
+    )
+
+
+def test_compositor_reverse_holds_a_sub_frame_fragment(media: dict[str, Path]) -> None:
+    # [0.9, 0.91) is shorter than one frame at 30 fps, so there is nothing to reverse: hold the start.
+    held = _composited_frame(_video_timeline(reverse=True, start_s=0.9, end_s=0.91), 5, media)
+    forward = _composited_frame(_video_timeline(reverse=False, start_s=0.9, end_s=0.91), 0, media)
+    np.testing.assert_array_equal(held, forward)
+
+
+def test_compositor_reverse_reverses_the_layer_audio(media: dict[str, Path]) -> None:
+    settings = Settings(data_dir=Path("/tmp"))
+    forward_tl = _video_timeline(reverse=False)
+    backward_tl = _video_timeline(reverse=True)
+    forward = render_video_layer_audio(
+        forward_tl, forward_tl.layers[0], media.__getitem__, settings.ffmpeg, settings.ffprobe
+    )
+    backward = render_video_layer_audio(
+        backward_tl, backward_tl.layers[0], media.__getitem__, settings.ffmpeg, settings.ffprobe
+    )
+    assert forward is not None and backward is not None
+    forward_samples, forward_start = forward
+    backward_samples, backward_start = backward
+    assert forward_start == backward_start == 0
+    np.testing.assert_array_equal(backward_samples, forward_samples[::-1])

@@ -1136,6 +1136,37 @@ def build_server(svc: Service) -> MCPServer:
         )
 
     @tool
+    async def version_list(root: str = "/tmp/vicp-versions") -> dict[str, Any]:  # noqa: S108
+        """List stored project versions, newest first."""
+        from pathlib import Path
+
+        from ..core.version_history import VersionStore, list_versions
+
+        versions = await asyncio.to_thread(list_versions, VersionStore(Path(root)))
+        return {"versions": versions, "count": len(versions)}
+
+    @tool
+    async def version_restore(version_id: str, root: str = "/tmp/vicp-versions") -> dict[str, Any]:  # noqa: S108
+        """Restore a stored version as a new version (history is never deleted)."""
+        from pathlib import Path
+
+        from ..core.version_history import VersionStore, restore_version
+
+        try:
+            restored = await asyncio.to_thread(restore_version, VersionStore(Path(root)), version_id)
+        except KeyError:
+            return {"ok": False, "error": "unknown version"}
+        return {"ok": True, "version": restored}
+
+    @tool
+    async def version_merge(base: dict[str, Any], ours: dict[str, Any], theirs: dict[str, Any]) -> dict[str, Any]:
+        """3-way merge JSON-like dicts; conflicting keys keep ours and are reported."""
+        from ..core.version_history import merge3
+
+        merged, conflicts = await asyncio.to_thread(merge3, base, ours, theirs)
+        return {"merged": merged, "conflicts": conflicts}
+
+    @tool
     async def storyboard_shot_list(text: str) -> dict[str, Any]:
         """Parse a markdown shot list into structured shots."""
         from ..core.shot_list import parse_shot_list, to_markdown, total_duration

@@ -660,6 +660,8 @@ def render_video_layer_audio(
         return None
     duration = src.clamped_duration(length * src.speed)
     samples = ffmpeg.decode_audio(ff, resolve(src.asset), start_s=src.start_s, duration_s=duration)
+    if src.reverse:
+        samples = samples[::-1].copy()
     if src.speed != 1:
         samples = speed(samples, Speed(factor=src.speed))
     return samples * db(src.volume_db), round(layer.start_f / tl.fps * SR)

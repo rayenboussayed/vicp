@@ -773,3 +773,37 @@ def test_stock_routes_over_http(editors_client: TestClient, monkeypatch: pytest.
         json={"url": "file:///etc/passwd", "dest": str(tmp_path / "nope.bin")},
     ).json()
     assert bad["ok"] is False
+
+
+def test_version_history_routes_over_http(editors_client: TestClient, tmp_path: Path) -> None:
+    from vicp.core.version_history import VersionStore
+
+    c = editors_client
+    root = tmp_path / "versions"
+    src = tmp_path / "a.txt"
+    src.write_text("hi", encoding="utf-8")
+    store = VersionStore(root)
+    store.snapshot("v1", [src], summary="first")
+    store.snapshot("v2", [src], summary="second")
+
+    listed = c.get("/api/editors/versions/list", params={"root": str(root)}).json()
+    assert [v["version"] for v in listed["versions"]] == ["v2", "v1"]
+    assert listed["count"] == 2
+
+    restored = c.post("/api/editors/versions/restore", json={"root": str(root), "version_id": "v1"}).json()
+    assert restored["ok"] is True
+    assert restored["version"]["version"].startswith("v1-restored-")
+    assert c.get("/api/editors/versions/list", params={"root": str(root)}).json()["count"] == 3
+    assert c.post("/api/editors/versions/restore", json={"root": str(root), "version_id": "nope"}).status_code == 404
+
+    conflict = c.post(
+        "/api/editors/versions/merge",
+        json={"base": {"a": 1}, "ours": {"a": 2}, "theirs": {"a": 3}},
+    ).json()
+    assert conflict["merged"] == {"a": 2}
+    assert len(conflict["conflicts"]) == 1
+    clean = c.post(
+        "/api/editors/versions/merge",
+        json={"base": {"a": 1}, "ours": {"a": 2}, "theirs": {"a": 1}},
+    ).json()
+    assert clean == {"merged": {"a": 2}, "conflicts": []}

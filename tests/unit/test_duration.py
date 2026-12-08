@@ -5,16 +5,25 @@ from __future__ import annotations
 import pytest
 
 from vicp.core.duration import (
+    AudioTimestamp,
     Duration,
     add,
+    add_ts,
     auto,
+    compare,
+    duration_of_audio,
+    eof,
+    frame,
     frames,
     from_audio,
     from_dict,
     from_video,
     resolve,
+    resolve_ts,
+    second,
     seconds,
     sub,
+    time,
     to_dict,
     to_frames,
 )
@@ -182,3 +191,92 @@ def test_from_dict_rejects_non_numeric_value(value: object) -> None:
 def test_from_dict_rejects_missing_value() -> None:
     with pytest.raises(ValueError, match="number"):
         from_dict({"kind": "seconds"})
+
+
+def test_audio_timestamp_constructors() -> None:
+    assert second(2.5) == AudioTimestamp(kind="second", value=2.5)
+    assert frame(45, 30) == AudioTimestamp(kind="frame", value=45.0)
+    assert time(90.0) == AudioTimestamp(kind="time", value=90.0)
+    assert eof() == AudioTimestamp(kind="eof", value=0.0)
+    assert duration_of_audio() == AudioTimestamp(kind="duration_of_audio", value=0.0)
+
+
+@pytest.mark.parametrize("bad_fps", [0.0, -30.0])
+def test_frame_timestamp_rejects_bad_fps(bad_fps: float) -> None:
+    with pytest.raises(ValueError, match="fps"):
+        frame(30, bad_fps)
+
+
+def test_resolve_ts_second_and_time_ignore_fps() -> None:
+    assert resolve_ts(second(1.5), fps=30) == pytest.approx(1.5)
+    assert resolve_ts(time(90.0), fps=24) == pytest.approx(90.0)
+
+
+def test_resolve_ts_frame_uses_timeline_fps() -> None:
+    ts = frame(45, 30)
+    assert resolve_ts(ts, fps=30) == pytest.approx(1.5)
+    # The frame count is kept, so another timeline places the same timestamp differently.
+    assert resolve_ts(ts, fps=60) == pytest.approx(0.75)
+
+
+@pytest.mark.parametrize("ts", [eof(), duration_of_audio()])
+def test_resolve_ts_audio_kinds_need_context(ts: AudioTimestamp) -> None:
+    assert resolve_ts(ts, fps=30, audio_duration_s=12.5) == pytest.approx(12.5)
+    with pytest.raises(ValueError, match="audio_duration_s"):
+        resolve_ts(ts, fps=30)
+
+
+@pytest.mark.parametrize("bad_fps", [0.0, -1.0])
+def test_resolve_ts_rejects_bad_fps(bad_fps: float) -> None:
+    with pytest.raises(ValueError, match="fps"):
+        resolve_ts(second(1.0), fps=bad_fps)
+
+
+def test_resolve_ts_unknown_kind_raises() -> None:
+    with pytest.raises(ValueError, match="unknown timestamp kind"):
+        resolve_ts(AudioTimestamp(kind="weeks", value=1.0), fps=30)
+
+
+def test_compare_resolves_both_timestamps() -> None:
+    assert compare(second(1.0), frame(30, 30), fps=30) == 0
+    assert compare(second(1.0), frame(31, 30), fps=30) == -1
+    assert compare(frame(31, 30), second(1.0), fps=30) == 1
+
+
+def test_compare_with_audio_context() -> None:
+    assert compare(eof(), second(12.5), fps=30, audio_duration_s=12.5) == 0
+    assert compare(duration_of_audio(), second(1.0), fps=30, audio_duration_s=12.5) == 1
+
+
+def test_compare_without_audio_context_raises() -> None:
+    with pytest.raises(ValueError, match="audio_duration_s"):
+        compare(eof(), second(1.0), fps=30)
+
+
+def test_add_ts_returns_second_timestamp() -> None:
+    total = add_ts(second(1.0), frame(30, 30), fps=30)
+    assert total.kind == "second"
+    assert total.value == pytest.approx(2.0)
+
+
+def test_add_ts_with_audio_context() -> None:
+    total = add_ts(eof(), second(0.5), fps=30, audio_duration_s=4.0)
+    assert total == second(4.5)
+
+
+def test_add_ts_without_audio_context_raises() -> None:
+    with pytest.raises(ValueError, match="audio_duration_s"):
+        add_ts(eof(), second(1.0), fps=30)
+
+
+@pytest.mark.parametrize("ts", [second(1.25), frame(45, 30), time(90.0), eof(), duration_of_audio()])
+def test_timestamp_dict_round_trip(ts: AudioTimestamp) -> None:
+    data = to_dict(ts)
+    assert data == {"kind": ts.kind, "value": ts.value}
+    assert from_dict(data) == ts
+
+
+def test_from_dict_still_returns_durations() -> None:
+    d = from_dict(to_dict(seconds(2.0)))
+    assert isinstance(d, Duration)
+    assert d == seconds(2.0)

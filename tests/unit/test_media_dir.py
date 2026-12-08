@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -12,7 +14,11 @@ from vicp.core.media_dir import (
     KINDS,
     MediaDirectory,
     MediaEntry,
+    RegisteredFont,
+    decode_audio,
+    embed_markup,
     embed_plan,
+    register_fonts,
     stereo_decode_plan,
     to_dict,
 )
@@ -88,6 +94,48 @@ def test_manifest_groups_names_by_kind(tmp_path: Path) -> None:
         "subtitles": ["subs/en.vtt"],
         "lottie": ["anim/spin.json"],
     }
+
+
+def test_register_fonts_infers_family_and_style() -> None:
+    entries = [
+        MediaEntry("fonts/Inter.ttf", "/media/fonts/Inter.ttf", "font", 1),
+        MediaEntry("fonts/Inter-Bold.woff2", "/media/fonts/Inter-Bold.woff2", "font", 2),
+        MediaEntry("fonts/Space Grotesk-Medium.otf", "/media/fonts/Space Grotesk-Medium.otf", "font", 3),
+        MediaEntry("audio/voice.mp3", "/media/audio/voice.mp3", "audio", 4),
+    ]
+    fonts = register_fonts(entries)
+    assert fonts["Inter"] == RegisteredFont("Inter", "/media/fonts/Inter.ttf")
+    assert fonts["Inter"].style == "regular"  # the dataclass default
+    assert fonts["Inter-bold"] == RegisteredFont("Inter", "/media/fonts/Inter-Bold.woff2", "bold")
+    assert fonts["Space Grotesk-medium"] == RegisteredFont(
+        "Space Grotesk", "/media/fonts/Space Grotesk-Medium.otf", "medium"
+    )
+    assert len(fonts) == 3  # the audio entry is not a font
+
+
+def test_register_fonts_first_wins_per_family_and_style() -> None:
+    entries = [
+        MediaEntry("a/Inter-Bold.ttf", "/a/Inter-Bold.ttf", "font", 1),
+        MediaEntry("b/Inter-Bold.otf", "/b/Inter-Bold.otf", "font", 2),  # same family+style: dropped
+        MediaEntry("c/Inter.ttf", "/c/Inter.ttf", "font", 3),
+        MediaEntry("d/Inter-Regular.woff2", "/d/Inter-Regular.woff2", "font", 4),  # regular: dropped
+    ]
+    assert register_fonts(entries) == {
+        "Inter-bold": RegisteredFont("Inter", "/a/Inter-Bold.ttf", "bold"),
+        "Inter": RegisteredFont("Inter", "/c/Inter.ttf"),
+    }
+
+
+def test_fonts_registers_the_tree(tmp_path: Path) -> None:
+    root = tmp_path / "media"
+    (root / "fonts").mkdir(parents=True)
+    (root / "fonts" / "Inter-Bold.ttf").write_bytes(b"x")
+    (root / "fonts" / "Inter.ttf").write_bytes(b"x")
+    (root / "voice.mp3").write_bytes(b"x")
+    fonts = MediaDirectory(root).fonts()
+    assert sorted(fonts) == ["Inter", "Inter-bold"]
+    assert fonts["Inter-bold"].path == str((root / "fonts" / "Inter-Bold.ttf").resolve())
+    assert MediaDirectory(tmp_path / "missing").fonts() == {}
 
 
 def test_get_returns_entry_or_none(tmp_path: Path) -> None:
@@ -170,6 +218,35 @@ def test_embed_plan_empty_and_invalid_kind() -> None:
         embed_plan([MediaEntry("x", "x", "hologram", 1)])
 
 
+def test_embed_markup_registers_fonts_and_lists_assets(tmp_path: Path) -> None:
+    make_tree(tmp_path)
+    markup = embed_markup(MediaDirectory(tmp_path).scan())
+    assert "@font-face" in markup
+    assert 'font-family: "Inter"' in markup
+    assert "fonts/Inter.woff2" in markup  # the font's real path is the @font-face source
+    assert 'format("woff2")' in markup
+    assert "font-weight: 400" in markup
+    assert "font-style: normal" in markup
+    assert '<ul class="vicp-media">' in markup
+    assert 'data-kind="audio"' in markup
+    assert ">audio/voice.mp3</li>" in markup
+
+
+def test_embed_markup_maps_style_and_escapes_names() -> None:
+    entries = [
+        MediaEntry("fonts/Inter-Bold.ttf", "/m/fonts/Inter-Bold.ttf", "font", 1),
+        MediaEntry("fonts/Inter-Italic.woff2", "/m/fonts/Inter-Italic.woff2", "font", 2),
+        MediaEntry("images/a&b.png", "/m/images/a&b.png", "image", 3),
+    ]
+    markup = embed_markup(entries)
+    assert markup.count("@font-face") == 2
+    assert "font-weight: 700" in markup
+    assert "font-style: italic" in markup
+    assert "a&amp;b.png" in markup
+    assert "a&b.png" not in markup  # listed names are escaped
+    assert embed_markup([]) == ""
+
+
 def test_stereo_decode_plan_builds_ffmpeg_args(tmp_path: Path) -> None:
     make_tree(tmp_path)
     entry = MediaDirectory(tmp_path).get("audio/voice.mp3")
@@ -193,6 +270,62 @@ def test_stereo_decode_plan_builds_ffmpeg_args(tmp_path: Path) -> None:
 def test_stereo_decode_plan_requires_audio() -> None:
     with pytest.raises(ValueError, match=r"'logo\.png' is 'image', not audio"):
         stereo_decode_plan(MediaEntry("logo.png", "logo.png", "image", 1))
+
+
+def test_decode_audio_requires_ffmpeg(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    entry = MediaEntry("voice.mp3", "/media/voice.mp3", "audio", 7)
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    with pytest.raises(RuntimeError, match="ffmpeg not found"):
+        decode_audio(entry, str(tmp_path / "voice.wav"))
+
+
+def test_decode_audio_reports_ffmpeg_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    entry = MediaEntry("voice.mp3", "/media/voice.mp3", "audio", 7)
+    monkeypatch.setattr(shutil, "which", lambda name: name)
+    calls: list[list[str]] = []
+
+    def fake_run(args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 1, "", "boom: bad input")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    out = str(tmp_path / "voice.wav")
+    with pytest.raises(RuntimeError, match="boom: bad input"):
+        decode_audio(entry, out, stereo=True)
+    assert calls[0][:2] == ["ffmpeg", "-y"]
+    assert calls[0][calls[0].index("-ac") + 1] == "2"
+    assert calls[0][-1] == out
+
+
+def test_decode_audio_reports_unrunnable_ffmpeg(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    entry = MediaEntry("voice.mp3", "/media/voice.mp3", "audio", 7)
+    monkeypatch.setattr(shutil, "which", lambda name: name)
+
+    def fake_run(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        raise OSError("permission denied")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(RuntimeError, match="permission denied"):
+        decode_audio(entry, str(tmp_path / "voice.wav"))
+
+
+def test_decode_audio_requires_audio(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="not audio"):
+        decode_audio(MediaEntry("logo.png", "logo.png", "image", 1), str(tmp_path / "out.wav"))
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is not installed")
+def test_decode_audio_writes_a_wav(tmp_path: Path) -> None:
+    source = tmp_path / "tone.wav"
+    subprocess.run(
+        ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=0.2", str(source)],
+        check=True,
+    )
+    entry = MediaDirectory(tmp_path).get("tone.wav")
+    assert entry is not None
+    out = tmp_path / "decoded.wav"
+    assert decode_audio(entry, str(out)) == str(out)
+    assert out.read_bytes()[:4] == b"RIFF"
 
 
 def test_to_dict_is_plain_data() -> None:

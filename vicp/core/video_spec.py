@@ -23,6 +23,8 @@ __all__ = [
     "VideoSpec",
     "duration_frames",
     "frame_context",
+    "reverse_range",
+    "reversed_source_frames",
     "text_context",
     "to_dict",
     "validate",
@@ -89,6 +91,19 @@ class FrameContext:
         """Absolute path of video ``name`` (``.mp4``/``.mov``/``.webm``), or ``None``."""
         return self._resolve(name, _VIDEO_EXTS)
 
+    def get_video_synced(self, name: str, frame: int) -> str | None:
+        """Video ``name`` as ``"<path>#t=<seconds>"`` for ``frame``, or ``None``.
+
+        Resolves exactly like :meth:`get_video` (same extension allow-list and
+        confinement to ``media_dir``) and appends the media-fragment timestamp
+        of ``frame`` at ``spec.fps``, so a player can seek straight to it.
+        Negative frames read as frame 0; an unusable fps reads as second 0.
+        """
+        path = self.get_video(name)
+        if path is None:
+            return None
+        return f"{path}#t={_frame_seconds(self.spec, max(0, frame))}"
+
     def _resolve(self, name: str, extensions: tuple[str, ...]) -> str | None:
         """Resolve ``name`` inside ``media_dir`` against a per-kind extension allow-list.
 
@@ -150,6 +165,11 @@ def validate(spec: VideoSpec) -> list[str]:
     return errors
 
 
+def _frame_seconds(spec: VideoSpec, frame: int) -> float:
+    """Seconds of ``frame`` at the spec's fps; 0.0 when the fps is unusable."""
+    return frame / spec.fps if math.isfinite(spec.fps) and spec.fps > 0 else 0.0
+
+
 def frame_context(
     spec: VideoSpec,
     index: int,
@@ -165,8 +185,52 @@ def frame_context(
     """
     last = max(0, duration_frames(spec) - 1)
     clamped = min(max(index, 0), last)
-    seconds = clamped / spec.fps if math.isfinite(spec.fps) and spec.fps > 0 else 0.0
-    return FrameContext(spec=spec, index=clamped, seconds=seconds, media_dir=media_dir, scene_name=scene_name)
+    return FrameContext(
+        spec=spec, index=clamped, seconds=_frame_seconds(spec, clamped), media_dir=media_dir, scene_name=scene_name
+    )
+
+
+def reverse_range(start_f: int, end_f: int) -> list[int]:
+    """Frame indices of the half-open range ``[start_f, end_f)``, last frame first.
+
+    Args:
+        start_f: First frame of the range (inclusive).
+        end_f: End frame of the range (exclusive), like :func:`range`.
+
+    Returns:
+        ``[end_f - 1, ..., start_f]``; an empty list when the range is empty.
+
+    Raises:
+        ValueError: ``start_f`` is greater than ``end_f``.
+    """
+    if start_f > end_f:
+        raise ValueError(f"start_f must be <= end_f, got {start_f} > {end_f}")
+    return list(range(end_f - 1, start_f - 1, -1))
+
+
+def reversed_source_frames(source_start_f: int, source_end_f: int, local_f: int) -> int:
+    """Source frame shown at local frame ``local_f`` when a range plays backwards.
+
+    Local frame 0 is the range's last frame and the range's last local frame is
+    its first, the exact inverse of indexing :func:`reverse_range`.
+
+    Args:
+        source_start_f: First frame of the source range (inclusive).
+        source_end_f: End frame of the source range (exclusive).
+        local_f: Frame offset into the reversed range, ``0 <= local_f < source_end_f - source_start_f``.
+
+    Returns:
+        The source frame index, ``source_end_f - 1 - local_f``.
+
+    Raises:
+        ValueError: The range is inverted or ``local_f`` is outside it.
+    """
+    if source_start_f > source_end_f:
+        raise ValueError(f"source_start_f must be <= source_end_f, got {source_start_f} > {source_end_f}")
+    length = source_end_f - source_start_f
+    if not 0 <= local_f < length:
+        raise ValueError(f"local_f must be in [0, {length}), got {local_f}")
+    return source_end_f - 1 - local_f
 
 
 def text_context(ctx: FrameContext, text: str) -> dict[str, str]:
