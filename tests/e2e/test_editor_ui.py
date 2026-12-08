@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import base64
+import io
 import json
+import shutil
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from vicp.core.config import Settings
 from vicp.core.service import Service
@@ -363,3 +367,183 @@ def test_backlot_events_404s_on_a_missing_root(client: TestClient, tmp_path: Pat
     for bad_root in ("", str(tmp_path / "missing")):
         r = client.get("/api/backlot/events", params={"root": bad_root})
         assert r.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# The Plugins page (OpenFilm audit rows #28-#32): the manifest layer, in the UI.
+# ---------------------------------------------------------------------------
+
+
+def _write_plugin(root: Path, folder: str, manifest: dict[str, object], entry: str = "main.py") -> Path:
+    """Create one plugin directory with its plugin.json and entry file."""
+    plugin_dir = root / folder
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (plugin_dir / entry).write_text("def run(params):\n    return {}\n", encoding="utf-8")
+    return plugin_dir
+
+
+def test_plugins_page_renders_directory_input_cards_and_script(client: TestClient) -> None:
+    r = client.get("/ui/plugins")
+    assert r.status_code == 200
+    html = r.text
+    assert 'id="plugins-form"' in html
+    assert 'id="plugins-directory"' in html
+    assert 'for="plugins-directory"' in html
+    assert 'id="plugins-list"' in html
+    assert 'id="plugins-status"' in html
+    assert 'role="status"' in html
+    assert 'aria-live="polite"' in html
+    assert 'id="plugins-detail"' in html
+    assert 'id="plugins-detail-body"' in html
+    assert 'src="/static/plugins.js"' in html
+    # Body-block regression guard: this copy only exists in plugins.html's body.
+    assert "Every plugin manifest under one directory" in html
+    # Linked from the pages that already link each other.
+    assert 'href="/ui/plugins"' in client.get("/ui/backlot").text
+    assert 'href="/ui/plugins"' in client.get("/ui/library").text
+
+
+def test_plugins_script_is_served_as_javascript(client: TestClient) -> None:
+    r = client.get("/static/plugins.js")
+    assert r.status_code == 200
+    assert "javascript" in r.headers["content-type"].lower()
+    assert "/api/editors/plugins/list" in r.text
+    assert "/api/editors/plugins/detail" in r.text
+    # Cards are built with safe DOM APIs, never by injecting server strings as HTML.
+    assert "innerHTML" not in r.text
+    assert "textContent" in r.text
+
+
+def test_plugins_list_endpoint_missing_and_real_directory(client: TestClient, tmp_path: Path) -> None:
+    missing = str(tmp_path / "no-such-plugins")
+    for params in ({"directory": missing}, {"directory": ""}, {}):
+        r = client.get("/api/editors/plugins/list", params=params)
+        assert r.status_code == 200
+        assert r.json() == {"plugins": []}
+
+    root = tmp_path / "plugins"
+    _write_plugin(
+        root,
+        "alpha",
+        {
+            "name": "alpha",
+            "version": "1.2.0",
+            "kind": "editor",
+            "entry": "main.py",
+            "description": "Alpha editor",
+            "capabilities": ["edit", "render"],
+            "workbenches": ["cut"],
+            "services": [{"name": "tts", "model": "kokoro"}],
+            "connectors": ["github"],
+        },
+    )
+    _write_plugin(root, "beta", {"name": "beta", "version": "0.1.0", "kind": "effect", "entry": "fx.py"}, entry="fx.py")
+
+    data = client.get("/api/editors/plugins/list", params={"directory": str(root)}).json()
+    assert [p["name"] for p in data["plugins"]] == ["alpha", "beta"]
+    alpha = data["plugins"][0]
+    assert alpha["version"] == "1.2.0"
+    assert alpha["kind"] == "editor"
+    assert alpha["capabilities"] == ["edit", "render"]
+    assert alpha["workbenches"] == ["cut"]
+    assert alpha["services"] == [{"name": "tts", "model": "kokoro"}]
+    assert alpha["connectors"] == ["github"]
+    assert alpha["description"] == "Alpha editor"
+    assert "root" not in alpha
+    beta = data["plugins"][1]
+    assert (beta["kind"], beta["capabilities"], beta["workbenches"], beta["services"], beta["connectors"]) == (
+        "effect",
+        [],
+        [],
+        [],
+        [],
+    )
+
+
+def test_plugins_detail_endpoint_returns_manifest_and_entry_path(client: TestClient, tmp_path: Path) -> None:
+    root = tmp_path / "plugins"
+    plugin_dir = _write_plugin(
+        root,
+        "alpha",
+        {"name": "alpha", "version": "1.0.0", "kind": "connector", "entry": "main.py", "capabilities": ["sync"]},
+    )
+
+    r = client.get("/api/editors/plugins/detail", params={"directory": str(root), "name": "alpha"})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["plugin"]["name"] == "alpha"
+    assert data["plugin"]["kind"] == "connector"
+    assert data["plugin"]["capabilities"] == ["sync"]
+    assert data["entry"] == str(plugin_dir / "main.py")
+
+    assert client.get("/api/editors/plugins/detail", params={"directory": str(root), "name": "nope"}).status_code == 404
+    missing = str(tmp_path / "missing")
+    assert client.get("/api/editors/plugins/detail", params={"directory": missing, "name": "alpha"}).status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# The Edit timeline strip (fframes audit P1 #35/#36): filmstrip, markers, scrub.
+# ---------------------------------------------------------------------------
+
+
+def test_edit_page_renders_ruler_markers_and_playhead_grip(client: TestClient) -> None:
+    r = client.get("/ui/edit")
+    assert r.status_code == 200
+    html = r.text
+    for element_id in ("tl-ruler", "tl-ruler-ticks", "tl-ruler-head", "tl-markers", "tl-highlight", "tl-playhead-grip"):
+        assert f'id="{element_id}"' in html, element_id
+    assert 'role="slider"' in html
+    assert 'aria-label="Timeline playhead"' in html
+
+
+def test_edit_timeline_script_has_filmstrip_marker_and_scrub_hooks(client: TestClient) -> None:
+    r = client.get("/static/edit_timeline.js")
+    assert r.status_code == 200
+    js = r.text
+    assert "/api/editors/timeline/thumbnails" in js
+    assert "tl-filmstrip" in js
+    assert "tl-marker" in js
+    assert "SEEK_INTERVAL_MS" in js
+    assert "seekThrottled" in js
+    assert "window.vicpTransport" in js
+
+
+def test_timeline_thumbnails_empty_for_a_missing_asset(client: TestClient, tmp_path: Path) -> None:
+    r = client.post(
+        "/api/editors/timeline/thumbnails",
+        json={"asset": str(tmp_path / "missing.mp4"), "times_s": [0.0, 1.0]},
+    )
+    assert r.status_code == 200
+    assert r.json() == []
+
+
+def test_timeline_thumbnails_returns_png_data_uris(client: TestClient, tmp_path: Path) -> None:
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg is not installed")
+    asset = tmp_path / "tiny.png"
+    Image.new("RGB", (32, 18), (10, 120, 200)).save(asset)
+    r = client.post(
+        "/api/editors/timeline/thumbnails",
+        json={"asset": str(asset), "times_s": [0.0, 1.0], "width": 16},
+    )
+    assert r.status_code == 200
+    thumbs = r.json()
+    # A still has one frame: every requested time gets the same picture back.
+    assert [thumb["t"] for thumb in thumbs] == [0.0, 1.0]
+    for thumb in thumbs:
+        assert thumb["uri"].startswith("data:image/png;base64,")
+        raw = base64.b64decode(thumb["uri"].removeprefix("data:image/png;base64,"))
+        with Image.open(io.BytesIO(raw)) as img:
+            assert img.format == "PNG"
+            assert img.width <= 16
+
+
+def test_timeline_thumbnails_skips_an_unreadable_asset(client: TestClient, tmp_path: Path) -> None:
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg is not installed")
+    broken = tmp_path / "broken.mp4"
+    broken.write_bytes(b"not a video")
+    r = client.post("/api/editors/timeline/thumbnails", json={"asset": str(broken), "times_s": [0.0]})
+    assert r.status_code == 200
+    assert r.json() == []

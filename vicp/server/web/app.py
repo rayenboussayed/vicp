@@ -367,6 +367,11 @@ def create_app(svc: Service) -> FastAPI:
     async def library_page(request: Request) -> HTMLResponse:
         return page(request, "library.html")
 
+    @app.get("/ui/plugins", response_class=HTMLResponse)
+    async def plugins_page(request: Request) -> HTMLResponse:
+        plugins_dir = Path(__file__).resolve().parents[3] / "plugins"
+        return page(request, "plugins.html", plugins_dir=str(plugins_dir))
+
     # -------------------------------------------------------------------------------- editors/backlot
     from .backlot import router as backlot_router
     from .canvas_editor import router as canvas_router

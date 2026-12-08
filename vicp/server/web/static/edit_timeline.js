@@ -1,7 +1,10 @@
 /* Edit-page timeline strip.
    Renders a Timeline as one row of clip blocks per layer, keeps a single working
    timeline in sync with the JSON textarea, and drives trim / split / reorder
-   through the existing /api/edit/timeline/* endpoints. Vanilla JS, no build step. */
+   through the existing /api/edit/timeline/* endpoints. Dragging the ruler or the
+   playhead scrubs the transport (via window.vicpTransport.seek, throttled to
+   ~10 fps), image/video clip blocks carry filmstrip thumbnails, and every layer
+   boundary gets a scene marker. Vanilla JS, no build step. */
 (() => {
   "use strict";
 
@@ -14,8 +17,12 @@
     trim: "/api/edit/timeline/trim",
     split: "/api/edit/timeline/split",
     reorder: "/api/edit/timeline/reorder",
+    thumbnails: "/api/editors/timeline/thumbnails",
   };
   const LANE_H = 26;
+  const SEEK_INTERVAL_MS = 100; // ~10 fps while dragging
+  const THUMB_WIDTH = 64;
+  const THUMBS_PER_CLIP = 4;
   const HUES = ["var(--color-secondary)", "var(--color-info)", "var(--color-accent)", "var(--color-primary)"];
   const ACTION_LABELS = {
     "trim-in": "Trimmed in",
@@ -32,6 +39,12 @@
     status: el("tl-status"),
     json: el("tl-json"),
     playhead: el("tl-playhead"),
+    highlight: el("tl-highlight"),
+    markers: el("tl-markers"),
+    ruler: el("tl-ruler"),
+    rulerTicks: el("tl-ruler-ticks"),
+    rulerHead: el("tl-ruler-head"),
+    position: el("transport-position"),
     scrubber: el("transport-scrubber"),
     toolbar: el("tl-toolbar"),
     load: el("tl-load"),
@@ -42,15 +55,25 @@
     moveRight: el("tl-move-right"),
   };
 
-  const state = { timeline: null, selectedId: null, busy: false };
+  const state = {
+    timeline: null,
+    selectedId: null,
+    busy: false,
+    frame: 0,
+    dragging: false,
+    thumbs: new Map(),
+  };
+
+  let seekTimer = 0;
+  let lastSeekAt = 0;
+  let pendingSeek = null;
 
   function clamp(value, low, high) {
     return Math.max(low, Math.min(high, value));
   }
 
   function playhead() {
-    const value = Number.parseInt(ui.scrubber ? ui.scrubber.value : "0", 10);
-    return Number.isFinite(value) ? Math.max(0, value) : 0;
+    return state.frame;
   }
 
   function duration() {
@@ -89,6 +112,215 @@
     return data;
   }
 
+  // ---------------------------------------------------------------- transport
+  function flushSeek(now) {
+    lastSeekAt = now;
+    if (pendingSeek === null) return;
+    const frame = pendingSeek;
+    pendingSeek = null;
+    if (window.vicpTransport && typeof window.vicpTransport.seek === "function") {
+      void window.vicpTransport.seek(frame);
+    }
+  }
+
+  function seekThrottled(frame) {
+    pendingSeek = frame;
+    const now = performance.now();
+    const wait = SEEK_INTERVAL_MS - (now - lastSeekAt);
+    if (wait <= 0) {
+      flushSeek(now);
+    } else if (!seekTimer) {
+      seekTimer = window.setTimeout(() => {
+        seekTimer = 0;
+        flushSeek(performance.now());
+      }, wait);
+    }
+  }
+
+  function setPlayhead(frame, { seek = false } = {}) {
+    const total = duration();
+    const at = clamp(Math.round(Number(frame) || 0), 0, total);
+    state.frame = at;
+    if (ui.scrubber) ui.scrubber.value = String(at);
+    if (ui.position) ui.position.textContent = `${at} / ${total}`;
+    updatePlayhead();
+    if (seek) seekThrottled(at);
+  }
+
+  function frameAt(clientX) {
+    const rect = strip.getBoundingClientRect();
+    if (rect.width <= 0) return 0;
+    return clamp(Math.round(((clientX - rect.left) / rect.width) * duration()), 0, duration());
+  }
+
+  // ---------------------------------------------------------------- scrubbing
+  function startScrub(event) {
+    if (!state.timeline || event.button !== 0) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target && target.closest("button")) return; // clip / marker clicks win over scrubbing
+    event.preventDefault();
+    state.dragging = true;
+    // Capture on the strip even when the press was on the ruler, so pointermove stays here.
+    strip.setPointerCapture(event.pointerId);
+    ui.ruler?.focus({ preventScroll: true });
+    setPlayhead(frameAt(event.clientX), { seek: true });
+  }
+
+  function endScrub(event) {
+    if (!state.dragging) return;
+    state.dragging = false;
+    if (strip.hasPointerCapture(event.pointerId)) strip.releasePointerCapture(event.pointerId);
+    flushSeek(performance.now());
+  }
+
+  strip.addEventListener("pointerdown", startScrub);
+  ui.ruler?.addEventListener("pointerdown", startScrub);
+  strip.addEventListener("pointermove", (event) => {
+    if (!state.dragging) return;
+    setPlayhead(frameAt(event.clientX), { seek: true });
+  });
+  strip.addEventListener("pointerup", endScrub);
+  strip.addEventListener("pointercancel", endScrub);
+
+  ui.ruler?.addEventListener("keydown", (event) => {
+    const fps = state.timeline ? state.timeline.fps : 30;
+    let target = null;
+    if (event.key === "ArrowLeft" || event.key === "ArrowDown") target = state.frame - 1;
+    else if (event.key === "ArrowRight" || event.key === "ArrowUp") target = state.frame + 1;
+    else if (event.key === "PageUp") target = state.frame + fps;
+    else if (event.key === "PageDown") target = state.frame - fps;
+    else if (event.key === "Home") target = 0;
+    else if (event.key === "End") target = duration();
+    else return;
+    event.preventDefault();
+    setPlayhead(target, { seek: true });
+  });
+
+  // ---------------------------------------------------------------- scene marks
+  function boundaries() {
+    const frames = new Set();
+    for (const layer of state.timeline ? state.timeline.layers : []) {
+      frames.add(clamp(layer.start_f, 0, duration()));
+      frames.add(clamp(layer.end_f, 0, duration()));
+    }
+    return [...frames].sort((a, b) => a - b);
+  }
+
+  function renderMarkers() {
+    const marks = boundaries();
+    if (ui.markers) {
+      ui.markers.replaceChildren();
+      for (const frame of marks) {
+        const marker = document.createElement("button");
+        marker.type = "button";
+        marker.className = "tl-marker";
+        marker.tabIndex = -1;
+        marker.dataset.frame = String(frame);
+        marker.title = `Scene boundary · frame ${frame} · click to jump`;
+        marker.setAttribute("aria-hidden", "true");
+        marker.style.cssText =
+          "position:absolute;top:0;bottom:0;border:0;padding:0;background:transparent;cursor:pointer;" +
+          `pointer-events:auto;left:${(100 * frame) / duration()}%;width:9px;margin-left:-4px;`;
+        const line = document.createElement("span");
+        line.style.cssText =
+          "position:absolute;left:4px;top:0;bottom:0;width:1px;" +
+          "border-left:1px dashed color-mix(in oklab, var(--color-base-content) 45%, transparent);";
+        marker.append(line);
+        marker.addEventListener("click", () => setPlayhead(frame, { seek: true }));
+        ui.markers.append(marker);
+      }
+    }
+    if (ui.rulerTicks) {
+      ui.rulerTicks.replaceChildren();
+      for (const frame of marks) {
+        const tick = document.createElement("span");
+        tick.className = "tl-tick";
+        tick.style.left = `${(100 * frame) / duration()}%`;
+        ui.rulerTicks.append(tick);
+      }
+    }
+  }
+
+  // Keyboard shortcuts in the fframes spirit: , . step a frame, [ ] jump scenes.
+  document.addEventListener("keydown", (event) => {
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+    const target = event.target;
+    if (target instanceof HTMLElement && target.closest("input, textarea, select, [contenteditable='true']")) return;
+    if (!state.timeline) return;
+    const marks = boundaries();
+    if (event.key === "," || event.key === ".") {
+      event.preventDefault();
+      setPlayhead(state.frame + (event.key === "." ? 1 : -1), { seek: true });
+    } else if (event.key === "[" || event.key === "]") {
+      const next =
+        event.key === "]"
+          ? marks.find((frame) => frame > state.frame)
+          : [...marks].reverse().find((frame) => frame < state.frame);
+      if (next !== undefined) {
+        event.preventDefault();
+        setPlayhead(next, { seek: true });
+      }
+    }
+  });
+
+  // ---------------------------------------------------------------- filmstrip
+  function filmTimes(layer) {
+    const source = layer.source || {};
+    if (source.kind === "image") return [0];
+    const start = Number(source.start_s) || 0;
+    const speed = Number(source.speed) || 1;
+    const end = Number(source.end_s);
+    const fps = state.timeline ? state.timeline.fps : 30;
+    const span = Math.max(1, layer.end_f - layer.start_f);
+    const times = new Set();
+    for (let i = 0; i < THUMBS_PER_CLIP; i += 1) {
+      const offset = (((i + 0.5) / THUMBS_PER_CLIP) * span * speed) / fps;
+      let at = start + offset;
+      if (Number.isFinite(end)) at = source.reverse ? Math.max(start, end - offset) : Math.min(end - 0.001, at);
+      times.add(Math.round(Math.max(0, at) * 100) / 100);
+    }
+    return [...times];
+  }
+
+  async function fetchThumbnails(asset, times) {
+    try {
+      const response = await fetch(ENDPOINTS.thumbnails, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "HX-Request": "true" },
+        body: JSON.stringify({ asset, times_s: times, width: THUMB_WIDTH }),
+      });
+      if (!response.ok) return [];
+      const data = await response.json();
+      return Array.isArray(data) ? data : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async function loadFilmstrip(button, layer) {
+    const source = layer.source || {};
+    const asset = typeof source.asset === "string" ? source.asset : "";
+    if (!asset) return;
+    const times = filmTimes(layer);
+    const key = `${asset}|${times.join(",")}`;
+    if (!state.thumbs.has(key)) state.thumbs.set(key, fetchThumbnails(asset, times));
+    const thumbs = await state.thumbs.get(key);
+    if (!button.isConnected || button.dataset.layerId !== layer.id || !thumbs.length) return;
+    const film = button.querySelector(".tl-filmstrip");
+    if (!film) return;
+    film.replaceChildren(
+      ...thumbs.map((thumb) => {
+        const img = document.createElement("img");
+        img.src = thumb.uri;
+        img.alt = "";
+        img.draggable = false;
+        img.style.cssText = "height:100%;flex:1 1 0;min-width:0;object-fit:cover;";
+        return img;
+      }),
+    );
+  }
+
+  // ---------------------------------------------------------------- rendering
   function updateMeta() {
     if (!ui.meta) return;
     const timeline = state.timeline;
@@ -106,6 +338,7 @@
     const timeline = state.timeline;
     if (!timeline) {
       strip.style.removeProperty("height");
+      renderMarkers();
       updateMeta();
       return;
     }
@@ -121,13 +354,14 @@
       const button = document.createElement("button");
       button.type = "button";
       button.dataset.layerId = layer.id;
+      button.dataset.startF = String(layer.start_f);
+      button.dataset.endF = String(layer.end_f);
       button.setAttribute("aria-pressed", String(isSelected));
       button.setAttribute(
         "aria-label",
         `Clip ${layer.id}, ${kind}, frames ${layer.start_f} to ${layer.end_f}${isSelected ? ", selected" : ""}`,
       );
       button.title = `${layer.id} · ${kind} · ${layer.start_f}–${layer.end_f} · z ${layer.z}`;
-      button.textContent = `${layer.id} · ${kind}`;
       button.style.cssText = [
         "position:absolute",
         "overflow:hidden",
@@ -147,18 +381,58 @@
         `border:1px solid ${isSelected ? "var(--color-primary)" : hue}`,
         `color:${isSelected ? "var(--color-primary-content)" : "var(--color-base-content)"}`,
       ].join(";");
+
+      const film = document.createElement("span");
+      film.className = "tl-filmstrip";
+      film.setAttribute("aria-hidden", "true");
+      film.style.cssText =
+        "position:absolute;inset:0;display:flex;overflow:hidden;pointer-events:none;opacity:.6;";
+
+      const label = document.createElement("span");
+      label.textContent = `${layer.id} · ${kind}`;
+      label.style.cssText = "position:relative;text-shadow:0 1px 2px var(--color-base-100);";
+
+      button.append(film, label);
       button.addEventListener("click", () => select(layer.id));
       clips.append(button);
+
+      const source = layer.source || {};
+      if ((source.kind === "image" || source.kind === "video") && source.asset) {
+        void loadFilmstrip(button, layer);
+      }
     });
+    renderMarkers();
     updateMeta();
   }
 
   function updatePlayhead() {
+    const total = duration();
+    const at = clamp(playhead(), 0, total);
+    const left = `${(100 * at) / total}%`;
     if (ui.playhead) {
-      const total = duration();
-      const at = clamp(playhead(), 0, total);
-      ui.playhead.style.left = `${(100 * at) / total}%`;
+      ui.playhead.style.left = left;
       ui.playhead.hidden = !state.timeline;
+    }
+    if (ui.rulerHead) {
+      ui.rulerHead.style.left = left;
+      ui.rulerHead.hidden = !state.timeline;
+    }
+    if (ui.highlight) {
+      ui.highlight.hidden = !state.timeline;
+      ui.highlight.style.left = left;
+      ui.highlight.style.width = `${Math.max(2, 100 / total)}%`;
+      ui.highlight.style.borderLeft = "2px solid var(--color-primary)";
+      ui.highlight.style.background = "color-mix(in oklab, var(--color-primary) 16%, transparent)";
+    }
+    if (ui.ruler) {
+      ui.ruler.setAttribute("aria-valuemax", String(total));
+      ui.ruler.setAttribute("aria-valuenow", String(at));
+      ui.ruler.setAttribute("aria-valuetext", `Frame ${at} of ${total}`);
+    }
+    for (const block of clips.querySelectorAll("button[data-layer-id]")) {
+      const start = Number(block.dataset.startF);
+      const end = Number(block.dataset.endF);
+      block.classList.toggle("tl-current", at >= start && at < end);
     }
     syncActions();
   }
@@ -189,6 +463,7 @@
     state.timeline = { ...timeline, layers: Array.isArray(timeline.layers) ? timeline.layers : [] };
     const ids = state.timeline.layers.map((layer) => layer.id);
     if (!ids.includes(state.selectedId)) state.selectedId = ids[0] || null;
+    state.frame = clamp(state.frame, 0, duration());
     if (ui.textarea) ui.textarea.value = JSON.stringify(state.timeline, null, 2);
     render();
     updatePlayhead();
@@ -272,8 +547,14 @@
   ui.split?.addEventListener("click", () => void run("split"));
   ui.moveLeft?.addEventListener("click", () => void run("move-left"));
   ui.moveRight?.addEventListener("click", () => void run("move-right"));
-  ui.scrubber?.addEventListener("input", updatePlayhead);
-  ui.scrubber?.addEventListener("change", updatePlayhead);
+  ui.scrubber?.addEventListener("input", () => {
+    state.frame = clamp(Number.parseInt(ui.scrubber.value, 10) || 0, 0, duration());
+    updatePlayhead();
+  });
+  ui.scrubber?.addEventListener("change", () => {
+    state.frame = clamp(Number.parseInt(ui.scrubber.value, 10) || 0, 0, duration());
+    updatePlayhead();
+  });
   ui.toolbar?.addEventListener("keydown", (event) => {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     const buttons = Array.from(ui.toolbar.querySelectorAll("button:not([disabled])"));

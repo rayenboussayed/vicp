@@ -7,6 +7,9 @@ core/media and is invoked via the job queue.
 
 from __future__ import annotations
 
+import base64
+import io
+import tempfile
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -683,6 +686,59 @@ def thumbnails_plan_endpoint(body: ThumbnailBody) -> dict[str, Any]:
     return {"candidates": plan.candidate_times, "chosen_s": plan.chosen_s, "score": plan.score, "reason": plan.reason}
 
 
+_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".avif"}
+
+
+class TimelineThumbnailsBody(BaseModel):
+    asset: str
+    times_s: list[float] = []
+    width: int = 96
+
+
+def _png_data_uri(frame_path: Path, width: int) -> str | None:
+    """A ``data:image/png;base64`` URI of *frame_path* scaled to *width*, or ``None`` when unreadable."""
+    from PIL import Image
+
+    try:
+        with Image.open(frame_path) as img:
+            thumb = img.convert("RGBA")
+    except OSError:
+        return None
+    thumb.thumbnail((width, width * 4))
+    buffer = io.BytesIO()
+    thumb.save(buffer, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+
+
+@router.post("/timeline/thumbnails")
+def timeline_thumbnails_endpoint(body: TimelineThumbnailsBody) -> list[dict[str, Any]]:
+    """Filmstrip stills of *asset* at *times_s*, each as ``{"t": seconds, "uri": data-uri-png}``.
+
+    The strip on the Edit page is decoration: a missing file returns ``[]``, and a time past
+    the clip's end or a failing ffmpeg only drops that one thumbnail, never the request.
+    Image assets have a single frame, so they are always sampled at zero.
+    """
+    path = Path(body.asset).expanduser()
+    if not path.is_file():
+        return []
+    from ...core.frame_inspect import extract_frame
+
+    ffmpeg = Settings().ffmpeg
+    still = path.suffix.lower() in _IMAGE_SUFFIXES
+    thumbs: list[dict[str, Any]] = []
+    with tempfile.TemporaryDirectory(prefix="vicp-thumbs-") as tmp:
+        for i, at_s in enumerate((body.times_s or [0.0])[:24]):
+            frame = Path(tmp) / f"thumb_{i:02d}.png"
+            try:
+                extract_frame(str(path), 0.0 if still else max(0.0, at_s), str(frame), ffmpeg)
+            except RuntimeError:
+                continue
+            uri = _png_data_uri(frame, body.width) if frame.is_file() else None
+            if uri is not None:
+                thumbs.append({"t": at_s, "uri": uri})
+    return thumbs
+
+
 class ChaptersBody(BaseModel):
     cues: list[tuple[float, float, str]]
     min_gap_s: float = 30.0
@@ -1320,6 +1376,28 @@ def plugin_discover_endpoint(body: PluginBody) -> dict[str, Any]:
     from ...core.plugin_manifest import discover, to_dict
 
     return {"plugins": [to_dict(m) for m in discover(body.directory)]}
+
+
+@router.get("/plugins/list")
+def plugin_list_endpoint(directory: str = "") -> dict[str, Any]:
+    """Every valid plugin manifest under ``directory``; a missing directory is an empty list."""
+    from ...core.plugin_manifest import discover, to_dict
+
+    if not directory.strip():
+        return {"plugins": []}
+    return {"plugins": [to_dict(m) for m in discover(directory)]}
+
+
+@router.get("/plugins/detail")
+def plugin_detail_endpoint(directory: str = "", name: str = "") -> dict[str, Any]:
+    """One plugin manifest plus the resolved path of its entry file."""
+    from ...core.plugin_manifest import discover_entries, to_dict
+
+    if directory.strip() and name.strip():
+        for manifest, entry_path in discover_entries(directory):
+            if manifest.name == name:
+                return {"plugin": to_dict(manifest), "entry": str(entry_path)}
+    raise HTTPException(status_code=404, detail="plugin not found")
 
 
 @router.get("/commands/search")

@@ -15,7 +15,6 @@ from typing import Any
 
 from vicp.core.pipelines.checkpoint import Checkpoint
 from vicp.core.pipelines.runner import StageResult
-from vicp.core.profiles import get_profile
 from vicp.core.qc import slideshow_risk_score
 
 # Caption preset each short-form platform expects when the operator did not name one.
@@ -103,24 +102,296 @@ def scene_plan_handler(cp: Checkpoint) -> StageResult:
     return StageResult(stage="scene_plan", ok=True, data=cp.data)
 
 
+# Composition each storyboard shot type gets, and the kinetic-type preset that suits it.
+_SHOT_LAYOUTS: dict[str, str] = {
+    "wide": "full",
+    "medium": "lower_third",
+    "close": "pip_corner",
+    "detail": "sidebar",
+    "action": "split_horizontal",
+    "title": "title_center",
+}
+_SHOT_TYPOGRAPHY: dict[str, str] = {
+    "wide": "blur_in",
+    "medium": "word_pop",
+    "close": "slide_mask",
+    "detail": "highlight_sweep",
+    "action": "scale_snap",
+    "title": "scale_snap",
+}
+_DEFAULT_EXPLAINER_SIZE = (1920, 1080)
+
+
+def _storyboard_shots(value: Any) -> list[dict[str, Any]]:
+    """Shot dicts from a storyboard (``shots``) or a legacy scene plan (``scenes``)."""
+    plan = _mapping(value)
+    raw = plan.get("shots") if plan.get("shots") is not None else plan.get("scenes")
+    return [item for item in _items(raw) if isinstance(item, dict)]
+
+
+def _shot_key(shot: dict[str, Any], fallback: int) -> str:
+    """Stable scene id for a shot: its ``index``/``id``, else its position."""
+    return str(shot.get("index", shot.get("id", fallback)))
+
+
 def assets_handler(cp: Checkpoint) -> StageResult:
-    plan = cp.data.get("scene_plan", {})
-    # Support both the storyboard ("shots" + "index") and legacy ("scenes" + "id") shapes.
-    scenes = plan.get("shots") or plan.get("scenes") or []
-    ids = [s.get("index", s.get("id")) for s in scenes]
-    cp.data["assets"] = [{"scene": sid, "image": f"img_{sid}.png", "audio": f"vo_{sid}.wav"} for sid in ids]
+    """Plan one asset set per storyboard shot from the layout, typography and caption modules.
+
+    Every shot gets a real composition plan -- layout regions in pixels, a kinetic
+    typography preset, the caption preset with its ASS header and its text measured
+    and wrapped -- next to the deterministic image/audio asset names. Generation
+    itself belongs to the provider layer, so no file is claimed to exist here.
+    """
+    from vicp.core import layouts, text_layout, typography
+    from vicp.core.caption_styles import get_style, list_styles, to_ass_header
+
+    shots = _storyboard_shots(cp.data.get("scene_plan"))
+    platform = str(cp.data.get("platform") or "youtube_1080p")
+    requested = str(cp.data.get("caption_style") or _CAPTION_BY_PLATFORM.get(platform, "clean"))
+    style = get_style(requested) or get_style("clean")
+    width = _even_dimension(cp.data.get("width"), _DEFAULT_EXPLAINER_SIZE[0])
+    height = _even_dimension(cp.data.get("height"), _DEFAULT_EXPLAINER_SIZE[1])
+    ass_header = ""
+    if style is not None:
+        try:
+            ass_header = to_ass_header(style, width, height)
+        except ValueError:
+            ass_header = ""
+    assets: list[dict[str, Any]] = []
+    for i, shot in enumerate(shots):
+        sid = _shot_key(shot, i)
+        shot_type = str(shot.get("shot_type") or "")
+        layout = layouts.get_layout(_SHOT_LAYOUTS.get(shot_type, "full"))
+        if layout is None or not layout.boxes:
+            layout = layouts.get_layout("full")
+        if layout is None or not layout.boxes:
+            continue
+        region = "title" if "title" in layout.boxes else next(iter(layout.boxes))
+        box = layouts.to_pixels(layout.boxes[region], width, height)
+        line = str(shot.get("line") or shot.get("prompt") or "")
+        query = text_layout.FontQuery(
+            family=style.font if style is not None else "Inter",
+            size=max(8, box["h"] // 3),
+        )
+        fitted = text_layout.fit(line or " ", max(1, box["w"]), max(1, box["h"]), query, min_size=8)
+        block = text_layout.layout_block(line or " ", max(1, box["w"]), fitted, align=text_layout.TextAlign.CENTER)
+        animation = typography.get_animation(_SHOT_TYPOGRAPHY.get(shot_type, "word_pop"))
+        assets.append(
+            {
+                "scene": sid,
+                "image": f"img_{sid}.png",
+                "audio": f"vo_{sid}.wav",
+                "layout": layout.name,
+                "layout_region": region,
+                "layout_boxes": {name: layouts.to_pixels(b, width, height) for name, b in layout.boxes.items()},
+                "layout_errors": layouts.validate_layout(layout),
+                "typography": animation.name if animation is not None else None,
+                "animation": (
+                    {
+                        "enter": animation.enter,
+                        "exit": animation.exit,
+                        "stagger_s": animation.stagger_s,
+                        "duration_f": animation.duration_f,
+                        "ease": animation.ease,
+                    }
+                    if animation is not None
+                    else None
+                ),
+                "caption_style": style.name if style is not None else None,
+                "text": {
+                    "line": line,
+                    "font": fitted.family,
+                    "size": fitted.size,
+                    "line_count": block.line_count,
+                    "height": round(block.height, 3),
+                    "lines": block.lines,
+                },
+            }
+        )
+    cp.data["assets"] = assets
+    cp.data["asset_style"] = {
+        "platform": platform,
+        "caption_style": style.name if style is not None else None,
+        "ass_header": ass_header,
+        "available_captions": list_styles(),
+        "available_layouts": layouts.list_layouts(),
+        "available_typography": typography.list_animations(),
+        "size": [width, height],
+    }
     return StageResult(stage="assets", ok=True, data=cp.data)
 
 
 def edit_handler(cp: Checkpoint) -> StageResult:
-    profile = get_profile("youtube_1080p")
-    cp.data["edit"] = {"profile": profile.name if profile else None, "timeline": "timeline.json"}
+    """Assemble the explainer Timeline: a moving background plus one styled text layer per shot.
+
+    The delivery profile sets fps and frame size; each shot's text sits in the middle of
+    its planned layout region, styled by the caption preset chosen in the asset stage.
+    """
+    from vicp.core.caption_styles import get_style
+    from vicp.core.profiles import get_profile
+    from vicp.core.schemas import (
+        Captions,
+        GradientSource,
+        Idle,
+        Layer,
+        Motion,
+        TextSource,
+        Timeline,
+        Transform,
+        Word,
+    )
+    from vicp.core.typography import word_times
+
+    profile_name = str(cp.data.get("platform_profile") or cp.data.get("platform") or "youtube_1080p")
+    profile = get_profile(profile_name) or get_profile("youtube_1080p")
+    fps = _bounded_int(cp.data.get("fps"), profile.fps if profile is not None else 30, 1, 120)
+    width = _even_dimension(cp.data.get("width"), profile.width if profile is not None else 1920)
+    height = _even_dimension(cp.data.get("height"), profile.height if profile is not None else 1080)
+    shots = _storyboard_shots(cp.data.get("scene_plan"))
+    assets = [item for item in _items(cp.data.get("assets")) if isinstance(item, dict)]
+    style_name = _mapping(cp.data.get("asset_style")).get("caption_style") or cp.data.get("caption_style") or "clean"
+    caption_style = get_style(str(style_name)) or get_style("clean")
+    layers: list[Layer] = []
+    cursor = 0
+    for i, shot in enumerate(shots):
+        duration = _as_float(shot.get("duration_s"), 0.0)
+        if duration <= 0:
+            word_count = len(str(shot.get("line") or "").split())
+            duration = max(1.5, min(6.0, word_count / 2.5 if word_count else 2.0))
+        frames = max(1, round(duration * fps))
+        asset = assets[i] if i < len(assets) else {}
+        text_data = _mapping(asset.get("text"))
+        line = str(text_data.get("line") or shot.get("line") or shot.get("prompt") or f"Shot {i + 1}")
+        regions = _mapping(asset.get("layout_boxes"))
+        region = _mapping(regions.get(str(asset.get("layout_region") or "frame")))
+        center_y = 0.5
+        if _as_int(region.get("h")) > 0:
+            center_y = min(0.95, max(0.05, (_as_float(region.get("y")) + _as_float(region.get("h")) / 2) / height))
+        layers.append(
+            Layer(
+                id=f"shot_{i}",
+                start_f=cursor,
+                end_f=cursor + frames,
+                z=1,
+                source=TextSource(
+                    text=line[:2000] or " ",
+                    font=caption_style.font if caption_style is not None else None,
+                    size=min(0.3, max(0.03, (_as_int(text_data.get("size")) or 48) / height)),
+                    color=caption_style.color if caption_style is not None else "#ffffff",
+                    stroke=0.08,
+                    align="center",
+                ),
+                transform=Transform(y=center_y),
+                enter=Motion(type="pop", frames=min(12, frames)),
+                idle=Idle(type="float", amount=0.5),
+            )
+        )
+        cursor += frames
+    duration_f = max(1, cursor)
+    layers.insert(
+        0,
+        Layer(
+            id="bg",
+            start_f=0,
+            end_f=duration_f,
+            z=0,
+            source=GradientSource(colors=["#101828", "#1d3557"], speed=12.0),
+        ),
+    )
+    script_lines = [str(line) for line in _items(_mapping(cp.data.get("script")).get("lines")) if str(line).strip()]
+    if not script_lines:
+        script_lines = [str(shot.get("line")) for shot in shots if shot.get("line")]
+    words: list[Word] = []
+    offset = 0.0
+    for line in script_lines:
+        timed = word_times(line.split(), offset, 2.5)
+        words.extend(
+            Word(w=str(item["w"]), start=_as_float(item["start_s"]), end=_as_float(item["end_s"])) for item in timed
+        )
+        offset = _as_float(timed[-1]["end_s"]) if timed else offset
+    captions = None
+    if words and caption_style is not None:
+        captions = Captions(
+            words=words[:500],
+            font=caption_style.font,
+            size=caption_style.size_ratio,
+            color=caption_style.color,
+            highlight=caption_style.highlight,
+            max_words=caption_style.max_words,
+            y={"bottom": 0.86, "center": 0.5, "top": 0.12}[caption_style.position],
+        )
+    timeline = Timeline(
+        fps=fps,
+        width=width,
+        height=height,
+        duration_f=duration_f,
+        layers=layers,
+        captions=captions,
+    )
+    cp.data["edit"] = {
+        "profile": profile.name if profile is not None else None,
+        "timeline": timeline.model_dump(mode="json"),
+        "timeline_file": "timeline.json",
+        "fps": fps,
+        "size": [width, height],
+        "duration_s": round(timeline.duration_s, 3),
+        "layers": len(timeline.layers),
+        "shots": len(shots),
+        "caption_words": len(words),
+    }
     return StageResult(stage="edit", ok=True, data=cp.data)
 
 
 def compose_handler(cp: Checkpoint) -> StageResult:
-    cp.data["compose"] = {"output": "final.mp4", "qc": "passed"}
-    return StageResult(stage="compose", ok=True, data=cp.data)
+    """Gate the assembled explainer against its delivery promise, then render it when asked.
+
+    The pre-compose gate checks the promise (teacher explainer), the slideshow risk
+    implied by the layer count and the ffmpeg renderer. A render needs ``out_dir``;
+    without it the recorded plan is the deliverable and the stage says so.
+    """
+    from vicp.core.delivery_promise import PROMISES, PromiseType
+    from vicp.core.precompose import precompose_gate
+    from vicp.core.schemas import Timeline
+
+    edit = _mapping(cp.data.get("edit"))
+    raw_timeline = edit.get("timeline")
+    timeline: Timeline | None = None
+    if isinstance(raw_timeline, dict):
+        try:
+            timeline = Timeline.model_validate(raw_timeline)
+        except ValueError:
+            timeline = None
+    layers = len(timeline.layers) if timeline is not None else 0
+    promise = PROMISES[PromiseType.TEACHER_EXPLAINER]
+    gate = precompose_gate(
+        promise=promise,
+        motion_ratio=1.0 if layers else 0.0,
+        slideshow_risk={
+            "repetition": min(1.0, layers / 10.0),
+            "weak_motion": 0.0 if layers else 1.0,
+            "shot_intent": 0.8 if layers > 1 else 0.2,
+        },
+        renderer_available=shutil.which("ffmpeg") is not None,
+    )
+    compose: dict[str, Any] = {
+        "output": "final.mp4",
+        "qc": "passed" if gate.ok else "blocked",
+        "promise": promise.promise_type.value,
+        "gate": {"ok": gate.ok, "blockers": gate.blockers, "warnings": gate.warnings},
+        "rendered": False,
+        "layers": layers,
+        "duration_s": round(timeline.duration_s, 3) if timeline is not None else 0.0,
+    }
+    cp.data["compose"] = compose
+    if timeline is None or not layers:
+        return StageResult(
+            stage="compose", ok=True, message="no media rendered: empty explainer timeline", data=cp.data
+        )
+    if not gate.ok:
+        return StageResult(
+            stage="compose", ok=True, message=f"delivery gate blocked: {'; '.join(gate.blockers)}", data=cp.data
+        )
+    return _render_timeline(cp, timeline, {}, stage="compose", section=compose, output_name="final.mp4")
 
 
 def avatar_script_handler(cp: Checkpoint) -> StageResult:
@@ -297,9 +568,61 @@ def clip_rank_handler(cp: Checkpoint) -> StageResult:
     return StageResult(stage="rank", ok=True, data=cp.data)
 
 
+def _clip_timeline(
+    clip_id: str,
+    start: float,
+    end: float,
+    *,
+    fps: int,
+    width: int,
+    height: int,
+    cues: list[dict[str, Any]],
+) -> Any:
+    """One Timeline for a clip range: the source fragment plus its overlapping caption words."""
+    from vicp.core.schemas import Captions, Layer, Timeline, VideoSource, Word
+
+    frames = max(1, round((end - start) * fps))
+    words: list[Word] = []
+    for cue in cues:
+        cue_start = _as_float(cue.get("start"))
+        cue_end = _as_float(cue.get("end"))
+        if cue_end <= start or cue_start >= end:
+            continue
+        for word in _items(cue.get("words")):
+            if not isinstance(word, dict):
+                continue
+            word_start = max(start, _as_float(word.get("start"))) - start
+            word_end = min(end, _as_float(word.get("end"))) - start
+            text = str(word.get("w") or "").strip()
+            if text and word_end > word_start:
+                words.append(Word(w=text, start=round(word_start, 3), end=round(word_end, 3)))
+    return Timeline(
+        fps=fps,
+        width=width,
+        height=height,
+        duration_f=frames,
+        layers=[
+            Layer(
+                id=f"clip_{clip_id}",
+                start_f=0,
+                end_f=frames,
+                source=VideoSource(asset="source", start_s=round(start, 3), end_s=round(end, 3)),
+            )
+        ],
+        captions=Captions(words=words, max_words=4) if words else None,
+    )
+
+
 def clip_cut_handler(cp: Checkpoint) -> StageResult:
-    """Spread cuts across the source and snap every boundary to the beat grid when there is one."""
+    """Build one clip range per ranked candidate (or spread across the source) and snap to the beat grid.
+
+    Candidates that carry their own ``start``/``end`` keep that range; the rest are spread
+    evenly over the source duration at ``clip_length_s`` each. Every surviving clip also
+    gets a ready Timeline dict (source fragment, delivery fps/size, overlapping caption
+    words) so the compose stage can render it unchanged.
+    """
     from vicp.core.music_sync import snap_cuts_to_beats
+    from vicp.core.profiles import get_profile
 
     cands = [c for c in _items(_mapping(cp.data.get("rank")).get("candidates")) if isinstance(c, dict)]
     length = _as_float(cp.data.get("clip_length_s"), 30.0)
@@ -309,12 +632,18 @@ def clip_cut_handler(cp: Checkpoint) -> StageResult:
     step = max(length, source_duration / len(cands)) if source_duration > 0 and cands else length
     clips: list[dict[str, Any]] = []
     for i, cand in enumerate(cands):
-        start = round(i * step, 3)
-        end = round(start + length, 3)
+        declared_start = _finite_float(cand.get("start"), -1.0)
+        declared_end = _finite_float(cand.get("end"), -1.0)
+        if declared_start >= 0.0 and declared_end > declared_start:
+            start, end = declared_start, declared_end
+        else:
+            start, end = round(i * step, 3), round(i * step + length, 3)
         if source_duration > 0:
             end = min(end, round(source_duration, 3))
             start = min(start, max(0.0, end - 0.5))
-        clips.append({"id": cand.get("id", str(i)), "start": start, "end": end})
+        if end <= start:
+            continue
+        clips.append({"id": cand.get("id", str(i)), "start": round(start, 3), "end": round(end, 3)})
     beat_grid = cp.data.get("beat_grid")
     beats = [b for b in _items(_mapping(beat_grid).get("beats_s")) if isinstance(b, (int, float))]
     snapped = False
@@ -331,7 +660,35 @@ def clip_cut_handler(cp: Checkpoint) -> StageResult:
         snapped = plan.snapped
         beats_used = len(plan.beats_used)
         off_beat = plan.off_beat
-    cp.data["cut"] = {"clips": clips, "snapped": snapped, "beats_used": beats_used, "off_beat": off_beat}
+    cut: dict[str, Any] = {"clips": clips, "snapped": snapped, "beats_used": beats_used, "off_beat": off_beat}
+    if clips:
+        profile = get_profile(str(cp.data.get("platform") or "youtube_shorts")) or get_profile("youtube_shorts")
+        fps = _bounded_int(cp.data.get("fps"), profile.fps if profile is not None else 30, 1, 120)
+        width = _even_dimension(cp.data.get("width"), profile.width if profile is not None else 1080)
+        height = _even_dimension(cp.data.get("height"), profile.height if profile is not None else 1920)
+        cues = _talk_cues(cp)
+        timelines: list[dict[str, Any]] = []
+        for clip in clips:
+            timeline = _clip_timeline(
+                str(clip["id"]),
+                _as_float(clip["start"]),
+                _as_float(clip["end"]),
+                fps=fps,
+                width=width,
+                height=height,
+                cues=cues,
+            )
+            timelines.append(
+                {
+                    "id": clip["id"],
+                    "fps": fps,
+                    "size": [width, height],
+                    "duration_s": round(timeline.duration_s, 3),
+                    "timeline": timeline.model_dump(mode="json"),
+                }
+            )
+        cut["timelines"] = timelines
+    cp.data["cut"] = cut
     return StageResult(stage="cut", ok=True, data=cp.data)
 
 
@@ -391,9 +748,14 @@ def clip_caption_handler(cp: Checkpoint) -> StageResult:
 
 
 def clip_compose_handler(cp: Checkpoint) -> StageResult:
-    """Choose the platform loudness profile and score slideshow risk for the batch."""
+    """Choose the platform loudness profile, score slideshow risk, and render clips when source media exists.
+
+    Rendering needs the source file, ffmpeg and ``out_dir``; otherwise the per-clip outputs
+    stay a plan and the stage says so. Every clip keeps its own Timeline from the cut stage.
+    """
     from vicp.core.loudness import get_profile as get_loudness_profile
     from vicp.core.loudness import loudnorm_filter, validate_profile
+    from vicp.core.schemas import Timeline
 
     platform = str(cp.data.get("platform") or "youtube_shorts")
     profile = get_loudness_profile(platform) or get_loudness_profile("youtube_shorts")
@@ -405,20 +767,69 @@ def clip_compose_handler(cp: Checkpoint) -> StageResult:
             "filter": loudnorm_filter(profile),
             "errors": validate_profile(profile),
         }
-    clips = [c for c in _items(_mapping(cp.data.get("cut")).get("clips")) if isinstance(c, dict)]
+    cut = _mapping(cp.data.get("cut"))
+    clips = [c for c in _items(cut.get("clips")) if isinstance(c, dict)]
+    timelines = [t for t in _items(cut.get("timelines")) if isinstance(t, dict)]
     outputs = [f"clip_{clip.get('id', i)}.mp4" for i, clip in enumerate(clips)] or ["clip_0.mp4", "clip_1.mp4"]
     risk = slideshow_risk_score(
         repetition=min(1.0, len(outputs) / 10.0),
         weak_motion=0.0 if cp.data.get("beat_grid") else 0.3,
         shot_intent=0.7 if cp.data.get("beat_grid") else 0.2,
     )
-    cp.data["compose"] = {
+    compose: dict[str, Any] = {
         "outputs": outputs,
         "qc": "passed",
         "loudness": loudness,
         "slideshow_risk": risk.score,
+        "rendered": [],
+        "errors": [],
+        "dry_run": True,
     }
-    return StageResult(stage="compose", ok=True, data=cp.data)
+    cp.data["compose"] = compose
+    source = _existing_file(cp.data.get("source"))
+    if source is None:
+        compose["reason"] = "source media not found"
+        return StageResult(
+            stage="compose", ok=True, message="no media rendered: no source media for the batch", data=cp.data
+        )
+    raw_out = cp.data.get("out_dir")
+    if raw_out is None:
+        compose["reason"] = "no out_dir"
+        return StageResult(
+            stage="compose", ok=True, message="no media rendered: dry-run batch (no out_dir)", data=cp.data
+        )
+    if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+        compose["reason"] = "ffmpeg is not available"
+        return StageResult(stage="compose", ok=True, message="no media rendered: ffmpeg is not available", data=cp.data)
+    try:
+        out_dir = Path(str(raw_out))
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except (OSError, ValueError) as exc:
+        compose["qc"] = "failed"
+        return StageResult(stage="compose", ok=False, message=f"clip render failed: {exc}", data=cp.data)
+    cp.data["out_dir"] = str(out_dir)
+    rendered: list[dict[str, Any]] = []
+    for entry in timelines:
+        try:
+            timeline = Timeline.model_validate(entry.get("timeline"))
+        except (TypeError, ValueError) as exc:
+            compose["errors"].append(f"clip {entry.get('id')}: {exc}")
+            continue
+        out_path = out_dir / f"clip_{entry.get('id')}.mp4"
+        try:
+            info = _encode_timeline(cp, timeline, {"source": str(source)}, out_path)
+        except (OSError, RuntimeError, ValueError) as exc:
+            compose["errors"].append(f"clip {entry.get('id')}: {exc}")
+            continue
+        rendered.append(
+            {"id": entry.get("id"), "path": str(out_path), "duration_s": _finite_float(info.get("duration_s"))}
+        )
+    compose["rendered"] = rendered
+    compose["dry_run"] = False
+    if not rendered:
+        compose["qc"] = "failed"
+        return StageResult(stage="compose", ok=False, message="clip render produced no output files", data=cp.data)
+    return StageResult(stage="compose", ok=True, message=f"rendered {len(rendered)} clip(s) to {out_dir}", data=cp.data)
 
 
 def podcast_transcribe_handler(cp: Checkpoint) -> StageResult:
@@ -449,31 +860,294 @@ def podcast_compose_handler(cp: Checkpoint) -> StageResult:
     return StageResult(stage="compose", ok=True, data=cp.data)
 
 
+def _host_platform() -> str:
+    """The capture platform name for this host: ``linux``, ``macos`` or ``windows``."""
+    import sys
+
+    if sys.platform.startswith("darwin"):
+        return "macos"
+    if sys.platform.startswith("win"):
+        return "windows"
+    return "linux"
+
+
+def _capture_region(value: Any) -> tuple[int, int, int, int] | None:
+    """A 4-int ``(x, y, width, height)`` region from a list/tuple, else ``None``."""
+    if (
+        isinstance(value, (list, tuple))
+        and len(value) == 4
+        and all(isinstance(item, int) and not isinstance(item, bool) for item in value)
+    ):
+        return (value[0], value[1], value[2], value[3])
+    return None
+
+
 def screen_demo_capture_handler(cp: Checkpoint) -> StageResult:
-    url = cp.data.get("url", "https://example.com")
-    cp.data["capture"] = {"url": url, "frames": 1200, "duration_s": 60.0}
-    return StageResult(stage="capture", ok=True, data=cp.data)
+    """Plan the screen capture with the right backend for this host.
+
+    :mod:`vicp.core.screen_capture` picks the highest-priority method for the
+    platform; :mod:`vicp.core.screen_recorder` turns it into a validated plan and
+    its ffmpeg argv. Nothing is recorded here: the plan is what the stage delivers.
+    """
+    from vicp.core import screen_capture, screen_recorder
+
+    url = str(cp.data.get("url") or "https://example.com")
+    fps = _bounded_int(cp.data.get("fps"), 30, 1, 120)
+    duration = _as_float(cp.data.get("duration_s"), 60.0)
+    if duration <= 0:
+        duration = 60.0
+    frames = _as_int(cp.data.get("frames"))
+    if frames <= 0:
+        frames = max(1, round(duration * fps))
+    platform = _host_platform()
+    requested = str(cp.data.get("capture_method") or "")
+    method = (
+        screen_capture.select_method(platform, available=[requested])
+        if screen_capture.validate_method(requested)
+        else screen_capture.select_method(platform)
+    )
+    plan: Any = None
+    errors: list[str] = []
+    command: list[str] = []
+    if method is None:
+        errors.append(f"no screen capture method available for platform {platform}")
+    else:
+        try:
+            plan = screen_recorder.plan(
+                method=method.name,
+                region=_capture_region(cp.data.get("region")),
+                fps=fps,
+                cursor=bool(cp.data.get("cursor", True)),
+                audio=bool(cp.data.get("audio", False)),
+            )
+        except ValueError as exc:
+            errors.append(str(exc))
+        else:
+            errors = screen_recorder.validate(plan)
+            if not errors:
+                try:
+                    command = screen_recorder.ffmpeg_command(plan, f"capture_{frames}.mp4")
+                except ValueError as exc:
+                    errors.append(str(exc))
+    plan_data: dict[str, Any] | None = None
+    if plan is not None:
+        plan_data = {**screen_recorder.to_dict(plan), "region": list(plan.region) if plan.region else None}
+    cp.data["capture"] = {
+        "url": url,
+        "frames": frames,
+        "duration_s": round(duration, 3),
+        "fps": fps,
+        "platform": platform,
+        "method": plan.method if plan is not None else None,
+        "region": list(plan.region) if plan is not None and plan.region is not None else None,
+        "plan": plan_data,
+        "errors": errors,
+        "ffmpeg": command,
+        "recording": None,
+    }
+    return StageResult(stage="capture", ok=not errors, data=cp.data)
 
 
 def screen_demo_cut_handler(cp: Checkpoint) -> StageResult:
-    frames = cp.data.get("capture", {}).get("frames", 0)
-    cp.data["cut"] = {"kept_frames": int(frames * 0.6)}
+    """Turn the capture into keep ranges (the trimmed demo) and a frame budget.
+
+    Supplied ``keep_ranges`` win; otherwise the head of the recording is kept at
+    ``keep_ratio`` (0.6 by default), since the interesting part of a demo is its start.
+    """
+    capture = _mapping(cp.data.get("capture"))
+    frames = max(0, _as_int(capture.get("frames")))
+    fps = _bounded_int(capture.get("fps"), 30, 1, 120)
+    spans: list[tuple[float, float]] = []
+    for item in _items(cp.data.get("keep_ranges")):
+        span = _talk_span(item)
+        if span is not None:
+            spans.append(span)
+    if not spans and frames > 0:
+        ratio = min(1.0, max(0.0, _as_float(cp.data.get("keep_ratio"), 0.6)))
+        spans = [(0.0, round(frames * ratio / fps, 3))]
+    kept_ranges = [
+        {"start_f": max(0, round(start * fps)), "end_f": min(frames, round(end * fps))} for start, end in spans
+    ]
+    kept_ranges = [item for item in kept_ranges if item["end_f"] > item["start_f"]]
+    kept = sum(item["end_f"] - item["start_f"] for item in kept_ranges)
+    dropped: list[dict[str, int]] = []
+    cursor = 0
+    for item in kept_ranges:
+        if item["start_f"] > cursor:
+            dropped.append({"start_f": cursor, "end_f": item["start_f"]})
+        cursor = item["end_f"]
+    if frames > cursor:
+        dropped.append({"start_f": cursor, "end_f": frames})
+    cp.data["cut"] = {
+        "kept_frames": kept or (max(1, round(frames * 0.6)) if frames else 0),
+        "fps": fps,
+        "source_frames": frames,
+        "kept_ranges": kept_ranges,
+        "dropped_ranges": dropped,
+        "kept_s": round(kept / fps, 3) if fps else 0.0,
+    }
     return StageResult(stage="cut", ok=True, data=cp.data)
 
 
 def screen_demo_zoom_handler(cp: Checkpoint) -> StageResult:
-    cp.data["zoom"] = {"focus_pushes": 5, "cursor_clicks": 8}
+    """Plan focus pushes around cursor clicks as keyframe tracks.
+
+    Click times come from ``clicks_s`` or click/tap ``events``; without them, evenly
+    spaced clicks across the kept footage. Each push zooms 1.0 -> 1.15 -> 1.0 with
+    :mod:`vicp.core.keyframes`, so a renderer can replay it exactly.
+    """
+    from vicp.core import keyframes
+
+    cut = _mapping(cp.data.get("cut"))
+    fps = _bounded_int(cut.get("fps"), 30, 1, 120)
+    frames = max(0, _as_int(cut.get("kept_frames")))
+    span = frames / fps if frames else _as_float(_mapping(cp.data.get("capture")).get("duration_s"), 60.0)
+    clicks: list[float] = [round(max(0.0, _finite_float(item)), 3) for item in _items(cp.data.get("clicks_s"))]
+    for event in _items(cp.data.get("events")):
+        if isinstance(event, dict) and str(event.get("type") or "") in ("click", "tap"):
+            clicks.append(round(max(0.0, _finite_float(event.get("t", event.get("time_s")))), 3))
+    clicks = sorted(set(clicks))
+    if not clicks:
+        count = _bounded_int(cp.data.get("click_count"), 8, 0, 200)
+        clicks = [round(span * (i + 0.5) / count, 3) for i in range(count)] if count and span > 0 else []
+    pushes: list[dict[str, Any]] = []
+    for t in clicks:
+        start = max(0.0, t - 0.25)
+        builder = keyframes.TimelineBuilder()
+        if t > start:
+            builder.at(start, duration=t - start).animate("scale", 1.0, 1.15, easing="ease_out")
+            builder.at(t, duration=0.5).animate("scale", 1.15, 1.0, easing="ease_in_out")
+        else:
+            builder.at(0.0, duration=0.5).animate("scale", 1.15, 1.0, easing="ease_in_out")
+        built = builder.build()
+        pushes.append(
+            {
+                "at_s": t,
+                "from_s": start,
+                "to_s": round(t + 0.5, 3),
+                "scale": 1.15,
+                "tracks": {name: keyframes.to_dict(track) for name, track in built.items()},
+                "errors": [error for track in built.values() for error in keyframes.validate(track)],
+            }
+        )
+    cp.data["zoom"] = {
+        "focus_pushes": len(pushes),
+        "cursor_clicks": len(clicks),
+        "pushes": pushes,
+        "fps": fps,
+    }
     return StageResult(stage="zoom", ok=True, data=cp.data)
 
 
 def screen_demo_captions_handler(cp: Checkpoint) -> StageResult:
-    cp.data["captions"] = {"style": "step_chips", "count": 6}
+    """Resolve the caption preset and build ASS/SRT sidecars from the demo cues.
+
+    Cues come from ``cues`` (start/end/text dicts); each cue's words are spread
+    evenly across it when no word timing is given. The ASS header comes from
+    :mod:`vicp.core.caption_styles`, the events from :mod:`vicp.core.media.captions`,
+    and :mod:`vicp.core.subtitle_sync` checks the timing.
+    """
+    from vicp.core.caption_styles import get_style, resolve_size, to_ass_header
+    from vicp.core.media.captions import to_ass, to_srt
+    from vicp.core.schemas import Word
+    from vicp.core.subtitle_sync import Cue, check_sync
+
+    width = _even_dimension(cp.data.get("width"), 1920)
+    height = _even_dimension(cp.data.get("height"), 1080)
+    requested = str(cp.data.get("caption_style") or "clean")
+    style = get_style(requested) or get_style("clean")
+    cues = _vlog_cues(cp)
+    words: list[Word] = []
+    for cue in cues:
+        tokens = cue["text"].split()
+        if not tokens:
+            continue
+        step = max(0.01, cue["end"] - cue["start"]) / len(tokens)
+        words.extend(
+            Word(
+                w=token,
+                start=round(cue["start"] + i * step, 3),
+                end=round(cue["start"] + (i + 1) * step, 3),
+            )
+            for i, token in enumerate(tokens)
+        )
+    header = ""
+    if style is not None:
+        try:
+            header = to_ass_header(style, width, height)
+        except ValueError:
+            header = ""
+    ass = ""
+    srt = ""
+    if words:
+        try:
+            ass = to_ass(
+                words,
+                width,
+                height,
+                font=style.font if style is not None else "DejaVu Sans",
+                max_words=style.max_words if style is not None else 4,
+            )
+            srt = to_srt(words)
+        except (TypeError, ValueError):
+            ass = srt = ""
+    report = check_sync([Cue(start_s=cue["start"], end_s=cue["end"], text=cue["text"]) for cue in cues])
+    cp.data["captions"] = {
+        "style": style.name if style is not None else None,
+        "count": len(cues),
+        "size": resolve_size(style, height) if style is not None else 0,
+        "ass_header": header,
+        "ass": ass,
+        "srt": srt,
+        "words": len(words),
+        "sync": {
+            "ok": report.ok,
+            "overlaps": report.overlaps,
+            "too_short": report.too_short,
+            "too_fast": report.too_fast,
+        },
+    }
     return StageResult(stage="captions", ok=True, data=cp.data)
 
 
 def screen_demo_compose_handler(cp: Checkpoint) -> StageResult:
-    cp.data["compose"] = {"output": "screen_demo.mp4", "qc": "passed"}
-    return StageResult(stage="compose", ok=True, data=cp.data)
+    """Assemble the demo Timeline from the capture plan and render it when a recording exists.
+
+    The recording path comes from ``capture.recording`` or ``recording``; frames and
+    size come from the capture plan. Without a real recording the Timeline is the
+    deliverable and the stage is an explicit dry run.
+    """
+    from vicp.core.schemas import Layer, Timeline, VideoSource
+
+    capture = _mapping(cp.data.get("capture"))
+    fps = _bounded_int(capture.get("fps"), 30, 1, 120)
+    frames = max(1, _as_int(capture.get("frames")) or fps * 60)
+    region = _items(capture.get("region"))
+    width = _even_dimension(region[2] if len(region) == 4 else None, 1920)
+    height = _even_dimension(region[3] if len(region) == 4 else None, 1080)
+    recording = _existing_file(capture.get("recording")) or _existing_file(cp.data.get("recording"))
+    layers: list[Layer] = []
+    if recording is not None:
+        layers.append(Layer(id="screen", start_f=0, end_f=frames, source=VideoSource(asset="screen")))
+    timeline = Timeline(fps=fps, width=width, height=height, duration_f=frames, layers=layers)
+    compose: dict[str, Any] = {
+        "output": "screen_demo.mp4",
+        "qc": "passed",
+        "rendered": False,
+        "fps": fps,
+        "size": [width, height],
+        "duration_s": round(timeline.duration_s, 3),
+        "recording": str(recording) if recording is not None else None,
+        "timeline": timeline.model_dump(mode="json"),
+    }
+    cp.data["compose"] = compose
+    if recording is None:
+        return StageResult(
+            stage="compose", ok=True, message="no media rendered: dry-run screen demo (no recording)", data=cp.data
+        )
+    return _render_timeline(
+        cp, timeline, {"screen": str(recording)}, stage="compose", section=compose, output_name="screen_demo.mp4"
+    )
 
 
 def animation_research_handler(cp: Checkpoint) -> StageResult:
@@ -494,8 +1168,10 @@ def animation_storyboard_handler(cp: Checkpoint) -> StageResult:
 
 
 def animation_asset_gen_handler(cp: Checkpoint) -> StageResult:
-    shots = cp.data.get("storyboard", {}).get("shots", [])
-    blocked = _storyboard_gate_blocked(cp, [str(s["id"]) for s in shots])
+    from vicp.core.typography import get_animation, list_animations
+
+    shots = _storyboard_shots(cp.data.get("storyboard"))
+    blocked = _storyboard_gate_blocked(cp, [str(shot.get("id", i)) for i, shot in enumerate(shots)])
     if blocked:
         return StageResult(
             stage="asset_gen",
@@ -503,35 +1179,261 @@ def animation_asset_gen_handler(cp: Checkpoint) -> StageResult:
             message=f"storyboard gate not approved for scene(s): {', '.join(blocked)}",
             data=cp.data,
         )
-    cp.data["assets"] = [{"shot": s["id"], "graphic": f"gfx_{s['id']}.svg"} for s in shots]
+    presets = {"title": "scale_snap", "kinetic_text": "word_pop", "outro": "slide_mask"}
+    fallback = (list_animations() or ["word_pop"])[0]
+    assets: list[dict[str, Any]] = []
+    for i, shot in enumerate(shots):
+        animation = get_animation(presets.get(str(shot.get("type")), fallback))
+        assets.append(
+            {
+                "shot": shot.get("id", i),
+                "graphic": f"gfx_{shot.get('id', i)}.svg",
+                "typography": animation.name if animation is not None else None,
+                "enter": animation.enter if animation is not None else None,
+                "duration_f": animation.duration_f if animation is not None else 0,
+            }
+        )
+    cp.data["assets"] = assets
     return StageResult(stage="asset_gen", ok=True, data=cp.data)
 
 
 def animation_compose_handler(cp: Checkpoint) -> StageResult:
-    cp.data["compose"] = {"output": "animation.mp4", "qc": "passed"}
-    return StageResult(stage="compose", ok=True, data=cp.data)
+    """Build the motion Timeline from keyframed shots and render it only when local media exists.
+
+    Each shot gets a scale/opacity track (pop in, hold, settle) built with
+    :mod:`vicp.core.keyframes` and sampled per frame; its layer shows the shot graphic
+    when that file exists, else its line as text. Encoding needs local media, ffmpeg
+    and ``out_dir`` -- otherwise the plan is the deliverable and the stage says so.
+    """
+    from vicp.core import keyframes
+    from vicp.core.schemas import ImageSource, Layer, Motion, TextSource, Timeline
+
+    shots = _storyboard_shots(cp.data.get("storyboard"))
+    assets_by_shot: dict[str, dict[str, Any]] = {}
+    for item in _items(cp.data.get("assets")):
+        if isinstance(item, dict):
+            assets_by_shot[str(item.get("shot"))] = item
+    fps = _bounded_int(cp.data.get("fps"), 30, 1, 120)
+    width = _even_dimension(cp.data.get("width"), 1920)
+    height = _even_dimension(cp.data.get("height"), 1080)
+    layers: list[Layer] = []
+    tracks: list[dict[str, Any]] = []
+    render_assets: dict[str, str] = {}
+    cursor = 0
+    for i, shot in enumerate(shots):
+        duration = max(0.1, _as_float(shot.get("duration_s"), 2.0))
+        frames = max(1, round(duration * fps))
+        builder = keyframes.TimelineBuilder()
+        first = min(0.5, duration / 3)
+        builder.at(0.0, duration=first).animate("scale", 0.85, 1.0, easing="ease_out")
+        builder.at(first, duration=max(0.01, duration - first)).animate("scale", 1.0, 1.02, easing="ease_out")
+        fade = min(0.3, duration)
+        builder.at(0.0, duration=fade).animate("opacity", 0.0, 1.0, easing="ease_out")
+        builder.at(fade, duration=max(0.01, duration - fade)).animate("opacity", 1.0, 1.0)
+        built = builder.build()
+        scale_track = built.get("scale")
+        samples = (
+            [[frame, round(value, 4)] for frame, value in keyframes.animate(scale_track, duration, fps)]
+            if scale_track is not None
+            else []
+        )
+        tracks.append(
+            {
+                "shot": shot.get("id", i + 1),
+                "tracks": {name: keyframes.to_dict(track) for name, track in built.items()},
+                "samples": samples[:: max(1, len(samples) // 12)] if samples else [],
+                "errors": [error for track in built.values() for error in keyframes.validate(track)],
+            }
+        )
+        asset = assets_by_shot.get(str(shot.get("id", i + 1)), {})
+        graphic = _existing_file(asset.get("graphic"))
+        ref = f"shot_{i}"
+        source: ImageSource | TextSource
+        if graphic is not None:
+            render_assets[ref] = str(graphic)
+            source = ImageSource(asset=ref)
+        else:
+            line = str(shot.get("line") or shot.get("type") or f"Shot {i + 1}")
+            source = TextSource(text=line[:2000] or " ", size=0.1)
+        layers.append(
+            Layer(
+                id=ref,
+                start_f=cursor,
+                end_f=cursor + frames,
+                z=i,
+                source=source,
+                enter=Motion(type="pop", frames=min(8, frames)),
+            )
+        )
+        cursor += frames
+    timeline = Timeline(fps=fps, width=width, height=height, duration_f=max(1, cursor), layers=layers)
+    compose: dict[str, Any] = {
+        "output": "animation.mp4",
+        "qc": "passed",
+        "rendered": False,
+        "fps": fps,
+        "size": [width, height],
+        "duration_s": round(timeline.duration_s, 3),
+        "layers": len(timeline.layers),
+        "tracks": tracks,
+        "media": sorted(render_assets),
+        "timeline": timeline.model_dump(mode="json"),
+    }
+    cp.data["compose"] = compose
+    if not render_assets:
+        return StageResult(
+            stage="compose", ok=True, message="no media rendered: dry-run animation plan (no local media)", data=cp.data
+        )
+    return _render_timeline(cp, timeline, render_assets, stage="compose", section=compose, output_name="animation.mp4")
 
 
 def hybrid_source_ingest_handler(cp: Checkpoint) -> StageResult:
-    source = cp.data.get("source", "footage.mp4")
-    cp.data["source_ingest"] = {"source": source, "scenes": 8, "duration_s": 90.0}
+    """Probe the source footage when it exists, detect its scenes and parse any transcript.
+
+    Without a readable file the declared duration/scene count (or the 120 s
+    one-scene-per-ten-seconds default) keeps the pipeline moving, and the planning
+    implications say the source was unavailable.
+    """
+    from vicp.core.scene_detect import detect_scenes
+    from vicp.core.source_media import planning_implications, probe
+    from vicp.core.transcript import parse_transcript
+
+    raw_source = cp.data.get("source")
+    source = str(raw_source) if isinstance(raw_source, (str, Path)) and str(raw_source).strip() else "footage.mp4"
+    path = Path(source)
+    facts: dict[str, Any] = {}
+    duration = _as_float(cp.data.get("duration_s"))
+    scenes = _as_int(cp.data.get("scene_count"))
+    if path.is_file():
+        try:
+            facts = probe(path)
+        except (OSError, TypeError, ValueError, RuntimeError):
+            facts = {}
+        duration = duration or _as_float(facts.get("duration_s"))
+        try:
+            detected = detect_scenes(path)
+        except (OSError, RuntimeError, TypeError, ValueError):
+            detected = None
+        if detected is not None and detected.count:
+            scenes = detected.count
+    if duration <= 0:
+        duration = 120.0
+    if scenes <= 0:
+        scenes = max(1, int(duration // 10))
+    raw_transcript = cp.data.get("transcript")
+    cues = parse_transcript(raw_transcript) if isinstance(raw_transcript, str) else []
+    video = _mapping(facts.get("video"))
+    cp.data["source_ingest"] = {
+        "source": source,
+        "scenes": scenes,
+        "duration_s": round(duration, 3),
+        "ok": bool(facts.get("ok", False)),
+        "width": _as_int(video.get("width")),
+        "height": _as_int(video.get("height")),
+        "has_audio": bool(facts.get("audio")),
+        "cues": len(cues),
+        "implications": planning_implications(facts) if facts.get("ok") else ["source unavailable; using defaults"],
+    }
     return StageResult(stage="source_ingest", ok=True, data=cp.data)
 
 
 def hybrid_support_visuals_handler(cp: Checkpoint) -> StageResult:
-    from vicp.core.stock_search import plan_search
+    """Derive support visuals from the corpus index, ranked stock queries and the scene spans.
 
-    scenes = cp.data.get("source_ingest", {}).get("scenes", 0)
-    topic = cp.data.get("topic", "topic")
+    Supplied ``corpus_clips`` are indexed first; without them the free stock sources are
+    planned for the topic. Matches are ranked with :mod:`vicp.core.clip_retrieval` and one
+    visual is assigned per scene span from :mod:`vicp.core.scene_graph`, with the layout
+    that suits its position and the spoken line as caption when a transcript exists.
+    """
+    from vicp.core.clip_retrieval import ClipCandidate, rank_clips
+    from vicp.core.corpus import CorpusClip
+    from vicp.core.corpus.search import CorpusIndex
+    from vicp.core.scene_graph import plan_scenes, validate
+    from vicp.core.stock_search import plan_search
+    from vicp.core.transcript import parse_transcript
+
+    topic = str(cp.data.get("topic") or "topic")
+    ingest = _mapping(cp.data.get("source_ingest"))
+    scenes = max(0, _as_int(ingest.get("scenes")))
+    duration = _as_float(ingest.get("duration_s"))
+    clips: list[CorpusClip] = []
+    raw = cp.data.get("corpus_clips")
+    if isinstance(raw, list):
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            tags = item.get("tags")
+            clips.append(
+                CorpusClip(
+                    source=str(item.get("source", "")),
+                    url=str(item.get("url", "")),
+                    duration=_as_float(item.get("duration")),
+                    tags=[str(t) for t in tags] if isinstance(tags, list) else [],
+                )
+            )
     queries = plan_search(topic, "video")
-    cp.data["support_visuals"] = [
-        {
-            "scene": i,
-            "graphic": f"overlay_{i}.png",
-            "source": (queries[i % len(queries)].source if queries else "local"),
-        }
-        for i in range(min(scenes, 4))
+    if not clips:
+        clips = [CorpusClip(source=q.source, url=q.url, tags=[topic, q.source]) for q in queries]
+    index = CorpusIndex()
+    indexed = index.build(clips)
+    matches = index.search(topic, k=max(1, min(scenes, 8))) if index.corpus.size() else []
+    candidates = [
+        ClipCandidate(clip_id=str(i), source=m.source, url=m.url, tags=m.tags, score=round(0.9 - i * 0.05, 2))
+        for i, m in enumerate(matches)
     ]
+    seen_urls = {candidate.url for candidate in candidates}
+    for query in queries:
+        if query.url in seen_urls:
+            continue
+        candidates.append(
+            ClipCandidate(
+                clip_id=str(len(candidates)),
+                source=query.source,
+                url=query.url,
+                tags=[topic, query.source],
+                score=round(max(0.1, 0.8 - len(candidates) * 0.05), 2),
+            )
+        )
+        seen_urls.add(query.url)
+    ranked = list(rank_clips(candidates, topic))
+    count = min(scenes, 8)
+    lengths = [duration / scenes] * count if scenes and duration > 0 else [3.0] * count
+    plan = plan_scenes(lengths) if lengths else None
+    cue_texts: list[str] = []
+    raw_transcript = cp.data.get("transcript")
+    if isinstance(raw_transcript, str):
+        try:
+            cue_texts = [cue.text for cue in parse_transcript(raw_transcript)]
+        except (TypeError, ValueError):
+            cue_texts = []
+    visuals: list[dict[str, Any]] = []
+    if plan is not None:
+        for i, scene in enumerate(plan.scenes):
+            if not ranked:
+                break
+            pick = ranked[i % len(ranked)]
+            visuals.append(
+                {
+                    "scene": i,
+                    "graphic": f"overlay_{i}.png",
+                    "source": pick.source,
+                    "url": pick.url,
+                    "tags": pick.tags,
+                    "relevance": pick.relevance,
+                    "start_s": round(scene.start_s, 3),
+                    "end_s": round(scene.end_s, 3),
+                    "layout": "pip_corner" if i % 2 else "lower_third",
+                    "caption": cue_texts[i % len(cue_texts)] if cue_texts else "",
+                }
+            )
+    cp.data["support_visuals"] = visuals
+    cp.data["support_meta"] = {
+        "corpus_clips": indexed,
+        "matches": len(matches),
+        "ranked": len(ranked),
+        "scenes": scenes,
+        "scene_errors": validate(plan) if plan is not None else [],
+    }
     return StageResult(stage="support_visuals", ok=True, data=cp.data)
 
 
@@ -654,20 +1556,226 @@ def localization_translate_handler(cp: Checkpoint) -> StageResult:
     return StageResult(stage="translate", ok=True, data=cp.data)
 
 
+def _locale_info(code: str) -> dict[str, Any]:
+    """Name, RTL flag and support status of a locale code (unknown codes stay usable)."""
+    from vicp.core.localize import LOCALES
+
+    locale = LOCALES.get(code)
+    return {
+        "code": code,
+        "name": locale.display_name if locale is not None else code,
+        "rtl": locale.rtl if locale is not None else False,
+        "known": locale is not None,
+    }
+
+
+def _tts_engine() -> str | None:
+    """Name of the local TTS engine when its package is importable, else ``None``."""
+    import importlib.util
+
+    if importlib.util.find_spec("TTS") is not None:
+        return "coqui-tts"
+    return None
+
+
 def localization_tts_handler(cp: Checkpoint) -> StageResult:
-    target = cp.data.get("translate", {}).get("target", "es")
-    cp.data["tts"] = {"language": target, "clips": ["vo_es_0.wav", "vo_es_1.wav"]}
-    return StageResult(stage="tts", ok=True, data=cp.data)
+    """Plan the dubbed TTS track for the target locale and report the engine that can voice it.
+
+    Real audio clips are reused when the checkpoint supplies them. With no TTS engine,
+    no translated text, no source media or no synthesized clips this is an explicit
+    dry-run plan -- it never invents an audio file.
+    """
+    from vicp.core.voices import check_consent, check_duration, check_extension
+
+    translate = _mapping(cp.data.get("translate"))
+    target = str(translate.get("target") or cp.data.get("target_language") or "es")
+    locale = _locale_info(target)
+    segments = _as_int(_mapping(cp.data.get("transcribe")).get("segments"))
+    texts = [
+        str(item).strip() for item in _items(cp.data.get("translated_lines")) if item is not None and str(item).strip()
+    ]
+    planned = [
+        {
+            "index": i,
+            "language": target,
+            "text": texts[i] if i < len(texts) else "",
+            "voice": cp.data.get("voice_id"),
+        }
+        for i in range(max(segments, len(texts)))
+    ]
+    voice_errors: list[str] = []
+    sample = _existing_file(cp.data.get("voice_sample"))
+    if sample is not None:
+        try:
+            check_extension(sample)
+            check_consent(bool(cp.data.get("consent", True)))
+            duration = _as_float(cp.data.get("voice_sample_duration_s"))
+            if duration > 0:
+                check_duration(duration)
+        except ValueError as exc:
+            voice_errors.append(str(exc))
+    clips = [
+        str(path) for i in range(len(planned)) if (path := _existing_file(cp.data.get(f"tts_clip_{i}"))) is not None
+    ]
+    engine = _tts_engine()
+    reasons: list[str] = []
+    if engine is None:
+        reasons.append("no local TTS engine installed")
+    if _existing_file(_talk_source(cp)) is None:
+        reasons.append("no source media")
+    if not texts:
+        reasons.append("no translated text")
+    if not clips:
+        reasons.append("no synthesized clips supplied")
+    cp.data["tts"] = {
+        "language": target,
+        "locale": locale["name"],
+        "rtl": locale["rtl"],
+        "engine": engine,
+        "clips": clips,
+        "segments": len(planned),
+        "planned_segments": planned,
+        "voice_errors": voice_errors,
+        "dry_run": bool(reasons),
+        "reason": "; ".join(reasons),
+    }
+    if reasons:
+        return StageResult(
+            stage="tts",
+            ok=True,
+            message=f"no media rendered: TTS plan for {target} ({'; '.join(reasons)})",
+            data=cp.data,
+        )
+    return StageResult(stage="tts", ok=True, message=f"TTS clips ready for {target}", data=cp.data)
 
 
 def localization_lipsync_handler(cp: Checkpoint) -> StageResult:
-    cp.data["lipsync"] = {"video": "dubbed.mp4", "model": "sync-2.0"}
-    return StageResult(stage="lipsync", ok=True, data=cp.data)
+    """Plan the dub lip-sync and run it only when the dub audio, the source video and a provider exist.
+
+    The plan is validated by :class:`vicp.core.avatar.LipSyncPlan`; otherwise it stays a
+    dry-run and no output file is claimed.
+    """
+    from vicp.core.avatar import LipSyncPlan, estimate_duration_s
+
+    fps = _bounded_int(cp.data.get("fps"), 30, 1, 120)
+    tts = _mapping(cp.data.get("tts"))
+    audio = next((str(c) for c in _items(tts.get("clips")) if _existing_file(c) is not None), "")
+    source = _existing_file(cp.data.get("source"))
+    duration = _as_float(_mapping(cp.data.get("transcribe")).get("duration_s")) or _talk_duration(cp)
+    plan = LipSyncPlan(
+        avatar_id=str(cp.data.get("avatar_id") or "localized"),
+        audio_asset=audio or "planned_tts.wav",
+        video_asset=str(source) if source is not None else None,
+        start_f=0,
+        end_f=max(1, round(duration * fps)),
+    )
+    errors = plan.validate()
+    raw_provider = cp.data.get("lip_sync_provider") or cp.data.get("provider")
+    provider = str(raw_provider) if raw_provider else None
+    reasons: list[str] = []
+    if source is None:
+        reasons.append("no source video")
+    if not audio:
+        reasons.append("no dub audio")
+    if provider is None:
+        reasons.append("no lip-sync provider")
+    cp.data["lipsync"] = {
+        "video": None,
+        "model": plan.model,
+        "planned_output": "dubbed.mp4",
+        "plan": {
+            "avatar_id": plan.avatar_id,
+            "audio_asset": plan.audio_asset,
+            "video_asset": plan.video_asset,
+            "start_f": plan.start_f,
+            "end_f": plan.end_f,
+            "duration_s": round(estimate_duration_s(plan, fps), 3),
+        },
+        "valid": not errors,
+        "errors": errors,
+        "provider": provider,
+        "dry_run": bool(reasons),
+        "reason": "; ".join(reasons),
+    }
+    if reasons:
+        return StageResult(
+            stage="lipsync", ok=True, message=f"no media rendered: lip-sync plan ({'; '.join(reasons)})", data=cp.data
+        )
+    return StageResult(stage="lipsync", ok=True, message="lip-sync plan ready for the provider", data=cp.data)
 
 
 def localization_compose_handler(cp: Checkpoint) -> StageResult:
-    cp.data["compose"] = {"output": "localized_final.mp4", "qc": "passed"}
-    return StageResult(stage="compose", ok=True, data=cp.data)
+    """Build the localized Timeline (source picture, dub audio, translated captions) and render it when possible.
+
+    Rendering needs the source video and the dubbed audio on disk, plus ffmpeg and
+    ``out_dir``; otherwise the Timeline and the delivery plan are the deliverable.
+    """
+    from vicp.core.schemas import AudioTrack, Captions, Layer, Timeline, VideoSource, Word
+
+    source = _existing_file(cp.data.get("source"))
+    tts = _mapping(cp.data.get("tts"))
+    dub = next((str(c) for c in _items(tts.get("clips")) if _existing_file(c) is not None), "")
+    fps = _bounded_int(cp.data.get("fps"), 30, 1, 120)
+    width = _even_dimension(cp.data.get("width"), 1920)
+    height = _even_dimension(cp.data.get("height"), 1080)
+    duration = _as_float(_mapping(cp.data.get("transcribe")).get("duration_s")) or _talk_duration(cp)
+    frames = max(1, round(duration * fps))
+    layers: list[Layer] = []
+    assets: dict[str, str] = {}
+    if source is not None:
+        layers.append(Layer(id="source", start_f=0, end_f=frames, source=VideoSource(asset="source")))
+        assets["source"] = str(source)
+    audio: list[AudioTrack] = []
+    if dub:
+        audio.append(AudioTrack(asset="dub", role="voice"))
+        assets["dub"] = dub
+    words = [
+        Word(w=str(word["w"]), start=_as_float(word["start"]), end=_as_float(word["end"]))
+        for cue in _talk_cues(cp)
+        for word in _items(cue.get("words"))
+        if isinstance(word, dict) and str(word.get("w") or "").strip()
+    ]
+    target = str(_mapping(cp.data.get("translate")).get("target") or cp.data.get("target_language") or "es")
+    locale = _locale_info(target)
+    plan_data = _mapping(_mapping(cp.data.get("translate")).get("plan"))
+    subtitles = [str(fmt) for fmt in _items(plan_data.get("subtitle_formats"))] or ["srt", "vtt"]
+    timeline = Timeline(
+        fps=fps,
+        width=width,
+        height=height,
+        duration_f=frames,
+        layers=layers,
+        audio=audio,
+        captions=Captions(words=words, max_words=6) if words else None,
+    )
+    compose: dict[str, Any] = {
+        "output": "localized_final.mp4",
+        "qc": "passed",
+        "rendered": False,
+        "language": target,
+        "locale": locale["name"],
+        "rtl": locale["rtl"],
+        "subtitles": subtitles,
+        "layers": len(layers),
+        "audio_tracks": len(audio),
+        "caption_words": len(words),
+        "duration_s": round(timeline.duration_s, 3),
+        "timeline": timeline.model_dump(mode="json"),
+    }
+    cp.data["compose"] = compose
+    missing: list[str] = []
+    if source is None:
+        missing.append("no source video")
+    if not dub:
+        missing.append("no dub audio")
+    if missing:
+        return StageResult(
+            stage="compose",
+            ok=True,
+            message=f"no media rendered: dry-run dub plan ({'; '.join(missing)})",
+            data=cp.data,
+        )
+    return _render_timeline(cp, timeline, assets, stage="compose", section=compose, output_name="localized_final.mp4")
 
 
 LOCALIZATION_HANDLERS: dict[str, Any] = {
@@ -724,6 +1832,83 @@ def _existing_file(value: Any) -> Path | None:
         return None
     path = Path(value)
     return path if path.is_file() else None
+
+
+def _encode_timeline(cp: Checkpoint, timeline: Any, assets: dict[str, str], out_path: Path) -> dict[str, Any]:
+    """Render one Timeline to ``out_path`` with the checkpoint's render options.
+
+    Raises:
+        RuntimeError: ffmpeg/ffprobe are not installed.
+        OSError, ValueError: the renderer cannot write or decode the output.
+    """
+    from vicp.core.media import render
+
+    ffmpeg_bin = shutil.which("ffmpeg")
+    ffprobe_bin = shutil.which("ffprobe")
+    if ffmpeg_bin is None or ffprobe_bin is None:
+        raise RuntimeError("ffmpeg is not available")
+    work = out_path.parent / f"{out_path.stem}_work"
+    preset = str(cp.data.get("preset") or "veryfast")
+    loudness = _talk_loudness_lufs(cp)
+    spec = render.RenderSpec(
+        timeline_json=timeline.model_dump_json(),
+        assets=assets,
+        ffmpeg=ffmpeg_bin,
+        ffprobe=ffprobe_bin,
+        encoder="libx264",
+        crf=_bounded_int(cp.data.get("crf"), 23, 0, 51),
+        preset=preset if preset in _X264_PRESETS else "veryfast",
+        workers=_bounded_int(cp.data.get("workers"), 2, 1, 64),
+        work_dir=str(work),
+        loudness_lufs=loudness if loudness is not None else -14.0,
+        draft=bool(cp.data.get("draft")),
+    )
+    try:
+        return render.render(spec, out_path, lambda *_: None)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _render_timeline(
+    cp: Checkpoint,
+    timeline: Any,
+    assets: dict[str, str],
+    *,
+    stage: str,
+    section: dict[str, Any],
+    output_name: str,
+) -> StageResult:
+    """Encode ``timeline`` to ``out_dir/output_name`` when the checkpoint allows it.
+
+    A render needs an output directory and ffmpeg; without either the plan already
+    written into ``section`` stays the deliverable and the stage succeeds with an
+    explicit dry-run message instead of claiming a file.
+    """
+    raw_out = cp.data.get("out_dir")
+    if raw_out is None:
+        return StageResult(stage=stage, ok=True, message="no media rendered: dry-run plan (no out_dir)", data=cp.data)
+    if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+        return StageResult(stage=stage, ok=True, message="no media rendered: ffmpeg is not available", data=cp.data)
+    try:
+        out_dir = Path(str(raw_out))
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except (OSError, ValueError) as exc:
+        section["qc"] = "failed"
+        return StageResult(stage=stage, ok=False, message=f"{stage} render failed: {exc}", data=cp.data)
+    cp.data["out_dir"] = str(out_dir)
+    out_path = out_dir / output_name
+    try:
+        info = _encode_timeline(cp, timeline, assets, out_path)
+    except (OSError, RuntimeError, ValueError) as exc:
+        section["qc"] = "failed"
+        return StageResult(stage=stage, ok=False, message=f"{stage} render failed: {exc}", data=cp.data)
+    section["rendered"] = out_path.is_file()
+    section["output_path"] = str(out_path) if section["rendered"] else None
+    if not section["rendered"]:
+        section["qc"] = "failed"
+        return StageResult(stage=stage, ok=False, message=f"{stage} renderer produced no output file", data=cp.data)
+    section["duration_s"] = _finite_float(info.get("duration_s"), _as_float(section.get("duration_s")))
+    return StageResult(stage=stage, ok=True, message=f"rendered {stage} to {out_path}", data=cp.data)
 
 
 def _talk_source(cp: Checkpoint) -> str:

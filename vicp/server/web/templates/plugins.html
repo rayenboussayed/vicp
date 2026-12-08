@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Plugins{% endblock %}
+{% block body %}
+<section class="p-6 space-y-4">
+  <div class="flex flex-wrap items-baseline justify-between gap-2">
+    <h1 class="text-2xl font-bold">Plugins</h1>
+    <nav aria-label="Editor pages" class="flex gap-3 text-sm">
+      <a class="link link-hover" href="/ui/backlot">Backlot</a>
+      <a class="link link-hover" href="/ui/library">Library</a>
+      <a class="link link-hover" href="/ui/screening">Screening</a>
+    </nav>
+  </div>
+  <p class="text-sm opacity-70">Every plugin manifest under one directory, with its capabilities, workbenches, services and connectors.</p>
+
+  <form id="plugins-form" class="flex flex-wrap items-end gap-2" role="search" aria-label="Plugin directory">
+    <div class="grow min-w-64">
+      <label class="label" for="plugins-directory">Plugins folder</label>
+      <input id="plugins-directory" name="directory" class="input input-bordered w-full" value="{{ plugins_dir }}"
+        autocomplete="off" spellcheck="false" />
+    </div>
+    <button type="submit" class="btn btn-sm btn-primary">Refresh</button>
+  </form>
+
+  <p id="plugins-status" class="min-h-4 text-xs" role="status" aria-live="polite">Loading plugins…</p>
+
+  <ul id="plugins-list" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3" aria-label="Discovered plugins"></ul>
+  <p id="plugins-empty" class="text-sm opacity-60" hidden>No plugins found in this folder.</p>
+</section>
+
+<dialog id="plugins-detail" class="modal" aria-labelledby="plugins-detail-title">
+  <div class="modal-box max-w-2xl space-y-3">
+    <div class="flex items-start justify-between gap-2">
+      <h2 id="plugins-detail-title" class="text-lg font-semibold">Plugin</h2>
+      <button type="button" id="plugins-detail-close" class="btn btn-sm btn-ghost" aria-label="Close details">Close</button>
+    </div>
+    <div id="plugins-detail-body" class="space-y-3 text-sm"></div>
+  </div>
+  <form method="dialog" class="modal-backdrop"><button>close</button></form>
+</dialog>
+<script src="/static/plugins.js" defer></script>
+{% endblock %}

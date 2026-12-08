@@ -1,5 +1,5 @@
 name: animated_explainer
-description: Animated explainer pipeline (OpenMontage-style): research -> proposal -> script -> scene_plan -> assets -> edit -> compose
+description: "Animated explainer pipeline (OpenMontage-style): research -> proposal -> script -> scene_plan -> assets -> edit -> compose"
 render_runtime: remotion
 platform_profiles:
   - youtube_1080p

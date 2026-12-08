@@ -16,11 +16,25 @@
     <div class="lg:col-span-2 space-y-2">
       <div class="rounded border border-base-300 p-3">
         <div class="flex justify-between text-xs uppercase opacity-60"><span>Timeline</span><span id="tlmeta">–</span></div>
-        <div id="tl-strip" class="relative h-24 mt-2 rounded bg-base-100 track-lane overflow-hidden"
-          role="group" aria-label="Timeline clips">
-          <div id="tl-clips" class="absolute inset-0"></div>
-          <div id="tl-playhead" class="absolute top-0 bottom-0 w-px bg-primary pointer-events-none" hidden></div>
+        <div id="tl-ruler" class="relative h-5 mt-2 rounded bg-base-200 overflow-hidden cursor-ew-resize select-none"
+          role="slider" tabindex="0" aria-label="Timeline playhead"
+          aria-valuemin="0" aria-valuemax="300" aria-valuenow="0" aria-valuetext="Frame 0" aria-describedby="tl-keys">
+          <div id="tl-ruler-ticks" class="absolute inset-0 pointer-events-none" aria-hidden="true"></div>
+          <div id="tl-ruler-head" class="absolute top-0 bottom-0 w-px bg-primary pointer-events-none" hidden></div>
         </div>
+        <div id="tl-strip" class="relative h-24 mt-1 rounded bg-base-100 track-lane overflow-hidden"
+          role="group" aria-label="Timeline clips">
+          <div id="tl-highlight" class="absolute top-0 bottom-0 pointer-events-none" aria-hidden="true" hidden></div>
+          <div id="tl-clips" class="absolute inset-0"></div>
+          <div id="tl-markers" class="absolute inset-0 pointer-events-none" aria-hidden="true"></div>
+          <div id="tl-playhead" class="absolute top-0 bottom-0 w-px bg-primary pointer-events-none" hidden>
+            <span id="tl-playhead-grip" class="absolute -left-1.5 top-0 bottom-0 w-3 cursor-ew-resize pointer-events-auto"
+              aria-hidden="true"></span>
+          </div>
+        </div>
+        <p id="tl-keys" class="text-xs opacity-60 mt-2">
+          Drag the ruler or the playhead to scrub · ←/→ step one frame · , . step · [ ] jump to a scene boundary
+        </p>
         <div id="tl-toolbar" class="flex gap-2 flex-wrap mt-3" role="toolbar" aria-label="Timeline clip actions">
           <button id="tl-trim-in" type="button" class="btn btn-sm" disabled>Trim in to playhead</button>
           <button id="tl-trim-out" type="button" class="btn btn-sm" disabled>Trim out to playhead</button>
@@ -52,6 +66,13 @@
   </div>
   <pre id="out" class="text-xs bg-base-200 p-2 rounded max-h-48 overflow-auto"></pre>
 </section>
+<style>
+  /* Edit-page timeline only: scrub surfaces, current clip, scene markers, ruler ticks. */
+  #tl-ruler, #tl-strip { touch-action: none; }
+  #tl-strip .tl-current { outline: 2px solid var(--color-primary); outline-offset: -2px; }
+  #tl-strip .tl-marker:hover span { border-left-color: var(--color-primary); }
+  #tl-ruler .tl-tick { position: absolute; bottom: 0; width: 1px; height: 6px; background: color-mix(in oklab, var(--color-base-content) 35%, transparent); }
+</style>
 <script>
 const OUT = document.getElementById('out');
 function log(x) { OUT.textContent = typeof x === 'string' ? x : JSON.stringify(x, null, 2); }

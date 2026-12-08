@@ -11,18 +11,22 @@ Pure Python, standard library only: no fframes, no framework, no ffmpeg.
 
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import Final
 
+from .lottie import LottieAnimation, duration_s, parse_lottie, render_frame
 from .palettes import validate_hex
+from .svg_scene import render as render_svg
 
 __all__ = [
     "FrameContext",
     "VideoSpec",
     "duration_frames",
     "frame_context",
+    "lottie_duration",
     "reverse_range",
     "reversed_source_frames",
     "text_context",
@@ -34,6 +38,7 @@ _IMAGE_EXTS: Final[tuple[str, ...]] = (".png", ".jpg", ".webp")
 _AUDIO_EXTS: Final[tuple[str, ...]] = (".wav", ".mp3", ".m4a")
 _SUBTITLE_EXTS: Final[tuple[str, ...]] = (".srt", ".vtt")
 _VIDEO_EXTS: Final[tuple[str, ...]] = (".mp4", ".mov", ".webm")
+_LOTTIE_EXTS: Final[tuple[str, ...]] = (".json",)
 
 
 @dataclass
@@ -104,6 +109,26 @@ class FrameContext:
             return None
         return f"{path}#t={_frame_seconds(self.spec, max(0, frame))}"
 
+    def get_lottie(self, name: str, frame: int | None = None) -> str | None:
+        """SVG markup of Lottie animation ``name`` at ``frame``, or ``None``.
+
+        Resolves exactly like the other ``get_*`` helpers, with ``.json`` as the
+        only allowed extension, then parses the file as a Lottie animation and
+        renders one frame of it. ``frame`` defaults to this context's frame index
+        and is clamped into the animation's own frame range rather than raising.
+        A file that is missing, unreadable, not JSON or not a usable Lottie
+        document reads as ``None``.
+        """
+        path = self._resolve(name, _LOTTIE_EXTS)
+        if path is None:
+            return None
+        try:
+            anim = parse_lottie(json.loads(Path(path).read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            return None
+        index = self.index if frame is None else frame
+        return render_svg(render_frame(anim, _clamp_lottie_frame(anim, index)))
+
     def _resolve(self, name: str, extensions: tuple[str, ...]) -> str | None:
         """Resolve ``name`` inside ``media_dir`` against a per-kind extension allow-list.
 
@@ -145,6 +170,15 @@ def duration_frames(spec: VideoSpec) -> int:
     return max(0, round(spec.duration_s * spec.fps))
 
 
+def lottie_duration(anim: LottieAnimation) -> float:
+    """Length of a Lottie animation in seconds.
+
+    A thin alias of :func:`vicp.core.lottie.duration_s` so callers of the Video
+    contract do not need to import the Lottie module themselves.
+    """
+    return duration_s(anim)
+
+
 def validate(spec: VideoSpec) -> list[str]:
     """Return one message per problem with ``spec`` (empty when it is usable).
 
@@ -168,6 +202,17 @@ def validate(spec: VideoSpec) -> list[str]:
 def _frame_seconds(spec: VideoSpec, frame: int) -> float:
     """Seconds of ``frame`` at the spec's fps; 0.0 when the fps is unusable."""
     return frame / spec.fps if math.isfinite(spec.fps) and spec.fps > 0 else 0.0
+
+
+def _clamp_lottie_frame(anim: LottieAnimation, frame: int) -> int:
+    """``frame`` clamped into the animation's ``[in_frame, out_frame)`` range.
+
+    An animation with an empty or inverted range clamps to its first frame
+    instead of raising, so a broken document still renders (as an empty canvas).
+    """
+    first = anim.in_frame
+    last = max(first, anim.out_frame - 1)
+    return min(max(frame, first), last)
 
 
 def frame_context(

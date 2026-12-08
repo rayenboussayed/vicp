@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import time
 from pathlib import Path
 from typing import Any, get_args
 
@@ -203,3 +204,106 @@ def test_disabled_layer_is_skipped_for_picture() -> None:
     assert t.layers[0].enabled is False
     # The flag defaults to True, so a plain layer still draws.
     assert Compositor(tl([square()]), no_assets).frame(0).any()
+
+
+# --------------------------------------------------------------------------------- buffer and idle release
+
+
+class FakeClip:
+    """Video-decoder stand-in that only counts how often it was closed."""
+
+    def __init__(self) -> None:
+        self.closed = 0
+
+    def close(self) -> None:
+        self.closed += 1
+
+
+def test_buffer_is_disabled_by_default() -> None:
+    c = Compositor(tl([square()]), no_assets)
+    assert c.buffer_frames == 0
+    first, second = c.frame(3), c.frame(3)
+    assert np.array_equal(first, second) and first is not second  # every call renders afresh
+    assert c.buffer_stats() == {"hits": 0, "misses": 0, "evictions": 0}
+
+
+def test_buffer_rejects_a_negative_capacity() -> None:
+    with pytest.raises(ValueError):
+        Compositor(tl([square()]), no_assets, buffer_frames=-1)
+
+
+def test_buffer_hits_misses_and_evicts_the_lru() -> None:
+    c = Compositor(tl([square()]), no_assets, buffer_frames=2)
+    for f in (0, 1, 0, 2):
+        c.frame(f)
+    assert c.buffer_stats() == {"hits": 1, "misses": 3, "evictions": 1}
+    c.frame(1)  # evicted when 2 arrived, so it renders again
+    assert c.buffer_stats() == {"hits": 1, "misses": 4, "evictions": 2}
+    c.frame(2)  # still buffered
+    assert c.buffer_stats() == {"hits": 2, "misses": 4, "evictions": 2}
+
+
+def test_buffer_output_matches_an_unbuffered_render() -> None:
+    t = tl(
+        [
+            square(transform={"x": 0.2}, keyframes=[{"f": 29, "x": 0.8, "rotation": 45, "ease": "linear"}]),
+            {
+                "id": "grad",
+                "start_f": 0,
+                "end_f": 30,
+                "source": {"kind": "gradient", "colors": ["#112233", "#ffaa00"], "speed": 90},
+            },
+        ],
+        transitions=[{"at_f": 15, "type": "whip"}],
+    )
+    plain = Compositor(t, no_assets)
+    buffered = Compositor(t, no_assets, buffer_frames=3)
+    for f in (0, 5, 5, 12, 29, 5):
+        assert np.array_equal(plain.frame(f), buffered.frame(f))
+    assert buffered.buffer_stats()["hits"] == 2  # the repeats of 5
+    boxes: dict[str, tuple[int, int, int, int]] = {}
+    buffered.frame(5, boxes)  # a hit still reports the layer boxes
+    assert set(boxes) == {"sq", "grad"}
+
+
+def test_release_idle_closes_only_idle_decoders() -> None:
+    c = Compositor(tl([square()]), no_assets)
+    idle, busy, fresh = FakeClip(), FakeClip(), FakeClip()
+    c._videos["idle"] = comp_mod.VideoDecoder(idle, last_access=0.0)
+    busy_decoder = c._videos["busy"] = comp_mod.VideoDecoder(busy, last_access=0.0, in_use=1)
+    c._videos["fresh"] = comp_mod.VideoDecoder(fresh, last_access=95.0)
+    assert c.release_idle(now=100.0, max_idle_s=30.0) == 1
+    assert (idle.closed, busy.closed, fresh.closed) == (1, 0, 0)
+    assert set(c._videos) == {"busy", "fresh"}
+    # A decoder in use is kept, and one used exactly max_idle_s ago is not idle yet.
+    assert c.release_idle(now=125.0, max_idle_s=30.0) == 0
+    busy_decoder.in_use = 0
+    assert c.release_idle(now=125.0, max_idle_s=30.0) == 1
+    assert c.release_idle(now=125.1, max_idle_s=30.0) == 1
+    assert c.release_idle() == 0  # nothing left; the default clock is used
+    with pytest.raises(ValueError):
+        c.release_idle(max_idle_s=-1)
+
+
+def test_frame_releases_idle_decoders_at_most_once_per_second() -> None:
+    c = Compositor(tl([square()]), no_assets)
+    clip = FakeClip()
+    c._videos["stale"] = comp_mod.VideoDecoder(clip, last_access=time.monotonic() - 100)
+    c._last_idle_release = time.monotonic()  # a release just happened: throttled
+    c.frame(0)
+    assert clip.closed == 0
+    c._last_idle_release = -math.inf
+    c.frame(1)
+    assert clip.closed == 1 and "stale" not in c._videos
+
+
+def test_close_releases_decoders_and_drops_the_buffer() -> None:
+    c = Compositor(tl([square()]), no_assets, buffer_frames=2)
+    clip = FakeClip()
+    c._videos["v"] = comp_mod.VideoDecoder(clip, last_access=0.0)
+    c.frame(0)
+    assert c.buffer_stats()["misses"] == 1
+    c.close()
+    assert clip.closed == 1 and c._videos == {} and c._buffer == {}
+    assert c.buffer_stats()["misses"] == 1  # counters survive the drop
+    c.close()  # idempotent

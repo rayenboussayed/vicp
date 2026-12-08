@@ -13,7 +13,11 @@ from __future__ import annotations
 import json
 import math
 import os
+import threading
+import time
+from collections import OrderedDict
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -50,6 +54,10 @@ from .text import find_font, load_font, render_text, text_direction
 DEFAULT_EASE = {"pop": "outBack", "drop": "outBounce"}
 FULL_FRAME = (ColorSource, GradientSource, ParticlesSource)
 Resolver = Callable[[str], Path]
+# Idle decoder release: a decoder untouched for longer than IDLE_RELEASE_S is closed, and
+# frame() checks at most once per IDLE_RELEASE_INTERVAL_S so the check stays free.
+IDLE_RELEASE_S = 30.0
+IDLE_RELEASE_INTERVAL_S = 1.0
 
 
 class State(NamedTuple):
@@ -61,6 +69,27 @@ class State(NamedTuple):
     reveal: float = 1.0  # fraction visible for wipes
     reveal_dir: str = ""
     blur: float = 0.0
+
+
+class BufferedFrame(NamedTuple):
+    """One preview-buffer entry: the composited frame and the boxes its layers touched."""
+
+    image: NDArray[np.uint8]
+    boxes: dict[str, tuple[int, int, int, int]]
+
+
+@dataclass
+class VideoDecoder:
+    """One open video decoder plus the bookkeeping idle release needs.
+
+    ``last_access`` is a :func:`time.monotonic` stamp refreshed on every decode;
+    ``in_use`` counts decodes in flight so :meth:`Compositor.release_idle` never
+    closes a decoder another thread is reading.
+    """
+
+    clip: Any
+    last_access: float
+    in_use: int = 0
 
 
 def interpolate(points: list[tuple[int, float, str]], rel: int) -> float:
@@ -258,6 +287,7 @@ class Compositor:
         ffmpeg_bin: str = "ffmpeg",
         *,
         svg_cache: bool = True,
+        buffer_frames: int = 0,
     ) -> None:
         """Compositor for one timeline.
 
@@ -267,7 +297,15 @@ class Compositor:
             ffmpeg_bin: ffmpeg executable used for audio decoding.
             svg_cache: Share one static-subtree cache across SVG renders
                 (:meth:`svg_image`); pass ``False`` to serialise every tree afresh.
+            buffer_frames: Keep up to this many recently composited frames in an
+                LRU that :meth:`frame` reuses (see :meth:`buffer_stats`); 0, the
+                default, disables the buffer and leaves frame output unchanged.
+
+        Raises:
+            ValueError: When ``buffer_frames`` is negative.
         """
+        if buffer_frames < 0:
+            raise ValueError("buffer_frames must be >= 0")
         self.tl, self.resolve, self.ffmpeg = tl, resolve, ffmpeg_bin
         # Graphics backend: skia when available and requested, else Pillow (default).
         self.backend = (
@@ -288,10 +326,17 @@ class Compositor:
         # typewriter length in practice, not by time; do not add time-varying
         # keys here without an eviction policy.
         self._cache: dict[Any, Image.Image] = {}
-        self._videos: dict[str, Any] = {}
+        self._videos: dict[str, VideoDecoder] = {}
         self._energy: dict[str, NDArray[np.float32]] = {}
         self._fonts: dict[tuple[str | None, str], str] = {}
         self._particles: dict[str, NDArray[np.float64]] = {}
+        # Preview buffer and decoder bookkeeping, guarded by one re-entrant lock so
+        # hit/miss counters, access stamps and the LRU stay consistent across threads.
+        self.buffer_frames = buffer_frames
+        self._buffer: OrderedDict[int, BufferedFrame] = OrderedDict()
+        self._buffer_stats = {"hits": 0, "misses": 0, "evictions": 0}
+        self._lock = threading.RLock()
+        self._last_idle_release = -math.inf
         self.captions = None
         if tl.captions:
             words = tl.captions.words
@@ -299,9 +344,85 @@ class Compositor:
             self.captions = CaptionTrack(load_words(data), tl.captions.max_words, tl.captions.max_gap_s)
 
     def close(self) -> None:
-        for clip in self._videos.values():
-            clip.close()
-        self._videos.clear()
+        """Close every open video decoder and drop the preview buffer."""
+        with self._lock:
+            decoders = list(self._videos.values())
+            self._videos.clear()
+            self._buffer.clear()
+        for decoder in decoders:
+            decoder.clip.close()
+
+    # ---------------------------------------------------------------------------------------- media caches
+    def buffer_stats(self) -> dict[str, int]:
+        """Preview-buffer counters: ``hits``, ``misses`` and ``evictions`` (all zero when disabled)."""
+        with self._lock:
+            return dict(self._buffer_stats)
+
+    def release_idle(self, now: float | None = None, max_idle_s: float = IDLE_RELEASE_S) -> int:
+        """Close video decoders idle for longer than ``max_idle_s``; returns how many were closed.
+
+        A decoder with a decode in flight is kept. :meth:`frame` calls this
+        opportunistically at most once per second; call it directly to release
+        decoders outside a render (for example when a preview goes quiet).
+
+        Args:
+            now: Reference time in seconds on the :func:`time.monotonic` clock;
+                defaults to the current time.
+            max_idle_s: Idle threshold in seconds; a decoder used exactly that
+                long ago stays open.
+
+        Returns:
+            The number of decoders closed.
+
+        Raises:
+            ValueError: When ``max_idle_s`` is negative.
+        """
+        if max_idle_s < 0:
+            raise ValueError("max_idle_s must be >= 0")
+        moment = time.monotonic() if now is None else now
+        with self._lock:
+            stale = [
+                key
+                for key, decoder in self._videos.items()
+                if decoder.in_use == 0 and moment - decoder.last_access > max_idle_s
+            ]
+            released = [self._videos.pop(key) for key in stale]
+        for decoder in released:
+            decoder.clip.close()
+        return len(released)
+
+    def _buffer_get(self, f: int) -> BufferedFrame | None:
+        """Buffered frame ``f``, marked most recently used, or ``None`` on a miss (counted)."""
+        if self.buffer_frames == 0:
+            return None
+        with self._lock:
+            entry = self._buffer.get(f)
+            if entry is None:
+                self._buffer_stats["misses"] += 1
+                return None
+            self._buffer.move_to_end(f)
+            self._buffer_stats["hits"] += 1
+            return entry
+
+    def _buffer_put(self, f: int, image: NDArray[np.uint8], boxes: dict[str, tuple[int, int, int, int]]) -> None:
+        """Store frame ``f``, evicting the least recently used entry beyond the capacity."""
+        if self.buffer_frames == 0:
+            return
+        with self._lock:
+            self._buffer[f] = BufferedFrame(image, boxes)
+            self._buffer.move_to_end(f)
+            while len(self._buffer) > self.buffer_frames:
+                self._buffer.popitem(last=False)
+                self._buffer_stats["evictions"] += 1
+
+    def _maybe_release_idle(self) -> None:
+        """Release idle decoders, at most once per :data:`IDLE_RELEASE_INTERVAL_S`."""
+        moment = time.monotonic()
+        with self._lock:
+            if not self._videos or moment - self._last_idle_release < IDLE_RELEASE_INTERVAL_S:
+                return
+            self._last_idle_release = moment
+        self.release_idle(moment)
 
     @property
     def skia_canvas(self) -> Any:
@@ -411,15 +532,28 @@ class Compositor:
         return self._cache[key]
 
     def _video_frame(self, key: str, src: VideoSource, t: float) -> Image.Image:
-        # Lazily opened per layer and kept for the render; H.264 seeks are
-        # GOP-bound, so long video layers dominate scrub cost — prefer short
-        # loops over full decodes (no behavior change, just the cost model).
-        clip = self._videos.get(key)
-        if clip is None:
-            clip = self._videos[key] = VideoFileClip(str(self.resolve(src.asset)), audio=False)
-        local = self._video_time(src, clip, t)
-        local = local % clip.duration if src.loop else min(local, clip.duration - 0.5 / clip.fps)
-        return Image.fromarray(clip.get_frame(local)).convert("RGBA")
+        # Lazily opened per layer and kept for the render until release_idle() or
+        # close(); H.264 seeks are GOP-bound, so long video layers dominate scrub
+        # cost - prefer short loops over full decodes (no behavior change, just the
+        # cost model). in_use lasts until the decoded frame is returned, so idle
+        # release can never close a decoder mid-read.
+        with self._lock:
+            decoder = self._videos.get(key)
+            if decoder is None:
+                decoder = self._videos[key] = VideoDecoder(
+                    VideoFileClip(str(self.resolve(src.asset)), audio=False), time.monotonic()
+                )
+            decoder.last_access = time.monotonic()
+            decoder.in_use += 1
+        try:
+            clip = decoder.clip
+            local = self._video_time(src, clip, t)
+            local = local % clip.duration if src.loop else min(local, clip.duration - 0.5 / clip.fps)
+            return Image.fromarray(clip.get_frame(local)).convert("RGBA")
+        finally:
+            with self._lock:
+                decoder.in_use -= 1
+                decoder.last_access = time.monotonic()
 
     def _video_time(self, src: VideoSource, clip: Any, t: float) -> float:
         """Source time for local time ``t``: start offset, speed and, when asked, reverse.
@@ -711,13 +845,28 @@ class Compositor:
         return img
 
     def frame(self, f: int, boxes: dict[str, tuple[int, int, int, int]] | None = None) -> NDArray[np.uint8]:
-        """Frame ``f`` as an RGB array; ``boxes`` collects each drawn layer's id and canvas box."""
+        """Frame ``f`` as an RGB array; ``boxes`` collects each drawn layer's id and canvas box.
+
+        With ``buffer_frames > 0`` recently composited frames are kept in an LRU and
+        reused on later calls: treat the returned array as read-only then, since a
+        hit hands back the buffered one. Idle video decoders are released
+        opportunistically (at most once per second), which never changes the picture.
+        """
+        self._maybe_release_idle()
+        buffered = self._buffer_get(f)
+        if buffered is not None:
+            if boxes is not None:
+                boxes.update(buffered.boxes)
+            return buffered.image
         canvas = Image.new("RGBA", (self.w, self.h), rgba(self.tl.background))
+        touched: dict[str, tuple[int, int, int, int]] = {}
         for layer in self.layers:
             if layer.enabled and layer.start_f <= f < layer.end_f:
                 box = self.draw_layer(canvas, layer, f)
-                if boxes is not None and box is not None:
-                    boxes[layer.id] = box
+                if box is not None:
+                    touched[layer.id] = box
+        if boxes is not None:
+            boxes.update(touched)
         if self.captions and self.tl.captions:
             active = self.captions.active(f / self.tl.fps)
             if active:
@@ -725,4 +874,6 @@ class Compositor:
                 canvas.alpha_composite(
                     cap, (round((self.w - cap.width) / 2), round(self.tl.captions.y * self.h - cap.height / 2))
                 )
-        return transitions.apply(np.asarray(canvas.convert("RGB")), f, self.tl.transitions)
+        out = transitions.apply(np.asarray(canvas.convert("RGB")), f, self.tl.transitions)
+        self._buffer_put(f, out, touched)
+        return out

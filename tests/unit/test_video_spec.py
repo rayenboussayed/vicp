@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
 
 from vicp.config import Settings
+from vicp.core.lottie import parse_lottie
 from vicp.core.media.audio import render_video_layer_audio
 from vicp.core.media.compositor import Compositor
 from vicp.core.schemas import Timeline, VideoSource
@@ -18,6 +21,7 @@ from vicp.core.video_spec import (
     VideoSpec,
     duration_frames,
     frame_context,
+    lottie_duration,
     reverse_range,
     reversed_source_frames,
     text_context,
@@ -27,10 +31,47 @@ from vicp.core.video_spec import (
 
 BASE = VideoSpec(fps=30.0, width=1920, height=1080, background="#000000", duration_s=2.0, audio_path=None)
 
+# 100x80 at 30 fps, frames [0, 60): one red dot sliding from x=0 (frame 0) to x=10 (frame 10).
+TINY_LOTTIE: dict[str, Any] = {
+    "w": 100,
+    "h": 80,
+    "fr": 30,
+    "ip": 0,
+    "op": 60,
+    "layers": [
+        {
+            "ty": 4,
+            "nm": "dot",
+            "ip": 0,
+            "op": 60,
+            "ks": {},
+            "shapes": [
+                {
+                    "ty": "gr",
+                    "it": [
+                        {
+                            "ty": "el",
+                            "p": {"a": 1, "k": [{"t": 0, "s": [0, 0], "e": [10, 0]}, {"t": 10, "s": [10, 0]}]},
+                            "s": {"a": 0, "k": [4, 4]},
+                        },
+                        {"ty": "fl", "c": {"a": 0, "k": [1, 0, 0, 1]}},
+                    ],
+                }
+            ],
+        }
+    ],
+}
+
 
 def _write(path: Path, data: bytes = b"x") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
+    return path
+
+
+def _write_lottie(path: Path, data: dict[str, Any] | None = None) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(TINY_LOTTIE if data is None else data), encoding="utf-8")
     return path
 
 
@@ -188,6 +229,72 @@ def test_media_resolution_follows_symlinks_only_inside(tmp_path: Path) -> None:
     ctx = frame_context(BASE, 0, media_dir=str(media))
     assert ctx.get_image("link.png") is None  # escapes the media dir
     assert ctx.get_image("alias.png") == str(real.resolve())
+
+
+# ------------------------------------------------------------------------------- lottie media
+
+
+def test_get_lottie_renders_a_lottie_file(tmp_path: Path) -> None:
+    media = tmp_path / "media"
+    _write_lottie(media / "anim" / "spin.json")
+    ctx = frame_context(BASE, 0, media_dir=str(media))
+    markup = ctx.get_lottie("anim/spin")
+    assert markup is not None
+    assert markup.startswith('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="80"')
+    assert '<circle cx="0.0" cy="0.0" r="2.0" fill="#ff0000"/>' in markup
+    assert ctx.get_lottie("anim/spin.json") == markup
+
+
+def test_get_lottie_defaults_to_the_context_frame(tmp_path: Path) -> None:
+    media = tmp_path / "media"
+    _write_lottie(media / "spin.json")
+    ctx = frame_context(BASE, 5, media_dir=str(media))
+    assert ctx.get_lottie("spin") == ctx.get_lottie("spin", 5)
+    assert 'cx="5.0"' in (ctx.get_lottie("spin") or "")
+    assert 'cx="0.0"' in (ctx.get_lottie("spin", 0) or "")
+
+
+def test_get_lottie_clamps_the_frame_into_the_animation_range(tmp_path: Path) -> None:
+    media = tmp_path / "media"
+    _write_lottie(media / "spin.json")
+    ctx = frame_context(BASE, 0, media_dir=str(media))
+    assert ctx.get_lottie("spin", -5) == ctx.get_lottie("spin", 0)
+    assert ctx.get_lottie("spin", 10_000) == ctx.get_lottie("spin", 59)  # op is exclusive: last frame 59
+
+
+def test_get_lottie_returns_none_for_missing_wrong_kind_and_no_dir(tmp_path: Path) -> None:
+    media = tmp_path / "media"
+    _write(media / "photo.png")
+    ctx = frame_context(BASE, 0, media_dir=str(media))
+    assert ctx.get_lottie("missing") is None
+    assert ctx.get_lottie("photo.png") is None  # .json is the only allowed extension here
+    assert frame_context(BASE, 0).get_lottie("spin") is None
+
+
+def test_get_lottie_rejects_traversal_and_absolute(tmp_path: Path) -> None:
+    media = tmp_path / "media"
+    media.mkdir()
+    secret = _write_lottie(tmp_path / "secret.json")
+    ctx = frame_context(BASE, 0, media_dir=str(media))
+    assert ctx.get_lottie("../secret.json") is None
+    assert ctx.get_lottie("sub/../secret.json") is None
+    assert ctx.get_lottie("..") is None
+    assert ctx.get_lottie(str(secret)) is None  # posix absolute
+    assert ctx.get_lottie("C:\\secret.json") is None  # windows absolute
+
+
+def test_get_lottie_returns_none_for_unusable_json(tmp_path: Path) -> None:
+    media = tmp_path / "media"
+    _write(media / "broken.json", b"{not json")
+    _write_lottie(media / "not-a-lottie.json", {"hello": "world"})
+    ctx = frame_context(BASE, 0, media_dir=str(media))
+    assert ctx.get_lottie("broken") is None
+    assert ctx.get_lottie("not-a-lottie") is None
+
+
+def test_lottie_duration_is_the_animation_length_in_seconds() -> None:
+    anim = parse_lottie({**TINY_LOTTIE, "fr": 25, "ip": 10, "op": 60})
+    assert lottie_duration(anim) == 2.0
 
 
 def test_text_context_includes_frame_metadata() -> None:
