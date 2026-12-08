@@ -19,11 +19,46 @@ from .volume import VolumePoint, gain_curve, validate_points
 
 F32 = NDArray[np.float32]
 
+# ffmpeg's atempo accepts one factor in [0.5, 2]; extreme rates are reached by chaining factors.
+ATEMPO_MIN = 0.5
+ATEMPO_MAX = 2.0
+# Fastest and slowest playback a Track may ask for (a chain of atempo filters covers the range).
+RATE_MIN = 0.1
+RATE_MAX = 100.0
+
 
 def _check_range(name: str, value: float, low: float, high: float) -> None:
     """Reject values ffmpeg (or the numpy path) would silently clamp or choke on."""
     if not math.isfinite(value) or not low <= value <= high:
         raise ValueError(f"{name} must be finite and in [{low:g}, {high:g}], got {value!r}")
+
+
+def atempo_chain(speed: float) -> list[float]:
+    """atempo factors for ``speed``: each in [0.5, 2] and their product is ``speed``.
+
+    ffmpeg's atempo accepts one factor between 0.5 and 2, so speeds outside that range are
+    reached by chaining filters (4.0 -> ``[2.0, 2.0]``, 0.25 -> ``[0.5, 0.5]``).
+
+    Args:
+        speed: Playback rate, in [0.1, 100].
+
+    Returns:
+        The factors in filter order.
+
+    Raises:
+        ValueError: if ``speed`` is not finite and in [0.1, 100].
+    """
+    _check_range("speed", speed, RATE_MIN, RATE_MAX)
+    factors: list[float] = []
+    remaining = speed
+    while remaining > ATEMPO_MAX:
+        factors.append(ATEMPO_MAX)
+        remaining /= ATEMPO_MAX
+    while remaining < ATEMPO_MIN:
+        factors.append(ATEMPO_MIN)
+        remaining /= ATEMPO_MIN
+    factors.append(remaining)
+    return factors
 
 
 @dataclass
@@ -33,9 +68,9 @@ class Track:
     ``id`` names the track for ``duck_under`` (a track's ``path`` and its stem also resolve, so
     plans written before ids existed keep working). ``pan`` is a stereo balance (-1 left, 0 centre,
     1 right: the opposite channel is attenuated), ``width`` scales the mid/side side signal
-    (0 mono, 1 unchanged, 2 wide), ``offset_s`` delays the track and ``rate`` changes its speed
-    while keeping the pitch (atempo in ffmpeg). ``volume_points`` automate the gain per frame of
-    the plan's ``fps`` (linear gain, applied after fades and ``gain_db``).
+    (0 mono, 1 unchanged, 2 wide), ``offset_s`` delays the track and ``rate`` (in [0.1, 100])
+    changes its speed while keeping the pitch (a chained atempo in ffmpeg). ``volume_points``
+    automate the gain per frame of the plan's ``fps`` (linear gain, applied after fades and ``gain_db``).
     """
 
     path: str
@@ -56,7 +91,7 @@ class Track:
         _check_range("pan", self.pan, -1.0, 1.0)
         _check_range("width", self.width, 0.0, 2.0)
         _check_range("offset_s", self.offset_s, 0.0, math.inf)
-        _check_range("rate", self.rate, 0.5, 2.0)
+        _check_range("rate", self.rate, RATE_MIN, RATE_MAX)
         if self.duck_under is not None and not self.duck_under:
             raise ValueError("duck_under must name a track")
         if self.duck_under is not None and self.duck_under == self.id:
@@ -256,17 +291,8 @@ def _num(value: float) -> str:
 
 
 def _atempo_chain(rate: float) -> list[str]:
-    """atempo filters for ``rate``; one filter covers 0.5..2 but the chain handles extremes."""
-    chain: list[str] = []
-    s = rate
-    while s > 2.0:
-        chain.append("atempo=2.0")
-        s /= 2.0
-    while s < 0.5:
-        chain.append("atempo=0.5")
-        s *= 2.0
-    chain.append(f"atempo={_num(s)}")
-    return chain
+    """atempo filters for ``rate``, one per factor of :func:`atempo_chain`."""
+    return [f"atempo={_num(factor)}" for factor in atempo_chain(rate)]
 
 
 def _pan_filter(pan: float, width: float) -> str:

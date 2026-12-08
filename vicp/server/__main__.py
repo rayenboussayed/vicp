@@ -1,7 +1,8 @@
 """Command line: ``vicp serve`` (dashboard + MCP over HTTP), ``vicp stdio`` (MCP over stdio).
 
-Also ``vicp token`` to print a random token and ``vicp inspect`` for fframes-style
-frame inspection (``strip``, ``frame``, ``onion``, ``audio``, ``svg``, ``info``).
+Also ``vicp token`` to print a random token, ``vicp new`` to scaffold a project,
+``vicp projects`` to list them and ``vicp inspect`` for fframes-style frame
+inspection (``strip``, ``frame``, ``onion``, ``audio``, ``svg``, ``info``).
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import secrets
 import sys
 import tempfile
 from dataclasses import asdict
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -31,6 +33,14 @@ def main(argv: list[str] | None = None) -> None:
     serve.add_argument("--port", type=int)
     sub.add_parser("stdio", help="MCP over stdio, for clients that launch the server themselves")
     sub.add_parser("token", help="print a random token to use as VICP_TOKEN")
+    new = sub.add_parser("new", help="scaffold a ready-to-run video project")
+    new.add_argument("directory", help="project directory to create")
+    new.add_argument(
+        "--pipeline", default="talking_head", help="pipeline manifest to start from (default: talking_head)"
+    )
+    new.add_argument("--force", action="store_true", help="write into a non-empty directory")
+    projects = sub.add_parser("projects", help="list projects under a root (default: current directory)")
+    projects.add_argument("root", nargs="?", default=".", help="directory to scan (default: current directory)")
     inspect = sub.add_parser("inspect", help="inspect frames of a video: strip, frame, onion, audio, svg, info")
     inspect_sub = inspect.add_subparsers(dest="inspect_command", required=True)
     strip = inspect_sub.add_parser("strip", help="contact sheet of evenly spaced frames")
@@ -58,6 +68,11 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.command == "token":
         print(secrets.token_urlsafe(32))
+        return
+    if args.command in ("new", "projects"):
+        code = _new(args) if args.command == "new" else _projects(args)
+        if code:
+            raise SystemExit(code)
         return
     if args.command == "inspect":
         code = _inspect(args)
@@ -88,6 +103,40 @@ def main(argv: list[str] | None = None) -> None:
         uvicorn.run(create_app(svc), host=settings.host, port=settings.port, log_level="info")
         return
     asyncio.run(_stdio(svc))
+
+
+def _new(args: argparse.Namespace) -> int:
+    """Scaffold a project, print its files, and return 0 (2 with a one-line error on stderr)."""
+    from ..core.project_scaffold import ScaffoldError, create_project
+
+    try:
+        project = create_project(args.directory, pipeline=args.pipeline, force=args.force)
+    except ScaffoldError as exc:
+        print(f"vicp new: {exc}", file=sys.stderr)
+        return 2
+    print(f"created {project.name} in {project.path} (pipeline {project.pipeline}, {project.width}x{project.height})")
+    for path in project.files:
+        print(f"  {path.relative_to(project.path)}")
+    return 0
+
+
+def _projects(args: argparse.Namespace) -> int:
+    """Print projects under a root with status and updated time, and return 0 (2 on a bad root)."""
+    from ..core.project_scaffold import list_projects
+
+    root = Path(args.root).expanduser()
+    if not root.is_dir():
+        print(f"vicp projects: not a directory: {root}", file=sys.stderr)
+        return 2
+    rows = list_projects(root)
+    if not rows:
+        print(f"no projects under {root}")
+        return 0
+    print(f"{'NAME':<32} {'STATUS':<12} {'UPDATED':<19} FILES")
+    for row in rows:
+        updated = datetime.fromtimestamp(float(row["updated_at"]), tz=UTC).strftime("%Y-%m-%d %H:%M:%S")
+        print(f"{row['project']!s:<32} {row['status']!s:<12} {updated:<19} {row['files']}")
+    return 0
 
 
 def _inspect(args: argparse.Namespace) -> int:

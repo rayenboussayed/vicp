@@ -6,5 +6,7 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 .coverage
+# Example scripts write their renders here.
+examples/out/
 # L4: secrets live in .env (see .env.example); never commit the real one.
 .env

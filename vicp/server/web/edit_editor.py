@@ -7,14 +7,18 @@ the existing job queue via Service.
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, ValidationError
 
 from ...core.film.vtt import parse_vtt
 from ...core.media.colors import rgba
 from ...core.media.lut import load_cube
+
+if TYPE_CHECKING:
+    from ...core.schemas import Timeline
 
 router = APIRouter(prefix="/api/edit", tags=["edit"])
 
@@ -68,6 +72,25 @@ def _edit_result(timeline: Any) -> dict[str, Any]:
     from ...core.timeline_edit import summary
 
     return {**summary(timeline), "timeline": timeline.model_dump(mode="json")}
+
+
+def _apply_timeline_edit(timeline: dict[str, Any], edit: Callable[[Timeline], Timeline]) -> dict[str, Any]:
+    """Validate the posted timeline, run one edit, and return its summary plus the new timeline.
+
+    Bad input becomes a 4xx: an unknown layer is a 404; a malformed timeline, a refused value or
+    a schema error is a 422 with the field and reason in the detail.
+    """
+    from ...core.schemas import Timeline
+
+    try:
+        return _edit_result(edit(Timeline.model_validate(timeline)))
+    except ValidationError as exc:
+        detail = "; ".join(f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}" for error in exc.errors())
+        raise HTTPException(status_code=422, detail=detail or str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"layer {exc.args[0]!r} not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post("/timeline/summary")
@@ -131,3 +154,45 @@ def timeline_gain(body: GainBody) -> dict[str, Any]:
     from ...core.timeline_edit import set_audio_gain, summary
 
     return summary(set_audio_gain(Timeline.model_validate(body.timeline), body.index, body.volume_db))
+
+
+class ClipGainBody(BaseModel):
+    timeline: dict[str, Any]
+    layer_id: str
+    gain: float = Field(allow_inf_nan=False, description="Linear source gain, clamped to 0..2")
+
+
+@router.post("/timeline/gain")
+def timeline_clip_gain(body: ClipGainBody) -> dict[str, Any]:
+    from ...core.timeline_edit import set_source_gain
+
+    return _apply_timeline_edit(body.timeline, lambda tl: set_source_gain(tl, body.layer_id, body.gain))
+
+
+class SpeedBody(BaseModel):
+    timeline: dict[str, Any]
+    layer_id: str
+    speed: float = Field(allow_inf_nan=False, description="Playback speed, 0.1..100")
+
+
+@router.post("/timeline/speed")
+def timeline_speed(body: SpeedBody) -> dict[str, Any]:
+    from ...core.timeline_edit import set_speed
+
+    return _apply_timeline_edit(body.timeline, lambda tl: set_speed(tl, body.layer_id, body.speed))
+
+
+class FadeBody(BaseModel):
+    timeline: dict[str, Any]
+    layer_id: str
+    fade_in_s: float | None = Field(None, ge=0, allow_inf_nan=False)
+    fade_out_s: float | None = Field(None, ge=0, allow_inf_nan=False)
+
+
+@router.post("/timeline/fade")
+def timeline_fade(body: FadeBody) -> dict[str, Any]:
+    from ...core.timeline_edit import set_fades
+
+    if body.fade_in_s is None and body.fade_out_s is None:
+        raise HTTPException(status_code=422, detail="fade_in_s or fade_out_s is required")
+    return _apply_timeline_edit(body.timeline, lambda tl: set_fades(tl, body.layer_id, body.fade_in_s, body.fade_out_s))

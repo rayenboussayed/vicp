@@ -17,6 +17,9 @@
     trim: "/api/edit/timeline/trim",
     split: "/api/edit/timeline/split",
     reorder: "/api/edit/timeline/reorder",
+    gain: "/api/edit/timeline/gain",
+    speed: "/api/edit/timeline/speed",
+    fade: "/api/edit/timeline/fade",
     thumbnails: "/api/editors/timeline/thumbnails",
   };
   const LANE_H = 26;
@@ -30,6 +33,9 @@
     split: "Split",
     "move-left": "Moved left",
     "move-right": "Moved right",
+    gain: "Applied gain",
+    speed: "Set speed",
+    fade: "Set fade",
   };
 
   const el = (id) => document.getElementById(id);
@@ -53,6 +59,13 @@
     split: el("tl-split"),
     moveLeft: el("tl-move-left"),
     moveRight: el("tl-move-right"),
+    gain: el("tl-gain"),
+    speed: el("tl-speed"),
+    fadeIn: el("tl-fade-in"),
+    fadeOut: el("tl-fade-out"),
+    applyGain: el("tl-apply-gain"),
+    applySpeed: el("tl-apply-speed"),
+    applyFade: el("tl-apply-fade"),
   };
 
   const state = {
@@ -70,6 +83,12 @@
 
   function clamp(value, low, high) {
     return Math.max(low, Math.min(high, value));
+  }
+
+  function numberValue(input) {
+    if (!input || input.value.trim() === "") return null;
+    const value = Number.parseFloat(input.value);
+    return Number.isFinite(value) ? value : null;
   }
 
   function playhead() {
@@ -449,6 +468,9 @@
     setDisabled(ui.split, !ready || at <= clip.start_f || at >= clip.end_f);
     setDisabled(ui.moveLeft, !ready || index <= 0);
     setDisabled(ui.moveRight, !ready || index < 0 || index >= layers.length - 1);
+    setDisabled(ui.applyGain, !ready);
+    setDisabled(ui.applySpeed, !ready);
+    setDisabled(ui.applyFade, !ready);
   }
 
   function select(id) {
@@ -522,6 +544,31 @@
       [order[index], order[target]] = [order[target], order[index]];
       url = ENDPOINTS.reorder;
       body = { timeline: state.timeline, order };
+    } else if (action === "gain") {
+      const gain = numberValue(ui.gain);
+      if (gain === null) {
+        setStatus("Gain must be a number.");
+        return;
+      }
+      url = ENDPOINTS.gain;
+      body = { timeline: state.timeline, layer_id: clip.id, gain };
+    } else if (action === "speed") {
+      const speed = numberValue(ui.speed);
+      if (speed === null) {
+        setStatus("Speed must be a number.");
+        return;
+      }
+      url = ENDPOINTS.speed;
+      body = { timeline: state.timeline, layer_id: clip.id, speed };
+    } else if (action === "fade") {
+      const fadeIn = numberValue(ui.fadeIn);
+      const fadeOut = numberValue(ui.fadeOut);
+      if (fadeIn === null && fadeOut === null) {
+        setStatus("Enter fade in or fade out seconds.");
+        return;
+      }
+      url = ENDPOINTS.fade;
+      body = { timeline: state.timeline, layer_id: clip.id, fade_in_s: fadeIn, fade_out_s: fadeOut };
     } else {
       return;
     }
@@ -547,6 +594,22 @@
   ui.split?.addEventListener("click", () => void run("split"));
   ui.moveLeft?.addEventListener("click", () => void run("move-left"));
   ui.moveRight?.addEventListener("click", () => void run("move-right"));
+  ui.applyGain?.addEventListener("click", () => void run("gain"));
+  ui.applySpeed?.addEventListener("click", () => void run("speed"));
+  ui.applyFade?.addEventListener("click", () => void run("fade"));
+  // Enter in a value field applies it, so the controls stay usable from the keyboard alone.
+  for (const [input, action] of [
+    [ui.gain, "gain"],
+    [ui.speed, "speed"],
+    [ui.fadeIn, "fade"],
+    [ui.fadeOut, "fade"],
+  ]) {
+    input?.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      void run(action);
+    });
+  }
   ui.scrubber?.addEventListener("input", () => {
     state.frame = clamp(Number.parseInt(ui.scrubber.value, 10) || 0, 0, duration());
     updatePlayhead();

@@ -17,6 +17,9 @@ from .volume import VolumePoint, validate_points
 
 Color = Annotated[str, Field(pattern=r"^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$", examples=["#ffcc00", "#00000080"])]
 AssetRef = Annotated[str, Field(min_length=1, max_length=200, description="Session asset name or 'sha256:<hex>'")]
+# Playback speed of a video source: 0.1x (slow motion) to 100x (timelapse).
+VIDEO_SPEED_MIN = 0.1
+VIDEO_SPEED_MAX = 100.0
 Ease = Literal[
     "linear",
     "inQuad",
@@ -137,7 +140,12 @@ class VideoSource(Strict):
     asset: AssetRef
     start_s: float = Field(0.0, ge=0, description="Offset into the source")
     end_s: float | None = Field(None, description="Out point into the source (exclusive); default: to the end")
-    speed: float = Field(1.0, gt=0, le=16)
+    speed: float = Field(
+        1.0,
+        ge=VIDEO_SPEED_MIN,
+        le=VIDEO_SPEED_MAX,
+        description="Playback speed in [0.1, 100]; 2 plays twice as fast, 0.5 half as fast",
+    )
     reverse: bool = Field(False, description="Play the fragment backwards (from end_s down to start_s)")
     loop: bool = False
     audio: bool = Field(True, description="Mix the clip's own sound")

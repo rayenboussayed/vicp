@@ -17,6 +17,8 @@ from typing import Any
 from vicp.core.film.models import Clip
 from vicp.core.film.parser import parse_film
 from vicp.core.schemas import (
+    VIDEO_SPEED_MAX,
+    VIDEO_SPEED_MIN,
     AudioSource,
     ColorSource,
     ImageSource,
@@ -147,8 +149,6 @@ def parse_film_html(html: str) -> dict[str, Any]:
 
 
 # Bounds of the Timeline schema, applied when a film value falls outside them.
-_VIDEO_SPEED_MIN = 0.01
-_VIDEO_SPEED_MAX = 16.0
 _ASSET_MAX = 200
 _URL_MAX = 2000
 _TEXT_MAX = 2000
@@ -188,7 +188,7 @@ def _clip_source(clip: Clip) -> Source:
             asset=_asset(clip),
             start_s=start,
             end_s=end if end is not None and end > start else None,
-            speed=min(max(clip.speed, _VIDEO_SPEED_MIN), _VIDEO_SPEED_MAX),
+            speed=min(max(clip.speed, VIDEO_SPEED_MIN), VIDEO_SPEED_MAX),
             audio=not clip.muted,
             volume_db=_volume_db(clip.volume),
         )

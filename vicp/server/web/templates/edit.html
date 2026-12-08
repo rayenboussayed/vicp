@@ -35,12 +35,28 @@
         <p id="tl-keys" class="text-xs opacity-60 mt-2">
           Drag the ruler or the playhead to scrub · ←/→ step one frame · , . step · [ ] jump to a scene boundary
         </p>
-        <div id="tl-toolbar" class="flex gap-2 flex-wrap mt-3" role="toolbar" aria-label="Timeline clip actions">
+        <div id="tl-toolbar" class="flex gap-2 flex-wrap mt-3 items-center" role="toolbar" aria-label="Timeline clip actions">
           <button id="tl-trim-in" type="button" class="btn btn-sm" disabled>Trim in to playhead</button>
           <button id="tl-trim-out" type="button" class="btn btn-sm" disabled>Trim out to playhead</button>
           <button id="tl-split" type="button" class="btn btn-sm" disabled>Split at playhead</button>
           <button id="tl-move-left" type="button" class="btn btn-sm" disabled>Move left</button>
           <button id="tl-move-right" type="button" class="btn btn-sm" disabled>Move right</button>
+          <span class="w-px self-stretch bg-base-300" aria-hidden="true"></span>
+          <label class="text-xs" for="tl-gain">Gain</label>
+          <input id="tl-gain" type="number" min="0" max="2" step="0.1" value="1"
+            class="input input-sm w-20" aria-label="Source gain, 0 to 2" />
+          <button id="tl-apply-gain" type="button" class="btn btn-sm" disabled>Apply gain</button>
+          <label class="text-xs" for="tl-speed">Speed</label>
+          <input id="tl-speed" type="number" min="0.1" max="100" step="0.1" value="1"
+            class="input input-sm w-20" aria-label="Playback speed, 0.1 to 100" />
+          <button id="tl-apply-speed" type="button" class="btn btn-sm" disabled>Apply speed</button>
+          <label class="text-xs" for="tl-fade-in">Fade in (s)</label>
+          <input id="tl-fade-in" type="number" min="0" step="0.1" value="0"
+            class="input input-sm w-20" aria-label="Fade in seconds" />
+          <label class="text-xs" for="tl-fade-out">Fade out (s)</label>
+          <input id="tl-fade-out" type="number" min="0" step="0.1" value="0"
+            class="input input-sm w-20" aria-label="Fade out seconds" />
+          <button id="tl-apply-fade" type="button" class="btn btn-sm" disabled>Apply fade</button>
         </div>
         <p id="tl-status" class="text-xs opacity-70 mt-2" role="status" aria-live="polite">No timeline loaded.</p>
       </div>

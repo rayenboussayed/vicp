@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from vicp import catalog
 from vicp.core.volume import VolumePoint, gain_at
-from vicp.schemas import Timeline
+from vicp.schemas import Timeline, VideoSource
 
 LAYER = {"id": "a", "start_f": 0, "end_f": 5, "source": {"kind": "color", "color": "#000000"}}
 
@@ -100,6 +100,15 @@ def test_gain_at_interpolates_clamps_and_defaults() -> None:
     assert gain_at(points, 20) == 1.5
     assert gain_at(points, 99) == 1.5  # held after the last point
     assert gain_at([VolumePoint(at_f=4, gain=0.25)], 9) == 0.25
+
+
+@pytest.mark.parametrize(("speed", "valid"), [(0.09, False), (0.1, True), (100.0, True), (100.1, False)])
+def test_video_source_speed_bounds(speed: float, valid: bool) -> None:
+    if valid:
+        assert VideoSource(asset="a.mp4", speed=speed).speed == speed
+    else:
+        with pytest.raises(ValidationError, match="speed"):
+            VideoSource(asset="a.mp4", speed=speed)
 
 
 def test_catalog_sections_and_checks() -> None:

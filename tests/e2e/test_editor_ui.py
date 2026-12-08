@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import math
 import shutil
 from collections.abc import Iterator
 from pathlib import Path
@@ -636,3 +637,160 @@ def test_version_history_list_merge_diff_and_restore_round_trip(client: TestClie
     assert restored.status_code == 200
     assert restored.json()["ok"] is True
     assert restored.json()["version"]["version"].startswith("v1-restored-")
+
+
+# ---------------------------------------------------------------------------
+# Edit page gain / speed / fade controls (OpenFilm audit row #20).
+# ---------------------------------------------------------------------------
+
+
+def _edit_timeline() -> dict[str, object]:
+    return {
+        "fps": 30,
+        "width": 320,
+        "height": 180,
+        "duration_f": 90,
+        "layers": [
+            {"id": "a", "start_f": 0, "end_f": 30, "source": {"kind": "video", "asset": "a.mp4"}},
+            {"id": "b", "start_f": 10, "end_f": 40, "source": {"kind": "text", "text": "B"}},
+            {"id": "c", "start_f": 0, "end_f": 20, "source": {"kind": "audio", "asset": "vo.wav"}},
+        ],
+        "audio": [{"asset": "vo.wav", "role": "voice"}],
+    }
+
+
+def test_edit_page_renders_gain_speed_and_fade_controls(client: TestClient) -> None:
+    r = client.get("/ui/edit")
+    assert r.status_code == 200
+    html = r.text
+    for element_id in (
+        "tl-gain",
+        "tl-apply-gain",
+        "tl-speed",
+        "tl-apply-speed",
+        "tl-fade-in",
+        "tl-fade-out",
+        "tl-apply-fade",
+    ):
+        assert f'id="{element_id}"' in html, element_id
+    # Every value field has a label and a numeric input type.
+    for label_for in ("tl-gain", "tl-speed", "tl-fade-in", "tl-fade-out"):
+        assert f'for="{label_for}"' in html, label_for
+    assert html.count('type="number"') >= 4
+    # The new controls live inside the existing toolbar.
+    toolbar = html.split('id="tl-toolbar"', 1)[1].split("</div>", 1)[0]
+    for element_id in ("tl-gain", "tl-speed", "tl-fade-in", "tl-fade-out", "tl-apply-fade"):
+        assert f'id="{element_id}"' in toolbar, element_id
+
+
+def test_edit_timeline_script_wires_gain_speed_and_fade(client: TestClient) -> None:
+    r = client.get("/static/edit_timeline.js")
+    assert r.status_code == 200
+    js = r.text
+    for endpoint in ("/api/edit/timeline/gain", "/api/edit/timeline/speed", "/api/edit/timeline/fade"):
+        assert endpoint in js, endpoint
+    for action in ('run("gain")', 'run("speed")', 'run("fade")'):
+        assert action in js, action
+    # Enter in a value field applies it, so the controls work without a mouse.
+    assert 'event.key !== "Enter"' in js
+
+
+def test_timeline_gain_action_sets_source_volume_and_clamps(client: TestClient) -> None:
+    tl = _edit_timeline()
+    r = client.post("/api/edit/timeline/gain", json={"timeline": tl, "layer_id": "a", "gain": 1.5})
+    assert r.status_code == 200
+    data = r.json()
+    # Same shape as the other actions: summary keys plus the full timeline.
+    assert data["duration_f"] == 90
+    assert [layer["id"] for layer in data["layers"]] == ["a", "b", "c"]
+    assert data["timeline"]["layers"][0]["source"]["volume_db"] == pytest.approx(20 * math.log10(1.5))
+    # Other layers keep their source untouched.
+    assert data["timeline"]["layers"][1]["source"]["kind"] == "text"
+    assert data["timeline"]["layers"][1]["source"]["text"] == "B"
+
+    # 5 clamps to 2 (~ +6 dB) and 0 mutes to the -60 dB audio floor.
+    loud = client.post("/api/edit/timeline/gain", json={"timeline": tl, "layer_id": "a", "gain": 5}).json()
+    assert loud["timeline"]["layers"][0]["source"]["volume_db"] == pytest.approx(20 * math.log10(2))
+    silent = client.post("/api/edit/timeline/gain", json={"timeline": tl, "layer_id": "a", "gain": 0}).json()
+    assert silent["timeline"]["layers"][0]["source"]["volume_db"] == -60.0
+
+    # An audio clip carries a source volume too.
+    audio = client.post("/api/edit/timeline/gain", json={"timeline": tl, "layer_id": "c", "gain": 1}).json()
+    assert audio["timeline"]["layers"][2]["source"]["volume_db"] == 0.0
+
+
+def test_timeline_speed_action_sets_video_speed(client: TestClient) -> None:
+    tl = _edit_timeline()
+    r = client.post("/api/edit/timeline/speed", json={"timeline": tl, "layer_id": "a", "speed": 2.5})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["timeline"]["layers"][0]["source"]["speed"] == 2.5
+    # The timing of the clip is unchanged: speed only changes the source playback.
+    assert (data["layers"][0]["start_f"], data["layers"][0]["end_f"]) == (0, 30)
+    # Both ends of the range are accepted by the real schema.
+    for speed in (0.1, 100):
+        ok = client.post("/api/edit/timeline/speed", json={"timeline": tl, "layer_id": "a", "speed": speed})
+        assert ok.status_code == 200, speed
+        assert ok.json()["timeline"]["layers"][0]["source"]["speed"] == speed
+
+
+def test_timeline_fade_action_sets_enter_and_exit_motions(client: TestClient) -> None:
+    tl = _edit_timeline()
+    r = client.post(
+        "/api/edit/timeline/fade",
+        json={"timeline": tl, "layer_id": "a", "fade_in_s": 0.5, "fade_out_s": 1.0},
+    )
+    assert r.status_code == 200
+    layer = r.json()["timeline"]["layers"][0]
+    assert layer["enter"] == {"type": "fade", "frames": 15, "ease": None}
+    assert layer["exit"] == {"type": "fade", "frames": 30, "ease": None}
+
+    # One side only: the other motion is left alone.
+    only_in = client.post("/api/edit/timeline/fade", json={"timeline": tl, "layer_id": "a", "fade_in_s": 0.5})
+    layer = only_in.json()["timeline"]["layers"][0]
+    assert layer["enter"]["frames"] == 15
+    assert layer["exit"] is None
+    only_out = client.post("/api/edit/timeline/fade", json={"timeline": tl, "layer_id": "a", "fade_out_s": 0.5})
+    layer = only_out.json()["timeline"]["layers"][0]
+    assert layer["enter"] is None
+    assert layer["exit"]["frames"] == 15
+
+    # 0 clears an existing fade.
+    cleared = client.post(
+        "/api/edit/timeline/fade",
+        json={"timeline": only_in.json()["timeline"], "layer_id": "a", "fade_in_s": 0, "fade_out_s": 0},
+    )
+    layer = cleared.json()["timeline"]["layers"][0]
+    assert layer["enter"] is None and layer["exit"] is None
+
+
+def test_timeline_gain_speed_and_fade_reject_bad_input(client: TestClient) -> None:
+    tl = _edit_timeline()
+    # Unknown clip id -> 404.
+    for path, extra in (
+        ("/api/edit/timeline/gain", {"gain": 1}),
+        ("/api/edit/timeline/speed", {"speed": 1}),
+        ("/api/edit/timeline/fade", {"fade_in_s": 1}),
+    ):
+        r = client.post(path, json={"timeline": tl, "layer_id": "nope", **extra})
+        assert r.status_code == 404, path
+        assert "nope" in r.json()["detail"]
+
+    # A text clip has no volume and is not a video clip.
+    assert client.post("/api/edit/timeline/gain", json={"timeline": tl, "layer_id": "b", "gain": 1}).status_code == 422
+    speed_on_text = client.post("/api/edit/timeline/speed", json={"timeline": tl, "layer_id": "b", "speed": 2})
+    assert speed_on_text.status_code == 422
+
+    # Speed outside 0.1..100, negative fades and a fade with no value at all.
+    for bad in (0, 0.05, 101):
+        r = client.post("/api/edit/timeline/speed", json={"timeline": tl, "layer_id": "a", "speed": bad})
+        assert r.status_code == 422, bad
+        assert "0.1..100" in r.json()["detail"]
+    r = client.post("/api/edit/timeline/fade", json={"timeline": tl, "layer_id": "a", "fade_in_s": -1})
+    assert r.status_code == 422
+    assert client.post("/api/edit/timeline/fade", json={"timeline": tl, "layer_id": "a"}).status_code == 422
+
+    # A malformed timeline is a 422 with the offending field, not a crash.
+    r = client.post("/api/edit/timeline/gain", json={"timeline": {"fps": 30}, "layer_id": "a", "gain": 1})
+    assert r.status_code == 422
+    assert "duration_f" in r.json()["detail"]

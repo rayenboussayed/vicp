@@ -16,6 +16,8 @@ class Stage:
     review_criteria: list[str] = field(default_factory=list)
     human_gate: bool = False
     success_gate: str = ""
+    produces: list[str] = field(default_factory=list)
+    artifact: str = ""
 
 
 @dataclass
@@ -31,6 +33,15 @@ class PipelineManifest:
             if s.name == name:
                 return s
         return None
+
+
+def _names(raw: object) -> list[str]:
+    """Normalize a manifest name list: one name may be written as a bare string."""
+    if isinstance(raw, str):
+        return [raw]
+    if isinstance(raw, list):
+        return [str(item) for item in raw]
+    return []
 
 
 def load_manifest(path: str | Path) -> PipelineManifest:
@@ -54,6 +65,8 @@ def load_manifest(path: str | Path) -> PipelineManifest:
                 review_criteria=list(s.get("review_criteria") or []),
                 human_gate=bool(s.get("human_gate", False)),
                 success_gate=str(s.get("success_gate", "")),
+                produces=_names(s.get("produces")),
+                artifact=str(s.get("artifact", "")),
             )
         )
     return PipelineManifest(

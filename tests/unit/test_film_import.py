@@ -182,7 +182,7 @@ def test_clip_volume_maps_to_db(volume: str, want: float) -> None:
     assert source.volume_db == pytest.approx(want)
 
 
-@pytest.mark.parametrize(("speed", "want"), [("-5", 0.01), ("100", 16.0), ("2", 2.0)])
+@pytest.mark.parametrize(("speed", "want"), [("-5", 0.1), ("100", 100.0), ("2", 2.0)])
 def test_video_speed_is_clamped_to_the_schema(speed: str, want: float) -> None:
     html = f'<section><video id="v" src="v.mp4" data-at="0" data-end="1" speed="{speed}"></video></section>'
     source = film_to_timeline(html).layers[0].source

@@ -11,7 +11,7 @@ import pytest
 
 from vicp.core.atlas_gateway import Gateway, Route, atlas_gateway, cheapest, find_route, routes_for, validate_gateway
 from vicp.core.audio_enhance import enhance
-from vicp.core.audio_mixer import MixPlan, Track
+from vicp.core.audio_mixer import MixPlan, Track, atempo_chain
 from vicp.core.budget_modes import BudgetDecision, BudgetMode, decide, is_over_budget, mode_from_str
 from vicp.core.caption_styles import STYLES, CaptionStyle, get_style, list_styles, resolve_size, to_ass_header
 from vicp.core.chapters import Chapter, build_chapters, format_timestamp, validate_chapters, youtube_timestamps
@@ -253,9 +253,11 @@ def test_audio_mixer_validates_audio_map_ranges() -> None:
     with pytest.raises(ValueError, match="offset_s"):
         Track(path="a.wav", offset_s=-0.1)
     with pytest.raises(ValueError, match="rate"):
-        Track(path="a.wav", rate=0.25)
+        Track(path="a.wav", rate=0.09)
     with pytest.raises(ValueError, match="rate"):
-        Track(path="a.wav", rate=2.5)
+        Track(path="a.wav", rate=100.1)
+    assert Track(path="a.wav", rate=0.1).rate == 0.1
+    assert Track(path="a.wav", rate=100.0).rate == 100.0
     with pytest.raises(ValueError, match="itself"):
         Track(id="vo", path="vo.wav", duck_under="vo")
     with pytest.raises(ValueError, match="must name a track"):
@@ -322,8 +324,42 @@ def test_audio_mixer_rejects_ambiguous_duck_targets() -> None:
 def test_audio_mixer_atempo_chain_for_extremes() -> None:
     from vicp.core.audio_mixer import _atempo_chain
 
-    assert _atempo_chain(4.0) == ["atempo=2.0", "atempo=2"]
+    assert _atempo_chain(4.0) == ["atempo=2", "atempo=2"]
     assert _atempo_chain(0.25) == ["atempo=0.5", "atempo=0.5"]
+
+
+@pytest.mark.parametrize(
+    "speed",
+    [0.1, 0.125, 0.25, 0.4, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 7.5, 16.0, 33.3, 99.0, 100.0],
+)
+def test_audio_mixer_atempo_chain_product_and_bounds(speed: float) -> None:
+    factors = atempo_chain(speed)
+    assert factors
+    assert all(0.5 <= factor <= 2.0 for factor in factors)
+    product = 1.0
+    for factor in factors:
+        product *= factor
+    assert product == pytest.approx(speed, rel=1e-6)
+
+
+@pytest.mark.parametrize("speed", [0.09, 0.0, -1.0, 100.1, float("nan"), float("inf")])
+def test_audio_mixer_atempo_chain_rejects_out_of_range(speed: float) -> None:
+    with pytest.raises(ValueError, match="speed"):
+        atempo_chain(speed)
+
+
+def test_audio_mixer_chains_atempo_outside_the_single_filter_range() -> None:
+    fast = MixPlan(tracks=[Track(path="a.wav", rate=4.0)]).ffmpeg_filter()
+    assert "[0:a]atempo=2,atempo=2[a0]" in fast
+    slow = MixPlan(tracks=[Track(path="a.wav", rate=0.25)]).ffmpeg_filter()
+    assert "[0:a]atempo=0.5,atempo=0.5[a0]" in slow
+
+
+def test_audio_mixer_atempo_string_unchanged_inside_the_single_filter_range() -> None:
+    assert (
+        MixPlan(tracks=[Track(path="a.wav", rate=1.5)]).ffmpeg_filter()
+        == "[0:a]atempo=1.5[a0];[a0]amix=inputs=1:duration=longest:dropout_transition=2[mix]"
+    )
 
 
 def test_audio_mixer_volume_points_in_filter_and_numpy() -> None:

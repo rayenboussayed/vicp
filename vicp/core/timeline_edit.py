@@ -1,4 +1,4 @@
-"""Timeline edit operations (OpenFilm Edit/Cut #20): trim, split, reorder, disable, fades.
+"""Timeline edit operations (OpenFilm Edit/Cut #20): trim, split, reorder, disable, gain, speed, fades.
 
 Pure functions over :class:`vicp.core.schemas.Timeline`; no I/O. Every function
 returns a new Timeline so callers can keep undo history cheaply.
@@ -6,9 +6,11 @@ returns a new Timeline so callers can keep undo history cheaply.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
-from vicp.core.schemas import AudioTrack, Layer, Timeline, TimelineScene
+from vicp.core.overrides import apply_overrides
+from vicp.core.schemas import AudioSource, AudioTrack, Layer, Timeline, TimelineScene, VideoSource
 
 
 def find_layer(tl: Timeline, layer_id: str) -> Layer:
@@ -94,6 +96,58 @@ def add_fade(tl: Timeline, index: int, fade_in_s: float = 0.0, fade_out_s: float
         for i, track in enumerate(tl.audio)
     ]
     return tl.model_copy(update={"audio": audio})
+
+
+def set_source_gain(tl: Timeline, layer_id: str, gain: float) -> Timeline:
+    """Set a clip's source volume from a linear gain, clamped to ``0..2`` (1 keeps the level).
+
+    The gain is stored as ``volume_db`` like the override volume mapping: ``0`` mutes to the
+    audio floor (-60 dB) and ``2`` is about +6 dB. Only sources that carry a volume field
+    (video, audio) accept a gain.
+
+    Raises:
+        ValueError: the layer's source has no volume.
+    """
+    layer = find_layer(tl, layer_id)
+    source = layer.source
+    if not isinstance(source, (VideoSource, AudioSource)):
+        raise ValueError(f"layer {layer_id} has no volume (kind {source.kind})")
+    clamped = max(0.0, min(2.0, gain))
+    volume_db = -60.0 if clamped <= 0 else max(-60.0, min(24.0, 20 * math.log10(clamped)))
+    updated = layer.model_copy(update={"source": source.model_copy(update={"volume_db": volume_db})})
+    return _replace_layers(tl, [updated if item.id == layer_id else item for item in tl.layers])
+
+
+def set_speed(tl: Timeline, layer_id: str, speed: float) -> Timeline:
+    """Set a video clip's playback speed in ``0.1..100``; :class:`VideoSource` validates the value.
+
+    Raises:
+        ValueError: the layer is not a video clip, or the speed is outside the range.
+    """
+    layer = find_layer(tl, layer_id)
+    if not isinstance(layer.source, VideoSource):
+        raise ValueError(f"layer {layer_id} is not a video clip (kind {layer.source.kind})")
+    if not 0.1 <= speed <= 100:
+        raise ValueError(f"speed must be within 0.1..100, got {speed:g}")
+    source = VideoSource.model_validate({**layer.source.model_dump(), "speed": speed})
+    updated = layer.model_copy(update={"source": source})
+    return _replace_layers(tl, [updated if item.id == layer_id else item for item in tl.layers])
+
+
+def set_fades(tl: Timeline, layer_id: str, fade_in_s: float | None = None, fade_out_s: float | None = None) -> Timeline:
+    """Set fade seconds on a layer's enter/exit motions (``0`` clears a fade, ``None`` keeps it).
+
+    The seconds become ``Motion(type="fade")`` frames at the timeline's fps (capped at the
+    motion's 600-frame limit), so the picture fades without changing the layer's timing - the
+    same mapping hand-edit overrides use.
+    """
+    find_layer(tl, layer_id)
+    fade: dict[str, Any] = {}
+    if fade_in_s is not None:
+        fade["in"] = fade_in_s
+    if fade_out_s is not None:
+        fade["out"] = fade_out_s
+    return apply_overrides(tl, {layer_id: {"fade": fade}})
 
 
 def append_audio(tl: Timeline, track: AudioTrack) -> Timeline:

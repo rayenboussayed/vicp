@@ -1,17 +1,19 @@
 """Stage execution runner for a pipeline manifest with gates.
 
-Supports scored provider selection (7 dims) and budget reserve/reconcile per stage.
+Supports scored provider selection (7 dims) and budget reserve/reconcile per stage, plus optional
+schema validation of each stage's artifacts before its checkpoint write.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
+from vicp.core.artifact_schema import schema_for
 from vicp.core.budget import Budget
 from vicp.core.pipelines.checkpoint import Checkpoint, CheckpointStore
-from vicp.core.pipelines.manifest import PipelineManifest
+from vicp.core.pipelines.manifest import PipelineManifest, Stage
 from vicp.core.providers import ProviderSpec, select_provider
 
 
@@ -22,6 +24,7 @@ class StageResult:
     message: str = ""
     data: dict[str, Any] | None = None
     provider: str | None = None
+    errors: list[str] = field(default_factory=list)
 
 
 class PipelineRunner:
@@ -32,11 +35,13 @@ class PipelineRunner:
         *,
         budget: Budget | None = None,
         providers: dict[str, list[ProviderSpec]] | None = None,
+        validate_artifacts: bool = False,
     ) -> None:
         self.manifest = manifest
         self.store = store
         self.budget = budget or Budget()
         self.providers = providers or {}
+        self.validate_artifacts = validate_artifacts
 
     def run(
         self,
@@ -84,6 +89,22 @@ class PipelineRunner:
             cp.data = res.data or {}
             if chosen_provider:
                 cp.data = {**(cp.data or {}), "provider": chosen_provider}
+            errors = self._validate_stage(stage, cp.data) if self.validate_artifacts and res.ok else []
+            if errors:
+                if chosen_provider and cands:
+                    cand = next(c for c in cands if c.name == chosen_provider)
+                    self.budget.reconcile(cand.cost_per_unit, 0.0)
+                results.append(
+                    StageResult(
+                        stage=stage.name,
+                        ok=False,
+                        message="artifact validation failed: " + "; ".join(errors),
+                        data=cp.data,
+                        provider=chosen_provider,
+                        errors=errors,
+                    )
+                )
+                break
             self.store.save(cp)
             if chosen_provider and cands:
                 cand = next(c for c in cands if c.name == chosen_provider)
@@ -99,3 +120,36 @@ class PipelineRunner:
             if not res.ok:
                 break
         return results
+
+    def _validate_stage(self, stage: Stage, data: dict[str, Any]) -> list[str]:
+        """Validate a stage's declared outputs against their artifact schemas.
+
+        Every key in ``stage.produces`` must be present in *data*.  Each produced value is validated
+        against ``stage.artifact`` when declared, else against the schema named after the key; a stage
+        that declares no produces validates its whole data against ``stage.artifact``.
+
+        Args:
+            stage: Manifest stage being checkpointed.
+            data: Stage data about to be persisted.
+
+        Returns:
+            One message per missing key, unknown schema or schema error.
+        """
+        errors = [f"missing produced key: {key}" for key in stage.produces if key not in data]
+        if stage.artifact and schema_for(stage.artifact) is None:
+            return [*errors, f"unknown artifact schema: {stage.artifact}"]
+        if stage.produces:
+            targets = [(key, data[key]) for key in stage.produces if key in data]
+        elif stage.artifact:
+            targets = [(stage.name, data)]
+        else:
+            targets = []
+        for key, value in targets:
+            schema = schema_for(stage.artifact or key)
+            if schema is None:
+                continue
+            if not isinstance(value, dict):
+                errors.append(f"produced {key!r} is not a mapping for schema {schema.name!r}")
+                continue
+            errors.extend(f"{key}: {error}" for error in schema.validate(value))
+        return errors
