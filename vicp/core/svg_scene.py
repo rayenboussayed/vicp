@@ -8,7 +8,8 @@ dependencies, so any frame of a programmatic video is just a tree like this.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import hashlib
+from dataclasses import dataclass, field, replace
 from xml.sax.saxutils import escape, quoteattr
 
 # Attribute names whose values must parse as numbers (checked by validate).
@@ -133,3 +134,124 @@ def validate(node: SvgNode) -> list[str]:
     for child in node.children:
         errors.extend(validate(child))
     return errors
+
+
+def _has_marker(value: str) -> bool:
+    """Whether ``value`` contains a ``{...}`` interpolation marker."""
+    start = value.find("{")
+    return start != -1 and value.find("}", start + 1) != -1
+
+
+def _is_static(node: SvgNode) -> bool:
+    """Whether ``node`` and every descendant are free of interpolation markers."""
+    if node.text is not None and _has_marker(node.text):
+        return False
+    if any(_has_marker(value) for value in node.attrs.values()):
+        return False
+    return all(_is_static(child) for child in node.children)
+
+
+def static_hash(node: SvgNode) -> int:
+    """Stable 64-bit hash of a fully static subtree's canonical markup.
+
+    The digest is sha256 over the depth-0 rendering, truncated to its first 16 hex
+    digits: deterministic across processes and Python versions, unlike ``hash()``.
+
+    Raises:
+        ValueError: if ``node`` or any descendant carries a ``{...}`` marker.
+    """
+    if not _is_static(node):
+        raise ValueError("static_hash() needs a fully static subtree (no {...} markers)")
+    return int(hashlib.sha256(render(node).encode("utf-8")).hexdigest()[:16], 16)
+
+
+@dataclass
+class RenderStats:
+    """Counters for one or more :meth:`SubtreeCache.render` passes."""
+
+    frames: int = 0
+    nodes: int = 0
+    cache_hits: int = 0
+    cache_misses: int = 0
+
+
+def _indent(markup: str, levels: int) -> str:
+    """Prefix every line of ``markup`` with ``levels`` indentation steps."""
+    pad = "  " * levels
+    return "\n".join(pad + line for line in markup.split("\n"))
+
+
+class SubtreeCache:
+    """LRU cache of rendered static subtrees, keyed by :func:`static_hash`.
+
+    Markup is stored at depth 0 and re-indented by whichever parent reuses it, so an
+    identical subtree hits wherever it sits in the tree. Dynamic subtrees (any
+    ``{...}`` marker in their text or attributes, here or below) are never cached.
+    """
+
+    def __init__(self, max_entries: int = 1024) -> None:
+        self._max_entries = max_entries
+        self._entries: dict[int, str] = {}
+        self._stats = RenderStats()
+
+    def get(self, node: SvgNode) -> str | None:
+        """Cached depth-0 markup for ``node``, or ``None`` when absent or dynamic."""
+        if not _is_static(node):
+            return None
+        key = static_hash(node)
+        cached = self._entries.get(key)
+        if cached is None:
+            return None
+        del self._entries[key]
+        self._entries[key] = cached  # re-insert so it becomes the most recently used
+        return cached
+
+    def put(self, node: SvgNode, rendered: str) -> None:
+        """Cache ``rendered`` (the depth-0 markup of ``node``), evicting the oldest entry."""
+        if not _is_static(node):
+            return
+        key = static_hash(node)
+        self._entries.pop(key, None)
+        self._entries[key] = rendered
+        while self._entries and len(self._entries) > self._max_entries:
+            del self._entries[next(iter(self._entries))]
+
+    def clear(self) -> None:
+        """Drop every cached entry; the statistics keep accumulating."""
+        self._entries.clear()
+
+    def stats(self) -> RenderStats:
+        """Snapshot of the counters, as a copy the caller may mutate."""
+        return replace(self._stats)
+
+    def render(self, node: SvgNode, stats: RenderStats | None = None) -> str:
+        """Render ``node`` like :func:`render`, caching static subtrees and counting work."""
+        targets = [self._stats] if stats is None else [self._stats, stats]
+        for target in targets:
+            target.frames += 1
+        return self._render(node, targets)
+
+    def _render(self, node: SvgNode, targets: list[RenderStats]) -> str:
+        """Render one node at depth 0, delegating children so their subtrees can cache."""
+        for target in targets:
+            target.nodes += 1
+        static = _is_static(node)
+        if static:
+            cached = self.get(node)
+            if cached is not None:
+                for target in targets:
+                    target.cache_hits += 1
+                return cached
+            for target in targets:
+                target.cache_misses += 1
+        attrs = "".join(f" {name}={quoteattr(value)}" for name, value in node.attrs.items())
+        if node.text is not None:
+            markup = f"<{node.tag}{attrs}>{escape(node.text)}</{node.tag}>"
+        elif not node.children:
+            markup = f"<{node.tag}{attrs}/>"
+        else:
+            inner = "\n".join(_indent(self._render(child, targets), 1) for child in node.children)
+            markup = f"<{node.tag}{attrs}>\n{inner}\n</{node.tag}>"
+        if static:
+            self.put(node, markup)
+        return markup

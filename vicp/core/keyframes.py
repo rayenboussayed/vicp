@@ -9,10 +9,15 @@ so tracks can be stored as JSON artifacts and played back deterministically.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import pairwise
 from typing import Any
+
+_BEZIER_EPSILON = 1e-12
+_SETTLE_THRESHOLD = 0.001
+_CRITICAL_DAMPING_EPSILON = 1e-9
 
 
 def _cubic_in(u: float) -> float:
@@ -29,6 +34,162 @@ def _cubic_in_out(u: float) -> float:
     return 1 - (-2 * u + 2) ** 3 / 2
 
 
+def _bezier_coefficients(p1: float, p2: float) -> tuple[float, float, float]:
+    """Polynomial coefficients of one axis of a cubic Bezier from (0, 0) to (1, 1)."""
+    c = 3.0 * p1
+    b = 3.0 * (p2 - p1) - c
+    a = 1.0 - c - b
+    return a, b, c
+
+
+def _bezier_value(a: float, b: float, c: float, t: float) -> float:
+    return ((a * t + b) * t + c) * t
+
+
+def _bezier_slope(a: float, b: float, c: float, t: float) -> float:
+    return (3.0 * a * t + 2.0 * b) * t + c
+
+
+def cubic_bezier(x1: float, y1: float, x2: float, y2: float) -> Callable[[float], float]:
+    """CSS-style ``cubic-bezier(x1, y1, x2, y2)`` easing.
+
+    ``x1`` and ``x2`` must lie in [0, 1], which keeps the curve's x axis
+    monotone so it is a function of the input ``u``; ``y1`` and ``y2`` are
+    unrestricted and may overshoot. The u -> t inversion is solved with
+    Newton-Raphson, falling back to bisection where the slope vanishes.
+    Endpoints are exact: the result is 0 at 0 and 1 at 1.
+
+    Raises:
+        ValueError: ``x1`` or ``x2`` lies outside [0, 1].
+    """
+    for name, value in (("x1", x1), ("x2", x2)):
+        if not 0.0 <= value <= 1.0:
+            raise ValueError(f"{name} must be in [0, 1], got {value}")
+    ax, bx, cx = _bezier_coefficients(x1, x2)
+    ay, by, cy = _bezier_coefficients(y1, y2)
+
+    def solve(u: float) -> float:
+        """Curve parameter ``t`` with ``x(t) = u``."""
+        t = u
+        for _ in range(8):
+            error = _bezier_value(ax, bx, cx, t) - u
+            if abs(error) < _BEZIER_EPSILON:
+                return t
+            slope = _bezier_slope(ax, bx, cx, t)
+            if slope < _BEZIER_EPSILON:
+                break
+            t -= error / slope
+            if not 0.0 <= t <= 1.0:
+                break
+        low, high = 0.0, 1.0
+        while high - low > _BEZIER_EPSILON:
+            t = (low + high) / 2.0
+            if _bezier_value(ax, bx, cx, t) < u:
+                low = t
+            else:
+                high = t
+        return (low + high) / 2.0
+
+    def ease(u: float) -> float:
+        if u <= 0.0:
+            return 0.0
+        if u >= 1.0:
+            return 1.0
+        return _bezier_value(ay, by, cy, solve(u))
+
+    return ease
+
+
+def _validate_spring(mass: float, stiffness: float, damping: float) -> None:
+    if mass <= 0.0:
+        raise ValueError(f"mass must be positive, got {mass}")
+    if stiffness <= 0.0:
+        raise ValueError(f"stiffness must be positive, got {stiffness}")
+    if damping < 0.0:
+        raise ValueError(f"damping must be non-negative, got {damping}")
+
+
+def _spring_parameters(mass: float, stiffness: float, damping: float) -> tuple[float, float]:
+    """Natural angular frequency and damping ratio of the spring."""
+    omega = math.sqrt(stiffness / mass)
+    zeta = damping / (2.0 * math.sqrt(stiffness * mass))
+    return omega, zeta
+
+
+def _spring_residual(t: float, omega: float, zeta: float) -> float:
+    """Distance left to the target at time ``t``, released from rest at 0."""
+    decay = math.exp(-zeta * omega * t)
+    if abs(zeta - 1.0) < _CRITICAL_DAMPING_EPSILON:
+        return decay * (1.0 + omega * t)
+    if zeta < 1.0:
+        damped = omega * math.sqrt(1.0 - zeta * zeta)
+        return decay * (math.cos(damped * t) + zeta * omega / damped * math.sin(damped * t))
+    damped = omega * math.sqrt(zeta * zeta - 1.0)
+    return decay * (math.cosh(damped * t) + zeta * omega / damped * math.sinh(damped * t))
+
+
+def _spring_envelope(t: float, omega: float, zeta: float) -> float:
+    """Decreasing upper bound of ``abs(_spring_residual(t, omega, zeta))``."""
+    if abs(zeta - 1.0) < _CRITICAL_DAMPING_EPSILON or zeta > 1.0:
+        return _spring_residual(t, omega, zeta)
+    damped = omega * math.sqrt(1.0 - zeta * zeta)
+    return math.exp(-zeta * omega * t) * math.hypot(1.0, zeta * omega / damped)
+
+
+def settle_time(mass: float = 1.0, stiffness: float = 170.0, damping: float = 26.0) -> float:
+    """Seconds until the spring settles within 0.1% of its target.
+
+    Returns ``math.inf`` for an undamped spring (``damping=0``), which never
+    settles.
+
+    Raises:
+        ValueError: ``mass`` or ``stiffness`` is not positive, or ``damping`` is negative.
+    """
+    _validate_spring(mass, stiffness, damping)
+    omega, zeta = _spring_parameters(mass, stiffness, damping)
+    if zeta * omega == 0.0:
+        return math.inf
+    low, high = 0.0, 1.0 / omega
+    while _spring_envelope(high, omega, zeta) > _SETTLE_THRESHOLD:
+        low = high
+        high *= 2.0
+    while high - low > 1e-12 * high:
+        mid = (low + high) / 2.0
+        if _spring_envelope(mid, omega, zeta) > _SETTLE_THRESHOLD:
+            low = mid
+        else:
+            high = mid
+    return high
+
+
+def spring(mass: float = 1.0, stiffness: float = 170.0, damping: float = 26.0) -> Callable[[float], float]:
+    """Normalised damped-spring easing over ``t`` in [0, 1].
+
+    The spring is released from rest at 0 and the unit interval spans
+    :func:`settle_time` seconds, so the curve has settled by ``t=1`` (an
+    undamped spring, which never settles, spans the quarter period where it
+    first reaches the target). Underdamped springs overshoot like the
+    physical motion.
+
+    Raises:
+        ValueError: ``mass`` or ``stiffness`` is not positive, or ``damping`` is negative.
+    """
+    _validate_spring(mass, stiffness, damping)
+    omega, zeta = _spring_parameters(mass, stiffness, damping)
+    duration = settle_time(mass, stiffness, damping)
+    if not math.isfinite(duration):
+        duration = math.pi / (2.0 * omega)
+
+    def ease(t: float) -> float:
+        if t <= 0.0:
+            return 0.0
+        if t >= 1.0:
+            return 1.0
+        return 1.0 - _spring_residual(t * duration, omega, zeta)
+
+    return ease
+
+
 # Named easing curves f(u) for u in [0, 1], with f(0) = 0 and f(1) = 1.
 EASINGS: dict[str, Callable[[float], float]] = {
     "linear": lambda u: u,
@@ -37,6 +198,14 @@ EASINGS: dict[str, Callable[[float], float]] = {
     "ease_in_out": _cubic_in_out,
     "step": lambda u: 0.0 if u < 1 else 1.0,
 }
+# Parameterised easings at their defaults: CSS `ease` for the bezier, a
+# near-critically damped spring for the spring.
+EASINGS.update(
+    {
+        "spring": spring(),
+        "cubic_bezier": cubic_bezier(0.25, 0.1, 0.25, 1.0),
+    }
+)
 
 
 @dataclass
