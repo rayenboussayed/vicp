@@ -57,19 +57,60 @@ def test_keyframes_named_easing_over_http(client: TestClient, easing: str, expec
     assert [value for _, value in data["frames"]] == pytest.approx(expected, abs=1e-4)
 
 
-@pytest.mark.parametrize(
-    "module",
-    [
-        "vicp.core.duration",
-        "vicp.core.frame_protocol",
-        "vicp.core.svg_scene.SubtreeCache",
-        "vicp.core.compound",
-        "vicp.core.css_transform",
-    ],
-)
-def test_http_route_missing_for_parity_module(module: str) -> None:
-    """Document that editors.py exposes no HTTP route for this module; the direct e2e below covers it."""
-    pytest.skip(f"{module} has no route in vicp/server/web/editors.py - covered by its direct-function e2e test")
+def test_parity_modules_over_http(client: TestClient) -> None:
+    """duration, frame_protocol, SubtreeCache, compound and css_transform are all reachable over HTTP."""
+    resolved = client.post("/api/editors/duration/resolve", json={"kind": "frames", "value": 45, "fps": 30})
+    assert resolved.status_code == 200, resolved.text
+    assert resolved.json() == {"seconds": pytest.approx(1.5), "frames": 45}
+
+    page = client.post(
+        "/api/editors/frame-protocol/parse",
+        json={"html": "<script>window.film={width:640,height:360,duration:2.5,ready:true}</script>"},
+    )
+    assert page.status_code == 200, page.text
+    assert page.json() == {"width": 640, "height": 360, "duration_s": 2.5, "ready": True}
+
+    reqs = client.post("/api/editors/frame-protocol/requests", json={"duration_s": 1.0, "fps": 10})
+    assert reqs.status_code == 200, reqs.text
+    assert reqs.json()["count"] == 10
+
+    placement = client.post(
+        "/api/editors/css/placement",
+        json={"x": 0.5, "y": 0.25, "w": 0.5, "h": 0.5, "frame_w": 1000, "frame_h": 400},
+    )
+    assert placement.status_code == 200, placement.text
+    assert "left: 500px" in placement.json()["style"]
+    assert placement.json()["errors"] == []
+
+    svg = client.post(
+        "/api/editors/svg/render-cached",
+        json=[{"tag": "svg", "attrs": {"width": "100"}, "children": [{"tag": "rect", "attrs": {"width": "10"}}]}],
+    )
+    assert svg.status_code == 200, svg.text
+    assert svg.json()["stable"] is True
+    assert svg.json()["stats"]["cache_hits"] > 0
+
+    flat = client.post(
+        "/api/editors/compound/flatten",
+        json={
+            "outer": {"fps": 30, "width": 320, "height": 180, "duration_f": 90, "layers": []},
+            "nested": [
+                {
+                    "outer_id": "inner",
+                    "at_f": 10,
+                    "inner_timeline": {
+                        "fps": 30,
+                        "width": 320,
+                        "height": 180,
+                        "duration_f": 30,
+                        "layers": [{"id": "a", "start_f": 0, "end_f": 10, "source": {"kind": "text", "text": "Hi"}}],
+                    },
+                }
+            ],
+        },
+    )
+    assert flat.status_code == 200, flat.text
+    assert "inner/a" in [layer["id"] for layer in flat.json()["timeline"]["layers"]]
 
 
 def test_duration_kinds_resolve_directly() -> None:

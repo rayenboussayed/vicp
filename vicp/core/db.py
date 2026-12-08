@@ -200,6 +200,9 @@ class Store:
             # SQLite, so set it here or session deletes will not cascade. busy_timeout: wait 5 s
             # on lock contention instead of raising SQLITE_BUSY to a worker thread.
             self._conn.execute("PRAGMA journal_mode=WAL")
+            # With WAL, synchronous=NORMAL is durable against app crashes and only syncs at
+            # checkpoints - the default FULL fsyncs every autocommit insert (~50 ms each here).
+            self._conn.execute("PRAGMA synchronous=NORMAL")
             self._conn.execute("PRAGMA foreign_keys=ON")
             self._conn.execute("PRAGMA busy_timeout=5000")
             self._conn.executescript(SCHEMA)

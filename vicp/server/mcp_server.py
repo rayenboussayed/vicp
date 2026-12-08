@@ -1504,6 +1504,109 @@ def build_server(svc: Service) -> MCPServer:
         result = {**to_dict(timeline), "total_duration_f": total_duration_f(timeline), "errors": errors}
         return _jsonable(result)  # type: ignore[no-any-return]
 
+    @tool
+    async def duration_resolve(
+        kind: str = "seconds",
+        value: float = 0.0,
+        fps: float = 30.0,
+        audio_s: float | None = None,
+        video_s: float | None = None,
+        scene_total_s: float | None = None,
+    ) -> dict[str, Any]:
+        """Resolve a duration kind (seconds/frames/from_audio/from_video/auto) to seconds and frames."""
+        from ..core.duration import auto, frames, from_audio, from_video, resolve, to_frames
+        from ..core.duration import seconds as seconds_d
+
+        # ``value`` is given in the unit of ``kind``; the constructors store seconds.
+        match kind:
+            case "frames":
+                d = frames(value, fps)
+            case "from_audio":
+                d = from_audio(value)
+            case "from_video":
+                d = from_video(value)
+            case "auto":
+                d = auto()
+            case _:
+                d = seconds_d(value)
+        seconds = await asyncio.to_thread(
+            resolve, d, fps=fps, audio_s=audio_s, video_s=video_s, scene_total_s=scene_total_s
+        )
+        return {"seconds": seconds, "frames": to_frames(d, fps)}
+
+    @tool
+    async def frame_protocol_parse(html: str) -> dict[str, Any]:
+        """Parse the window.film page protocol out of film.html."""
+        from ..core.frame_protocol import parse_page_protocol
+
+        page = await asyncio.to_thread(parse_page_protocol, html)
+        return {"width": page.width, "height": page.height, "duration_s": page.duration_s, "ready": page.ready}
+
+    @tool
+    async def parity_compound_flatten(
+        outer: dict[str, Any], nested: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any]:
+        """Flatten nested compound timelines into an outer timeline."""
+        from ..core.compound import NestedLayer, flatten
+        from ..core.schemas import Timeline
+
+        outer_tl = Timeline.model_validate(outer)
+        layers = [
+            NestedLayer(
+                outer_id=str(n.get("outer_id", "n")),
+                inner_timeline=Timeline.model_validate(n.get("inner_timeline", {})),
+                at_f=int(n.get("at_f", 0)),
+                duration_f=n.get("duration_f"),
+                speed=float(n.get("speed", 1.0)),
+            )
+            for n in (nested or [])
+        ]
+        flat = await asyncio.to_thread(flatten, outer_tl, layers)
+        return _jsonable({"timeline": flat.model_dump()})  # type: ignore[no-any-return]
+
+    @tool
+    async def parity_css_placement(
+        x: float = 0.0,
+        y: float = 0.0,
+        w: float = 1.0,
+        h: float = 1.0,
+        frame_w: int = 1920,
+        frame_h: int = 1080,
+        rotate: float = 0.0,
+        z: float = 0.0,
+        rx: float = 0.0,
+        ry: float = 0.0,
+        opacity: float = 1.0,
+    ) -> dict[str, Any]:
+        """Map normalised clip placement to a CSS style string with 3D transform."""
+        from ..core.css_transform import placement, to_style, validate
+
+        p = placement(x, y, w, h, frame_w=frame_w, frame_h=frame_h, rotate=rotate, z=z, rx=rx, ry=ry, opacity=opacity)
+        return {"style": to_style(p), "errors": validate(p)}
+
+    @tool
+    async def parity_svg_render_cached(nodes: list[dict[str, Any]]) -> dict[str, Any]:
+        """Render an SVG node spec twice through the static-subtree LRU cache and report stats."""
+        from ..core.svg_scene import RenderStats, SubtreeCache, SvgNode
+
+        def build(spec: dict[str, Any]) -> SvgNode:
+            return SvgNode(
+                tag=str(spec.get("tag", "g")),
+                attrs={str(k): str(v) for k, v in dict(spec.get("attrs", {})).items()},
+                text=spec.get("text"),
+                children=[build(c) for c in spec.get("children", [])],
+            )
+
+        def run() -> dict[str, Any]:
+            tree = [build(n) for n in nodes]
+            cache = SubtreeCache()
+            stats = RenderStats(frames=0, nodes=0, cache_hits=0, cache_misses=0)
+            first = "".join(cache.render(n, stats) for n in tree)
+            second = "".join(cache.render(n, stats) for n in tree)
+            return {"svg": second, "stable": first == second, "stats": stats.__dict__}
+
+        return _jsonable(await asyncio.to_thread(run))  # type: ignore[no-any-return]
+
     # ---------------------------------------------------------------------------------------------- server
     @tool
     async def server_status() -> dict[str, Any]:

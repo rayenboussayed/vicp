@@ -420,3 +420,72 @@ def test_canvas_validate_endpoint() -> None:
     clean = canvas_validate_endpoint(CanvasBoardBody(nodes=[CanvasNodeBody(id="a", start=0, end=10)]))
     assert clean["ok"] is True
     assert clean["issues"] == []
+
+
+def test_parity_routes_endpoints() -> None:
+    from vicp.server.web.editors import (
+        CompoundBody,
+        CssPlacementBody,
+        DurationBody,
+        FrameRequestsBody,
+        HtmlBody,
+        SvgNodeBody,
+        compound_flatten_endpoint,
+        css_placement_endpoint,
+        duration_resolve_endpoint,
+        frame_protocol_parse_endpoint,
+        frame_protocol_requests_endpoint,
+        svg_render_cached_endpoint,
+    )
+
+    resolved = duration_resolve_endpoint(DurationBody(kind="frames", value=45, fps=30))
+    assert resolved["seconds"] == pytest.approx(1.5)
+    assert resolved["frames"] == 45
+
+    page = frame_protocol_parse_endpoint(
+        HtmlBody(html="<script>window.film={width:640,height:360,duration:2.5,ready:true}</script>")
+    )
+    assert page == {"width": 640, "height": 360, "duration_s": 2.5, "ready": True}
+
+    reqs = frame_protocol_requests_endpoint(FrameRequestsBody(duration_s=1.0, fps=10))
+    assert reqs["count"] == 10
+    assert reqs["requests"][0] == {"t": 0.0, "how": "export", "index": 0}
+
+    placement = css_placement_endpoint(CssPlacementBody(x=0.5, y=0.25, w=0.5, h=0.5, frame_w=1000, frame_h=400))
+    assert "left: 500px" in placement["style"]
+    assert "rotateX(0deg)" in placement["style"]
+    assert placement["errors"] == []
+
+    svg = svg_render_cached_endpoint(
+        [
+            SvgNodeBody(
+                tag="svg",
+                attrs={"width": "100", "height": "50"},
+                children=[SvgNodeBody(tag="rect", attrs={"width": "10", "height": "10"})],
+            )
+        ]
+    )
+    assert svg["stable"] is True
+    assert "<rect" in svg["svg"]
+    assert svg["stats"]["cache_hits"] > 0
+
+    flat = compound_flatten_endpoint(
+        CompoundBody(
+            outer={"fps": 30, "width": 320, "height": 180, "duration_f": 90, "layers": []},
+            nested=[
+                {
+                    "outer_id": "inner",
+                    "at_f": 10,
+                    "inner_timeline": {
+                        "fps": 30,
+                        "width": 320,
+                        "height": 180,
+                        "duration_f": 30,
+                        "layers": [{"id": "a", "start_f": 0, "end_f": 10, "source": {"kind": "text", "text": "Hi"}}],
+                    },
+                }
+            ],
+        )
+    )
+    ids = [layer["id"] for layer in flat["timeline"]["layers"]]
+    assert "inner/a" in ids

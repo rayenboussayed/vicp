@@ -1320,3 +1320,140 @@ def canvas_validate_endpoint(body: CanvasBoardBody) -> dict[str, Any]:
         for issue in result.issues
     ]
     return {"ok": result.ok, "issues": issues, "node_count": len(body.nodes), "wire_count": len(body.wires)}
+
+
+class DurationBody(BaseModel):
+    kind: str = "seconds"
+    value: float = 0.0
+    fps: float = 30.0
+    audio_s: float | None = None
+    video_s: float | None = None
+    scene_total_s: float | None = None
+
+
+@router.post("/duration/resolve")
+def duration_resolve_endpoint(body: DurationBody) -> dict[str, Any]:
+    from ...core.duration import auto, frames, from_audio, from_video, resolve, to_frames
+    from ...core.duration import seconds as seconds_d
+
+    # ``value`` is given in the unit of ``kind``; the constructors store seconds.
+    match body.kind:
+        case "frames":
+            d = frames(body.value, body.fps)
+        case "from_audio":
+            d = from_audio(body.value)
+        case "from_video":
+            d = from_video(body.value)
+        case "auto":
+            d = auto()
+        case _:
+            d = seconds_d(body.value)
+    seconds = resolve(d, fps=body.fps, audio_s=body.audio_s, video_s=body.video_s, scene_total_s=body.scene_total_s)
+    return {"seconds": seconds, "frames": to_frames(d, body.fps)}
+
+
+class HtmlBody(BaseModel):
+    html: str
+
+
+@router.post("/frame-protocol/parse")
+def frame_protocol_parse_endpoint(body: HtmlBody) -> dict[str, Any]:
+    from ...core.frame_protocol import parse_page_protocol
+
+    page = parse_page_protocol(body.html)
+    return {"width": page.width, "height": page.height, "duration_s": page.duration_s, "ready": page.ready}
+
+
+class FrameRequestsBody(BaseModel):
+    duration_s: float
+    fps: float = 30.0
+    how: str = "export"
+
+
+@router.post("/frame-protocol/requests")
+def frame_protocol_requests_endpoint(body: FrameRequestsBody) -> dict[str, Any]:
+    from ...core.frame_protocol import frame_requests
+
+    reqs = frame_requests(body.duration_s, body.fps, body.how)
+    return {"count": len(reqs), "requests": [{"t": r.t, "how": r.how, "index": r.index} for r in reqs]}
+
+
+class CompoundBody(BaseModel):
+    outer: dict[str, Any]
+    nested: list[dict[str, Any]] = []
+
+
+@router.post("/compound/flatten")
+def compound_flatten_endpoint(body: CompoundBody) -> dict[str, Any]:
+    from ...core.compound import NestedLayer, flatten
+    from ...core.schemas import Timeline
+
+    outer = Timeline.model_validate(body.outer)
+    nested = [
+        NestedLayer(
+            outer_id=str(n.get("outer_id", "n")),
+            inner_timeline=Timeline.model_validate(n.get("inner_timeline", {})),
+            at_f=int(n.get("at_f", 0)),
+            duration_f=n.get("duration_f"),
+            speed=float(n.get("speed", 1.0)),
+        )
+        for n in body.nested
+    ]
+    flat = flatten(outer, nested)
+    return {"timeline": flat.model_dump()}
+
+
+class CssPlacementBody(BaseModel):
+    x: float = 0.0
+    y: float = 0.0
+    w: float = 1.0
+    h: float = 1.0
+    frame_w: int = 1920
+    frame_h: int = 1080
+    rotate: float = 0.0
+    z: float = 0.0
+    rx: float = 0.0
+    ry: float = 0.0
+    opacity: float = 1.0
+
+
+@router.post("/css/placement")
+def css_placement_endpoint(body: CssPlacementBody) -> dict[str, Any]:
+    from ...core.css_transform import placement, to_style, validate
+
+    p = placement(
+        body.x,
+        body.y,
+        body.w,
+        body.h,
+        frame_w=body.frame_w,
+        frame_h=body.frame_h,
+        rotate=body.rotate,
+        z=body.z,
+        rx=body.rx,
+        ry=body.ry,
+        opacity=body.opacity,
+    )
+    return {"style": to_style(p), "errors": validate(p)}
+
+
+class SvgNodeBody(BaseModel):
+    tag: str = "g"
+    attrs: dict[str, str] = {}
+    text: str | None = None
+    children: list[SvgNodeBody] = []
+
+
+@router.post("/svg/render-cached")
+def svg_render_cached_endpoint(body: list[SvgNodeBody]) -> dict[str, Any]:
+    from ...core.svg_scene import RenderStats, SubtreeCache, SvgNode
+
+    def build(spec: SvgNodeBody) -> SvgNode:
+        return SvgNode(tag=spec.tag, attrs=dict(spec.attrs), text=spec.text, children=[build(c) for c in spec.children])
+
+    nodes = [build(n) for n in body]
+    cache = SubtreeCache()
+    stats = RenderStats(frames=0, nodes=0, cache_hits=0, cache_misses=0)
+    first = "".join(cache.render(n, stats) for n in nodes)
+    second = "".join(cache.render(n, stats) for n in nodes)
+    return {"svg": second, "stable": first == second, "stats": stats.__dict__}
