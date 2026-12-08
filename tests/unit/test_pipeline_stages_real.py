@@ -16,14 +16,22 @@ import pytest
 from vicp.core.pipelines.checkpoint import Checkpoint
 from vicp.core.pipelines.handlers import (
     ANIMATION_HANDLERS,
+    CINEMATIC_HANDLERS,
     CLIP_FACTORY_HANDLERS,
     HANDLERS,
     HYBRID_HANDLERS,
     LOCALIZATION_HANDLERS,
+    MUSIC_HANDLERS,
+    PODCAST_HANDLERS,
     SCREEN_DEMO_HANDLERS,
     animation_asset_gen_handler,
     animation_compose_handler,
     assets_handler,
+    cinematic_asset_gen_handler,
+    cinematic_compose_handler,
+    cinematic_concept_handler,
+    cinematic_research_handler,
+    cinematic_storyboard_handler,
     clip_compose_handler,
     clip_cut_handler,
     clip_ingest_handler,
@@ -35,6 +43,14 @@ from vicp.core.pipelines.handlers import (
     localization_compose_handler,
     localization_lipsync_handler,
     localization_tts_handler,
+    music_beats_handler,
+    music_compose_handler,
+    music_cut_plan_handler,
+    podcast_audiogram_handler,
+    podcast_compose_handler,
+    podcast_highlights_handler,
+    podcast_selects_handler,
+    podcast_transcribe_handler,
     screen_demo_captions_handler,
     screen_demo_capture_handler,
     screen_demo_compose_handler,
@@ -483,3 +499,377 @@ def test_screen_demo_compose_dry_runs_without_recording() -> None:
     compose = cp.data["compose"]
     assert compose["rendered"] is False
     assert compose["timeline"]["duration_f"] == 60
+
+
+# --- Round two: the MUSIC, CINEMATIC and PODCAST pipelines ---
+
+ROUND_TWO: list[tuple[Handler, str]] = [
+    (music_beats_handler, "beat_grid"),
+    (music_cut_plan_handler, "cut_plan"),
+    (music_compose_handler, "compose"),
+    (cinematic_research_handler, "research"),
+    (cinematic_concept_handler, "concept"),
+    (cinematic_storyboard_handler, "storyboard"),
+    (cinematic_asset_gen_handler, "assets"),
+    (cinematic_compose_handler, "compose"),
+    (podcast_transcribe_handler, "transcribe"),
+    (podcast_highlights_handler, "highlights"),
+    (podcast_selects_handler, "selects"),
+    (podcast_audiogram_handler, "audiogram"),
+    (podcast_compose_handler, "compose"),
+]
+ROUND_TWO_IDS = [handler.__name__ for handler, _ in ROUND_TWO]
+
+GARBAGE_ROUND_TWO: dict[str, Any] = {
+    "music_path": 42,
+    "beat_grid": ["not", "a", "grid"],
+    "cut_plan": "nope",
+    "references": [None, 3],
+    "transcript": 5,
+    "mood": ["dark"],
+    "tone": {"epic": True},
+    "title": 7,
+    "shot_count": "many",
+    "storyboard": {"shots": [None, 3, {"id": None, "duration_s": "long"}], "transitions": [None, {"from": "x"}]},
+    "assets": "nope",
+    "highlights": [None, {"id": None, "start": "x", "end": None}],
+    "selects": "none",
+    "caption_style": 5,
+    "silence_intervals": ["x", {"start": "a", "end": None}],
+    "silence": [None, {"start": float("nan"), "end": float("inf")}],
+    "source_stats": {"mean_r": "x"},
+    "reference_stats": [1, 2],
+    "duration_s": float("inf"),
+    "width": float("inf"),
+    "height": float("nan"),
+    "fps": [],
+}
+
+
+@pytest.mark.parametrize(
+    ("manifest_name", "registry"),
+    [("music", MUSIC_HANDLERS), ("cinematic", CINEMATIC_HANDLERS), ("podcast", PODCAST_HANDLERS)],
+)
+def test_round_two_pipeline_registry_covers_manifest_stages(manifest_name: str, registry: dict[str, Any]) -> None:
+    manifest = load_manifest(ROOT / "pipeline_defs" / f"{manifest_name}.yaml")
+    assert [stage.name for stage in manifest.stages] == list(registry)
+
+
+@pytest.mark.parametrize(("handler", "key"), ROUND_TWO, ids=ROUND_TWO_IDS)
+def test_round_two_handler_on_empty_checkpoint(handler: Handler, key: str) -> None:
+    res = handler(Checkpoint(stage="empty"))
+    assert isinstance(res, StageResult), handler.__name__
+    assert res.data is not None and key in res.data, handler.__name__
+
+
+@pytest.mark.parametrize(("handler", "key"), ROUND_TWO, ids=ROUND_TWO_IDS)
+def test_round_two_handler_survives_garbage(handler: Handler, key: str) -> None:
+    res = handler(Checkpoint(stage="garbage", data=dict(GARBAGE_ROUND_TWO)))
+    assert isinstance(res, StageResult), handler.__name__
+    assert res.data is not None and key in res.data, handler.__name__
+
+
+# --- MUSIC ---
+
+
+def _click_track(path: Path, *, rate: int = 8000, seconds: float = 2.0, interval: float = 0.25) -> Path:
+    """A mono 16-bit WAV with one click every ``interval`` seconds, for beat detection."""
+    import wave
+
+    import numpy as np
+
+    samples = np.zeros(int(rate * seconds), dtype=np.int16)
+    for t in np.arange(0.05, seconds, interval):
+        i = int(t * rate)
+        samples[i : i + 40] = 20000
+    with wave.open(str(path), "wb") as f:
+        f.setnchannels(1)
+        f.setsampwidth(2)
+        f.setframerate(rate)
+        f.writeframes(samples.tobytes())
+    return path
+
+
+def test_music_beats_handler_detects_a_click_track(tmp_path: Path) -> None:
+    track = _click_track(tmp_path / "clicks.wav")
+    cp = Checkpoint(stage="beats", data={"music_path": str(track)})
+    res = music_beats_handler(cp)
+    assert res.ok
+    grid = cp.data["beat_grid"]
+    assert grid["origin"] == "detected" and grid["bpm"] > 0
+    assert len(grid["beats_s"]) >= 4
+    assert grid["beats_s"] == sorted(grid["beats_s"])
+    assert grid["interval_s"] == pytest.approx(60.0 / grid["bpm"], abs=1e-3)
+
+
+def test_music_beats_handler_normalises_a_supplied_grid() -> None:
+    cp = Checkpoint(
+        stage="beats",
+        data={"beat_grid": {"bpm": 100.0, "beats_s": [0.6, "x", 0.3, 0.6, -1.0, float("nan")], "confidence": 0.5}},
+    )
+    res = music_beats_handler(cp)
+    assert res.ok
+    assert cp.data["beat_grid"]["beats_s"] == [0.3, 0.6]
+    assert cp.data["beat_grid"]["origin"] == "checkpoint"
+
+
+def test_music_cut_plan_handler_lays_shots_on_beats() -> None:
+    cp = Checkpoint(
+        stage="cut_plan",
+        data={"beat_grid": {"bpm": 120.0, "beats_s": [0.5, 1.0, 1.5]}, "duration_s": 2.0},
+    )
+    res = music_cut_plan_handler(cp)
+    assert res.ok
+    plan = cp.data["cut_plan"]
+    assert plan["cuts_s"] == [0.5, 1.0, 1.5]
+    assert plan["first_beat_s"] == 0.5 and plan["bpm"] == 120.0
+    assert plan["shots"] == len(plan["shot_list"]) == 4
+    assert [shot["start_s"] for shot in plan["shot_list"]] == [0.0, 0.5, 1.0, 1.5]
+    assert plan["shot_list"][-1]["end_s"] == 2.0
+    assert all(span > 0 for span in plan["durations_s"])
+
+
+def test_music_compose_handler_dry_runs_without_the_track() -> None:
+    cp = Checkpoint(
+        stage="compose",
+        data={
+            "cut_plan": {"shot_list": [{"index": 0, "start_s": 0.0, "end_s": 1.0, "duration_s": 1.0}], "total_s": 1.0},
+            "music_path": "does-not-exist.wav",
+        },
+    )
+    res = music_compose_handler(cp)
+    assert res.ok and "no media rendered" in res.message
+    compose = cp.data["compose"]
+    assert compose["rendered"] is False and compose["dry_run"] is True
+    assert compose["reason"] == "music track not found"
+    assert compose["timeline"]["layers"][0]["id"] == "bg"
+    assert [layer["id"] for layer in compose["timeline"]["layers"][1:]] == ["shot_0"]
+    assert compose["timeline"]["audio"] == []
+    assert compose["loudness"]["profile"] == "youtube"
+
+
+def test_music_compose_handler_renders_when_the_track_exists(media: dict[str, Path], tmp_path: Path) -> None:
+    cp = Checkpoint(
+        stage="compose",
+        data={
+            "cut_plan": {"shot_list": [{"index": 0, "start_s": 0.0, "end_s": 1.0, "duration_s": 1.0}], "total_s": 1.0},
+            "music_path": str(media["tone"]),
+            "out_dir": str(tmp_path),
+            "width": 160,
+            "height": 90,
+            "fps": 10,
+        },
+    )
+    res = music_compose_handler(cp)
+    assert res.ok, res.message
+    compose = cp.data["compose"]
+    assert compose["rendered"] is True and compose["dry_run"] is False
+    assert compose["timeline"]["audio"][0]["asset"] == "music"
+    assert Path(compose["output_path"]).is_file()
+
+
+# --- CINEMATIC ---
+
+_SRT = "1\n00:00:00,000 --> 00:00:02,000\nhello world\n\n2\n00:00:02,500 --> 00:00:04,000\nbye now\n"
+
+
+def test_cinematic_handler_research_plans_queries_and_counts_cues() -> None:
+    cp = Checkpoint(
+        stage="research",
+        data={"topic": "the ocean", "references": ["https://example.test/ref"], "transcript": _SRT},
+    )
+    res = cinematic_research_handler(cp)
+    assert res.ok
+    research = cp.data["research"]
+    assert research["topic"] == "the ocean"
+    assert research["references"] == ["https://example.test/ref"]
+    assert research["queries"] and research["sources"]
+    assert research["cues"] == 2
+
+
+def test_cinematic_handler_concept_follows_research_and_beats() -> None:
+    cp = Checkpoint(
+        stage="concept",
+        data={"topic": "space", "beat_grid": {"bpm": 120.0}, "research": {"references": ["a", "b"]}},
+    )
+    res = cinematic_concept_handler(cp)
+    assert res.ok
+    concept = cp.data["concept"]
+    assert concept["title"] == "space trailer"
+    assert "2 reference(s)" in concept["logline"] and "120 BPM" in concept["logline"]
+    assert concept["bpm"] == 120.0
+
+
+def test_cinematic_handler_storyboard_uses_beats_and_plans_transitions() -> None:
+    cp = Checkpoint(
+        stage="storyboard",
+        data={
+            "topic": "space",
+            "beat_grid": {"bpm": 120.0, "beats_s": [0.5, 1.0, 1.5]},
+            "duration_s": 2.0,
+            "concept": {"title": "Space trailer"},
+        },
+    )
+    res = cinematic_storyboard_handler(cp)
+    assert res.ok
+    board = cp.data["storyboard"]
+    assert [shot["start_s"] for shot in board["shots"]] == [0.0, 0.5, 1.0, 1.5]
+    assert board["shots"][0]["tags"] == ["establish"] and board["shots"][-1]["tags"] == ["payoff"]
+    assert board["transition_errors"] == []
+    assert len(board["transitions"]) == len(board["shots"]) - 1
+    assert board["transitions"][0]["transition"] == "whip_pan"  # different tags -> topic change
+
+
+def test_cinematic_handler_asset_gen_plans_clips_with_transitions() -> None:
+    cp = Checkpoint(
+        stage="asset_gen",
+        data={
+            "storyboard": {
+                "shots": [{"id": 1, "duration_s": 1.0}, {"id": 2, "duration_s": 1.0}],
+                "transitions": [{"from": 0, "to": 1, "transition": "whip_pan", "duration_f": 8}],
+            }
+        },
+    )
+    res = cinematic_asset_gen_handler(cp)
+    assert res.ok
+    assert [asset["clip"] for asset in cp.data["assets"]] == ["shot_1.mp4", "shot_2.mp4"]
+    assert cp.data["assets"][0]["transition_in"] == "whip_pan"
+    assert cp.data["assets"][1]["transition_in"] is None
+
+
+def test_cinematic_handler_compose_plans_colour_loudness_and_poster() -> None:
+    cp = Checkpoint(
+        stage="compose",
+        data={
+            "storyboard": {
+                "shots": [{"id": 1, "desc": "a", "duration_s": 1.0}, {"id": 2, "desc": "b", "duration_s": 1.0}]
+            },
+            "source_stats": {"mean_r": 90, "mean_g": 80, "mean_b": 70, "mean_luma": 82, "std_luma": 10},
+            "reference_stats": {"mean_r": 100, "mean_g": 90, "mean_b": 80, "mean_luma": 92, "std_luma": 12},
+            "platform": "youtube_1080p",
+        },
+    )
+    res = cinematic_compose_handler(cp)
+    assert res.ok and "no media rendered" in res.message
+    compose = cp.data["compose"]
+    assert compose["dry_run"] is True and compose["rendered"] is False
+    assert compose["color"]["match"]["r"] > 1.0
+    assert compose["color"]["filter"].startswith("colorbalance=")
+    assert compose["color"]["summary"].startswith("color match:")
+    assert compose["loudness"]["profile"] == "youtube"
+    assert compose["thumbnail"]["chosen_s"] >= 0.0
+    assert compose["timeline"]["duration_f"] == 60
+
+
+# --- PODCAST ---
+
+
+def test_podcast_handler_transcribe_probes_media_and_parses_cues(media: dict[str, Path]) -> None:
+    cp = Checkpoint(stage="transcribe", data={"source": str(media["clip"]), "transcript": _SRT})
+    res = podcast_transcribe_handler(cp)
+    assert res.ok
+    transcribe = cp.data["transcribe"]
+    assert transcribe["ok"] is True
+    assert transcribe["duration_s"] == pytest.approx(1.0, abs=0.3)
+    assert transcribe["segments"] == 2 and transcribe["words"] == 4
+    assert transcribe["cues"][0]["text"] == "hello world"
+    assert isinstance(transcribe["silence"], list)
+
+
+def test_podcast_handler_transcribe_reads_a_transcript_file(tmp_path: Path) -> None:
+    srt = tmp_path / "episode.srt"
+    srt.write_text(_SRT, encoding="utf-8")
+    cp = Checkpoint(stage="transcribe", data={"transcript_path": str(srt), "duration_s": 30.0})
+    res = podcast_transcribe_handler(cp)
+    assert res.ok
+    assert cp.data["transcribe"]["duration_s"] == 30.0
+    assert cp.data["transcribe"]["segments"] == 2
+
+
+def test_podcast_handler_highlights_rank_cues() -> None:
+    cp = Checkpoint(
+        stage="highlights",
+        data={
+            "topic": "tides",
+            "transcribe": {
+                "duration_s": 60.0,
+                "cues": [
+                    {"start": 0.0, "end": 5.0, "text": "unrelated chatter"},
+                    {"start": 5.0, "end": 20.0, "text": "how tides work"},
+                ],
+            },
+        },
+    )
+    res = podcast_highlights_handler(cp)
+    assert res.ok
+    highlights = cp.data["highlights"]
+    assert len(highlights) == 2
+    assert highlights[0]["text"] == "how tides work"  # matches the topic, ranks first
+    assert all(highlight["end"] > highlight["start"] for highlight in highlights)
+
+
+def test_podcast_handler_selects_keep_non_silent_highlights() -> None:
+    cp = Checkpoint(
+        stage="selects",
+        data={
+            "transcribe": {"duration_s": 10.0, "silence": [{"start": 0.0, "end": 5.0}]},
+            "highlights": [
+                {"id": 0, "score": 0.9, "start": 1.0, "end": 2.0},
+                {"id": 1, "score": 0.8, "start": 5.5, "end": 7.0},
+            ],
+        },
+    )
+    res = podcast_selects_handler(cp)
+    assert res.ok
+    assert [select["id"] for select in cp.data["selects"]] == [1]
+    assert cp.data["selects"][0]["duration_s"] == pytest.approx(1.5)
+    assert cp.data["select_ranges"]["kept_ranges"] == [[5.0, 10.0]]
+    assert cp.data["select_ranges"]["rejected"] == 1
+
+
+def test_podcast_handler_audiogram_plans_style_loudness_and_timeline() -> None:
+    cp = Checkpoint(stage="audiogram", data={"platform": "podcast", "caption_style": "boxed", "duration_s": 2.0})
+    res = podcast_audiogram_handler(cp)
+    assert res.ok
+    audiogram = cp.data["audiogram"]
+    assert audiogram["format"] == "1:1" and audiogram["style"] == "boxed"
+    assert audiogram["ass_header"].startswith("Style: boxed,")
+    assert audiogram["caption_size"] > 0
+    assert audiogram["loudness"]["profile"] == "podcast"
+    assert audiogram["timeline"]["width"] == 1080 and audiogram["timeline"]["height"] == 1080
+    assert audiogram["timeline"]["duration_f"] == 60
+
+
+def test_podcast_handler_compose_builds_chapters_thumbnail_and_dry_runs() -> None:
+    cp = Checkpoint(
+        stage="compose",
+        data={
+            "transcribe": {
+                "duration_s": 90.0,
+                "cues": [
+                    {"start": 0.0, "end": 5.0, "text": "intro", "words": [{"w": "intro", "start": 0.0, "end": 5.0}]},
+                    {
+                        "start": 40.0,
+                        "end": 45.0,
+                        "text": "middle",
+                        "words": [{"w": "middle", "start": 40.0, "end": 45.0}],
+                    },
+                    {"start": 80.0, "end": 85.0, "text": "end", "words": [{"w": "end", "start": 80.0, "end": 85.0}]},
+                ],
+            },
+            "selects": [{"id": 0, "start": 40.0, "end": 45.0, "text": "middle"}],
+        },
+    )
+    res = podcast_compose_handler(cp)
+    assert res.ok and "no media rendered" in res.message
+    compose = cp.data["compose"]
+    assert compose["rendered"] is False and compose["dry_run"] is True
+    assert compose["reason"] == "source media not found"
+    assert compose["outputs"] == ["podcast_highlight.mp4"]
+    assert compose["selects"] == 1 and compose["duration_s"] == pytest.approx(5.0)
+    assert compose["caption_style"] == "documentary" and compose["caption_words"] == 1
+    assert compose["timeline"]["captions"]["words"][0]["w"] == "middle"
+    assert compose["chapters"]["count"] == 2
+    assert compose["chapters"]["timestamps"].startswith("0:00")
+    assert compose["thumbnail"]["chosen_s"] >= 0.0
+    assert compose["loudness"]["profile"] == "youtube"

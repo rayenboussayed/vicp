@@ -9,7 +9,9 @@ Source: GitHub upstream https://github.com/dmtrKovalenko/fframes (crates.io `ffr
 - **Deps**: upstream/runtime dependencies.
 - **Python-only note**: fframes is originally Rust, but vicp replicates its contract in pure Python + Skia (`skia-python`) so no Rust toolchain is required. GPU acceleration comes from Skia's GL backend (optional `graphics` extra).
 
-## Status update (v0.4.95)
+## Status update (v0.4.97)
+
+v0.4.96-0.4.97 added EDL/FCPXML import, 3D tilt transform, canvas node versions/groups, matting quality modes, 6 MCP tools, 12 provider clients, 4 examples and expanded e2e/perf/memory tests.
 
 Latest releases added the plugins UI and version-history UI, project scaffolding, artifact schema validation, provider routing and a provider HTTP client, and more examples.
 

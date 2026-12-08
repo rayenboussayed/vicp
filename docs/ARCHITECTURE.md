@@ -86,7 +86,13 @@ vicp/
 │   │                      Remotion-style scene components as SVG builders
 │   ├── interchange.py     timeline export: CMX3600 EDL and FCPXML 1.10
 │   ├── waveform.py        audio waveform peaks for the editor timeline
+│   ├── timeline_waveform.py waveform overlays per audio track on the editor timeline
+│   ├── spectrum.py        audio spectrum bars for visualisers (FFT bands to SVG frames)
 │   ├── keyframes.py       keyframed property overrides for page-clip elements
+│   ├── transform_anim.py  keyframed Transform properties over time (sample, merge, serialise)
+│   ├── color.py           sRGB colour value, linear-light conversion, keyframed palette
+│   ├── lottie.py          minimal pure-Python Lottie evaluator to SVG frames
+│   ├── previewer.py       compositor preview: frame range, LRU frame cache, cursor
 │   ├── autosave.py        timestamped JSON autosave snapshots with rotation
 │   ├── transcript_edit.py Descript-style text-based editing from word timings
 │   ├── multicam.py        multicam angle sync and switch planning
@@ -99,7 +105,7 @@ vicp/
 │   ├── frame_protocol.py  deterministic frame(t) page protocol (host side)
 │   ├── editor_commands.py command palette registry for the editor panels
 │   ├── plugin_manifest.py plugin.json manifest parsing, validation and discovery
-│   └── ...                200 top-level modules in total (film, qc, render, profiles,
+│   └── ...                202 top-level modules in total (film, qc, render, profiles,
 │                          plugins, corpus, reference, enhance, rig, character, ...)
 ├── server/                framework-bound: FastAPI, MCP SDK, uvicorn
 │   ├── __main__.py        `vicp serve` / `stdio` / `token` CLI
@@ -174,7 +180,7 @@ Key mechanics:
 
 ## 5. MCP server
 
-`vicp/server/mcp_server.py` builds an `MCPServer("vicp", ...)` and declares **142
+`vicp/server/mcp_server.py` builds an `MCPServer("vicp", ...)` and declares **148
 tools** plus **one prompt** (`explainer_video`). Every tool is wrapped by one adapter that:
 
 1. refreshes the runtime config and refuses to run when the dashboard switch

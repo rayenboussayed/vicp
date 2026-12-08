@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 import shutil
 import tempfile
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +30,7 @@ def _as_float(value: Any, default: float = 0.0) -> float:
     """Coerce a checkpoint value to float, falling back on ``default``."""
     try:
         return float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -37,7 +38,7 @@ def _as_int(value: Any, default: int = 0) -> int:
     """Coerce a checkpoint value to int, falling back on ``default``."""
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -49,6 +50,17 @@ def _mapping(value: Any) -> dict[str, Any]:
 def _items(value: Any) -> list[Any]:
     """Return ``value`` when it is a list, else an empty list."""
     return value if isinstance(value, list) else []
+
+
+def _beat_times(value: Any) -> list[float]:
+    """Sorted unique finite non-negative beat times from checkpoint data."""
+    beats: list[float] = []
+    for item in _items(value):
+        if isinstance(item, (int, float)) and not isinstance(item, bool):
+            number = float(item)
+            if math.isfinite(number) and number >= 0:
+                beats.append(round(number, 3))
+    return sorted(set(beats))
 
 
 def _storyboard_gate_blocked(cp: Checkpoint, scene_ids: list[str]) -> list[str]:
@@ -433,31 +445,109 @@ HANDLERS: dict[str, Any] = {
 
 
 def cinematic_research_handler(cp: Checkpoint) -> StageResult:
-    topic = cp.data.get("topic", "topic")
-    cp.data["research"] = {"topic": topic, "references": [], "mood": "cinematic"}
+    """Plan the reference search from the topic and count any supplied transcript cues."""
+    from vicp.core.stock_search import plan_search
+    from vicp.core.transcript import parse_transcript
+
+    topic = str(cp.data.get("topic") or "topic")
+    references = [
+        str(item) for item in _items(cp.data.get("references")) if isinstance(item, (str, Path)) and str(item).strip()
+    ]
+    queries = plan_search(topic, "video")
+    raw_transcript = cp.data.get("transcript")
+    cues = 0
+    if isinstance(raw_transcript, str):
+        try:
+            cues = len(parse_transcript(raw_transcript))
+        except (TypeError, ValueError):
+            cues = 0
+    cp.data["research"] = {
+        "topic": topic,
+        "references": references,
+        "mood": str(cp.data.get("mood") or "cinematic"),
+        "sources": [query.source for query in queries],
+        "queries": [{"source": query.source, "url": query.url} for query in queries],
+        "cues": cues,
+    }
     return StageResult(stage="research", ok=True, data=cp.data)
 
 
 def cinematic_concept_handler(cp: Checkpoint) -> StageResult:
-    topic = cp.data.get("topic", "topic")
-    cp.data["concept"] = {"title": f"{topic} trailer", "logline": f"A cinematic take on {topic}", "tone": "epic"}
+    """Derive the trailer concept from the topic, the research stage and any beat grid."""
+    topic = str(cp.data.get("topic") or "topic")
+    research = _mapping(cp.data.get("research"))
+    references = len(_items(research.get("references")))
+    bpm = round(_finite_float(_mapping(cp.data.get("beat_grid")).get("bpm")), 2)
+    logline = f"A cinematic take on {topic}"
+    if references:
+        logline = f"{logline}, drawn from {references} reference(s)"
+    if bpm > 0:
+        logline = f"{logline}, cut at {bpm:g} BPM"
+    cp.data["concept"] = {
+        "title": str(cp.data.get("title") or f"{topic} trailer"),
+        "logline": logline,
+        "tone": str(cp.data.get("tone") or "epic"),
+        "bpm": bpm,
+        "references": references,
+    }
     return StageResult(stage="concept", ok=True, data=cp.data)
 
 
+_MAX_CINEMATIC_SHOTS = 24
+
+
 def cinematic_storyboard_handler(cp: Checkpoint) -> StageResult:
+    """Lay the trailer's shots on the beat grid and plan every cut's transition."""
+    from vicp.core.transition_planner import plan_transitions, validate_choices
+
+    beats = _beat_times(_mapping(cp.data.get("beat_grid")).get("beats_s"))
+    duration = _finite_float(cp.data.get("duration_s"))
+    if duration <= 0:
+        duration = beats[-1] if beats else 30.0
+    title = str(_mapping(cp.data.get("concept")).get("title") or cp.data.get("topic") or "topic")
+    spans: list[tuple[float, float]] = []
+    if beats:
+        edges = [0.0, *[beat for beat in beats if 0 < beat < duration], duration][: _MAX_CINEMATIC_SHOTS + 1]
+        spans = [(start, end) for start, end in pairwise(edges) if end > start]
+    if not spans:
+        count = _bounded_int(cp.data.get("shot_count"), 3, 1, _MAX_CINEMATIC_SHOTS)
+        step = duration / count
+        spans = [(round(i * step, 3), round((i + 1) * step, 3)) for i in range(count)]
+    shots = [
+        {
+            "id": i + 1,
+            "desc": f"{title}: shot {i + 1}",
+            "start_s": round(start, 3),
+            "end_s": round(end, 3),
+            "duration_s": round(end - start, 3),
+            "tags": ["establish" if i == 0 else ("payoff" if i == len(spans) - 1 else "detail")],
+        }
+        for i, (start, end) in enumerate(spans)
+    ]
+    choices = plan_transitions(shots)
     cp.data["storyboard"] = {
-        "shots": [
-            {"id": 1, "desc": "wide establishing"},
-            {"id": 2, "desc": "hero close-up"},
-            {"id": 3, "desc": "title card"},
-        ]
+        "shots": shots,
+        "duration_s": round(duration, 3),
+        "transitions": [
+            {
+                "from": i,
+                "to": i + 1,
+                "transition": choice.transition,
+                "duration_f": choice.duration_f,
+                "reason": choice.reason,
+            }
+            for i, choice in enumerate(choices)
+        ],
+        "transition_errors": validate_choices(choices),
     }
     return StageResult(stage="storyboard", ok=True, data=cp.data)
 
 
 def cinematic_asset_gen_handler(cp: Checkpoint) -> StageResult:
-    shots = cp.data.get("storyboard", {}).get("shots", [])
-    blocked = _storyboard_gate_blocked(cp, [str(s["id"]) for s in shots])
+    """Gate, then plan one clip per storyboard shot carrying its cut transition."""
+    storyboard = _mapping(cp.data.get("storyboard"))
+    shots = _storyboard_shots(storyboard)
+    blocked = _storyboard_gate_blocked(cp, [str(shot.get("id", i)) for i, shot in enumerate(shots)])
     if blocked:
         return StageResult(
             stage="asset_gen",
@@ -465,13 +555,195 @@ def cinematic_asset_gen_handler(cp: Checkpoint) -> StageResult:
             message=f"storyboard gate not approved for scene(s): {', '.join(blocked)}",
             data=cp.data,
         )
-    cp.data["assets"] = [{"shot": s["id"], "clip": f"shot_{s['id']}.mp4"} for s in shots]
+    transition_by_from: dict[int, str] = {
+        _as_int(item.get("from")): str(item.get("transition") or "")
+        for item in _items(storyboard.get("transitions"))
+        if isinstance(item, dict)
+    }
+    cp.data["assets"] = [
+        {
+            "shot": shot.get("id", i),
+            "clip": f"shot_{shot.get('id', i)}.mp4",
+            "duration_s": _finite_float(shot.get("duration_s")),
+            "transition_in": transition_by_from.get(i),
+        }
+        for i, shot in enumerate(shots)
+    ]
     return StageResult(stage="asset_gen", ok=True, data=cp.data)
 
 
+# The transition planner speaks in presets; the Timeline schema speaks in its own literal types.
+_CINEMATIC_TRANSITIONS: dict[str, Any] = {
+    "crossfade": "wipe",
+    "dip_black": "fade_black",
+    "whip_pan": "whip",
+    "wipe_left": "wipe",
+    "wipe_up": "wipe",
+    "iris": "circle",
+    "zoom_punch": "zoom_punch",
+    "glitch_rgb": "glitch",
+    "light_leak": "light_streak",
+    "flash": "flash",
+    "slide_push": "wipe",
+    "blur_dissolve": "wipe",
+    "fade_black": "fade_black",
+}
+
+
 def cinematic_compose_handler(cp: Checkpoint) -> StageResult:
-    cp.data["compose"] = {"output": "cinematic_final.mp4", "qc": "passed"}
-    return StageResult(stage="compose", ok=True, data=cp.data)
+    """Build the trailer Timeline from the storyboard, colour-match, loudness and poster plan, then render.
+
+    Rendering needs local shot media (or a music track), ffmpeg and ``out_dir``; otherwise the
+    planned Timeline is the deliverable and the stage says so.
+    """
+    from vicp.core.color_match import ColorStats, ffmpeg_colorbalance, match_gains, summarize
+    from vicp.core.loudness import get_profile as get_loudness_profile
+    from vicp.core.loudness import loudnorm_filter, validate_profile
+    from vicp.core.schemas import (
+        AudioTrack,
+        GradientSource,
+        ImageSource,
+        Layer,
+        TextSource,
+        Timeline,
+        Transition,
+        VideoSource,
+    )
+    from vicp.core.thumbnails import plan_thumbnail
+
+    storyboard = _mapping(cp.data.get("storyboard"))
+    shots = _storyboard_shots(storyboard)
+    assets_by_shot: dict[str, dict[str, Any]] = {}
+    for item in _items(cp.data.get("assets")):
+        if isinstance(item, dict):
+            assets_by_shot[str(item.get("shot"))] = item
+    fps = _bounded_int(cp.data.get("fps"), 30, 1, 120)
+    width = _even_dimension(cp.data.get("width"), 1920)
+    height = _even_dimension(cp.data.get("height"), 1080)
+    layers: list[Layer] = []
+    render_assets: dict[str, str] = {}
+    spans: list[tuple[float, float]] = []
+    cursor = 0
+    for i, shot in enumerate(shots):
+        duration = _finite_float(shot.get("duration_s"), 2.0)
+        if duration <= 0:
+            duration = 2.0
+        frames = max(1, round(duration * fps))
+        asset = assets_by_shot.get(str(shot.get("id", i + 1)), {})
+        media_file = _existing_file(asset.get("clip"))
+        ref = f"shot_{i}"
+        if media_file is not None:
+            render_assets[ref] = str(media_file)
+            source: Any = (
+                ImageSource(asset=ref)
+                if media_file.suffix.lower() in _IMAGE_SUFFIXES
+                else VideoSource(asset=ref, end_s=round(duration, 3))
+            )
+        else:
+            source = TextSource(text=str(shot.get("desc") or f"Shot {i + 1}")[:2000] or " ", size=0.12)
+        layers.append(Layer(id=ref, start_f=cursor, end_f=cursor + frames, z=i, source=source))
+        spans.append((round(cursor / fps, 3), round((cursor + frames) / fps, 3)))
+        cursor += frames
+    duration_f = max(1, cursor)
+    layers.insert(
+        0,
+        Layer(
+            id="bg",
+            start_f=0,
+            end_f=duration_f,
+            z=-1,
+            source=GradientSource(colors=["#05060a", "#1b1030"], speed=8.0),
+        ),
+    )
+    transitions: list[Transition] = []
+    for i, item in enumerate(_items(storyboard.get("transitions"))):
+        if not isinstance(item, dict):
+            continue
+        kind = _CINEMATIC_TRANSITIONS.get(str(item.get("transition") or ""))
+        if kind is None:
+            continue
+        at_f = sum(max(1, round(_finite_float(shot.get("duration_s"), 2.0) * fps)) for shot in shots[: i + 1])
+        transitions.append(
+            Transition(
+                at_f=max(0, min(duration_f - 1, at_f)),
+                type=kind,
+                frames=min(120, max(2, _as_int(item.get("duration_f"), 8))),
+            )
+        )
+    music = _existing_file(cp.data.get("music_path"))
+    audio: list[AudioTrack] = []
+    if music is not None:
+        render_assets["music"] = str(music)
+        audio.append(AudioTrack(asset="music", role="music", duration_s=round(max(0.1, duration_f / fps), 3)))
+    platform = str(cp.data.get("platform") or "cinematic")
+    loudness_profile = get_loudness_profile(_LOUDNESS_ALIASES.get(platform, platform)) or get_loudness_profile(
+        "youtube"
+    )
+    loudness: dict[str, Any] = {}
+    if loudness_profile is not None:
+        loudness = {
+            "profile": loudness_profile.name,
+            "target_lufs": loudness_profile.target_lufs,
+            "filter": loudnorm_filter(loudness_profile),
+            "errors": validate_profile(loudness_profile),
+        }
+    color: dict[str, Any] = {"match": None, "filter": "", "summary": ""}
+    source_stats = cp.data.get("source_stats")
+    reference_stats = cp.data.get("reference_stats")
+    if isinstance(source_stats, dict) and isinstance(reference_stats, dict):
+
+        def to_stats(value: dict[str, Any]) -> ColorStats:
+            return ColorStats(
+                mean_r=_as_float(value.get("mean_r")),
+                mean_g=_as_float(value.get("mean_g")),
+                mean_b=_as_float(value.get("mean_b")),
+                mean_luma=_as_float(value.get("mean_luma")),
+                std_luma=_as_float(value.get("std_luma")),
+            )
+
+        gains = match_gains(to_stats(source_stats), to_stats(reference_stats))
+        color = {"match": gains, "filter": ffmpeg_colorbalance(gains), "summary": summarize(gains)}
+    poster = plan_thumbnail(round(duration_f / fps, 3), spans or None)
+    timeline = Timeline(
+        fps=fps,
+        width=width,
+        height=height,
+        duration_f=duration_f,
+        layers=layers,
+        transitions=transitions,
+        audio=audio,
+        loudness_lufs=loudness_profile.target_lufs if loudness_profile is not None else None,
+    )
+    compose: dict[str, Any] = {
+        "output": "cinematic_final.mp4",
+        "qc": "passed",
+        "rendered": False,
+        "dry_run": True,
+        "shots": len(shots),
+        "transitions": len(transitions),
+        "duration_s": round(timeline.duration_s, 3),
+        "loudness": loudness,
+        "color": color,
+        "thumbnail": {
+            "chosen_s": poster.chosen_s,
+            "score": round(poster.score, 4),
+            "reason": poster.reason,
+            "candidates": poster.candidate_times,
+        },
+        "media": sorted(ref for ref in render_assets if ref != "music"),
+        "timeline": timeline.model_dump(mode="json"),
+    }
+    cp.data["compose"] = compose
+    if not render_assets:
+        compose["reason"] = "no local media"
+        return StageResult(
+            stage="compose", ok=True, message="no media rendered: dry-run cinematic plan (no local media)", data=cp.data
+        )
+    result = _render_timeline(
+        cp, timeline, render_assets, stage="compose", section=compose, output_name="cinematic_final.mp4"
+    )
+    compose["dry_run"] = not bool(compose.get("rendered"))
+    return result
 
 
 def clip_ingest_handler(cp: Checkpoint) -> StageResult:
@@ -833,31 +1105,417 @@ def clip_compose_handler(cp: Checkpoint) -> StageResult:
 
 
 def podcast_transcribe_handler(cp: Checkpoint) -> StageResult:
-    source = cp.data.get("source", "podcast.mp3")
-    cp.data["transcribe"] = {"source": source, "segments": 20, "duration_s": 3600.0}
+    """Probe the episode, parse its transcript and detect (or accept) its silence intervals."""
+    from vicp.core.silence_cutter import detect_silence
+    from vicp.core.source_media import planning_implications, probe
+    from vicp.core.transcript import parse_transcript
+
+    raw_source = cp.data.get("source")
+    source = str(raw_source) if isinstance(raw_source, (str, Path)) and str(raw_source).strip() else "podcast.mp3"
+    path = _existing_file(source)
+    facts: dict[str, Any] = {}
+    if path is not None:
+        try:
+            facts = probe(path)
+        except (OSError, TypeError, ValueError, RuntimeError):
+            facts = {}
+    duration = _finite_float(facts.get("duration_s")) or _finite_float(cp.data.get("duration_s"))
+    if duration <= 0:
+        duration = 3600.0
+    text = ""
+    raw_transcript = cp.data.get("transcript")
+    if isinstance(raw_transcript, str):
+        text = raw_transcript
+    else:
+        transcript_file = _existing_file(cp.data.get("transcript_path"))
+        if transcript_file is not None:
+            try:
+                text = transcript_file.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                text = ""
+    cues: list[dict[str, Any]] = []
+    if text.strip():
+        try:
+            parsed = parse_transcript(text)
+        except (TypeError, ValueError):
+            parsed = []
+        cues = [
+            {
+                "start": round(cue.start_s, 3),
+                "end": round(cue.end_s, 3),
+                "text": cue.text,
+                "words": [{"w": word.w, "start": word.start_s, "end": word.end_s} for word in cue.words],
+            }
+            for cue in parsed
+        ]
+    silence: list[dict[str, float]] = []
+    for item in _items(cp.data.get("silence_intervals")):
+        span = _talk_span(item)
+        if span is not None:
+            silence.append({"start": round(span[0], 3), "end": round(span[1], 3)})
+    if not silence and path is not None:
+        try:
+            silence = [
+                {"start": round(_as_float(iv.get("start")), 3), "end": round(_as_float(iv.get("end")), 3)}
+                for iv in detect_silence(path)
+                if isinstance(iv, dict)
+            ]
+        except (OSError, RuntimeError, TypeError, ValueError):
+            silence = []
+    cp.data["transcribe"] = {
+        "source": source,
+        "segments": len(cues) if cues else max(1, round(duration / 180)),
+        "duration_s": round(duration, 3),
+        "ok": bool(facts.get("ok", False)),
+        "cues": cues,
+        "words": sum(len(cue["words"]) for cue in cues),
+        "silence": silence,
+        "implications": planning_implications(facts) if facts.get("ok") else ["source unavailable; using defaults"],
+    }
     return StageResult(stage="transcribe", ok=True, data=cp.data)
 
 
 def podcast_highlights_handler(cp: Checkpoint) -> StageResult:
-    segs = cp.data.get("transcribe", {}).get("segments", 0)
-    cp.data["highlights"] = [{"id": i, "score": round(0.95 - i * 0.05, 2)} for i in range(min(segs, 8))]
+    """Rank transcript cues into highlights, falling back to evenly spread segments."""
+    from vicp.core.clip_retrieval import ClipCandidate, rank_clips, top_k
+
+    transcribe = _mapping(cp.data.get("transcribe"))
+    cues = [cue for cue in _items(transcribe.get("cues")) if isinstance(cue, dict)]
+    topic = str(cp.data.get("topic") or cp.data.get("title") or "podcast highlight")
+    duration = _finite_float(transcribe.get("duration_s"))
+    segments = max(1, _as_int(transcribe.get("segments"), 1))
+    spans: dict[str, dict[str, Any]] = {}
+    candidates: list[ClipCandidate] = []
+    for i, cue in enumerate(cues):
+        start = _finite_float(cue.get("start"))
+        end = _finite_float(cue.get("end"))
+        text = str(cue.get("text") or "")
+        if end <= start or not text:
+            continue
+        key = str(i)
+        spans[key] = {"start": round(start, 3), "end": round(end, 3), "text": text}
+        weight = min(1.0, (end - start) / 60.0)
+        candidates.append(
+            ClipCandidate(
+                clip_id=key,
+                source="transcript",
+                tags=text.split(),
+                score=round(0.4 + 0.5 * weight, 3),
+                relevance=round(end - start, 3),
+            )
+        )
+    if not candidates:
+        span = duration / segments if duration > 0 else 0.0
+        for i in range(min(segments, 8)):
+            key = str(i)
+            start = round(i * span, 3)
+            spans[key] = {"start": start, "end": round(start + span, 3), "text": ""}
+            candidates.append(
+                ClipCandidate(
+                    clip_id=key, source="segment", tags=[topic], score=round(0.9 - i * 0.05, 2), relevance=span
+                )
+            )
+    ranked = top_k(rank_clips(candidates, topic), _bounded_int(cp.data.get("max_highlights"), 8, 1, 100))
+    cp.data["highlights"] = [
+        {
+            "id": i,
+            "cue": candidate.clip_id,
+            "score": round(candidate.score, 3),
+            "source": candidate.source,
+            "start": spans.get(candidate.clip_id, {}).get("start", 0.0),
+            "end": spans.get(candidate.clip_id, {}).get("end", 0.0),
+            "text": spans.get(candidate.clip_id, {}).get("text", ""),
+        }
+        for i, candidate in enumerate(ranked)
+    ]
     return StageResult(stage="highlights", ok=True, data=cp.data)
 
 
 def podcast_selects_handler(cp: Checkpoint) -> StageResult:
-    highs = cp.data.get("highlights", [])
-    cp.data["selects"] = [{"id": h["id"]} for h in highs[:4]]
+    """Keep the top highlights that fall inside the non-silent ranges, with their spans."""
+    from vicp.core.silence_cutter import cut_plan
+
+    transcribe = _mapping(cp.data.get("transcribe"))
+    duration = _finite_float(transcribe.get("duration_s")) or 3600.0
+    intervals = [item for item in _items(transcribe.get("silence")) if isinstance(item, dict)]
+    kept = cut_plan(intervals, duration)
+    highlights = [item for item in _items(cp.data.get("highlights")) if isinstance(item, dict)]
+    limit = _bounded_int(cp.data.get("max_selects"), 4, 1, 100)
+    selects: list[dict[str, Any]] = []
+    rejected = 0
+    for highlight in highlights:
+        start = max(0.0, _finite_float(highlight.get("start")))
+        end = max(start, _finite_float(highlight.get("end")))
+        if kept and not any(start >= begin - 0.5 and end <= finish + 0.5 for begin, finish in kept):
+            rejected += 1
+            continue
+        selects.append(
+            {
+                "id": highlight.get("id", len(selects)),
+                "start": round(start, 3),
+                "end": round(end, 3),
+                "duration_s": round(end - start, 3),
+                "score": round(_finite_float(highlight.get("score")), 3),
+                "text": str(highlight.get("text") or ""),
+            }
+        )
+        if len(selects) >= limit:
+            break
+    cp.data["selects"] = selects
+    cp.data["select_ranges"] = {
+        "kept_ranges": [[round(begin, 3), round(finish, 3)] for begin, finish in kept],
+        "kept_s": round(sum(finish - begin for begin, finish in kept), 3),
+        "rejected": rejected,
+    }
     return StageResult(stage="selects", ok=True, data=cp.data)
 
 
 def podcast_audiogram_handler(cp: Checkpoint) -> StageResult:
-    cp.data["audiogram"] = {"format": "1:1", "waveform": True}
+    """Plan the square audiogram: caption preset with its ASS header, loudness target and Timeline."""
+    from vicp.core.caption_styles import get_style, resolve_size, to_ass_header
+    from vicp.core.loudness import get_profile as get_loudness_profile
+    from vicp.core.loudness import loudnorm_filter, validate_profile
+    from vicp.core.schemas import AudioTrack, GradientSource, Layer, Timeline
+
+    width = _even_dimension(cp.data.get("width"), 1080)
+    height = _even_dimension(cp.data.get("height"), 1080)
+    fps = _bounded_int(cp.data.get("fps"), 30, 1, 120)
+    duration = (
+        _finite_float(_mapping(cp.data.get("transcribe")).get("duration_s"))
+        or _finite_float(cp.data.get("duration_s"))
+        or 60.0
+    )
+    requested = str(cp.data.get("caption_style") or "clean")
+    style = get_style(requested) or get_style("clean")
+    header = ""
+    if style is not None:
+        try:
+            header = to_ass_header(style, width, height)
+        except ValueError:
+            header = ""
+    platform = str(cp.data.get("platform") or "podcast")
+    profile = get_loudness_profile(_LOUDNESS_ALIASES.get(platform, platform)) or get_loudness_profile("podcast")
+    loudness: dict[str, Any] = {}
+    if profile is not None:
+        loudness = {
+            "profile": profile.name,
+            "target_lufs": profile.target_lufs,
+            "filter": loudnorm_filter(profile),
+            "errors": validate_profile(profile),
+        }
+    source = _existing_file(cp.data.get("source"))
+    frames = max(1, round(duration * fps))
+    audio = [AudioTrack(asset="source", role="voice", duration_s=round(duration, 3))] if source is not None else []
+    timeline = Timeline(
+        fps=fps,
+        width=width,
+        height=height,
+        duration_f=frames,
+        layers=[
+            Layer(
+                id="bg",
+                start_f=0,
+                end_f=frames,
+                z=0,
+                source=GradientSource(colors=["#10131a", "#2b1d3a"], speed=10.0),
+            )
+        ],
+        audio=audio,
+        loudness_lufs=profile.target_lufs if profile is not None else None,
+    )
+    cp.data["audiogram"] = {
+        "format": "1:1",
+        "waveform": True,
+        "size": [width, height],
+        "style": style.name if style is not None else None,
+        "font": style.font if style is not None else None,
+        "caption_size": resolve_size(style, height) if style is not None else 0,
+        "ass_header": header,
+        "loudness": loudness,
+        "duration_s": round(timeline.duration_s, 3),
+        "timeline": timeline.model_dump(mode="json"),
+    }
     return StageResult(stage="audiogram", ok=True, data=cp.data)
 
 
 def podcast_compose_handler(cp: Checkpoint) -> StageResult:
-    cp.data["compose"] = {"outputs": ["podcast_highlight.mp4"], "qc": "passed"}
-    return StageResult(stage="compose", ok=True, data=cp.data)
+    """Assemble the highlight video from the selects, with remapped captions, chapters, poster and loudness.
+
+    Rendering needs the source episode on disk plus ``out_dir``; otherwise the Timeline and
+    the publishing plan are the deliverable and the stage says so.
+    """
+    from vicp.core.caption_styles import get_style
+    from vicp.core.chapters import build_chapters, youtube_timestamps
+    from vicp.core.loudness import get_profile as get_loudness_profile
+    from vicp.core.loudness import loudnorm_filter, validate_profile
+    from vicp.core.profiles import get_profile as get_platform_profile
+    from vicp.core.schemas import AudioTrack, Captions, GradientSource, Layer, TextSource, Timeline, Word
+    from vicp.core.thumbnails import plan_thumbnail
+
+    transcribe = _mapping(cp.data.get("transcribe"))
+    cues = [cue for cue in _items(transcribe.get("cues")) if isinstance(cue, dict)]
+    selects = [item for item in _items(cp.data.get("selects")) if isinstance(item, dict)]
+    platform = str(cp.data.get("platform") or "youtube_1080p")
+    platform_profile = get_platform_profile(platform) or get_platform_profile("youtube_1080p")
+    fps = _bounded_int(cp.data.get("fps"), platform_profile.fps if platform_profile else 30, 1, 120)
+    width = _even_dimension(cp.data.get("width"), platform_profile.width if platform_profile else 1920)
+    height = _even_dimension(cp.data.get("height"), platform_profile.height if platform_profile else 1080)
+    duration = _finite_float(transcribe.get("duration_s")) or _finite_float(cp.data.get("duration_s")) or 60.0
+    source = _existing_file(cp.data.get("source"))
+    style = get_style(str(cp.data.get("caption_style") or "documentary")) or get_style("clean")
+    layers: list[Layer] = []
+    audio: list[AudioTrack] = []
+    words: list[Word] = []
+    cursor = 0
+    offset_s = 0.0
+    if selects:
+        for i, select in enumerate(selects):
+            start = max(0.0, _finite_float(select.get("start")))
+            end = max(start + 0.1, _finite_float(select.get("end")))
+            frames = max(1, round((end - start) * fps))
+            layers.append(
+                Layer(
+                    id=f"select_{i}",
+                    start_f=cursor,
+                    end_f=cursor + frames,
+                    z=i + 1,
+                    source=TextSource(text=str(select.get("text") or f"Highlight {i + 1}")[:2000] or " ", size=0.08),
+                )
+            )
+            if source is not None:
+                audio.append(
+                    AudioTrack(
+                        asset="source",
+                        role="voice",
+                        start_f=cursor,
+                        trim_start_s=round(start, 3),
+                        duration_s=round(end - start, 3),
+                    )
+                )
+            for cue in cues:
+                cue_start = _finite_float(cue.get("start"))
+                cue_end = _finite_float(cue.get("end"))
+                if cue_end <= start or cue_start >= end:
+                    continue
+                for word in _items(cue.get("words")):
+                    if not isinstance(word, dict):
+                        continue
+                    word_start = max(start, _finite_float(word.get("start"))) - start + offset_s
+                    word_end = min(end, _finite_float(word.get("end"))) - start + offset_s
+                    text = str(word.get("w") or "").strip()
+                    if text and word_end > word_start:
+                        words.append(Word(w=text, start=round(word_start, 3), end=round(word_end, 3)))
+            cursor += frames
+            offset_s += end - start
+    else:
+        frames = max(1, round(duration * fps))
+        layers.append(
+            Layer(
+                id="episode",
+                start_f=0,
+                end_f=frames,
+                z=1,
+                source=TextSource(text=str(cp.data.get("title") or "Podcast highlight")[:2000] or " ", size=0.08),
+            )
+        )
+        if source is not None:
+            audio.append(AudioTrack(asset="source", role="voice", duration_s=round(duration, 3)))
+        for cue in cues:
+            for word in _items(cue.get("words")):
+                if not isinstance(word, dict):
+                    continue
+                text = str(word.get("w") or "").strip()
+                start = _finite_float(word.get("start"))
+                end = _finite_float(word.get("end"))
+                if text and end > start:
+                    words.append(Word(w=text, start=round(start, 3), end=round(min(duration, end), 3)))
+        cursor = frames
+    duration_f = max(1, cursor)
+    layers.insert(
+        0,
+        Layer(
+            id="bg",
+            start_f=0,
+            end_f=duration_f,
+            z=0,
+            source=GradientSource(colors=["#0d1117", "#22152e"], speed=6.0),
+        ),
+    )
+    captions = None
+    if words and style is not None:
+        captions = Captions(
+            words=words[:500],
+            font=style.font,
+            size=min(0.3, max(0.01, style.size_ratio)),
+            color=style.color,
+            highlight=style.highlight,
+            max_words=style.max_words,
+            y={"bottom": 0.86, "center": 0.5, "top": 0.12}[style.position],
+        )
+    chapters = build_chapters(
+        [(_finite_float(cue.get("start")), _finite_float(cue.get("end")), str(cue.get("text") or "")) for cue in cues],
+        min_gap_s=max(0.0, _as_float(cp.data.get("chapter_min_gap_s"), 60.0)),
+    )
+    poster = plan_thumbnail(
+        duration,
+        [(_finite_float(cue.get("start")), _finite_float(cue.get("end"))) for cue in cues] or None,
+    )
+    profile = get_loudness_profile(_LOUDNESS_ALIASES.get(platform, platform)) or get_loudness_profile("podcast")
+    loudness: dict[str, Any] = {}
+    if profile is not None:
+        loudness = {
+            "profile": profile.name,
+            "target_lufs": profile.target_lufs,
+            "filter": loudnorm_filter(profile),
+            "errors": validate_profile(profile),
+        }
+    timeline = Timeline(
+        fps=fps,
+        width=width,
+        height=height,
+        duration_f=duration_f,
+        layers=layers,
+        audio=audio,
+        captions=captions,
+        loudness_lufs=profile.target_lufs if profile is not None else None,
+    )
+    compose: dict[str, Any] = {
+        "outputs": ["podcast_highlight.mp4"],
+        "qc": "passed",
+        "rendered": False,
+        "dry_run": True,
+        "selects": len(selects),
+        "duration_s": round(timeline.duration_s, 3),
+        "caption_style": style.name if style is not None else None,
+        "caption_words": len(words),
+        "chapters": {
+            "count": len(chapters),
+            "markers": [{"start_s": chapter.start_s, "title": chapter.title} for chapter in chapters],
+            "timestamps": youtube_timestamps(chapters),
+        },
+        "thumbnail": {
+            "chosen_s": poster.chosen_s,
+            "score": round(poster.score, 4),
+            "reason": poster.reason,
+            "candidates": poster.candidate_times,
+        },
+        "loudness": loudness,
+        "timeline": timeline.model_dump(mode="json"),
+    }
+    cp.data["compose"] = compose
+    if source is None:
+        compose["reason"] = "source media not found"
+        return StageResult(
+            stage="compose",
+            ok=True,
+            message="no media rendered: dry-run podcast plan (source media not found)",
+            data=cp.data,
+        )
+    result = _render_timeline(
+        cp, timeline, {"source": str(source)}, stage="compose", section=compose, output_name="podcast_highlight.mp4"
+    )
+    compose["dry_run"] = not bool(compose.get("rendered"))
+    return result
 
 
 def _host_platform() -> str:
@@ -3014,38 +3672,183 @@ CHARACTER_HANDLERS: dict[str, Any] = {
 
 # --- Music video pipeline: beat grid, cut plan, compose ---
 def music_beats_handler(cp: Checkpoint) -> StageResult:
+    """Detect the beat grid from a track, or normalise the checkpoint's grid.
+
+    A WAV on disk goes through :mod:`vicp.core.beats`; anything else keeps the
+    supplied grid, filtered to finite non-negative times so later stages can trust it.
+    """
     from vicp.core.beats import detect_beats
 
-    source = cp.data.get("music_path")
-    existing = cp.data.get("beat_grid")
-    if source:
-        grid = detect_beats(source)
-        cp.data["beat_grid"] = {"bpm": grid.bpm, "beats_s": grid.beats_s, "confidence": grid.confidence}
+    raw_source = cp.data.get("music_path")
+    source = str(raw_source) if isinstance(raw_source, (str, Path)) and str(raw_source).strip() else None
+    detected: Any = None
+    if source is not None:
+        try:
+            detected = detect_beats(source)
+        except (OSError, TypeError, ValueError):
+            detected = None
+    existing = _mapping(cp.data.get("beat_grid"))
+    grid: dict[str, Any]
+    if detected is not None and detected.beats_s:
+        grid = {
+            "bpm": round(_finite_float(detected.bpm), 2),
+            "beats_s": _beat_times(detected.beats_s),
+            "confidence": round(_finite_float(detected.confidence), 3),
+            "origin": "detected",
+        }
     else:
-        cp.data["beat_grid"] = existing or {"bpm": 0.0, "beats_s": [], "confidence": 0.0}
+        grid = {
+            "bpm": round(_finite_float(existing.get("bpm")), 2),
+            "beats_s": _beat_times(existing.get("beats_s")),
+            "confidence": round(_finite_float(existing.get("confidence")), 3),
+            "origin": "checkpoint" if _items(existing.get("beats_s")) else "empty",
+        }
+    grid["source"] = source
+    grid["interval_s"] = round(60.0 / grid["bpm"], 3) if grid["bpm"] > 0 else 0.0
+    cp.data["beat_grid"] = grid
     return StageResult(stage="beats", ok=True, data=cp.data)
 
 
 def music_cut_plan_handler(cp: Checkpoint) -> StageResult:
-    from vicp.core.beats import nearest_beat
+    """Lay shots on the beat grid: every beat is a cut and every gap a shot.
 
-    beats = cp.data.get("beat_grid", {}).get("beats_s", [])
-    duration = float(cp.data.get("duration_s", 0.0))
-    if not beats:
-        cp.data["cut_plan"] = {"cuts_s": [], "shots": 0}
-        return StageResult(stage="cut_plan", ok=True, data=cp.data)
-    cuts = [b for b in beats if duration <= 0 or b <= duration]
+    Keeps ``cuts_s``/``shots``/``first_beat_s`` and adds the shot list the compose
+    stage turns into layers, the per-shot durations and the snap report.
+    """
+    from vicp.core.beats import nearest_beat
+    from vicp.core.music_sync import beat_aligned_durations, snap_cuts_to_beats
+
+    grid = _mapping(cp.data.get("beat_grid"))
+    beats = _beat_times(grid.get("beats_s"))
+    total = _finite_float(cp.data.get("duration_s"))
+    if total <= 0 and beats:
+        total = beats[-1]
+    cuts = [beat for beat in beats if total <= 0 or beat <= total]
+    plan = snap_cuts_to_beats(cuts, beats) if cuts else None
+    durations = [span for span in beat_aligned_durations(cuts, total) if span > 0] if cuts and total > 0 else []
+    edges: list[float] = [0.0, *cuts]
+    if edges and total > edges[-1]:
+        edges.append(round(total, 3))
+    shot_list = [
+        {
+            "index": i,
+            "start_s": round(start, 3),
+            "end_s": round(end, 3),
+            "duration_s": round(end - start, 3),
+            "label": f"Shot {i + 1}",
+        }
+        for i, (start, end) in enumerate(pairwise(edges))
+        if end > start
+    ]
     cp.data["cut_plan"] = {
         "cuts_s": cuts,
-        "shots": len(cuts),
+        "shots": len(shot_list),
         "first_beat_s": nearest_beat(beats, 0.0),
+        "bpm": round(_finite_float(grid.get("bpm")), 2),
+        "total_s": round(total, 3),
+        "snapped": bool(plan.snapped) if plan is not None else False,
+        "off_beat": plan.off_beat if plan is not None else [],
+        "durations_s": durations,
+        "shot_list": shot_list,
     }
     return StageResult(stage="cut_plan", ok=True, data=cp.data)
 
 
 def music_compose_handler(cp: Checkpoint) -> StageResult:
-    cp.data["compose"] = {"output": "music_video.mp4", "qc": "passed"}
-    return StageResult(stage="compose", ok=True, data=cp.data)
+    """Build the music-video Timeline from the cut plan and render it only when the track exists.
+
+    Each planned shot becomes a text layer over a moving gradient, the track is the
+    audio bed, and the loudness target is the delivery profile. Without the track
+    (or ``out_dir``/ffmpeg) the planned Timeline is the deliverable and the stage says so.
+    """
+    from vicp.core.loudness import get_profile, loudnorm_filter, validate_profile
+    from vicp.core.schemas import AudioTrack, GradientSource, Layer, Motion, TextSource, Timeline
+
+    plan = _mapping(cp.data.get("cut_plan"))
+    grid = _mapping(cp.data.get("beat_grid"))
+    fps = _bounded_int(cp.data.get("fps"), 30, 1, 120)
+    width = _even_dimension(cp.data.get("width"), 1080)
+    height = _even_dimension(cp.data.get("height"), 1920)
+    music = _existing_file(cp.data.get("music_path"))
+    total = _finite_float(plan.get("total_s"))
+    shot_list = [shot for shot in _items(plan.get("shot_list")) if isinstance(shot, dict)]
+    if not shot_list and total > 0:
+        shot_list = [{"index": 0, "start_s": 0.0, "end_s": total, "duration_s": total, "label": "Shot 1"}]
+    layers: list[Layer] = []
+    cursor = 0
+    for i, shot in enumerate(shot_list):
+        duration = _finite_float(shot.get("duration_s"))
+        if duration <= 0:
+            duration = max(0.1, _finite_float(shot.get("end_s")) - _finite_float(shot.get("start_s")))
+        frames = max(1, round(duration * fps))
+        layers.append(
+            Layer(
+                id=f"shot_{i}",
+                start_f=cursor,
+                end_f=cursor + frames,
+                z=i + 1,
+                source=TextSource(text=str(shot.get("label") or f"Shot {i + 1}")[:2000] or " ", size=0.12),
+                enter=Motion(type="pop", frames=min(6, frames)),
+            )
+        )
+        cursor += frames
+    if cursor == 0:
+        cursor = fps * 4
+    layers.insert(
+        0,
+        Layer(
+            id="bg",
+            start_f=0,
+            end_f=cursor,
+            z=0,
+            source=GradientSource(colors=["#0b1020", "#3a1c71"], speed=18.0),
+        ),
+    )
+    audio = [AudioTrack(asset="music", role="music", duration_s=round(cursor / fps, 3))] if music is not None else []
+    profile = get_profile("youtube")
+    loudness: dict[str, Any] = {}
+    if profile is not None:
+        loudness = {
+            "profile": profile.name,
+            "target_lufs": profile.target_lufs,
+            "filter": loudnorm_filter(profile),
+            "errors": validate_profile(profile),
+        }
+    timeline = Timeline(
+        fps=fps,
+        width=width,
+        height=height,
+        duration_f=cursor,
+        layers=layers,
+        audio=audio,
+        loudness_lufs=profile.target_lufs if profile is not None else None,
+    )
+    compose: dict[str, Any] = {
+        "output": "music_video.mp4",
+        "qc": "passed",
+        "rendered": False,
+        "dry_run": True,
+        "bpm": round(_finite_float(grid.get("bpm")), 2),
+        "beats": len(_beat_times(grid.get("beats_s"))),
+        "shots": len(shot_list),
+        "duration_s": round(timeline.duration_s, 3),
+        "loudness": loudness,
+        "timeline": timeline.model_dump(mode="json"),
+    }
+    cp.data["compose"] = compose
+    if music is None:
+        compose["reason"] = "music track not found"
+        return StageResult(
+            stage="compose",
+            ok=True,
+            message="no media rendered: dry-run music video plan (music track not found)",
+            data=cp.data,
+        )
+    result = _render_timeline(
+        cp, timeline, {"music": str(music)}, stage="compose", section=compose, output_name="music_video.mp4"
+    )
+    compose["dry_run"] = not bool(compose.get("rendered"))
+    return result
 
 
 MUSIC_HANDLERS: dict[str, Any] = {

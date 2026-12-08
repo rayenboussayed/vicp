@@ -540,8 +540,8 @@ def test_profile_routes_over_http(editors_client: TestClient) -> None:
     inspected = c.post("/api/editors/profiles/inspect", json={"name": "tiktok"}).json()
     assert inspected["width"] == 1080 and inspected["ffmpeg_output_args"]
     assert c.post("/api/editors/profiles/get", json={"name": "tiktok"}).json()["profile"]["width"] == 1080
-    # /profiles/{name} is registered first, so "list" resolves as a profile name over HTTP.
-    assert c.get("/api/editors/profiles/list").status_code == 404
+    # /profiles/list is registered before /profiles/{name}, so it resolves over HTTP.
+    assert c.get("/api/editors/profiles/list").json()["profiles"]
     assert profiles_list_endpoint()["profiles"]
 
 

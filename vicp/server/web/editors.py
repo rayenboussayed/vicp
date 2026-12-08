@@ -50,6 +50,13 @@ def list_profiles() -> list[dict[str, Any]]:
     return [{"name": p.name, "width": p.width, "height": p.height, "aspect": p.aspect} for p in PROFILES.values()]
 
 
+@router.get("/profiles/list")
+def profiles_list_endpoint() -> dict[str, Any]:
+    from ...core.profile_list import list_profiles
+
+    return {"profiles": list_profiles()}
+
+
 @router.get("/profiles/{name}")
 def get_profile_endpoint(name: str) -> dict[str, Any]:
     p = get_profile(name)
@@ -1183,13 +1190,6 @@ def runtime_lock_get_endpoint() -> dict[str, Any]:
 
 class ProfileListQuery(BaseModel):
     name: str
-
-
-@router.get("/profiles/list")
-def profiles_list_endpoint() -> dict[str, Any]:
-    from ...core.profile_list import list_profiles
-
-    return {"profiles": list_profiles()}
 
 
 @router.post("/profiles/get")
