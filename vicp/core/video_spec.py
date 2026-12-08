@@ -1,0 +1,204 @@
+"""The fframes ``Video`` contract: a video's spec and the per-frame context.
+
+A :class:`VideoSpec` describes what a video *is* - frame rate, pixel size,
+background, length and the audio mixed under it. A :class:`FrameContext` is
+what one frame *sees*: the spec, the frame index (clamped into the video), its
+time in seconds, and the media a scene may load at that frame, confined to a
+media directory so a name can never read outside it.
+
+Pure Python, standard library only: no fframes, no framework, no ffmpeg.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from pathlib import Path, PureWindowsPath
+from typing import Final
+
+from .palettes import validate_hex
+
+__all__ = [
+    "FrameContext",
+    "VideoSpec",
+    "duration_frames",
+    "frame_context",
+    "text_context",
+    "to_dict",
+    "validate",
+]
+
+_IMAGE_EXTS: Final[tuple[str, ...]] = (".png", ".jpg", ".webp")
+_AUDIO_EXTS: Final[tuple[str, ...]] = (".wav", ".mp3", ".m4a")
+_SUBTITLE_EXTS: Final[tuple[str, ...]] = (".srt", ".vtt")
+_VIDEO_EXTS: Final[tuple[str, ...]] = (".mp4", ".mov", ".webm")
+
+
+@dataclass
+class VideoSpec:
+    """Everything a render needs to know about a video before it draws a frame.
+
+    Attributes:
+        fps: Frames per second; must be positive.
+        width: Frame width in pixels; must be positive.
+        height: Frame height in pixels; must be positive.
+        background: Canvas fill as a hex color (``#rgb``, ``#rrggbb`` or ``#rrggbbaa``).
+        duration_s: Length in seconds; must be positive.
+        audio_path: Soundtrack file mixed under the video, if any.
+    """
+
+    fps: float
+    width: int
+    height: int
+    background: str
+    duration_s: float
+    audio_path: str | None
+
+
+@dataclass
+class FrameContext:
+    """What one frame of a video sees while it is drawn.
+
+    Attributes:
+        spec: The video being rendered.
+        index: Frame number, already clamped to ``[0, duration_frames - 1]``.
+        seconds: Time of the frame, ``index / fps``.
+        media_dir: Directory media names resolve inside, if the scene has one.
+        scene_name: Name of the scene the frame belongs to, for labels and logs.
+    """
+
+    spec: VideoSpec
+    index: int
+    seconds: float
+    media_dir: str | None = None
+    scene_name: str | None = None
+
+    def get_image(self, name: str) -> str | None:
+        """Absolute path of image ``name`` (``.png``/``.jpg``/``.webp``), or ``None``."""
+        return self._resolve(name, _IMAGE_EXTS)
+
+    def get_audio(self, name: str) -> str | None:
+        """Absolute path of audio ``name`` (``.wav``/``.mp3``/``.m4a``), or ``None``."""
+        return self._resolve(name, _AUDIO_EXTS)
+
+    def get_subtitles(self, name: str) -> str | None:
+        """Absolute path of subtitles ``name`` (``.srt``/``.vtt``), or ``None``."""
+        return self._resolve(name, _SUBTITLE_EXTS)
+
+    def get_video(self, name: str) -> str | None:
+        """Absolute path of video ``name`` (``.mp4``/``.mov``/``.webm``), or ``None``."""
+        return self._resolve(name, _VIDEO_EXTS)
+
+    def _resolve(self, name: str, extensions: tuple[str, ...]) -> str | None:
+        """Resolve ``name`` inside ``media_dir`` against a per-kind extension allow-list.
+
+        Empty names, absolute paths (posix or Windows) and any ``..`` component
+        are rejected outright. The resolved candidate must stay under the
+        resolved media directory (so a symlink cannot escape), carry an allowed
+        extension and exist as a file. A name without an extension is tried
+        with each allowed extension in order.
+
+        Returns:
+            The absolute path of the media file, or ``None``.
+        """
+        if self.media_dir is None or not name:
+            return None
+        relative = Path(name)
+        if relative.is_absolute() or ".." in relative.parts or PureWindowsPath(name).is_absolute():
+            return None
+        root = Path(self.media_dir).resolve()
+        candidates = (name,) if relative.suffix else tuple(f"{name}{ext}" for ext in extensions)
+        for candidate_name in candidates:
+            if Path(candidate_name).suffix.lower() not in extensions:
+                continue
+            candidate = (root / candidate_name).resolve()
+            if not candidate.is_relative_to(root):
+                return None
+            if candidate.is_file():
+                return str(candidate)
+        return None
+
+
+def duration_frames(spec: VideoSpec) -> int:
+    """Return the spec's length in whole frames: ``duration_s * fps``, rounded.
+
+    An unusable spec (non-finite or non-positive fps/duration) is zero frames
+    long instead of raising, so callers can run :func:`validate` separately.
+    """
+    if not (math.isfinite(spec.fps) and math.isfinite(spec.duration_s)) or spec.fps <= 0 or spec.duration_s <= 0:
+        return 0
+    return max(0, round(spec.duration_s * spec.fps))
+
+
+def validate(spec: VideoSpec) -> list[str]:
+    """Return one message per problem with ``spec`` (empty when it is usable).
+
+    Checks that fps, width, height and duration are positive (fps and duration
+    finite) and that the background is a hex color.
+    """
+    errors: list[str] = []
+    if not math.isfinite(spec.fps) or spec.fps <= 0:
+        errors.append(f"fps must be positive and finite, got {spec.fps!r}")
+    if spec.width <= 0:
+        errors.append(f"width must be positive, got {spec.width}")
+    if spec.height <= 0:
+        errors.append(f"height must be positive, got {spec.height}")
+    if not math.isfinite(spec.duration_s) or spec.duration_s <= 0:
+        errors.append(f"duration_s must be positive and finite, got {spec.duration_s!r}")
+    if not validate_hex(spec.background):
+        errors.append(f"background must be a hex color like #rrggbb, got {spec.background!r}")
+    return errors
+
+
+def frame_context(
+    spec: VideoSpec,
+    index: int,
+    *,
+    media_dir: str | None = None,
+    scene_name: str | None = None,
+) -> FrameContext:
+    """Build the context for frame ``index``, clamped into the video.
+
+    Negative indices become frame 0 and indices past the end become the last
+    frame. A spec with no frames (invalid fps or duration) clamps to 0 and
+    reports ``seconds=0.0`` rather than dividing by zero.
+    """
+    last = max(0, duration_frames(spec) - 1)
+    clamped = min(max(index, 0), last)
+    seconds = clamped / spec.fps if math.isfinite(spec.fps) and spec.fps > 0 else 0.0
+    return FrameContext(spec=spec, index=clamped, seconds=seconds, media_dir=media_dir, scene_name=scene_name)
+
+
+def text_context(ctx: FrameContext, text: str) -> dict[str, str]:
+    """Frame metadata as strings, for text templates drawn on this frame.
+
+    Returns ``text`` (the text itself), ``timecode`` (``HH:MM:SS.mmm``),
+    ``frame_label`` (``Frame <n>``) and ``scene`` (the scene name or ``""``).
+    """
+    return {
+        "text": text,
+        "timecode": _timecode(ctx.seconds),
+        "frame_label": f"Frame {ctx.index}",
+        "scene": ctx.scene_name or "",
+    }
+
+
+def _timecode(seconds: float) -> str:
+    """``HH:MM:SS.mmm`` for ``seconds``; negative or non-finite values read as zero."""
+    total_ms = max(0, round(seconds * 1000)) if math.isfinite(seconds) else 0
+    hours, rest = divmod(total_ms, 3_600_000)
+    minutes, rest = divmod(rest, 60_000)
+    secs, millis = divmod(rest, 1000)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d}.{millis:03d}"
+
+
+def to_dict(spec: VideoSpec) -> dict[str, object]:
+    """Serialise ``spec`` to a plain, JSON-friendly dict."""
+    return {
+        "fps": spec.fps,
+        "width": spec.width,
+        "height": spec.height,
+        "background": spec.background,
+        "duration_s": spec.duration_s,
+        "audio_path": spec.audio_path,
+    }
