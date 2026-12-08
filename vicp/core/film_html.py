@@ -1,54 +1,121 @@
 """film.html import/export (OpenFilm #1): portable edit format.
 
 A film.html is a self-contained HTML document with a viewport stage, tracks as
-``<section>`` elements, clips as ``<iframe>/<video>/<img>/<audio>``, CSS for
-placement/look, and an ``overrides`` JSON block for hand edits. This module
-provides a minimal parser (reusing film/parser.py) and a renderer that emits a
-film.html from a Timeline.
+``<section>`` elements, clips as media elements (``<iframe>/<video>/<img>/<audio>``,
+text as a ``<div>``), CSS for placement/look, and an ``overrides`` JSON block for
+hand edits. This module provides a minimal parser (reusing film/parser.py) and a
+renderer that emits a film.html from a Timeline.
 """
 
 from __future__ import annotations
 
 import json
+from html import escape
 from typing import Any
 
 from vicp.core.film.parser import parse_film
-from vicp.core.schemas import Timeline
+from vicp.core.schemas import ImageSource, Layer, TextSource, Timeline, VideoSource
 
 _OVERRIDES_MARKER = '<script id="overrides" type="application/json">'
 _OVERRIDES_KEYS = frozenset({"version", "edits"})
+
+# Source kinds rendered as a page clip; a layer carrying one of these becomes an <iframe>.
+_IFRAME_KINDS = frozenset({"page", "iframe", "html", "web", "url", "embed"})
+
+
+def _source_kind(source: object) -> str:
+    """The source's ``kind`` discriminator ('' when it has none)."""
+    return str(getattr(source, "kind", ""))
+
+
+def _source_src(source: object) -> str:
+    """Best-effort media URL of a source (its ``asset``, ``url`` or ``src``), XML-escaped."""
+    for attr in ("asset", "url", "src"):
+        value = getattr(source, attr, None)
+        if isinstance(value, str) and value:
+            return escape(value, quote=True)
+    return ""
+
+
+def _placement(layer: Layer, width: int, height: int) -> str:
+    """CSS placement of a layer's clip: anchor in px, size defaulting to the whole frame."""
+    tr = layer.transform
+    left = int(tr.x * width)
+    top = int(tr.y * height)
+    w = int(tr.width * width) if tr.width is not None else width
+    h = int(tr.height * height) if tr.height is not None else height
+    return f"left:{left}px;top:{top}px;width:{w}px;height:{h}px"
+
+
+def _clip_html(layer: Layer, width: int, height: int, fps: int) -> str:
+    """One clip element for ``layer``, tagged by its source kind."""
+    source = layer.source
+    style = _placement(layer, width, height)
+    timing = f'data-at="{layer.start_f / fps:.3f}" data-end="{layer.end_f / fps:.3f}"'
+    if isinstance(source, VideoSource):
+        src = escape(source.asset, quote=True)
+        flags = (
+            'data-muted="true" data-autoplay="true" data-playsinline="true" '
+            f'data-loop="{str(source.loop).lower()}" data-speed="{source.speed:g}"'
+        )
+        return f'<video src="{src}" class="clip" {flags} {timing} style="{style}"></video>'
+    if isinstance(source, ImageSource):
+        src = escape(source.asset, quote=True)
+        return f'<img src="{src}" class="clip" {timing} style="{style}">'
+    if isinstance(source, TextSource):
+        return f'<div class="text" {timing} style="{style}">{escape(source.text)}</div>'
+    kind = _source_kind(source)
+    if kind == "audio":
+        return f'<div class="audio" hidden><audio src="{_source_src(source)}" {timing}></audio></div>'
+    if kind in _IFRAME_KINDS:
+        return f'<iframe src="{_source_src(source)}" class="clip" {timing} style="{style}"></iframe>'
+    return f'<div class="clip" {timing} style="{style}"></div>'
+
+
+def _audio_tracks_html(tl: Timeline) -> list[str]:
+    """Hidden track section holding one ``<audio>`` per timeline audio track."""
+    if not tl.audio:
+        return []
+    lines = ['  <section data-track="audio" data-kind="audio" hidden>']
+    for track in tl.audio:
+        start = track.start_f / tl.fps
+        remaining_s = max(0.0, (tl.duration_f - track.start_f) / tl.fps)
+        duration = track.duration_s if track.duration_s is not None else remaining_s
+        src = escape(track.asset, quote=True)
+        lines.append(
+            f'    <audio src="{src}" data-at="{start:.3f}" data-end="{start + duration:.3f}" '
+            f'data-role="{track.role}" data-volume-db="{track.volume_db:g}"></audio>'
+        )
+    lines.append("  </section>")
+    return lines
 
 
 def timeline_to_film_html(tl: Timeline, title: str = "film") -> str:
     """Render a Timeline to a minimal film.html document."""
     width, height, fps = tl.width, tl.height, tl.fps
     clips_html: list[str] = []
-    for track in tl.layers:
-        clips_html.append(f'  <section data-track="{track.id}" data-kind="visual">')
-        for layer in tl.layers:
-            left = int(layer.transform.x * width) if hasattr(layer.transform, "x") else 0
-            top = int(layer.transform.y * height) if hasattr(layer.transform, "y") else 0
-            w = int(layer.transform.w * width) if hasattr(layer.transform, "w") else width
-            h = int(layer.transform.h * height) if hasattr(layer.transform, "h") else height
-            start = layer.start_f / fps
-            end = layer.end_f / fps
-            clips_html.append(
-                f'    <div class="clip" data-at="{start:.3f}" data-end="{end:.3f}" '
-                f'style="left:{left}px;top:{top}px;width:{w}px;height:{h}px">{layer.id}</div>'
-            )
+    for layer in tl.layers:
+        clips_html.append(f'  <section data-track="{layer.id}" data-kind="visual">')
+        clips_html.append(f"    {_clip_html(layer, width, height, fps)}")
         clips_html.append("  </section>")
+    audio_html = _audio_tracks_html(tl)
     overrides = json.dumps({"version": 1, "edits": {}}, indent=2)
     return (
-        f"<!doctype html>\n<html><head><title>{title}</title>\n"
+        f"<!doctype html>\n<html><head><title>{escape(title)}</title>\n"
         f'<meta name="viewport" content="width={width},height={height}">\n'
         f"<style>body{{margin:0;background:#101018;color:#fff;font-family:sans-serif}} "
         f".stage{{position:relative;width:{width}px;height:{height}px;overflow:hidden}} "
         f".clip{{position:absolute;border:1px solid #444;background:rgba(255,255,255,.08)}} "
+        f".text{{position:absolute;border:1px solid #444}} "
+        f".audio{{display:none}} "
         f".overrides{{display:none}}</style>\n"
         f'<script id="overrides" type="application/json">{overrides}</script>\n'
         f"</head><body>\n"
-        f'<div class="stage">\n' + "\n".join(clips_html) + "\n</div>\n"
-        "</body></html>\n"
+        f'<div class="stage">\n'
+        + "\n".join(clips_html)
+        + "\n</div>\n"
+        + ("\n".join(audio_html) + "\n" if audio_html else "")
+        + "</body></html>\n"
     )
 
 

@@ -7,6 +7,7 @@ core/media and is invoked via the job queue.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
@@ -517,6 +518,18 @@ def storyboard_endpoint(body: StoryboardBody) -> dict[str, Any]:
     from ...core.storyboard import generate_storyboard, to_dict
 
     return to_dict(generate_storyboard(body.topic, body.lines, body.words_per_second))
+
+
+@router.get("/library/productions")
+def library_productions_endpoint(root: str) -> dict[str, Any]:
+    """Every production on disk under *root*, most recently updated first."""
+    from ...core.library_view import scan_library, sort_by_recent, to_dict
+
+    path = Path(root)
+    if not root.strip() or not path.is_dir():
+        raise HTTPException(status_code=404, detail="library root not found")
+    entries = sort_by_recent(scan_library(str(path)))
+    return {"root": str(path), "count": len(entries), "entries": to_dict(entries)}
 
 
 @router.get("/library/typography")

@@ -17,13 +17,13 @@ plus content-addressed blobs.
 ```
                        ┌───────────────────────────────┐
    AI agent ──MCP─────▶│ vicp/server/mcp_server.py     │─┐
-                       │ 103 MCP tools + 1 prompt      │ │
+                       │ 131 MCP tools + 1 prompt      │ │
                        └───────────────────────────────┘ │
                                                          │
                        ┌───────────────────────────────┐ │
  operator ──HTTP─────▶│ vicp/server/web/app.py        │─┤
                        │ FastAPI + htmx dashboard      │ │
-                       │ 4 editor pages + JSON routers │ │
+                       │ 6 editor pages + JSON routers │ │
                        └───────────────────────────────┘ │
                                                          ▼
                        ┌───────────────────────────────────────────┐
@@ -87,7 +87,7 @@ vicp/
 │       ├── screening_editor.py, edit_editor.py, canvas_editor.py,
 │       │   color_editor.py, corpus_editor.py, finish_editor.py,
 │       │   backlot.py, pipeline_editor.py
-│       └── templates/     Jinja templates (dashboard + 4 editor pages)
+│       └── templates/     Jinja templates (dashboard + 6 editor pages)
 ├── media/ engines/ web/    backward-compat shims (remove in v0.5.0)
 └── *.py                   backward-compat shims (remove in v0.5.0)
 ```
@@ -151,7 +151,7 @@ Key mechanics:
 
 ## 5. MCP server
 
-`vicp/server/mcp_server.py` builds an `MCPServer("vicp", ...)` and declares **103
+`vicp/server/mcp_server.py` builds an `MCPServer("vicp", ...)` and declares **131
 tools** plus **one prompt** (`explainer_video`). Every tool is wrapped by one adapter that:
 
 1. refreshes the runtime config and refuses to run when the dashboard switch
@@ -176,6 +176,7 @@ Tool areas (see `docs/AGENT_GUIDE.md` for the full list):
 | Checking | `inspect_frame`, `contact_sheet`, `quality_check` |
 | Custom code | `function_create`, `function_list`, `function_get`, `function_delete`, `function_run` |
 | Analysis, enhance, finish, color | `film_parse`, `reference_analyze`, `analysis_*`, `enhance_*`, `finish_*`, `color_*`, ... |
+| Editor | `editor_state`, `editor_commands`, `interchange_*`, `waveform_peaks`, `keyframes_evaluate`, `autosave_snapshot`, `chroma_key_filter`, `beauty_filter`, `proxy_plan`, `multicam_plan`, `face_tracks`, `duration_resolve`, `frame_protocol_parse`, `parity_*` |
 | Stock | `stock_search_plan`, `stock_search_live`, `stock_download` |
 | Libraries | `library_*` |
 | Publish and packaging | `publish_*`, `bundle_build`, `thumbnails_plan`, `watermark_args`, ... |
@@ -200,7 +201,7 @@ Transports: `vicp serve` serves MCP over streamable HTTP at `/mcp` (bearer token
 - Jinja2 templates render the dashboard (`index.html`) and the editor pages.
 
 Editor surfaces - `vicp/core/editor_state.py` names five editors (Screening, Edit,
-Canvas, Color, Backlot):
+Canvas, Color, Backlot); the web app also serves a Library page:
 
 | Editor | HTML page | JSON API router |
 | --- | --- | --- |
@@ -208,16 +209,43 @@ Canvas, Color, Backlot):
 | Edit | `/ui/edit` (`edit.html`) | `/api/edit` |
 | Canvas | `/ui/canvas` (`canvas.html`) | `/api/canvas` |
 | Color | `/ui/color` (`color.html`) | `/api/color` |
-| Backlot (living storyboard) | - (dashboard surface) | `/api/backlot` |
+| Backlot (living storyboard) | `/ui/backlot` (`backlot.html`) | `/api/backlot` |
+| Library | `/ui/library` (`library.html`) | `/api/editors/library/productions` |
 
-Four editor pages are served as HTML; Backlot is the fifth editor surface and is
-API-only. Further JSON routers back editor features without a dedicated page:
+Six editor pages are served as HTML. What each page does, the JS that drives it
+and the API routes it calls (grepped from the inline scripts and the files in
+`static/`):
+
+| Page | What it does | JS | API routes it calls |
+| --- | --- | --- | --- |
+| `/ui/screening` | Inspect a pasted `film.html`: per-track timeline strip, clickable stage canvas, scene list and clip inspector. | inline script in `screening.html`; `static/screening.js`; `static/editor_transport.js` (through `partials/_transport.html`) | `/api/screening/film/inspect`, `/api/screening/film/timeline`, `/api/screening/point`; `/api/editors/state/scenes` (GET and POST), `/api/editors/state/select`; `/api/editors/state/transport`, `/api/editors/commands/search` |
+| `/ui/edit` | Timeline strip with clip selection, trim / split / reorder, plus grade validation, VTT caption parsing and hex-to-RGBA. | inline script in `edit.html`; `static/edit_timeline.js`; `static/editor_transport.js` | `/api/edit/grade/validate`, `/api/edit/captions/parse`, `/api/edit/color/rgba`; `/api/edit/timeline/summary`, `/api/edit/timeline/trim`, `/api/edit/timeline/split`, `/api/edit/timeline/reorder`; the transport routes above |
+| `/ui/canvas` | Planning board of note / image / clip / voice nodes: drag to place, connect output to input ports, click a wire to delete it, validate and read issues inline; the board also persists to `localStorage`. | `static/canvas_board.js` | `/api/editors/canvas/validate`, `/api/editors/autosave/save`, `/api/editors/autosave/restore` |
+| `/ui/color` | Scope and LUT panel: histogram, waveform and vectorscope over an image, LUT load, curve application. The template puts its markup in a `content` block while `base.html` renders `body`. | inline script in `color.html` (no separate JS file) | `/api/editors/color/histogram`, `/api/editors/color/waveform`, `/api/editors/color/vectorscope`, `/api/editors/lut/load`, `/api/editors/color/curve` |
+| `/ui/backlot` | Living storyboard of one production: stage cards (status, cost, duration, updated), board totals, a project selector with recent roots kept in `localStorage`, refresh every 2 s with pause. | `static/backlot.js` | `/api/backlot/state` (GET, `?root=`) |
+| `/ui/library` | Every production on disk under one folder, most recently updated first; the status filter and recency sort run in the page. | `static/library.js` | `/api/editors/library/productions` (GET, `?root=`) |
+
+The dashboard (`index.html`) is htmx: the sidebar loads `/ui/*` fragments into
+`#main`, and each fragment posts back to its own route family:
+
+| Fragment | Renders | Posts |
+| --- | --- | --- |
+| `GET /ui/overview` | `partials/overview.html` - health, MCP endpoint, MCP switch (polls every 4 s) | `/ui/mcp/toggle` |
+| `GET /ui/sessions` | `partials/sessions.html` - session list | `POST /ui/sessions` |
+| `GET /ui/sessions/{id}` | `partials/session.html` - assets, timelines, jobs | `/ui/sessions/{id}/upload`, `/ui/sessions/{id}/delete` |
+| `GET /ui/jobs` | `partials/jobs.html` - job table (polls every 2 s) | `/ui/jobs/{id}/cancel` |
+| `GET /ui/models` | `partials/models.html` - model catalog and loaded models | `/ui/models/install`, `/ui/models/remove`, `/ui/models/unload` |
+| `GET /ui/functions` | `partials/functions.html` - registered functions | `/ui/functions/{name}/delete` |
+| `GET /ui/config` | `partials/config.html` - runtime settings | `POST /ui/config`, `POST /ui/gc` |
+
+Further JSON routers back editor features without a dedicated page:
 `/api/editors` (film parse, profiles, QC, stock, libraries, providers, bundles,
 publish), `/api/corpus`, `/api/finish` and `/api/pipeline`.
 
-Dashboard routes cover overview, MCP toggle, sessions (create/delete/upload), jobs
-(cancel), models (install/remove/unload), functions (delete), config (read/update), GC,
-and the asset download endpoint `/api/sessions/{id}/assets/{name}`.
+The asset API is separate from the fragments: `PUT
+/api/sessions/{id}/assets/{name}` streams an upload and `GET
+/api/sessions/{id}/assets/{name}` downloads it with `FileResponse`; both sit behind
+the Guard token check.
 
 ## 7. Pipeline system
 

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -208,3 +210,125 @@ def test_canvas_validate_reports_the_invalid_node(client: TestClient) -> None:
     assert errors
     assert {issue["node_id"] for issue in errors} == {"bad-node"}
     assert any("end <= start" in issue["message"] for issue in errors)
+
+
+# ---------------------------------------------------------------------------
+# The Backlot (living storyboard) and Library (productions on disk) pages.
+# ---------------------------------------------------------------------------
+
+
+def test_backlot_page_renders_board_controls_and_script(client: TestClient) -> None:
+    r = client.get("/ui/backlot")
+    assert r.status_code == 200
+    html = r.text
+    assert 'id="backlot-board"' in html
+    assert 'id="backlot-project"' in html
+    assert 'id="backlot-status"' in html
+    assert 'role="status"' in html
+    assert 'aria-live="polite"' in html
+    assert 'src="/static/backlot.js"' in html
+    # Body-block regression guard: this copy only exists in backlot.html's body.
+    assert "Living storyboard of one production" in html
+    # The two new pages link to each other.
+    assert 'href="/ui/library"' in html
+
+
+def test_backlot_script_is_served_as_javascript(client: TestClient) -> None:
+    r = client.get("/static/backlot.js")
+    assert r.status_code == 200
+    assert "javascript" in r.headers["content-type"].lower()
+    assert "/api/backlot/state" in r.text
+    assert "setInterval" in r.text
+
+
+def test_backlot_state_endpoint_derives_stages(client: TestClient, tmp_path: Path) -> None:
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    empty = client.get("/api/backlot/state", params={"root": str(proj)})
+    assert empty.status_code == 200
+    assert empty.json()["stages"] == []
+
+    (proj / "board.json").write_text(
+        json.dumps(
+            [
+                {"name": "script", "status": "completed", "cost_usd": 1.5, "duration_s": 2.0},
+                {"name": "render", "status": "running", "cost_usd": 0.5, "duration_s": 4.0},
+                "not a stage",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    board = client.get("/api/backlot/state", params={"root": str(proj)}).json()
+    assert board["project"] == "proj"
+    assert [stage["name"] for stage in board["stages"]] == ["script", "render"]
+    assert board["total_cost_usd"] == 2.0
+    assert board["total_duration_s"] == 6.0
+
+    (proj / "board.json").write_text(json.dumps({"stages": [{"name": "package", "status": "pending"}]}))
+    assert [s["name"] for s in client.get("/api/backlot/state", params={"root": str(proj)}).json()["stages"]] == [
+        "package"
+    ]
+
+    (proj / "board.json").write_text("42")
+    assert client.get("/api/backlot/state", params={"root": str(proj)}).json()["stages"] == []
+
+    (proj / "board.json").write_text("{not json")
+    assert client.get("/api/backlot/state", params={"root": str(proj)}).json()["stages"] == []
+
+    for bad_root in ("", str(tmp_path / "missing")):
+        assert client.get("/api/backlot/state", params={"root": bad_root}).status_code == 404
+
+
+def test_library_page_renders_table_filters_and_script(client: TestClient) -> None:
+    r = client.get("/ui/library")
+    assert r.status_code == 200
+    html = r.text
+    assert 'id="library-table"' in html
+    assert 'id="library-rows"' in html
+    assert 'id="library-status-filter"' in html
+    assert 'id="library-sort"' in html
+    assert 'id="library-refresh"' in html
+    assert 'src="/static/library.js"' in html
+    assert '<th scope="col">Production</th>' in html
+    # Body-block regression guard: this copy only exists in library.html's body.
+    assert "Every production on disk" in html
+    # The two new pages link to each other.
+    assert 'href="/ui/backlot"' in html
+
+
+def test_library_script_is_served_as_javascript(client: TestClient) -> None:
+    r = client.get("/static/library.js")
+    assert r.status_code == 200
+    assert "javascript" in r.headers["content-type"].lower()
+    assert "/api/editors/library/productions" in r.text
+    assert "renderRows" in r.text
+
+
+def test_library_productions_endpoint_scans_and_sorts(client: TestClient, tmp_path: Path) -> None:
+    root = tmp_path / "productions"
+    root.mkdir()
+    alpha = root / "alpha"
+    alpha.mkdir()
+    (alpha / "project.json").write_text(json.dumps({"status": "done", "updated_at": 20.0, "size_bytes": 42}))
+    beta = root / "beta"
+    beta.mkdir()
+    (beta / "project.json").write_text(json.dumps({"status": "pending", "updated_at": 10.0}))
+    (root / "notes").mkdir()  # no marker file: not a production
+
+    data = client.get("/api/editors/library/productions", params={"root": str(root)}).json()
+    assert data["count"] == 2
+    assert [entry["project"] for entry in data["entries"]] == ["alpha", "beta"]
+    assert data["entries"][0]["status"] == "done"
+    assert data["entries"][0]["size_bytes"] == 42
+    assert data["entries"][1]["updated_at"] == 10.0
+
+    for bad_root in ("", str(tmp_path / "missing")):
+        assert client.get("/api/editors/library/productions", params={"root": bad_root}).status_code == 404
+
+
+def test_color_page_body_renders(client: TestClient) -> None:
+    """Regression guard: color.html must fill the block base.html actually renders."""
+    r = client.get("/ui/color")
+    assert r.status_code == 200
+    assert "Grade clips with scopes, curves and LUTs" in r.text
+    assert 'id="histogram"' in r.text or "Run scopes" in r.text

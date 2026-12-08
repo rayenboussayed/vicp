@@ -15,6 +15,103 @@ from vicp.service import Service
 
 pytestmark = pytest.mark.anyio
 
+# The count assertion pins the total; these names pin the tools this module never
+# exercises, so a rename or a drop cannot hide behind the count.
+REMAINING_TOOL_NAMES = frozenset(
+    {
+        "analysis_audio",
+        "analysis_beats",
+        "analysis_image_metrics",
+        "analysis_pacing",
+        "analysis_scenes",
+        "analysis_subtitle_sync",
+        "audio_ducking_plan",
+        "audio_enhance",
+        "autosave_snapshot",
+        "avatar_bundle",
+        "beauty_filter",
+        "budget_mode_decide",
+        "bundle_build",
+        "character_bundle",
+        "chroma_key_filter",
+        "color_apply_curve",
+        "color_grade",
+        "color_histogram",
+        "cost_log_entry",
+        "duration_resolve",
+        "editor_commands",
+        "editor_state",
+        "enhance_image",
+        "enhance_remove_bg",
+        "enhance_restore_face",
+        "enhance_upscale",
+        "env_parse",
+        "face_tracks",
+        "film_html_overrides",
+        "film_html_parse",
+        "finish_audio_mix",
+        "finish_reframe",
+        "finish_silence_cut",
+        "frame_protocol_parse",
+        "gpu_info",
+        "interchange_edl",
+        "interchange_fcpxml",
+        "keyframes_evaluate",
+        "library_caption_styles",
+        "library_layouts",
+        "library_logo_reveals",
+        "library_palettes",
+        "library_routes",
+        "library_sound_packs",
+        "library_templates",
+        "library_transitions",
+        "library_typography",
+        "media_profile_inspect",
+        "media_profile_list",
+        "multicam_plan",
+        "parity_compound_flatten",
+        "parity_css_placement",
+        "parity_svg_render_cached",
+        "platform_profile_list",
+        "plugin_discover",
+        "profile_get",
+        "provider_contracts",
+        "proxy_plan",
+        "publish_chapters",
+        "publish_localize",
+        "publish_log_entry",
+        "publish_loudness",
+        "publish_metadata",
+        "publish_render_report",
+        "qc_precompose_gate",
+        "qc_slideshow_risk",
+        "reference_analyze",
+        "reframe",
+        "reframe_plan",
+        "runtime_lock",
+        "score_provider",
+        "select_provider",
+        "silence_cut",
+        "silence_detect",
+        "slideshow_risk",
+        "stock_download",
+        "stock_search_live",
+        "stock_search_plan",
+        "storyboard_generate",
+        "storyboard_shot_list",
+        "thumbnails_plan",
+        "timeline_summary",
+        "timeline_trim",
+        "transcript_parse",
+        "version_diff",
+        "voice_delete",
+        "voice_enroll",
+        "voice_list",
+        "watermark_args",
+        "waveform_peaks",
+    }
+)
+
 
 async def call(c: Client, tool: str, **args: Any) -> Any:
     r = await c.call_tool(tool, args)
@@ -28,6 +125,7 @@ async def test_tools_end_to_end(svc: Service, media: dict[str, Path]) -> None:
         assert len(names) == 131
         assert {"render", "tts", "function_run", "catalog_get", "film_parse", "profile_list", "corpus_search"} <= names
         assert {"stage_skill_parse", "library_scan", "action_timeline", "checkpoint_status"} <= names
+        assert names >= REMAINING_TOOL_NAMES
         sid = (await call(c, "session_create", title="demo"))["id"]
         assert (await call(c, "session_list"))["result"][0]["id"] == sid
         await call(c, "asset_import", session_id=sid, name="head.png", data_base64=b64(media["head"]))

@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}Library{% endblock %}
+{% block body %}
+<section class="p-6 space-y-4">
+  <div class="flex flex-wrap items-baseline justify-between gap-2">
+    <h1 class="text-2xl font-bold">Library</h1>
+    <nav aria-label="Editor pages" class="flex gap-3 text-sm">
+      <a class="link link-hover" href="/ui/backlot">Backlot</a>
+      <a class="link link-hover" href="/ui/screening">Screening</a>
+    </nav>
+  </div>
+  <p class="text-sm opacity-70">Every production on disk, most recently updated first.</p>
+
+  <form id="library-form" class="flex flex-wrap items-end gap-2" role="search" aria-label="Library controls">
+    <div class="grow min-w-64">
+      <label class="label" for="library-root">Productions folder</label>
+      <input id="library-root" name="root" class="input input-bordered w-full" list="library-recent"
+        placeholder="/path/to/productions" autocomplete="off" spellcheck="false" />
+      <datalist id="library-recent"></datalist>
+    </div>
+    <div>
+      <label class="label" for="library-status-filter">Status</label>
+      <select id="library-status-filter" class="select select-bordered select-sm">
+        <option value="">All statuses</option>
+      </select>
+    </div>
+    <div>
+      <label class="label" for="library-sort">Sort</label>
+      <select id="library-sort" class="select select-bordered select-sm">
+        <option value="recent">Newest first</option>
+        <option value="oldest">Oldest first</option>
+      </select>
+    </div>
+    <button type="submit" class="btn btn-sm btn-primary">Scan</button>
+    <button type="button" id="library-refresh" class="btn btn-sm">Refresh</button>
+  </form>
+
+  <p id="library-status" class="min-h-4 text-xs" role="status" aria-live="polite">Enter a folder to list its productions.</p>
+
+  <div class="overflow-x-auto rounded border border-base-300" id="library-table-wrap">
+    <table class="table table-sm" id="library-table">
+      <caption class="sr-only">Productions found on disk</caption>
+      <thead>
+        <tr>
+          <th scope="col">Production</th>
+          <th scope="col">Status</th>
+          <th scope="col">Updated</th>
+          <th scope="col" class="text-right">Size</th>
+          <th scope="col">Path</th>
+        </tr>
+      </thead>
+      <tbody id="library-rows"></tbody>
+    </table>
+  </div>
+  <p id="library-empty" class="text-sm opacity-60" hidden>No productions in this folder yet.</p>
+</section>
+<script src="/static/library.js" defer></script>
+{% endblock %}

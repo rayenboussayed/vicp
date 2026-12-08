@@ -27,6 +27,7 @@ from ...core.pipelines import (
     POLISH_HANDLERS,
     SCREEN_DEMO_HANDLERS,
     TALKING_HEAD_HANDLERS,
+    VLOG_HANDLERS,
     CheckpointStore,
     PipelineRunner,
     load_manifest,
@@ -55,6 +56,7 @@ PIPELINE_HANDLERS: dict[str, dict[str, Any]] = {
     "polish": POLISH_HANDLERS,
     "screen_demo": SCREEN_DEMO_HANDLERS,
     "talking_head": TALKING_HEAD_HANDLERS,
+    "vlog": VLOG_HANDLERS,
 }
 
 

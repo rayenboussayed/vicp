@@ -19,6 +19,7 @@ from vicp.core.pipelines.handlers import (
     POLISH_HANDLERS,
     SCREEN_DEMO_HANDLERS,
     TALKING_HEAD_HANDLERS,
+    VLOG_HANDLERS,
 )
 from vicp.core.pipelines.manifest import PipelineManifest, Stage, load_manifest
 from vicp.core.pipelines.runner import PipelineRunner, StageResult
@@ -41,6 +42,7 @@ __all__ = [
     "POLISH_HANDLERS",
     "SCREEN_DEMO_HANDLERS",
     "TALKING_HEAD_HANDLERS",
+    "VLOG_HANDLERS",
     "Checkpoint",
     "CheckpointStore",
     "PipelineManifest",

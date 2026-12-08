@@ -1,0 +1,48 @@
+name: vlog
+title: Vlog (ingest, silence cut, beats, captions, thumbnail, chapters, loudness, compose)
+description: Vlog pipeline that probes the source, trims silence, locks the beat grid, plans captions, a thumbnail, chapters and loudness before composing.
+render_runtime: remotion
+platform_profiles:
+  - youtube_1080p
+  - youtube_shorts
+stages:
+  - name: ingest
+    director_skill: vlog/ingest
+    tools: [source_media]
+    review_criteria: [source readable, duration known]
+    human_gate: false
+  - name: silence_cut
+    director_skill: vlog/silence-cut
+    tools: [silence_cutter]
+    review_criteria: [no speech clipped]
+    human_gate: false
+  - name: beats
+    director_skill: vlog/beats
+    tools: [beats]
+    review_criteria: [bpm detected or grid carried over]
+    human_gate: false
+  - name: captions
+    director_skill: vlog/captions
+    tools: [captions]
+    review_criteria: [cues in sync, style readable]
+    human_gate: false
+  - name: thumbnail
+    director_skill: vlog/thumbnail
+    tools: [thumbnails]
+    review_criteria: [poster frame near target]
+    human_gate: false
+  - name: chapters
+    director_skill: vlog/chapters
+    tools: [chapters]
+    review_criteria: [first chapter at zero, timestamps monotonic]
+    human_gate: false
+  - name: loudness
+    director_skill: vlog/loudness
+    tools: [loudness]
+    review_criteria: [profile valid, filter emitted]
+    human_gate: false
+  - name: compose
+    director_skill: vlog/compose
+    tools: [render, quality_check]
+    human_gate: false
+    success_gate: delivery_promise

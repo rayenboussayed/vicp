@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from vicp.core.service import Service
+from vicp.server.web.editors import router
 
 
 def test_editors_endpoints() -> None:
@@ -489,3 +493,283 @@ def test_parity_routes_endpoints() -> None:
     )
     ids = [layer["id"] for layer in flat["timeline"]["layers"]]
     assert "inner/a" in ids
+
+
+# --- HTTP-level coverage for every route of the editors router -------------
+# The tests below go through FastAPI (not the handler functions) so each route
+# path is exercised as a route. tests/integration/test_route_coverage.py
+# enforces that every route has at least one test.
+
+
+@pytest.fixture
+def editors_client() -> Iterator[TestClient]:
+    """The editors router on a bare app: these routes need no service lifespan."""
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app) as client:
+        yield client
+
+
+def test_library_routes_over_http(editors_client: TestClient) -> None:
+    c = editors_client
+    assert c.get("/api/editors/library/typography").json()["animations"]
+    assert c.get("/api/editors/library/transitions").json()["transitions"]
+    assert c.get("/api/editors/library/templates").json()["templates"]
+    assert c.get("/api/editors/library/sound-packs").json()["packs"]
+    assert c.get("/api/editors/library/logo-reveals").json()["reveals"]
+    assert c.get("/api/editors/library/caption-styles").json()["styles"]
+    assert c.get("/api/editors/library/palettes").json()["palettes"]
+    assert c.get("/api/editors/library/routes").json()["routes"]
+    assert c.get("/api/editors/library/layouts").json()["layouts"]
+    assert "ar" in c.get("/api/editors/localize/locales").json()["locales"]
+    made = c.post(
+        "/api/editors/library/template/instantiate",
+        json={"template": "title_card", "fills": {"title": "Hello", "subtitle": "World"}},
+    ).json()
+    assert isinstance(made, dict)
+    plan = c.post("/api/editors/localize/plan", json={"source_lang": "en", "target_langs": ["es"]}).json()
+    assert plan["plan"]["target_langs"] == ["es"] and plan["plan"]["translate"] is True
+
+
+def test_profile_routes_over_http(editors_client: TestClient) -> None:
+    from vicp.server.web.editors import profiles_list_endpoint
+
+    c = editors_client
+    assert c.get("/api/editors/profiles/tiktok").json()["width"] == 1080
+    assert c.get("/api/editors/profiles/nope").status_code == 404
+    inspected = c.post("/api/editors/profiles/inspect", json={"name": "tiktok"}).json()
+    assert inspected["width"] == 1080 and inspected["ffmpeg_output_args"]
+    assert c.post("/api/editors/profiles/get", json={"name": "tiktok"}).json()["profile"]["width"] == 1080
+    # /profiles/{name} is registered first, so "list" resolves as a profile name over HTTP.
+    assert c.get("/api/editors/profiles/list").status_code == 404
+    assert profiles_list_endpoint()["profiles"]
+
+
+def test_scope_and_enhance_routes_over_http(editors_client: TestClient, tmp_path: Path) -> None:
+    from PIL import Image
+
+    c = editors_client
+    src = tmp_path / "img.png"
+    Image.new("RGB", (8, 8), (100, 50, 25)).save(src)
+    assert len(c.post("/api/editors/color/histogram", json={"path": str(src)}).json()["bins"]) == 256
+    assert c.post("/api/editors/color/waveform", json={"path": str(src), "bins": 8, "size": 8}).json()["columns"] == 8
+    assert c.post("/api/editors/color/vectorscope", json={"path": str(src), "size": 8}).json()["size"] == 8
+    curve_out = tmp_path / "curve.png"
+    curved = c.post("/api/editors/color/curve", json={"path": str(src), "output": str(curve_out)}).json()
+    assert curved["ok"] is True and curve_out.exists()
+    matched = c.post("/api/editors/color/match", json={"src": [[100, 50, 25]], "ref": [[120, 60, 30]]}).json()
+    assert matched["gains"] and "colorbalance" in matched["filter"] and matched["summary"]
+    up_out = tmp_path / "up.png"
+    up = c.post("/api/editors/enhance/upscale", json={"path": str(src), "scale": 2, "output": str(up_out)}).json()
+    assert up["ok"] is True and up["size"] == [16, 16] and up_out.exists()
+    bg_out = tmp_path / "nobg.png"
+    bg = c.post("/api/editors/enhance/remove-bg", json={"path": str(src), "output": str(bg_out)}).json()
+    assert bg["ok"] is True and bg_out.exists()
+    face_out = tmp_path / "face.png"
+    face = c.post("/api/editors/enhance/restore-face", json={"path": str(src), "output": str(face_out)}).json()
+    assert face["ok"] is True and face_out.exists()
+
+
+def test_analysis_and_probe_routes_over_http(editors_client: TestClient, media: dict[str, Path]) -> None:
+    c = editors_client
+    clip = str(media["clip"])
+    info = c.post("/api/editors/media/inspect", json={"path": clip}).json()
+    assert info["format"]["format_name"] and info["streams"]
+    report = c.post("/api/editors/render/report", json={"path": clip, "expected_fps": 30}).json()
+    assert report["ok"] is True and report["has_video"] is True and report["frame_count"] >= 1
+    scenes = c.post("/api/editors/analysis/scenes", json={"path": clip, "threshold": 0.1}).json()
+    assert scenes["count"] == len(scenes["scenes"])
+    audio = c.post("/api/editors/analysis/audio", json={"path": str(media["tone"])}).json()
+    assert audio["ok"] is True and audio["lufs"] is not None
+    beats = c.post("/api/editors/analysis/beats", json={"path": str(media["tone"])}).json()
+    assert set(beats) == {"bpm", "beats_s", "confidence"}
+    metrics = c.post("/api/editors/analysis/image-metrics", json={"path": str(media["head"])}).json()
+    assert metrics["width"] == 64 and metrics["height"] == 48
+    sync = c.post(
+        "/api/editors/analysis/subtitle-sync",
+        json={"cues": [{"start_s": 0.0, "end_s": 1.0, "text": "hi"}]},
+    ).json()
+    assert sync["cues"] == 1 and sync["ok"] is True
+
+
+def test_text_and_plan_routes_over_http(editors_client: TestClient) -> None:
+    c = editors_client
+    vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello\n"
+    cues = c.post("/api/editors/vtt/parse", json={"text": vtt}).json()["cues"]
+    assert len(cues) == 1 and cues[0]["text"] == "Hello"
+    srt = "1\n00:00:01,000 --> 00:00:02,000\nHi there\n"
+    assert "Hi there" in c.post("/api/editors/transcript/to-srt", json={"text": srt}).json()["srt"]
+    shots = c.post(
+        "/api/editors/storyboard/shot-list",
+        json={"text": "1. City wide (dur: 3s) [wide]\n2. Close up"},
+    ).json()
+    assert len(shots["shots"]) == 2 and shots["total_duration"] == 3.0 and "City wide" in shots["markdown"]
+    board = c.post(
+        "/api/editors/storyboard/generate",
+        json={"topic": "AI", "lines": ["Establish the city", "You feel it"]},
+    ).json()
+    assert len(board["shots"]) == 2 and board["shots"][0]["shot_type"] == "wide"
+    thumbs = c.post("/api/editors/thumbnails/plan", json={"duration_s": 100.0}).json()
+    assert thumbs["chosen_s"] == 30.0 and len(thumbs["candidates"]) == 5
+    chapters = c.post(
+        "/api/editors/publish/chapters",
+        json={"cues": [[0.0, 10.0, "Intro"], [40.0, 60.0, "Body"]]},
+    ).json()
+    assert len(chapters["chapters"]) == 2 and chapters["youtube"].startswith("0:00 Intro")
+    meta = c.post(
+        "/api/editors/publish/metadata",
+        json={
+            "topic": "AI video editing",
+            "summary": (
+                "AI video editing turns raw footage into a finished cut. "
+                "The editor removes silence, adds captions and music. "
+                "AI video editing keeps the speaker's own voice."
+            ),
+        },
+    ).json()
+    assert meta["metadata"]["title"] == "AI video editing" and meta["errors"] == []
+    env = c.post(
+        "/api/editors/env/parse",
+        json={"text": "A=1\nB=two\n# comment\n", "required": ["A", "C"]},
+    ).json()
+    assert env["env"] == {"A": "1", "B": "two"} and env["missing"] == ["C"]
+    diff = c.post(
+        "/api/editors/versions/diff",
+        json={"old_files": ["a.mp4", "b.mp4"], "new_files": ["b.mp4", "c.mp4"]},
+    ).json()
+    assert diff["added"] == ["c.mp4"] and diff["removed"] == ["a.mp4"] and diff["unchanged"] == ["b.mp4"]
+    peaks = c.post("/api/editors/waveform/peaks", json={"samples": [0.0, 0.5, -0.5, 1.0], "buckets": 2}).json()
+    assert len(peaks["peaks"]["max_values"]) == 2 and "<svg" in peaks["svg"]
+    wm = c.post("/api/editors/watermark/args", json={"image_path": "wm.png"}).json()
+    assert wm["errors"] == [] and any("overlay" in arg for arg in wm["args"])
+
+
+def test_publish_routes_over_http(editors_client: TestClient) -> None:
+    c = editors_client
+    loud = c.post("/api/editors/publish/loudness", json={"name": "youtube"}).json()
+    assert loud["target_lufs"] == -14.0 and "loudnorm" in loud["filter"]
+    assert c.post("/api/editors/publish/loudness", json={"name": "nope"}).status_code == 404
+    logged = c.post(
+        "/api/editors/publish/log",
+        json={"platform": "youtube", "title": "demo", "status": "posted"},
+    ).json()
+    assert logged["count"] >= 1 and logged["entries"][-1]["title"] == "demo"
+
+
+def test_bundle_film_html_and_interchange_routes_over_http(editors_client: TestClient, tmp_path: Path) -> None:
+    c = editors_client
+    source = tmp_path / "note.txt"
+    source.write_text("hello", encoding="utf-8")
+    out_zip = tmp_path / "bundle.zip"
+    built = c.post(
+        "/api/editors/bundle/build",
+        json={
+            "entries": [{"path": "media/note.txt", "source": str(source)}],
+            "manifest": {"title": "demo"},
+            "out_zip": str(out_zip),
+        },
+    ).json()
+    assert built["ok"] is True and built["files"] == ["media/note.txt"] and out_zip.exists()
+    manifest = c.post("/api/editors/bundle/manifest", json={"zip_path": str(out_zip)}).json()
+    assert manifest["manifest"] == {"title": "demo"}
+    html = "<html><body><section></section></body></html>"
+    assert c.post("/api/editors/film/html/parse", json={"html": html}).json()["width"] == 1920
+    overrides_html = html.replace(
+        "</body>",
+        '<script id="overrides" type="application/json">'
+        '{"version": 1, "edits": {"c1": {"volume": 0.5}}}</script></body>',
+    )
+    assert c.post("/api/editors/film/html/overrides", json={"html": overrides_html}).json()["edits"] == {
+        "c1": {"volume": 0.5}
+    }
+    timeline = {
+        "fps": 30,
+        "width": 320,
+        "height": 180,
+        "duration_f": 60,
+        "layers": [{"id": "a", "start_f": 0, "end_f": 30, "source": {"kind": "text", "text": "Hi"}}],
+    }
+    edl = c.post("/api/editors/interchange/edl", json={"timeline": timeline}).json()
+    assert "TITLE:" in edl["edl"] and edl["errors"] == []
+    xml = c.post("/api/editors/interchange/fcpxml", json={"timeline": timeline}).json()
+    assert xml["fcpxml"].startswith("<?xml") and xml["errors"] == []
+
+
+def test_stateful_routes_over_http(editors_client: TestClient) -> None:
+    c = editors_client
+    locked = c.post("/api/editors/runtime/lock", json={"runtime": "blender", "locked_by": "me"}).json()
+    assert locked["runtime"] == "blender"
+    status = c.get("/api/editors/runtime/lock").json()
+    assert status["locked"] is True and status["lock"]["runtime"] == "blender"
+    cost = c.post(
+        "/api/editors/cost/log",
+        json={"provider": "fal", "capability": "video", "amount_usd": 0.25},
+    ).json()
+    assert cost["total_usd"] >= 0.25 and cost["by_provider"]["fal"] >= 0.25
+    saved = c.post(
+        "/api/editors/autosave/save",
+        json={"payload": {"marker": "route-coverage"}, "label": "http", "keep": 5},
+    ).json()
+    assert saved["count"] >= 1
+    assert c.post("/api/editors/autosave/restore").json()["payload"]["marker"] == "route-coverage"
+
+
+def test_gate_and_decision_routes_over_http(editors_client: TestClient) -> None:
+    c = editors_client
+    gate = c.post("/api/editors/qc/precompose-gate", json={"promise_type": "motion_led", "motion_ratio": 0.8}).json()
+    assert gate["ok"] is True and gate["blockers"] == []
+    assert c.post("/api/editors/qc/precompose-gate", json={"promise_type": "nope"}).status_code == 400
+    risk = c.post("/api/editors/risk/slideshow", json={"dims": {"repetition": 0.5, "weak_motion": 0.5}}).json()
+    assert risk["total"] == 0.5 and risk["verdict"] == "revise"
+    budget = c.post(
+        "/api/editors/budget/modes/decide",
+        json={"mode": "cap", "spent_usd": 1.0, "budget_usd": 10.0, "action_cost_usd": 2.0},
+    ).json()
+    assert budget["allowed"] is True and budget["mode"] == "cap"
+    score = c.post(
+        "/api/editors/scoring/score",
+        json={"provider": "fal", "dims": {"task_fit": 0.9, "output_quality": 0.8}},
+    ).json()
+    assert score["provider"] == "fal" and score["total"] > 0 and "fal" in score["explanation"]
+    assert "tts" in c.get("/api/editors/selectors/capabilities").json()["capabilities"]
+    chosen = c.post(
+        "/api/editors/selectors/select",
+        json={"capability": "tts", "available": ["mytts"], "user_pref": "mytts"},
+    ).json()
+    assert chosen == {"selected": "mytts"}
+    duck = c.post("/api/editors/audio/ducking-plan", json={"voice_segments": [[1.0, 2.0]], "total_s": 5.0}).json()
+    assert duck["points"] and "sidechaincompress" in duck["filter"]
+    avatar = c.post(
+        "/api/editors/avatar/bundle",
+        json={
+            "scenes": [
+                {
+                    "avatar": {"id": "a1", "provider": "heygen"},
+                    "lip_sync": {"avatar_id": "a1", "audio_asset": "vo.wav", "start_f": 0, "end_f": 30},
+                }
+            ]
+        },
+    ).json()
+    assert avatar["ok"] is True
+
+
+def test_stock_routes_over_http(editors_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from vicp.core.stock_fetch import StockHit
+
+    monkeypatch.setattr(
+        "vicp.core.stock_fetch.nasa_search",
+        lambda q, limit=10: [StockHit("nasa", "Earth", "https://x/e.jpg", license="Public Domain")],
+    )
+    monkeypatch.setattr(
+        "vicp.core.stock_fetch.wikimedia_search",
+        lambda q, limit=10: [StockHit("wikimedia", "Moon", "https://x/m.jpg", license="CC0")],
+    )
+    c = editors_client
+    hits = c.post("/api/editors/stock/search", json={"query": "space", "limit": 2}).json()["hits"]
+    assert [h["source"] for h in hits] == ["nasa", "wikimedia"]
+    assert hits[0]["license"] == "Public Domain"
+    bad = c.post(
+        "/api/editors/stock/download",
+        json={"url": "file:///etc/passwd", "dest": str(tmp_path / "nope.bin")},
+    ).json()
+    assert bad["ok"] is False

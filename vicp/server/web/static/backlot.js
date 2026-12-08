@@ -1,0 +1,198 @@
+/* Backlot living storyboard: stage cards polled from /api/backlot/state every 2 s.
+   Vanilla JS, no build step. Status colours follow the suite theme:
+   teal = ready/done, amber = running, red = failed, grey = pending. */
+(() => {
+  "use strict";
+
+  const form = document.getElementById("backlot-form");
+  if (!form) return;
+
+  const input = document.getElementById("backlot-project");
+  const recent = document.getElementById("backlot-recent");
+  const board = document.getElementById("backlot-board");
+  const empty = document.getElementById("backlot-empty");
+  const statusEl = document.getElementById("backlot-status");
+  const pauseBtn = document.getElementById("backlot-pause");
+  const totals = {
+    stages: document.getElementById("backlot-total-stages"),
+    cost: document.getElementById("backlot-total-cost"),
+    duration: document.getElementById("backlot-total-duration"),
+  };
+  const POLL_MS = 2000;
+  const STORAGE_KEY = "vicp_backlot_projects";
+  const STATUS_STYLES = {
+    completed: ["badge-success", "Completed"],
+    ready: ["badge-success", "Ready"],
+    running: ["badge-warning", "Running"],
+    active: ["badge-warning", "Running"],
+    failed: ["badge-error", "Failed"],
+    error: ["badge-error", "Failed"],
+    pending: ["badge-neutral", "Pending"],
+    queued: ["badge-neutral", "Queued"],
+  };
+
+  let root = "";
+  let timer = 0;
+  let paused = false;
+
+  function setStatus(message, tone = "") {
+    if (!statusEl) return;
+    statusEl.textContent = message;
+    statusEl.dataset.tone = tone;
+  }
+
+  function statusStyle(status) {
+    const key = String(status || "").toLowerCase();
+    return STATUS_STYLES[key] || ["badge-info", status || "Unknown"];
+  }
+
+  function formatCost(value) {
+    const number = Number(value);
+    return `$${(Number.isFinite(number) ? number : 0).toFixed(2)}`;
+  }
+
+  function formatDuration(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number) || number <= 0) return "0s";
+    if (number < 60) return `${number.toFixed(1)}s`;
+    const minutes = Math.floor(number / 60);
+    const seconds = Math.round(number % 60);
+    return `${minutes}m ${seconds}s`;
+  }
+
+  function formatUpdated(value) {
+    const seconds = Number(value);
+    if (!Number.isFinite(seconds) || seconds <= 0) return "never";
+    return new Date(seconds * 1000).toLocaleString();
+  }
+
+  function remember(value) {
+    try {
+      const items = readRecent().filter((item) => item !== value);
+      items.unshift(value);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(items.slice(0, 8)));
+    } catch {
+      /* storage can be full or disabled; the board still works */
+    }
+    renderRecent();
+  }
+
+  function readRecent() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+      return Array.isArray(raw) ? raw.filter((item) => typeof item === "string" && item) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function renderRecent() {
+    if (!recent) return;
+    recent.replaceChildren();
+    for (const item of readRecent()) {
+      const option = document.createElement("option");
+      option.value = item;
+      recent.append(option);
+    }
+  }
+
+  function stageCard(stage) {
+    const [badgeClass, label] = statusStyle(stage.status);
+    const item = document.createElement("li");
+    item.className = "rounded-lg border border-base-300 bg-base-100 p-3 space-y-2";
+    item.dataset.status = String(stage.status || "");
+
+    const head = document.createElement("div");
+    head.className = "flex items-center justify-between gap-2";
+    const name = document.createElement("h2");
+    name.className = "text-sm font-semibold truncate";
+    name.textContent = stage.name || "unnamed stage";
+    const badge = document.createElement("span");
+    badge.className = `badge badge-sm ${badgeClass}`;
+    badge.textContent = label;
+    head.append(name, badge);
+
+    const facts = document.createElement("dl");
+    facts.className = "grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs";
+    for (const [term, value] of [
+      ["Cost", formatCost(stage.cost_usd)],
+      ["Duration", formatDuration(stage.duration_s)],
+      ["Updated", formatUpdated(stage.updated_at)],
+    ]) {
+      const dt = document.createElement("dt");
+      dt.className = "opacity-60";
+      dt.textContent = term;
+      const dd = document.createElement("dd");
+      dd.textContent = value;
+      facts.append(dt, dd);
+    }
+
+    item.append(head, facts);
+    return item;
+  }
+
+  function render(data) {
+    const stages = Array.isArray(data.stages) ? data.stages : [];
+    board?.replaceChildren(...stages.map(stageCard));
+    if (empty) empty.hidden = stages.length > 0;
+    if (totals.stages) totals.stages.textContent = String(stages.length);
+    if (totals.cost) totals.cost.textContent = formatCost(data.total_cost_usd);
+    if (totals.duration) totals.duration.textContent = formatDuration(data.total_duration_s);
+  }
+
+  async function load() {
+    if (!root) return;
+    if (board) board.setAttribute("aria-busy", "true");
+    try {
+      const response = await fetch(`/api/backlot/state?root=${encodeURIComponent(root)}`);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      render(await response.json());
+      setStatus(`Board loaded from ${root} · ${new Date().toLocaleTimeString()}`, "success");
+    } catch (error) {
+      setStatus(`Could not load the board (${error instanceof Error ? error.message : error}).`, "error");
+    } finally {
+      if (board) board.removeAttribute("aria-busy");
+    }
+  }
+
+  function stopPolling() {
+    if (timer) window.clearInterval(timer);
+    timer = 0;
+  }
+
+  function startPolling() {
+    stopPolling();
+    if (paused || !root) return;
+    timer = window.setInterval(() => void load(), POLL_MS);
+  }
+
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    root = (input?.value || "").trim();
+    if (!root) {
+      setStatus("Enter a project folder first.", "warning");
+      return;
+    }
+    remember(root);
+    void load();
+    startPolling();
+  });
+
+  pauseBtn?.addEventListener("click", () => {
+    paused = !paused;
+    pauseBtn.setAttribute("aria-pressed", String(paused));
+    pauseBtn.textContent = paused ? "Resume refresh" : "Pause refresh";
+    if (paused) stopPolling();
+    else startPolling();
+    setStatus(paused ? "Auto-refresh paused." : "Auto-refresh every 2 s.");
+  });
+
+  renderRecent();
+  const [last] = readRecent();
+  if (last) {
+    if (input) input.value = last;
+    root = last;
+    void load();
+    startPolling();
+  }
+})();

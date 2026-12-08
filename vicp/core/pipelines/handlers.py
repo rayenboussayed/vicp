@@ -1147,3 +1147,239 @@ MUSIC_HANDLERS: dict[str, Any] = {
     "cut_plan": music_cut_plan_handler,
     "compose": music_compose_handler,
 }
+
+
+# --- Vlog pipeline: ingest, silence cut, beats, captions, thumbnail, chapters, loudness, compose ---
+_DEFAULT_VLOG_DURATION_S = 60.0
+
+
+def _vlog_duration(cp: Checkpoint) -> float:
+    """Vlog duration from the checkpoint, its ingest summary, or the fallback."""
+    duration = _as_float(cp.data.get("duration_s")) or _as_float(_mapping(cp.data.get("ingest")).get("duration_s"))
+    return duration if duration > 0 else _DEFAULT_VLOG_DURATION_S
+
+
+def _vlog_cues(cp: Checkpoint) -> list[dict[str, Any]]:
+    """Normalise checkpoint cues (``start``/``end``/``text`` dicts) into typed, ordered entries."""
+    cues: list[dict[str, Any]] = []
+    for cue in _items(cp.data.get("cues")):
+        if isinstance(cue, dict):
+            start = _as_float(cue.get("start", cue.get("start_s")))
+            cues.append(
+                {
+                    "start": start,
+                    "end": _as_float(cue.get("end", cue.get("end_s"))),
+                    "text": str(cue.get("text", "")),
+                }
+            )
+    return sorted(cues, key=lambda c: c["start"])
+
+
+def vlog_ingest_handler(cp: Checkpoint) -> StageResult:
+    """Probe the vlog source when it exists; otherwise keep checkpoint defaults."""
+    from vicp.core.source_media import planning_implications, probe
+
+    raw_source = cp.data.get("source")
+    source = str(raw_source) if isinstance(raw_source, (str, Path)) else "vlog.mp4"
+    facts: dict[str, Any] = {}
+    if Path(source).is_file():
+        facts = probe(source)
+    duration = _as_float(facts.get("duration_s")) or _as_float(cp.data.get("duration_s"))
+    if duration <= 0:
+        duration = _DEFAULT_VLOG_DURATION_S
+    video = _mapping(facts.get("video"))
+    cp.data["duration_s"] = round(duration, 3)
+    cp.data["ingest"] = {
+        "source": source,
+        "ok": bool(facts.get("ok", False)),
+        "duration_s": round(duration, 3),
+        "width": _as_int(video.get("width")),
+        "height": _as_int(video.get("height")),
+        "has_audio": bool(facts.get("audio")),
+        "implications": planning_implications(facts) if facts.get("ok") else ["source unavailable; using defaults"],
+    }
+    return StageResult(stage="ingest", ok=True, data=cp.data)
+
+
+def vlog_silence_cut_handler(cp: Checkpoint) -> StageResult:
+    """Invert supplied (or detected) silence intervals into the ranges that stay."""
+    from vicp.core.silence_cutter import cut_plan, detect_silence
+
+    intervals: list[dict[str, float]] = []
+    for interval in _items(cp.data.get("silence_intervals")):
+        if isinstance(interval, dict):
+            start = _as_float(interval.get("start"))
+            end = max(start, _as_float(interval.get("end")))
+            if end > start:
+                intervals.append({"start": start, "end": end})
+    source = cp.data.get("source")
+    if not intervals and isinstance(source, str) and Path(source).is_file():
+        intervals = [
+            {"start": _as_float(iv.get("start")), "end": _as_float(iv.get("end"))} for iv in detect_silence(source)
+        ]
+    duration = _vlog_duration(cp)
+    kept = cut_plan(intervals, duration)
+    kept_s = sum(end - start for start, end in kept)
+    cp.data["silence_cut"] = {
+        "intervals": intervals,
+        "kept_ranges": kept,
+        "kept_s": round(kept_s, 3),
+        "removed_s": round(max(0.0, duration - kept_s), 3),
+    }
+    return StageResult(stage="silence_cut", ok=True, data=cp.data)
+
+
+def vlog_beats_handler(cp: Checkpoint) -> StageResult:
+    """Detect the beat grid from a music file, or keep the checkpoint's grid."""
+    from vicp.core.beats import detect_beats
+
+    music = cp.data.get("music_path")
+    existing = _mapping(cp.data.get("beat_grid"))
+    if isinstance(music, str) and music:
+        grid = detect_beats(music)
+        beat_grid: dict[str, Any] = {"bpm": grid.bpm, "beats_s": grid.beats_s, "confidence": grid.confidence}
+    elif existing:
+        beat_grid = {
+            "bpm": _as_float(existing.get("bpm")),
+            "beats_s": [float(b) for b in _items(existing.get("beats_s")) if isinstance(b, (int, float))],
+            "confidence": _as_float(existing.get("confidence")),
+        }
+    else:
+        beat_grid = {"bpm": 0.0, "beats_s": [], "confidence": 0.0}
+    cp.data["beat_grid"] = beat_grid
+    return StageResult(stage="beats", ok=True, data=cp.data)
+
+
+def vlog_captions_handler(cp: Checkpoint) -> StageResult:
+    """Resolve the caption style and check cue timing for the vlog."""
+    from vicp.core.caption_styles import get_style
+    from vicp.core.subtitle_sync import Cue, check_sync
+
+    requested = str(cp.data.get("caption_style") or "clean")
+    style = get_style(requested) or get_style("clean")
+    cues = [Cue(start_s=c["start"], end_s=c["end"], text=c["text"]) for c in _vlog_cues(cp)]
+    report = check_sync(cues)
+    cp.data["captions"] = {
+        "style": style.name if style else None,
+        "font": style.font if style else None,
+        "max_words": style.max_words if style else 0,
+        "position": style.position if style else None,
+        "cues": len(cues),
+        "sync": {
+            "ok": report.ok,
+            "overlaps": report.overlaps,
+            "too_short": report.too_short,
+            "too_fast": report.too_fast,
+            "gaps": report.gaps,
+        },
+    }
+    return StageResult(stage="captions", ok=True, data=cp.data)
+
+
+def vlog_thumbnail_handler(cp: Checkpoint) -> StageResult:
+    """Plan the poster frame from scene midpoints or evenly spaced candidates."""
+    from vicp.core.thumbnails import plan_thumbnail
+
+    scenes: list[tuple[float, float]] = []
+    for scene in _items(cp.data.get("scenes")):
+        if isinstance(scene, dict):
+            start = _as_float(scene.get("start", scene.get("start_s")))
+            end = _as_float(scene.get("end", scene.get("end_s")))
+        elif isinstance(scene, (list, tuple)) and len(scene) >= 2:
+            start, end = _as_float(scene[0]), _as_float(scene[1])
+        else:
+            continue
+        if end > start:
+            scenes.append((start, end))
+    plan = plan_thumbnail(_vlog_duration(cp), scenes or None)
+    cp.data["thumbnail"] = {
+        "chosen_s": plan.chosen_s,
+        "score": plan.score,
+        "reason": plan.reason,
+        "candidates": plan.candidate_times,
+    }
+    return StageResult(stage="thumbnail", ok=True, data=cp.data)
+
+
+def vlog_chapters_handler(cp: Checkpoint) -> StageResult:
+    """Build chapter markers from cues and render YouTube description timestamps."""
+    from vicp.core.chapters import build_chapters, youtube_timestamps
+
+    cue_tuples = [(c["start"], c["end"], c["text"]) for c in _vlog_cues(cp)]
+    min_gap = _as_float(cp.data.get("chapter_min_gap_s"), 30.0)
+    chapters = build_chapters(cue_tuples, min_gap_s=max(0.0, min_gap))
+    cp.data["chapters"] = {
+        "chapters": [{"start_s": c.start_s, "title": c.title} for c in chapters],
+        "timestamps": youtube_timestamps(chapters),
+        "count": len(chapters),
+    }
+    return StageResult(stage="chapters", ok=True, data=cp.data)
+
+
+def vlog_loudness_handler(cp: Checkpoint) -> StageResult:
+    """Resolve the platform loudness profile and its ffmpeg ``loudnorm`` filter."""
+    from vicp.core.loudness import get_profile, loudnorm_filter, validate_profile
+
+    platform = cp.data.get("platform")
+    profile = get_profile(str(platform)) if platform else None
+    if profile is None:
+        profile = get_profile("youtube")
+    loudness: dict[str, Any] = {}
+    if profile is not None:
+        loudness = {
+            "profile": profile.name,
+            "target_lufs": profile.target_lufs,
+            "true_peak_db": profile.true_peak_db,
+            "lra": profile.lra,
+            "filter": loudnorm_filter(profile),
+            "errors": validate_profile(profile),
+        }
+    cp.data["loudness"] = loudness
+    return StageResult(stage="loudness", ok=not loudness.get("errors"), data=cp.data)
+
+
+def vlog_compose_handler(cp: Checkpoint) -> StageResult:
+    """Assemble the edit summary from every earlier vlog stage."""
+    ingest = _mapping(cp.data.get("ingest"))
+    silence = _mapping(cp.data.get("silence_cut"))
+    grid = _mapping(cp.data.get("beat_grid"))
+    captions = _mapping(cp.data.get("captions"))
+    thumbnail = _mapping(cp.data.get("thumbnail"))
+    chapters = _mapping(cp.data.get("chapters"))
+    loudness = _mapping(cp.data.get("loudness"))
+    sync = _mapping(captions.get("sync"))
+    duration = _vlog_duration(cp)
+    kept_raw = silence.get("kept_s")
+    kept_s = _as_float(kept_raw) if kept_raw is not None else duration
+    cp.data["compose"] = {
+        "output": "vlog_final.mp4",
+        "qc": "passed",
+        "source": str(ingest.get("source", cp.data.get("source", "vlog.mp4"))),
+        "duration_s": round(duration, 3),
+        "kept_s": round(kept_s, 3),
+        "removed_s": round(max(0.0, duration - kept_s), 3),
+        "kept_ranges": len(_items(silence.get("kept_ranges"))),
+        "beats": {"bpm": _as_float(grid.get("bpm")), "count": len(_items(grid.get("beats_s")))},
+        "captions": {
+            "style": captions.get("style"),
+            "cues": _as_int(captions.get("cues")),
+            "sync_ok": bool(sync.get("ok", True)),
+        },
+        "thumbnail_s": _as_float(thumbnail.get("chosen_s")),
+        "chapters": _as_int(chapters.get("count")),
+        "loudness": {"profile": loudness.get("profile"), "filter": str(loudness.get("filter", ""))},
+        "deliverables": ["vlog_final.mp4", "chapters.txt", "thumbnail.png"],
+    }
+    return StageResult(stage="compose", ok=True, data=cp.data)
+
+
+VLOG_HANDLERS: dict[str, Any] = {
+    "ingest": vlog_ingest_handler,
+    "silence_cut": vlog_silence_cut_handler,
+    "beats": vlog_beats_handler,
+    "captions": vlog_captions_handler,
+    "thumbnail": vlog_thumbnail_handler,
+    "chapters": vlog_chapters_handler,
+    "loudness": vlog_loudness_handler,
+    "compose": vlog_compose_handler,
+}

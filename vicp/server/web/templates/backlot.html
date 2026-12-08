@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Backlot board{% endblock %}
+{% block body %}
+<section class="p-6 space-y-4">
+  <div class="flex flex-wrap items-baseline justify-between gap-2">
+    <h1 class="text-2xl font-bold">Backlot</h1>
+    <nav aria-label="Editor pages" class="flex gap-3 text-sm">
+      <a class="link link-hover" href="/ui/library">Library</a>
+      <a class="link link-hover" href="/ui/screening">Screening</a>
+    </nav>
+  </div>
+  <p class="text-sm opacity-70">Living storyboard of one production: every stage on the board, refreshed every two seconds.</p>
+
+  <form id="backlot-form" class="flex flex-wrap items-end gap-2" role="search" aria-label="Project selector">
+    <div class="grow min-w-64">
+      <label class="label" for="backlot-project">Project folder</label>
+      <input id="backlot-project" name="root" class="input input-bordered w-full" list="backlot-recent"
+        placeholder="/path/to/production" autocomplete="off" spellcheck="false" />
+      <datalist id="backlot-recent"></datalist>
+    </div>
+    <button type="submit" class="btn btn-sm btn-primary">Load board</button>
+    <button type="button" id="backlot-pause" class="btn btn-sm" aria-pressed="false">Pause refresh</button>
+  </form>
+
+  <p id="backlot-status" class="min-h-4 text-xs" role="status" aria-live="polite">Enter a project folder to load its board.</p>
+
+  <ul id="backlot-board" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3" aria-label="Stages on the backlot board"></ul>
+  <p id="backlot-empty" class="text-sm opacity-60" hidden>No stages on this board yet. Add a board.json to the project folder.</p>
+
+  <dl class="grid grid-cols-1 sm:grid-cols-3 gap-3" aria-label="Board totals">
+    <div class="rounded border border-base-300 bg-base-100 p-3">
+      <dt class="text-xs uppercase opacity-60">Stages</dt>
+      <dd id="backlot-total-stages" class="text-xl font-semibold">0</dd>
+    </div>
+    <div class="rounded border border-base-300 bg-base-100 p-3">
+      <dt class="text-xs uppercase opacity-60">Total cost</dt>
+      <dd id="backlot-total-cost" class="text-xl font-semibold">$0.00</dd>
+    </div>
+    <div class="rounded border border-base-300 bg-base-100 p-3">
+      <dt class="text-xs uppercase opacity-60">Total duration</dt>
+      <dd id="backlot-total-duration" class="text-xl font-semibold">0s</dd>
+    </div>
+  </dl>
+</section>
+<script src="/static/backlot.js" defer></script>
+{% endblock %}

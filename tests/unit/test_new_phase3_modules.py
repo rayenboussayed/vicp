@@ -2557,6 +2557,50 @@ def test_film_html_roundtrip() -> None:
     assert extract_overrides("<html></html>") == {}
 
 
+def test_film_html_source_elements() -> None:
+    from types import SimpleNamespace
+
+    from vicp.core.film_html import timeline_to_film_html
+    from vicp.core.schemas import AudioTrack, ColorSource, ImageSource, Layer, TextSource, Timeline, VideoSource
+
+    def export(*layers: Layer, audio: list[AudioTrack] | None = None) -> str:
+        tl = Timeline(fps=30, width=320, height=180, duration_f=30, layers=list(layers), audio=audio or [])
+        return timeline_to_film_html(tl, "t")
+
+    def layer(layer_id: str, source: object) -> Layer:
+        return Layer.model_construct(id=layer_id, start_f=0, end_f=30, source=source)
+
+    video = export(layer("v", VideoSource(asset="v.mp4", loop=True)))
+    assert "<video " in video and 'src="v.mp4"' in video
+    assert 'data-muted="true"' in video and 'data-autoplay="true"' in video
+    assert 'data-at="0.000" data-end="1.000"' in video
+
+    image = export(layer("i", ImageSource(asset="i.png")))
+    assert "<img " in image and 'src="i.png"' in image
+
+    # timeline audio tracks become hidden <audio> clips
+    audio = export(audio=[AudioTrack(asset="a.wav", duration_s=2.0, role="voice")])
+    assert '<section data-track="audio" data-kind="audio" hidden>' in audio
+    assert "<audio " in audio and 'src="a.wav"' in audio and 'data-role="voice"' in audio
+
+    # an audio-kind layer is hidden too
+    audio_layer = export(layer("a", SimpleNamespace(kind="audio", asset="a.mp3")))
+    assert '<div class="audio" hidden><audio src="a.mp3"' in audio_layer
+
+    # text is escaped into a text div
+    text = export(layer("t", TextSource(text="Hi <b> & 'q'")))
+    assert '<div class="text"' in text
+    assert "Hi &lt;b&gt; &amp; &#x27;q&#x27;" in text
+
+    # page-like sources become iframes
+    page = export(layer("p", SimpleNamespace(kind="page", asset="p.html")))
+    assert '<iframe src="p.html"' in page
+
+    # unknown sources fall back to a plain div
+    unknown = export(layer("c", ColorSource(color="#ff0000")))
+    assert '<div class="clip"' in unknown and "<video" not in unknown
+
+
 def test_film_overrides_roundtrip() -> None:
     from vicp.core.film_html import (
         apply_overrides,
@@ -2577,7 +2621,7 @@ def test_film_overrides_roundtrip() -> None:
         layers=[Layer(id="t", start_f=0, end_f=30, source=TextSource(text="Hi"))],
     )
     html = timeline_to_film_html(tl, "t")
-    clip_markup = next(line for line in html.splitlines() if '<div class="clip"' in line)
+    clip_markup = next(line for line in html.splitlines() if "data-at=" in line)
     assert clip_markup in html
 
     # set_override merges into one clip and round-trips through extract_overrides

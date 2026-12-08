@@ -49,9 +49,32 @@ The dashboard is at `http://127.0.0.1:8765` (token as an HttpOnly cookie after l
 Both transports share the same data directory, so stdio sessions show up in the
 dashboard too.
 
+### Editor pages and JSON APIs
+
+The dashboard is htmx: its sidebar loads `/ui/*` fragments (`/ui/overview`,
+`/ui/sessions`, `/ui/jobs`, `/ui/models`, `/ui/functions`, `/ui/config`) and each
+fragment posts back to its own route family (`/ui/mcp/toggle`, `/ui/sessions`,
+`/ui/sessions/{id}/upload`, `/ui/sessions/{id}/delete`, `/ui/jobs/{id}/cancel`,
+`/ui/models/install`, `/ui/models/remove`, `/ui/models/unload`,
+`/ui/functions/{name}/delete`, `/ui/config`, `/ui/gc`). Six full editor pages are served
+alongside them, all behind the same token cookie:
+
+| Page | What it does | JS | API routes it calls |
+| --- | --- | --- | --- |
+| `/ui/screening` | Inspect a pasted `film.html`: timeline strip, stage canvas, scene list, clip inspector. | `screening.html` inline script; `static/screening.js`; `static/editor_transport.js` | `/api/screening/film/inspect`, `/api/screening/film/timeline`, `/api/screening/point`; `/api/editors/state/scenes`, `/api/editors/state/select`; `/api/editors/state/transport`, `/api/editors/commands/search` |
+| `/ui/edit` | Timeline strip with trim / split / reorder, grade validation, VTT parsing, hex-to-RGBA. | `edit.html` inline script; `static/edit_timeline.js`; `static/editor_transport.js` | `/api/edit/grade/validate`, `/api/edit/captions/parse`, `/api/edit/color/rgba`; `/api/edit/timeline/summary|trim|split|reorder`; the transport routes |
+| `/ui/canvas` | Node planning board (note / image / clip / voice) with wires, validation issues and autosave snapshots. | `static/canvas_board.js` | `/api/editors/canvas/validate`, `/api/editors/autosave/save`, `/api/editors/autosave/restore` |
+| `/ui/color` | Scopes (histogram, waveform, vectorscope), LUT load and curve application. | `color.html` inline script | `/api/editors/color/histogram`, `/api/editors/color/waveform`, `/api/editors/color/vectorscope`, `/api/editors/lut/load`, `/api/editors/color/curve` |
+| `/ui/backlot` | Living storyboard of one production: stage cards, totals, project selector, 2 s refresh with pause. | `static/backlot.js` | `/api/backlot/state` (GET, `?root=`) |
+| `/ui/library` | Every production on disk under one folder, filtered and sorted in the page. | `static/library.js` | `/api/editors/library/productions` (GET, `?root=`) |
+
+Every editor action needs the bearer token on `/api` (or the dashboard cookie) and
+dashboard POSTs need htmx's `HX-Request` header. Backlot also exposes
+`POST /api/backlot/board`, and the Library page reads the editors router.
+
 ## 3. MCP tools by area
 
-103 tools plus the `explainer_video` prompt exist in `vicp/server/mcp_server.py`.
+131 tools plus the `explainer_video` prompt exist in `vicp/server/mcp_server.py`.
 
 ### Sessions and assets
 `session_create`, `session_info`, `session_list`, `asset_import`, `asset_list`
@@ -92,7 +115,8 @@ dashboard too.
 `stock_search_plan`, `stock_search_live`, `stock_download`
 
 ### Character and avatar
-`character_bundle`, `avatar_bundle`
+`character_bundle`, `avatar_bundle`, `character_design`, `rig_plan`, `pose_library`,
+`action_timeline`
 
 ### Provider and runtime information
 `provider_contracts`, `gpu_info`
@@ -103,7 +127,7 @@ dashboard too.
 ### Libraries
 `library_typography`, `library_transitions`, `library_templates`, `library_sound_packs`,
 `library_logo_reveals`, `library_caption_styles`, `library_palettes`, `library_layouts`,
-`library_routes`
+`library_routes`, `library_scan`
 
 ### Bundles, publish and packaging
 `bundle_build`, `audio_ducking_plan`, `thumbnails_plan`, `publish_chapters`,
@@ -116,7 +140,22 @@ dashboard too.
 `cost_log_entry`, `runtime_lock`
 
 ### Platform and environment
-`platform_profile_list`, `profile_get`, `env_parse`
+`platform_profile_list`, `profile_get`, `env_parse`, `plugin_discover`
+
+### Editor state, transport and commands
+`editor_state`, `editor_commands`, `duration_resolve`, `frame_protocol_parse`
+
+### Editor media, interchange and analysis
+`chroma_key_filter`, `beauty_filter`, `proxy_plan`, `multicam_plan`, `face_tracks`,
+`interchange_edl`, `interchange_fcpxml`, `waveform_peaks`, `keyframes_evaluate`,
+`autosave_snapshot`
+
+### Parity checks
+`parity_compound_flatten`, `parity_css_placement`, `parity_svg_render_cached`
+
+### Production state and gates
+`backlot_state`, `checkpoint_status`, `creative_gate_hold`, `replay_build`,
+`stage_skill_parse`
 
 ### Server
 `server_status`
