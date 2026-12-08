@@ -9,6 +9,27 @@ Source: GitHub upstream https://github.com/dmtrKovalenko/fframes (crates.io `ffr
 - **Deps**: upstream/runtime dependencies.
 - **Python-only note**: fframes is originally Rust, but vicp replicates its contract in pure Python + Skia (`skia-python`) so no Rust toolchain is required. GPU acceleration comes from Skia's GL backend (optional `graphics` extra).
 
+## Status update (v0.4.80)
+
+The per-row notes below are historical (written at analysis time). Current mapping of the fframes feature set onto vicp:
+
+**Implemented**
+- SVG tree + macro equivalent: `vicp/core/svg_scene.py` (`SvgNode` tree, `svg/rect/circle/text/group/path` factories, XML-escaped `render()`, recursive `validate()`) - the Python analog of the Rust SVG tree and `svgr!` DSL.
+- Video/timeline model: `vicp/core/schemas.py` (`Timeline`, `Layer`, sources) plus `vicp/core/film/` (film parser) and `vicp/core/film_html.py` (film.html import/export).
+- Keyframe animation + easings: `vicp/core/keyframes.py` (`Keyframe`, `KeyframeTrack`, linear/ease-in/out/in-out/step, `interpolate`, `animate`).
+- Text and typography: `vicp/core/typography.py` (text animations, stagger, word times), `vicp/core/fonts.py`.
+- CLI-equivalent inspection: `vicp/core/frame_inspect.py` (probe, strip times, onion times, frame extraction, contact sheet, ebur128 audio analyze) mirrors `fframes strip/frame/onion/audio analyze`.
+- Batch rendering: `vicp/core/batch_render.py` (RenderJob, BatchPlan, partition across workers).
+- Preview/playback: `vicp/core/playback.py`; rendering: `vicp/core/render.py` (parallel segments, GPU encoder, loudness).
+- Media/assets: `vicp/core/media.py`, `assets.py`, `catalog.py`, `stock_*` modules.
+
+**Remaining (incremental)**
+- Spring easing and cubic-bezier curves (fframes `Spring { mass, stiffness, damping }`) - the current easing set is cubic only.
+- Richer `Duration` kinds (`FromAudio`, `FromVideo`, `Auto`) - vicp uses frames everywhere.
+- Static-subtree hashing/caching across frames - not yet exploited by the renderer.
+
+---
+
 ## Core rendering model
 
 | # | Feature | Description | vicp mapping | Priority | Deps |

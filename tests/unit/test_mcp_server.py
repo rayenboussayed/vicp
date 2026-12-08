@@ -25,8 +25,9 @@ async def call(c: Client, tool: str, **args: Any) -> Any:
 async def test_tools_end_to_end(svc: Service, media: dict[str, Path]) -> None:
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         names = {t.name for t in (await c.list_tools()).tools}
-        assert len(names) == 116
+        assert len(names) == 126
         assert {"render", "tts", "function_run", "catalog_get", "film_parse", "profile_list", "corpus_search"} <= names
+        assert {"stage_skill_parse", "library_scan", "action_timeline", "checkpoint_status"} <= names
         sid = (await call(c, "session_create", title="demo"))["id"]
         assert (await call(c, "session_list"))["result"][0]["id"] == sid
         await call(c, "asset_import", session_id=sid, name="head.png", data_base64=b64(media["head"]))
@@ -78,6 +79,47 @@ async def test_tools_end_to_end(svc: Service, media: dict[str, Path]) -> None:
         assert (await call(c, "function_delete", name="triple_it")) == {"deleted": "triple_it"}
         prompt = await c.get_prompt("explainer_video", {"topic": "octopus hearts"})
         assert "octopus hearts" in prompt.messages[0].content.text  # type: ignore[union-attr]
+
+
+async def test_core_module_tools(svc: Service, tmp_path: Path) -> None:
+    from vicp.core.checkpoint import Checkpoint, CheckpointStore
+
+    async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
+        skill = await call(
+            c, "stage_skill_parse", text="# Research\n\n## Instructions\nDo research.\n\n## Tools\n- search\n"
+        )
+        assert skill["stage"] == "research" and skill["tools"] == ["search"] and skill["errors"] == []
+        board = await call(
+            c, "backlot_state", project="p", stages=[{"name": "render", "status": "done", "cost_usd": 0.2}]
+        )
+        assert board["total_cost_usd"] == 0.2 and board["stages"][0]["status"] == "done"
+        cp = await call(c, "checkpoint_status", stage="script", path=str(tmp_path))
+        assert cp["stage"] == "script" and cp["found"] is False and cp["checkpoints"] == []
+        await call(c, "checkpoint_status", stage="script")
+        CheckpointStore(tmp_path).save(Checkpoint(stage="script"))
+        assert (await call(c, "checkpoint_status", stage="script", path=str(tmp_path)))["found"] is True
+        gate = await call(c, "creative_gate_hold", name="look", reason="waiting on the client")
+        assert gate == {"name": "look", "waiting": True, "reason": "waiting on the client", "answer": None}
+        replay = await call(
+            c, "replay_build", project="p", events=[{"ts": 2.0, "stage": "b"}, {"ts": 1.0, "stage": "a"}]
+        )
+        assert replay["count"] == 2 and replay["start_s"] == 1.0 and replay["frames"][0]["stage"] == "a"
+        empty_replay = await call(c, "replay_build", project="p", events=[])
+        assert empty_replay["start_s"] == 0.0 and empty_replay["end_s"] == 0.0
+        (tmp_path / "alpha").mkdir()
+        (tmp_path / "alpha" / "project.json").write_text('{"status": "done", "updated_at": 20.0}')
+        lib = await call(c, "library_scan", root=str(tmp_path))
+        assert lib["count"] == 1 and lib["entries"][0]["project"] == "alpha"
+        design = await call(c, "character_design", character_id="c1", name="Hero", palette=["#fff"])
+        assert design["id"] == "c1" and design["errors"] == []
+        rig = await call(c, "rig_plan", character_id="c1", parts=[{"name": "root", "pivot": [0, 0]}], views=["front"])
+        assert rig["character_id"] == "c1" and rig["errors"] == []
+        poses = await call(c, "pose_library", character_id="c1", poses=[{"name": "idle", "joints": {"head": [0, 1]}}])
+        assert poses["character_id"] == "c1" and poses["errors"] == []
+        actions = await call(
+            c, "action_timeline", character_id="c1", poses=[{"pose": "idle", "start_f": 0, "end_f": 30}]
+        )
+        assert actions["total_duration_f"] == 30 and actions["errors"] == []
 
 
 async def test_speech_blender_and_captions_tools(

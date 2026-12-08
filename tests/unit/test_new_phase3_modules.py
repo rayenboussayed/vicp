@@ -2557,6 +2557,67 @@ def test_film_html_roundtrip() -> None:
     assert extract_overrides("<html></html>") == {}
 
 
+def test_film_overrides_roundtrip() -> None:
+    from vicp.core.film_html import (
+        apply_overrides,
+        extract_overrides,
+        override_for,
+        remove_override,
+        set_override,
+        timeline_to_film_html,
+        validate_overrides,
+    )
+    from vicp.core.schemas import Layer, TextSource, Timeline
+
+    tl = Timeline(
+        fps=30,
+        width=320,
+        height=180,
+        duration_f=30,
+        layers=[Layer(id="t", start_f=0, end_f=30, source=TextSource(text="Hi"))],
+    )
+    html = timeline_to_film_html(tl, "t")
+    clip_markup = next(line for line in html.splitlines() if '<div class="clip"' in line)
+    assert clip_markup in html
+
+    # set_override merges into one clip and round-trips through extract_overrides
+    html = set_override(html, "t", {"volume": 0.5})
+    html = set_override(html, "t", {"at": 1.0})
+    assert override_for(html, "t") == {"volume": 0.5, "at": 1.0}
+    assert override_for(html, "missing") == {}
+    assert extract_overrides(html)["edits"] == {"t": {"volume": 0.5, "at": 1.0}}
+    assert clip_markup in html  # re-serialising the block never touches the film markup
+
+    # apply_overrides: overrides win on conflict, existing values survive where omitted
+    merged = apply_overrides(html, {"edits": {"t": {"volume": 0.9}, "u": {"scale": 2.0}}})
+    edits = extract_overrides(merged)["edits"]
+    assert edits["t"] == {"volume": 0.9, "at": 1.0}
+    assert edits["u"] == {"scale": 2.0}
+    assert extract_overrides(merged)["version"] == 1
+
+    # remove_override drops one clip only, and is a no-op without a block
+    removed = remove_override(merged, "t")
+    assert override_for(removed, "t") == {}
+    assert override_for(removed, "u") == {"scale": 2.0}
+    assert remove_override("<html></html>", "t") == "<html></html>"
+
+    # a film without an overrides block gains one; a value cannot close the script tag
+    bare = '<html><head></head><body><div class="clip">t</div></body></html>'
+    assert extract_overrides(bare) == {}
+    with_block = set_override(bare, "t", {"text": "</script>"})
+    assert override_for(with_block, "t") == {"text": "</script>"}
+    assert '<div class="clip">t</div>' in with_block
+
+    # validate: unknown top-level keys, non-dict clips, non-serialisable values
+    assert validate_overrides({"version": 1, "edits": {"t": {"volume": 0.5}}}) == []
+    errors = validate_overrides({"version": "1", "bogus": True, "edits": {"t": 5, "u": {"bad": {1, 2}}}})
+    assert any("bogus" in e for e in errors)
+    assert any("'version'" in e for e in errors)
+    assert any("clip 't'" in e for e in errors)
+    assert any("serialisable" in e for e in errors)
+    assert validate_overrides({"edits": []})
+
+
 def test_budget_modes() -> None:
     # observe: always allowed even when over
     d = decide(BudgetMode.OBSERVE, 10.0, 5.0, 1.0)

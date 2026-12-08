@@ -1366,6 +1366,144 @@ def build_server(svc: Service) -> MCPServer:
         snap = await asyncio.to_thread(saver.save, payload, label)
         return _jsonable({"path": snap.path, "size_bytes": snap.size_bytes, "count": len(saver.list())})  # type: ignore[no-any-return]
 
+    @tool
+    async def stage_skill_parse(text: str) -> dict[str, Any]:
+        """Parse a Markdown stage skill into its stage id, title, instructions, tools and success criteria."""
+        from ..core.stage_skills import parse_skill, validate_skill
+
+        skill = await asyncio.to_thread(parse_skill, text)
+        return _jsonable(  # type: ignore[no-any-return]
+            {
+                "stage": skill.stage,
+                "title": skill.title,
+                "instructions": skill.instructions,
+                "tools": skill.tools,
+                "success_criteria": skill.success_criteria,
+                "errors": validate_skill(skill),
+            }
+        )
+
+    @tool
+    async def backlot_state(project: str, stages: list[dict[str, Any]]) -> dict[str, Any]:
+        """Derive a backlot board state (stage statuses, total cost and duration) from stage entries."""
+        from ..core.backlot_board import derive_state, to_dict
+
+        state = await asyncio.to_thread(derive_state, project, stages)
+        return _jsonable(to_dict(state))  # type: ignore[no-any-return]
+
+    @tool
+    async def checkpoint_status(stage: str, path: str = "") -> dict[str, Any]:
+        """List a stage's checkpoints from a JSON checkpoint store (a scratch store when path is empty)."""
+        from pathlib import Path
+
+        from ..core.checkpoint import CheckpointStore
+
+        store = CheckpointStore(Path(path or "/tmp/vicp-checkpoints"))  # noqa: S108
+        items = await asyncio.to_thread(store.list)
+        return _jsonable(  # type: ignore[no-any-return]
+            {
+                "stage": stage,
+                "found": any(cp.stage == stage for cp in items),
+                "checkpoints": [
+                    {
+                        "stage": cp.stage,
+                        "status": cp.status.value,
+                        "approved": cp.approved,
+                        "data": cp.data,
+                        "updated_at": cp.updated_at,
+                    }
+                    for cp in items
+                ],
+            }
+        )
+
+    @tool
+    async def creative_gate_hold(name: str, reason: str) -> dict[str, Any]:
+        """Hold a creative gate waiting for a chat reply and return its state."""
+        from ..core.creative_gates import CreativeGate, hold, to_dict
+
+        gate = await asyncio.to_thread(hold, CreativeGate(name=name, waiting=False, reason="", answer=None), reason)
+        return _jsonable(to_dict(gate))  # type: ignore[no-any-return]
+
+    @tool
+    async def replay_build(project: str, events: list[dict[str, Any]]) -> dict[str, Any]:
+        """Build a scrubbable replay timeline (time-sorted frames) from production events."""
+        from ..core.replay_run import build_replay, to_dict
+
+        run = await asyncio.to_thread(build_replay, project, events)
+        return _jsonable(  # type: ignore[no-any-return]
+            {
+                **to_dict(run),
+                "count": len(run.frames),
+                "start_s": run.frames[0].timestamp_s if run.frames else 0.0,
+                "end_s": run.frames[-1].timestamp_s if run.frames else 0.0,
+            }
+        )
+
+    @tool
+    async def library_scan(root: str) -> dict[str, Any]:
+        """Scan a library root for productions and list them most recently updated first."""
+        from ..core.library_view import scan_library, sort_by_recent, to_dict
+
+        entries = await asyncio.to_thread(scan_library, root)
+        recent = await asyncio.to_thread(sort_by_recent, entries)
+        return _jsonable({"count": len(recent), "entries": to_dict(recent)})  # type: ignore[no-any-return]
+
+    @tool
+    async def character_design(
+        character_id: str,
+        name: str,
+        palette: list[str] | None = None,
+        style: str = "",
+        silhouette: str = "",
+        proportions: dict[str, float] | None = None,
+        notes: str = "",
+    ) -> dict[str, Any]:
+        """Build and validate a character design (identity, palette, style, silhouette, proportions)."""
+        from ..core.character_design import CharacterDesign, to_dict, validate
+
+        design = CharacterDesign(
+            id=character_id,
+            name=name,
+            palette=palette or [],
+            style=style,
+            silhouette=silhouette,
+            proportions=proportions or {},
+            notes=notes,
+        )
+        errors = await asyncio.to_thread(validate, design)
+        return _jsonable({**to_dict(design), "errors": errors})  # type: ignore[no-any-return]
+
+    @tool
+    async def rig_plan(
+        character_id: str, parts: list[dict[str, Any]], views: list[str] | None = None
+    ) -> dict[str, Any]:
+        """Build and validate a rig plan (named parts with pivots, parents, constraints; views)."""
+        from ..core.rig_plan import from_dict, to_dict, validate
+
+        rig = from_dict({"character_id": character_id, "parts": parts, "views": views or []})
+        errors = await asyncio.to_thread(validate, rig)
+        return _jsonable({**to_dict(rig), "errors": errors})  # type: ignore[no-any-return]
+
+    @tool
+    async def pose_library(character_id: str, poses: list[dict[str, Any]]) -> dict[str, Any]:
+        """Build and validate a character pose library (named poses with joint positions)."""
+        from ..core.pose_library import from_dict, to_dict, validate
+
+        lib = from_dict({"character_id": character_id, "poses": poses})
+        errors = await asyncio.to_thread(validate, lib)
+        return _jsonable({**to_dict(lib), "errors": errors})  # type: ignore[no-any-return]
+
+    @tool
+    async def action_timeline(character_id: str, poses: list[dict[str, Any]], fps: int = 30) -> dict[str, Any]:
+        """Build and validate an action timeline (pose segments with frame ranges) and report its duration."""
+        from ..core.action_timeline import from_dict, to_dict, total_duration_f, validate
+
+        timeline = from_dict({"character_id": character_id, "actions": poses, "fps": fps})
+        errors = await asyncio.to_thread(validate, timeline)
+        result = {**to_dict(timeline), "total_duration_f": total_duration_f(timeline), "errors": errors}
+        return _jsonable(result)  # type: ignore[no-any-return]
+
     # ---------------------------------------------------------------------------------------------- server
     @tool
     async def server_status() -> dict[str, Any]:

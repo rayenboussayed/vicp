@@ -8,6 +8,27 @@ Source: https://github.com/openfilm/openfilm (cloned at `/tmp/opencode/refs/open
 - **vicp mapping**: existing vicp capability or gap.
 - **Deps**: upstream/runtime dependencies.
 
+## Status update (v0.4.80)
+
+The per-row notes below are historical (written at analysis time). Current mapping of the OpenFilm feature set onto vicp:
+
+**Implemented**
+- `film.html` import/export: `vicp/core/film_html.py` (`timeline_to_film_html`, `parse_film_html`, `extract_overrides`) plus the overrides round-trip (`apply_overrides`, `set_override`, `override_for`, `remove_override`, `validate_overrides`).
+- Overrides layer: `vicp/core/overrides.py` (`OverrideStore`).
+- Plugin ecosystem: `vicp/core/plugin_manifest.py` (manifest schema, `discover()` of `*/plugin.json`) and `vicp/core/plugins/`.
+- Vision effects: background removal via `vicp/core/enhance.py` (U2Net/rembg with Pillow fallback), beauty (`vicp/core/beauty.py`), chroma key (`vicp/core/chroma_key.py`).
+- Colour grading / LUTs: `vicp/core/color_grade.py` (`apply_lut`), `color_scopes.py`, `color_match.py`.
+- Captions/words: `vicp/core/subtitle_sync.py`, `caption_styles.py`, `caption_edit.py`, `subtitle_burn.py`, `transcript_edit.py`.
+- Sound mixing: `vicp/core/audio_mixer.py`, `ducking.py`, `loudness.py`.
+- Render: `vicp/core/render.py` (parallel segments, GPU encoder, loudness, ranges).
+
+**Remaining (incremental)**
+- Deterministic browser `frame(t)` page protocol and host clock control - vicp renders on its own Python compositor instead.
+- Compound clips (a film nested as a clip) - partially covered by `precompose.py`.
+- CSS-driven placement/3D pictures - vicp's transform model is data-driven rather than CSS.
+
+---
+
 ## Core film format & rendering
 
 | # | Feature | Description | vicp mapping | Priority | Deps |

@@ -7,12 +7,47 @@ scaffolds so the pipeline runs end-to-end without API keys.
 
 from __future__ import annotations
 
+import shutil
+from pathlib import Path
 from typing import Any
 
 from vicp.core.pipelines.checkpoint import Checkpoint
 from vicp.core.pipelines.runner import StageResult
 from vicp.core.profiles import get_profile
 from vicp.core.qc import slideshow_risk_score
+
+# Caption preset each short-form platform expects when the operator did not name one.
+_CAPTION_BY_PLATFORM: dict[str, str] = {
+    "youtube_shorts": "karaoke",
+    "tiktok": "tiktok",
+    "instagram_reels": "bold_yellow",
+}
+
+
+def _as_float(value: Any, default: float = 0.0) -> float:
+    """Coerce a checkpoint value to float, falling back on ``default``."""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _as_int(value: Any, default: int = 0) -> int:
+    """Coerce a checkpoint value to int, falling back on ``default``."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _mapping(value: Any) -> dict[str, Any]:
+    """Return ``value`` when it is a mapping, else an empty dict (checkpoints carry arbitrary JSON)."""
+    return value if isinstance(value, dict) else {}
+
+
+def _items(value: Any) -> list[Any]:
+    """Return ``value`` when it is a list, else an empty list."""
+    return value if isinstance(value, list) else []
 
 
 def research_handler(cp: Checkpoint) -> StageResult:
@@ -140,46 +175,220 @@ def cinematic_compose_handler(cp: Checkpoint) -> StageResult:
 
 
 def clip_ingest_handler(cp: Checkpoint) -> StageResult:
-    source = cp.data.get("source", "source.mp4")
-    cp.data["ingest"] = {"source": source, "duration_s": 120.0, "scenes": 12}
+    """Probe the source when it exists, count scenes, and parse any transcript."""
+    from vicp.core.media.ffmpeg import FFmpegError, probe
+    from vicp.core.scene_detect import detect_scenes
+    from vicp.core.transcript import parse_transcript
+
+    source = str(cp.data.get("source") or "source.mp4")
+    duration = _as_float(cp.data.get("duration_s"))
+    scenes = _as_int(cp.data.get("scene_count"))
+    path = Path(source)
+    ffprobe = shutil.which("ffprobe")
+    if path.is_file():
+        if ffprobe is not None:
+            try:
+                info = probe(ffprobe, path)
+            except (OSError, FFmpegError):
+                info = {}
+            duration = duration or _as_float((info.get("format") or {}).get("duration"))
+        scenes = detect_scenes(path).count or scenes
+    if duration <= 0:
+        duration = 120.0
+    if scenes <= 0:
+        # No measurable cuts: assume one scene per ten seconds so downstream stages have a count.
+        scenes = max(1, int(duration // 10))
+    raw_transcript = cp.data.get("transcript")
+    cues = parse_transcript(raw_transcript) if isinstance(raw_transcript, str) else []
+    cp.data["ingest"] = {
+        "source": source,
+        "duration_s": round(duration, 3),
+        "scenes": scenes,
+        "cues": len(cues),
+    }
     return StageResult(stage="ingest", ok=True, data=cp.data)
 
 
 def clip_rank_handler(cp: Checkpoint) -> StageResult:
-    from vicp.core.clip_retrieval import ClipCandidate, rank_clips
+    """Rank supplied candidates (or synthetic scene candidates) against the topic."""
+    from vicp.core.clip_retrieval import ClipCandidate, rank_clips, top_k
+    from vicp.core.stock_search import plan_search
 
-    scenes = cp.data.get("ingest", {}).get("scenes", 0)
-    candidates = [
-        ClipCandidate(
-            clip_id=str(i),
-            source="source",
-            url="",
-            tags=[cp.data.get("topic", "topic")],
-            score=round(0.9 - i * 0.05, 2),
-        )
-        for i in range(min(scenes, 8))
-    ]
-    ranked = rank_clips(candidates, cp.data.get("topic", "topic"))
-    cp.data["rank"] = {"candidates": [{"id": c.clip_id, "score": c.score, "relevance": c.relevance} for c in ranked]}
+    topic = str(cp.data.get("topic") or "topic")
+    candidates: list[ClipCandidate] = []
+    raw = cp.data.get("candidates")
+    if isinstance(raw, list):
+        for i, item in enumerate(raw):
+            if not isinstance(item, dict):
+                continue
+            candidates.append(
+                ClipCandidate(
+                    clip_id=str(item.get("id", item.get("clip_id", i))),
+                    source=str(item.get("source", "")),
+                    url=str(item.get("url", "")),
+                    tags=item.get("tags") or [topic],
+                    score=_as_float(item.get("score")),
+                    relevance=_as_float(item.get("relevance")),
+                )
+            )
+    if not candidates:
+        scenes = _as_int(_mapping(cp.data.get("ingest")).get("scenes"))
+        queries = plan_search(topic, "video")
+        sources = [q.source for q in queries] or ["local"]
+        for i in range(min(scenes, 8)):
+            query = queries[i % len(queries)] if queries else None
+            candidates.append(
+                ClipCandidate(
+                    clip_id=str(i),
+                    source=sources[i % len(sources)],
+                    url=query.url if query else "",
+                    tags=[topic, sources[i % len(sources)]],
+                    score=round(0.9 - i * 0.05, 2),
+                )
+            )
+    ranked = rank_clips(candidates, topic)
+    limit = _as_int(cp.data.get("max_clips"), 8)
+    picked = top_k(ranked, limit) if limit > 0 else list(ranked)
+    cp.data["rank"] = {
+        "query": ranked.query,
+        "total": ranked.total,
+        "returned": len(picked),
+        "candidates": [
+            {
+                "id": c.clip_id,
+                "source": c.source,
+                "url": c.url,
+                "tags": c.tags,
+                "score": c.score,
+                "relevance": c.relevance,
+            }
+            for c in picked
+        ],
+    }
     return StageResult(stage="rank", ok=True, data=cp.data)
 
 
 def clip_cut_handler(cp: Checkpoint) -> StageResult:
-    cands = cp.data.get("rank", {}).get("candidates", [])
-    cp.data["cut"] = {
-        "clips": [{"id": c["id"], "start": int(c["id"]) * 10.0, "end": int(c["id"]) * 10.0 + 30.0} for c in cands]
-    }
+    """Spread cuts across the source and snap every boundary to the beat grid when there is one."""
+    from vicp.core.music_sync import snap_cuts_to_beats
+
+    cands = [c for c in _items(_mapping(cp.data.get("rank")).get("candidates")) if isinstance(c, dict)]
+    length = _as_float(cp.data.get("clip_length_s"), 30.0)
+    if length <= 0:
+        length = 30.0
+    source_duration = _as_float(_mapping(cp.data.get("ingest")).get("duration_s"))
+    step = max(length, source_duration / len(cands)) if source_duration > 0 and cands else length
+    clips: list[dict[str, Any]] = []
+    for i, cand in enumerate(cands):
+        start = round(i * step, 3)
+        end = round(start + length, 3)
+        if source_duration > 0:
+            end = min(end, round(source_duration, 3))
+            start = min(start, max(0.0, end - 0.5))
+        clips.append({"id": cand.get("id", str(i)), "start": start, "end": end})
+    beat_grid = cp.data.get("beat_grid")
+    beats = [b for b in _items(_mapping(beat_grid).get("beats_s")) if isinstance(b, (int, float))]
+    snapped = False
+    beats_used = 0
+    off_beat: list[float] = []
+    if beats and clips:
+        boundaries = [t for c in clips for t in (c["start"], c["end"])]
+        plan = snap_cuts_to_beats(boundaries, beats)
+        for i, clip in enumerate(clips):
+            start, end = plan.cuts_s[2 * i], plan.cuts_s[2 * i + 1]
+            # Keep the original pair when snapping would invert or collapse the clip.
+            if start < end:
+                clip["start"], clip["end"] = start, end
+        snapped = plan.snapped
+        beats_used = len(plan.beats_used)
+        off_beat = plan.off_beat
+    cp.data["cut"] = {"clips": clips, "snapped": snapped, "beats_used": beats_used, "off_beat": off_beat}
     return StageResult(stage="cut", ok=True, data=cp.data)
 
 
 def clip_caption_handler(cp: Checkpoint) -> StageResult:
-    clips = cp.data.get("cut", {}).get("clips", [])
-    cp.data["caption"] = {"clips": [{"id": c["id"], "captions": "auto"} for c in clips]}
+    """Pick a caption preset for the platform, emit its ASS header and check cue timing."""
+    from vicp.core.caption_styles import get_style, list_styles, to_ass_header
+    from vicp.core.subtitle_sync import Cue, check_sync
+
+    clips = [c for c in _items(_mapping(cp.data.get("cut")).get("clips")) if isinstance(c, dict)]
+    platform = str(cp.data.get("platform") or "youtube_shorts")
+    requested = str(cp.data.get("caption_style") or _CAPTION_BY_PLATFORM.get(platform, "clean"))
+    style = get_style(requested) or get_style("clean")
+    width = _as_int(cp.data.get("width"), 1080)
+    height = _as_int(cp.data.get("height"), 1920)
+    ass_header = ""
+    if style is not None and width > 0 and height > 0:
+        try:
+            ass_header = to_ass_header(style, width, height)
+        except ValueError:
+            ass_header = ""
+    raw_cues = cp.data.get("cues")
+    cues = (
+        [
+            Cue(start_s=_as_float(c.get("start")), end_s=_as_float(c.get("end")), text=str(c.get("text", "")))
+            for c in raw_cues
+            if isinstance(c, dict)
+        ]
+        if isinstance(raw_cues, list)
+        else []
+    )
+    sync: dict[str, Any] | None = None
+    if cues:
+        report = check_sync(cues)
+        sync = {
+            "ok": report.ok,
+            "cues": report.cues,
+            "overlaps": report.overlaps,
+            "too_short": report.too_short,
+            "too_fast": report.too_fast,
+        }
+    cp.data["caption"] = {
+        "style": style.name if style else None,
+        "available": list_styles(),
+        "ass_header": ass_header,
+        "clips": [
+            {
+                "id": clip.get("id"),
+                "captions": "auto",
+                "style": style.name if style else None,
+                "max_words": style.max_words if style else 0,
+            }
+            for clip in clips
+        ],
+        "sync": sync,
+    }
     return StageResult(stage="caption", ok=True, data=cp.data)
 
 
 def clip_compose_handler(cp: Checkpoint) -> StageResult:
-    cp.data["compose"] = {"outputs": ["clip_0.mp4", "clip_1.mp4"], "qc": "passed"}
+    """Choose the platform loudness profile and score slideshow risk for the batch."""
+    from vicp.core.loudness import get_profile as get_loudness_profile
+    from vicp.core.loudness import loudnorm_filter, validate_profile
+
+    platform = str(cp.data.get("platform") or "youtube_shorts")
+    profile = get_loudness_profile(platform) or get_loudness_profile("youtube_shorts")
+    loudness: dict[str, Any] = {}
+    if profile is not None:
+        loudness = {
+            "profile": profile.name,
+            "target_lufs": profile.target_lufs,
+            "filter": loudnorm_filter(profile),
+            "errors": validate_profile(profile),
+        }
+    clips = [c for c in _items(_mapping(cp.data.get("cut")).get("clips")) if isinstance(c, dict)]
+    outputs = [f"clip_{clip.get('id', i)}.mp4" for i, clip in enumerate(clips)] or ["clip_0.mp4", "clip_1.mp4"]
+    risk = slideshow_risk_score(
+        repetition=min(1.0, len(outputs) / 10.0),
+        weak_motion=0.0 if cp.data.get("beat_grid") else 0.3,
+        shot_intent=0.7 if cp.data.get("beat_grid") else 0.2,
+    )
+    cp.data["compose"] = {
+        "outputs": outputs,
+        "qc": "passed",
+        "loudness": loudness,
+        "slideshow_risk": risk.score,
+    }
     return StageResult(stage="compose", ok=True, data=cp.data)
 
 
@@ -461,37 +670,172 @@ def talking_head_compose_handler(cp: Checkpoint) -> StageResult:
 
 
 def documentary_montage_corpus_handler(cp: Checkpoint) -> StageResult:
-    cp.data["corpus"] = {"sources": ["pexels", "archive_org", "nasa"], "clips": 42}
+    """Index the supplied corpus clips, or plan one from the free stock sources."""
+    from vicp.core.corpus import CorpusClip
+    from vicp.core.corpus.search import CorpusIndex
+    from vicp.core.stock_search import plan_search
+
+    topic = str(cp.data.get("topic") or "topic")
+    clips: list[CorpusClip] = []
+    raw = cp.data.get("corpus_clips")
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict):
+                tags = item.get("tags")
+                clips.append(
+                    CorpusClip(
+                        source=str(item.get("source", "")),
+                        url=str(item.get("url", "")),
+                        duration=_as_float(item.get("duration")),
+                        tags=[str(t) for t in tags] if isinstance(tags, list) else [],
+                    )
+                )
+    if not clips:
+        clips = [CorpusClip(source=q.source, url=q.url, tags=[topic, q.source]) for q in plan_search(topic, "video")]
+    index = CorpusIndex()
+    count = index.build(clips)
+    cp.data["corpus"] = {
+        "sources": sorted({c.source for c in clips}),
+        "clips": count,
+        "index": index.to_json(),
+    }
     return StageResult(stage="corpus", ok=True, data=cp.data)
 
 
 def documentary_montage_search_handler(cp: Checkpoint) -> StageResult:
+    """Search the corpus index for the topic and keep the canonical source URLs."""
+    from vicp.core.corpus.search import CorpusIndex
     from vicp.core.stock_search import plan_search
 
-    topic = cp.data.get("topic", "topic")
-    queries = plan_search(topic, "video")
+    topic = str(cp.data.get("topic") or "topic")
+    index_text = _mapping(cp.data.get("corpus")).get("index")
+    index = CorpusIndex.from_json(index_text) if isinstance(index_text, str) else CorpusIndex()
+    matches = index.search(topic, k=_as_int(cp.data.get("max_hits"), 10)) if index.corpus.size() else []
+    wanted = cp.data.get("stock_sources")
+    sources = [str(s) for s in wanted] if isinstance(wanted, list) else None
+    queries = plan_search(topic, "video", sources=sources)
     cp.data["search"] = {
         "query": topic,
-        "hits": len(queries),
+        "hits": len(matches) if matches else len(queries),
         "sources": [q.source for q in queries],
         "urls": [q.url for q in queries],
+        "matches": [{"source": m.source, "url": m.url, "tags": m.tags} for m in matches],
     }
     return StageResult(stage="search", ok=True, data=cp.data)
 
 
 def documentary_montage_select_handler(cp: Checkpoint) -> StageResult:
-    hits = cp.data.get("search", {}).get("hits", 0)
-    cp.data["select"] = [{"id": i} for i in range(min(hits, 5))]
+    """Rank corpus matches (or planned URLs) and keep the strongest selects."""
+    from vicp.core.clip_retrieval import ClipCandidate, rank_clips, top_k
+
+    topic = str(cp.data.get("topic") or "topic")
+    search_raw = cp.data.get("search")
+    search: dict[str, Any] = search_raw if isinstance(search_raw, dict) else {}
+    candidates: list[ClipCandidate] = []
+    for i, match in enumerate(_items(search.get("matches"))):
+        if isinstance(match, dict):
+            candidates.append(
+                ClipCandidate(
+                    clip_id=str(i),
+                    source=str(match.get("source", "")),
+                    url=str(match.get("url", "")),
+                    tags=match.get("tags") or [topic],
+                    score=0.8,
+                )
+            )
+    if not candidates:
+        urls = _items(search.get("urls"))
+        sources = _items(search.get("sources"))
+        for i, url in enumerate(urls[:8]):
+            candidates.append(
+                ClipCandidate(
+                    clip_id=str(i),
+                    source=str(sources[i]) if i < len(sources) else "",
+                    url=str(url),
+                    tags=[topic],
+                    score=round(0.8 - i * 0.05, 2),
+                )
+            )
+    ranked = rank_clips(candidates, topic)
+    picked = top_k(ranked, _as_int(cp.data.get("max_selects"), 5))
+    cp.data["select"] = [
+        {
+            "id": c.clip_id,
+            "source": c.source,
+            "url": c.url,
+            "tags": c.tags,
+            "score": c.score,
+            "relevance": c.relevance,
+        }
+        for c in picked
+    ]
     return StageResult(stage="select", ok=True, data=cp.data)
 
 
 def documentary_montage_grade_handler(cp: Checkpoint) -> StageResult:
-    cp.data["grade"] = {"look": "filmic", "lut": "doc.ctf"}
+    """Pick the documentary look, and derive colour-match gains when clip stats are supplied."""
+    from vicp.core.color_match import ColorStats, ffmpeg_colorbalance, match_gains, summarize
+
+    look = str(cp.data.get("grade_look") or "filmic")
+    lut = cp.data.get("lut")
+    if lut is None:
+        lut = {"filmic": "doc.ctf", "archival": "sepia.ctf", "neutral": None}.get(look, "doc.ctf")
+    grade: dict[str, Any] = {"look": look, "lut": lut, "match": None, "filter": "", "summary": ""}
+    source_stats = cp.data.get("source_stats")
+    reference_stats = cp.data.get("reference_stats")
+    if isinstance(source_stats, dict) and isinstance(reference_stats, dict):
+
+        def to_stats(value: dict[str, Any]) -> ColorStats:
+            return ColorStats(
+                mean_r=_as_float(value.get("mean_r")),
+                mean_g=_as_float(value.get("mean_g")),
+                mean_b=_as_float(value.get("mean_b")),
+                mean_luma=_as_float(value.get("mean_luma")),
+                std_luma=_as_float(value.get("std_luma")),
+            )
+
+        gains = match_gains(to_stats(source_stats), to_stats(reference_stats))
+        grade["match"] = gains
+        grade["filter"] = ffmpeg_colorbalance(gains)
+        grade["summary"] = summarize(gains)
+    cp.data["grade"] = grade
     return StageResult(stage="grade", ok=True, data=cp.data)
 
 
 def documentary_montage_compose_handler(cp: Checkpoint) -> StageResult:
-    cp.data["compose"] = {"output": "doc_montage.mp4", "qc": "passed"}
+    """Lay out beat-aligned shots, choose the loudness target and score slideshow risk."""
+    from vicp.core.loudness import get_profile as get_loudness_profile
+    from vicp.core.loudness import loudnorm_filter, validate_profile
+    from vicp.core.music_sync import beat_aligned_durations
+
+    platform = str(cp.data.get("platform") or "youtube")
+    profile = get_loudness_profile(platform) or get_loudness_profile("youtube")
+    loudness: dict[str, Any] = {}
+    if profile is not None:
+        loudness = {
+            "profile": profile.name,
+            "target_lufs": profile.target_lufs,
+            "filter": loudnorm_filter(profile),
+            "errors": validate_profile(profile),
+        }
+    beat_grid = cp.data.get("beat_grid")
+    beats = [b for b in _items(_mapping(beat_grid).get("beats_s")) if isinstance(b, (int, float))]
+    duration = _as_float(cp.data.get("duration_s"))
+    shot_plan = beat_aligned_durations(beats, duration) if beats and duration > 0 else []
+    selected = _items(cp.data.get("select"))
+    risk = slideshow_risk_score(
+        repetition=min(1.0, len(selected) / 10.0),
+        weak_motion=0.0 if shot_plan else 0.3,
+        shot_intent=0.7 if shot_plan else 0.2,
+    )
+    cp.data["compose"] = {
+        "output": "doc_montage.mp4",
+        "qc": "passed",
+        "clips": len(selected),
+        "loudness": loudness,
+        "shot_plan_s": shot_plan,
+        "slideshow_risk": risk.score,
+    }
     return StageResult(stage="compose", ok=True, data=cp.data)
 
 

@@ -103,3 +103,108 @@ def test_screening_scenes_endpoint_round_trip(client: TestClient) -> None:
 
     # Leave the shared process-local list empty for the other tests.
     client.post("/api/editors/state/scenes", json={"scenes": []})
+
+
+# ---------------------------------------------------------------------------
+# The three editor pages deepened last release: Screening, Edit and Canvas.
+# ---------------------------------------------------------------------------
+
+
+def test_screening_page_renders_listbox_inspector_and_script_tag(client: TestClient) -> None:
+    r = client.get("/ui/screening")
+    assert r.status_code == 200
+    html = r.text
+    assert 'id="scene-list"' in html
+    assert 'role="listbox"' in html
+    assert 'aria-label="Project scenes"' in html
+    assert 'id="clip-inspector"' in html
+    assert 'id="inspector-scene"' in html
+    assert 'src="/static/screening.js"' in html
+    # Body-block regression guard: this copy only exists in screening.html's body.
+    assert "Paste a film.html to inspect it, scrub its timeline and point at a clip." in html
+
+
+def test_screening_script_is_served_as_javascript(client: TestClient) -> None:
+    r = client.get("/static/screening.js")
+    assert r.status_code == 200
+    assert "javascript" in r.headers["content-type"].lower()
+    assert "renderInspector" in r.text
+    assert "renderScenes" in r.text
+
+
+def test_edit_page_renders_timeline_toolbar_and_actions(client: TestClient) -> None:
+    r = client.get("/ui/edit")
+    assert r.status_code == 200
+    html = r.text
+    assert 'id="tl-toolbar"' in html
+    assert 'role="toolbar"' in html
+    assert 'aria-label="Timeline clip actions"' in html
+    for button_id in ("tl-trim-in", "tl-trim-out", "tl-split", "tl-move-left", "tl-move-right"):
+        assert f'id="{button_id}"' in html, button_id
+    assert 'src="/static/edit_timeline.js"' in html
+    # Body-block regression guard: this copy only exists in edit.html's body.
+    assert "Timeline, grade, subtitles and VO backed by core media. All local." in html
+
+
+def test_edit_timeline_script_is_served_as_javascript(client: TestClient) -> None:
+    r = client.get("/static/edit_timeline.js")
+    assert r.status_code == 200
+    assert "javascript" in r.headers["content-type"].lower()
+    assert "/api/edit/timeline/trim" in r.text
+    assert "/api/edit/timeline/split" in r.text
+    assert "/api/edit/timeline/reorder" in r.text
+
+
+def test_canvas_page_renders_node_palette_and_validate_button(client: TestClient) -> None:
+    r = client.get("/ui/canvas")
+    assert r.status_code == 200
+    html = r.text
+    for kind in ("note", "image", "clip", "voice"):
+        assert f'data-add-node="{kind}"' in html, kind
+    assert 'id="board-validate"' in html
+    assert 'id="board"' in html
+    assert 'src="/static/canvas_board.js"' in html
+    # Body-block regression guard: this copy only exists in canvas.html's body.
+    assert "Planning board: notes, images, clips and voices side by side." in html
+
+
+def test_canvas_board_script_is_served_as_javascript(client: TestClient) -> None:
+    r = client.get("/static/canvas_board.js")
+    assert r.status_code == 200
+    assert "javascript" in r.headers["content-type"].lower()
+    assert "/canvas/validate" in r.text
+    assert "validateBoard" in r.text
+
+
+def test_scenes_state_post_then_get_returns_stored_scenes(client: TestClient) -> None:
+    scenes = [
+        {"scene_id": "intro", "label": "Intro", "start_s": 0.0, "end_s": 3.0, "clip_ids": ["c1"]},
+        {"scene_id": "outro", "label": "Outro", "start_s": 3.0, "end_s": 8.5, "clip_ids": []},
+    ]
+    posted = client.post("/api/editors/state/scenes", json={"scenes": scenes})
+    assert posted.status_code == 200
+    stored = client.get("/api/editors/state/scenes")
+    assert stored.status_code == 200
+    assert stored.json()["scenes"] == scenes
+    # Leave the shared process-local list empty for the other tests.
+    client.post("/api/editors/state/scenes", json={"scenes": []})
+
+
+def test_canvas_validate_reports_the_invalid_node(client: TestClient) -> None:
+    r = client.post(
+        "/api/editors/canvas/validate",
+        json={
+            "nodes": [
+                {"id": "good", "kind": "note", "start": 0, "end": 30},
+                {"id": "bad-node", "kind": "clip", "start": 40, "end": 10},
+            ],
+            "wires": [{"source": "good", "target": "bad-node"}],
+        },
+    )
+    assert r.status_code == 200
+    result = r.json()
+    assert result["ok"] is False
+    errors = [issue for issue in result["issues"] if issue["severity"] == "error"]
+    assert errors
+    assert {issue["node_id"] for issue in errors} == {"bad-node"}
+    assert any("end <= start" in issue["message"] for issue in errors)
