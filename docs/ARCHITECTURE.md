@@ -17,7 +17,7 @@ plus content-addressed blobs.
 ```
                        ┌───────────────────────────────┐
    AI agent ──MCP─────▶│ vicp/server/mcp_server.py     │─┐
-                       │ 142 MCP tools + 1 prompt      │ │
+                       │ 148 MCP tools + 1 prompt      │ │
                        └───────────────────────────────┘ │
                                                          │
                        ┌───────────────────────────────┐ │

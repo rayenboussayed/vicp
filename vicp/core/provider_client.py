@@ -38,6 +38,11 @@ GEMINI_BASE_URL = "https://generativelanguage.googleapis.com"
 XAI_BASE_URL = "https://api.x.ai"
 HEYGEN_BASE_URL = "https://api.heygen.com"
 MUREKA_BASE_URL = "https://api.mureka.ai"
+LUMA_BASE_URL = "https://api.lumalabs.ai"
+PIKA_BASE_URL = "https://api.dev.pika.art"
+IDEOGRAM_BASE_URL = "https://api.ideogram.ai"
+DASHSCOPE_BASE_URL = "https://dashscope.aliyuncs.com"
+ASSEMBLYAI_BASE_URL = "https://api.assemblyai.com"
 
 PROVIDER_BASE_URLS: dict[str, str] = {
     "fal": FAL_BASE_URL,
@@ -50,6 +55,11 @@ PROVIDER_BASE_URLS: dict[str, str] = {
     "grok": XAI_BASE_URL,
     "heygen": HEYGEN_BASE_URL,
     "mureka": MUREKA_BASE_URL,
+    "luma": LUMA_BASE_URL,
+    "pika": PIKA_BASE_URL,
+    "ideogram": IDEOGRAM_BASE_URL,
+    "dashscope": DASHSCOPE_BASE_URL,
+    "assemblyai": ASSEMBLYAI_BASE_URL,
 }
 
 # Endpoint path per (provider, capability); the same pairs the adapters declare.
@@ -71,6 +81,11 @@ PROVIDER_ENDPOINTS: dict[tuple[str, str], str] = {
     ("heygen", "video_gen"): "/v2/video/generate",
     ("heygen", "tts"): "/v3/models/audio/tts",
     ("mureka", "music"): "/v1/song/generate",
+    ("luma", "video_gen"): "/dream-machine/v1/generations",
+    ("pika", "video_gen"): "/v1/media/pika/pika-2.5/text-to-video",
+    ("ideogram", "image_gen"): "/v2/image/generate/ideogram-4-5",
+    ("dashscope", "tts"): "/api/v1/services/aigc/multimodal-generation/generation",
+    ("assemblyai", "stt"): "/v2/transcript",
 }
 
 # Header name and value prefix carrying the key, per provider.
@@ -86,6 +101,12 @@ _AUTH_HEADERS: dict[str, tuple[str, str]] = {
     "grok": ("Authorization", "Bearer "),
     "heygen": ("X-Api-Key", ""),
     "mureka": ("Authorization", "Bearer "),
+    "luma": ("Authorization", "Bearer "),
+    "pika": ("X-API-Key", ""),
+    "ideogram": ("Api-Key", ""),
+    "dashscope": ("Authorization", "Bearer "),
+    # AssemblyAI takes the key raw in Authorization, with no scheme.
+    "assemblyai": ("Authorization", ""),
 }
 
 # Non-secret headers every request to a provider carries (API version pins).
@@ -93,7 +114,7 @@ _PROVIDER_HEADERS: dict[str, dict[str, str]] = {
     "runway": {"X-Runway-Version": "2024-11-06"},
 }
 
-_SECRET_HEADER_NAMES = frozenset({"authorization", "xi-api-key", "x-api-key", "x-goog-api-key"})
+_SECRET_HEADER_NAMES = frozenset({"authorization", "xi-api-key", "x-api-key", "x-goog-api-key", "api-key"})
 _AUDIO_CAPABILITIES = frozenset({"tts", "music", "sfx"})
 
 # Where a provider's asset reference hides, best key first, per capability (generic fallback).
@@ -124,6 +145,10 @@ _RESPONSE_PATHS: dict[tuple[str, str], tuple[tuple[str, ...], ...]] = {
     ("heygen", "video_gen"): (("data", "video_url"), ("data", "url")),
     ("heygen", "tts"): (("data", "audio_url"), ("audio_url",)),
     ("mureka", "music"): (("choices", _WILDCARD, "url"), ("choices", _WILDCARD, "audio_url")),
+    ("luma", "video_gen"): (("assets", "video"),),
+    ("pika", "video_gen"): (("output", "video", "url"),),
+    ("ideogram", "image_gen"): (("data", _WILDCARD, "url"),),
+    ("dashscope", "tts"): (("output", "audio", "url"),),
 }
 
 # Scalar response fields copied into meta when present (booleans are skipped).
@@ -228,7 +253,7 @@ def _find_url(provider: str, capability: str, data: dict[str, Any]) -> str | Non
         url = _walk(data, path)
         if url:
             return url
-    for key in _URL_KEYS[capability]:
+    for key in _URL_KEYS.get(capability, ()):
         if key in data:
             url = _nested_url(data[key])
             if url:

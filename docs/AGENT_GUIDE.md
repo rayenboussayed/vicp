@@ -74,7 +74,7 @@ dashboard POSTs need htmx's `HX-Request` header. Backlot also exposes
 
 ## 3. MCP tools by area
 
-142 tools plus the `explainer_video` prompt exist in `vicp/server/mcp_server.py`.
+148 tools plus the `explainer_video` prompt exist in `vicp/server/mcp_server.py`.
 
 ### Sessions and assets
 `session_create`, `session_info`, `session_list`, `asset_import`, `asset_list`
@@ -84,7 +84,7 @@ dashboard POSTs need htmx's `HX-Request` header. Backlot also exposes
 
 ### Timeline
 `timeline_save`, `timeline_get`, `preview_frame`, `still_save`, `timeline_summary`,
-`timeline_trim`
+`timeline_trim`, `timeline_overrides_apply`
 
 ### Render and jobs
 `render`, `job_status`, `job_cancel`
@@ -133,7 +133,8 @@ dashboard POSTs need htmx's `HX-Request` header. Backlot also exposes
 `bundle_build`, `audio_ducking_plan`, `thumbnails_plan`, `publish_chapters`,
 `publish_metadata`, `publish_loudness`, `watermark_args`, `publish_localize`,
 `publish_render_report`, `publish_log_entry`, `version_diff`, `version_list`, `version_restore`,
-`version_merge`, `storyboard_shot_list`, `film_html_parse`, `film_html_overrides`
+`version_merge`, `storyboard_shot_list`, `film_html_parse`, `film_html_overrides`,
+`film_html_export`, `film_overrides_apply`
 
 ### Scoring, budget and operations
 `score_provider`, `select_provider`, `budget_mode_decide`, `slideshow_risk`,
@@ -143,10 +144,11 @@ dashboard POSTs need htmx's `HX-Request` header. Backlot also exposes
 `platform_profile_list`, `profile_get`, `env_parse`, `plugin_discover`
 
 ### Editor state, transport and commands
-`editor_state`, `editor_commands`, `duration_resolve`, `frame_protocol_parse`
+`editor_state`, `editor_state_transport`, `editor_commands`, `editor_command_search`,
+`duration_resolve`, `frame_protocol_parse`
 
 ### Editor media, interchange and analysis
-`chroma_key_filter`, `beauty_filter`, `proxy_plan`, `multicam_plan`, `face_tracks`,
+`chroma_key_filter`, `beauty_filter`, `proxy_plan`, `proxy_media_plan`, `multicam_plan`, `face_tracks`,
 `interchange_edl`, `interchange_fcpxml`, `waveform_peaks`, `keyframes_evaluate`,
 `autosave_snapshot`
 

@@ -169,6 +169,11 @@ PROVIDER_ENV_KEYS: dict[str, str] = {
     "grok": "XAI_API_KEY",
     "heygen": "HEYGEN_API_KEY",
     "mureka": "MUREKA_API_KEY",
+    "luma": "LUMA_API_KEY",
+    "pika": "PIKA_API_KEY",
+    "ideogram": "IDEOGRAM_API_KEY",
+    "dashscope": "DASHSCOPE_API_KEY",
+    "assemblyai": "ASSEMBLYAI_API_KEY",
 }
 
 # Small default JSON bodies per capability, used when a caller has no payload yet. They are

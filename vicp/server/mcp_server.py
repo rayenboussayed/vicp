@@ -755,6 +755,27 @@ def build_server(svc: Service) -> MCPServer:
         return _jsonable(await asyncio.to_thread(summary, updated))  # type: ignore[no-any-return]
 
     @tool
+    async def timeline_overrides_apply(timeline: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
+        """Apply hand edits (text, transform, fade, volume, split_at) on top of a timeline and report the
+        resulting layer count, the changed layer ids and the override keys this schema cannot honour."""
+        from ..core.overrides import apply_overrides, unsupported_overrides
+        from ..core.schemas import Timeline
+
+        def run() -> dict[str, Any]:
+            tl = Timeline.model_validate(timeline)
+            edits = {key: value for key, value in overrides.items() if isinstance(value, dict)}
+            updated = apply_overrides(tl, edits)
+            before = {layer.id: layer for layer in tl.layers}
+            after = {layer.id: layer for layer in updated.layers}
+            return {
+                "layers": len(updated.layers),
+                "changed": sorted(layer_id for layer_id, layer in after.items() if before.get(layer_id) != layer),
+                "unsupported": unsupported_overrides(edits),
+            }
+
+        return _jsonable(await asyncio.to_thread(run))  # type: ignore[no-any-return]
+
+    @tool
     async def analysis_image_metrics(path: str) -> dict[str, Any]:
         """Compute sharpness, brightness, contrast, colorfulness and exposure issues for an image."""
         from ..core.image_metrics import analyze_image
@@ -1194,6 +1215,26 @@ def build_server(svc: Service) -> MCPServer:
         return _jsonable(await asyncio.to_thread(extract_overrides, html))  # type: ignore[no-any-return]
 
     @tool
+    async def film_html_export(timeline: dict[str, Any], title: str = "film") -> dict[str, Any]:
+        """Render a validated timeline to a minimal film.html document (clips, tracks, audio, overrides)."""
+        from ..core.film_html import timeline_to_film_html
+        from ..core.schemas import Timeline
+
+        html = await asyncio.to_thread(lambda: timeline_to_film_html(Timeline.model_validate(timeline), title))
+        return {"html": html, "chars": len(html)}
+
+    @tool
+    async def film_overrides_apply(html: str, overrides: dict[str, Any]) -> dict[str, Any]:
+        """Merge an overrides document into a film.html and return the resulting overrides block."""
+        from ..core.film_html import apply_overrides, extract_overrides
+
+        def run() -> dict[str, Any]:
+            updated = apply_overrides(html, overrides)
+            return {"overrides": extract_overrides(updated), "chars": len(updated)}
+
+        return _jsonable(await asyncio.to_thread(run))  # type: ignore[no-any-return]
+
+    @tool
     async def score_provider(
         provider: str, dims: dict[str, float], weights: dict[str, float] | None = None
     ) -> dict[str, Any]:
@@ -1313,6 +1354,25 @@ def build_server(svc: Service) -> MCPServer:
         return _jsonable({**to_dict(state), "undo_label": label})  # type: ignore[no-any-return]
 
     @tool
+    async def editor_state_transport(duration_f: int, action: str, frame: int = 0, rate: float = 1.0) -> dict[str, Any]:
+        """Transport state after one action (play, pause, seek, rate) on a timeline of duration_f frames."""
+        from ..core.editor_state import new_state, pause, play, seek, set_rate, to_dict
+
+        state = new_state(duration_f)
+        match action:
+            case "play":
+                state = play(state)
+            case "pause":
+                state = pause(state)
+            case "seek":
+                state = seek(state, frame)
+            case "rate":
+                state = set_rate(state, rate)
+            case _:
+                raise ValueError(f"unknown transport action {action!r} (play, pause, seek, rate)")
+        return _jsonable(to_dict(state))  # type: ignore[no-any-return]
+
+    @tool
     async def chroma_key_filter(
         color: tuple[int, int, int] = (0, 255, 0), similarity: float = 0.1, blend: float = 0.1, despill: float = 0.5
     ) -> dict[str, Any]:
@@ -1340,6 +1400,23 @@ def build_server(svc: Service) -> MCPServer:
 
         spec = await asyncio.to_thread(proxy_plan_spec, source_width, source_height, preset)
         return _jsonable(to_dict(spec))  # type: ignore[no-any-return]
+
+    @tool
+    async def proxy_media_plan(source_width: int, source_height: int, preset: str = "half") -> dict[str, Any]:
+        """Plan a proxy encode for a source frame: target size, codec, encoder, ffmpeg args and validation."""
+        from ..core.proxy_media import ENCODERS, ffmpeg_args, to_dict, validate
+        from ..core.proxy_media import plan as proxy_plan_spec
+
+        def run() -> dict[str, Any]:
+            spec = proxy_plan_spec(source_width, source_height, preset)
+            return {
+                **to_dict(spec),
+                "encoder": ENCODERS.get(spec.codec, spec.codec),
+                "ffmpeg_args": ffmpeg_args(spec, "source.mp4", "proxy.mp4"),
+                "errors": validate(spec),
+            }
+
+        return _jsonable(await asyncio.to_thread(run))  # type: ignore[no-any-return]
 
     @tool
     async def multicam_plan(
@@ -1394,6 +1471,14 @@ def build_server(svc: Service) -> MCPServer:
         from ..core.editor_commands import COMMANDS, search, to_dict
 
         hits = await asyncio.to_thread(search, query) if query else COMMANDS
+        return _jsonable({"commands": [to_dict(c) for c in hits]})  # type: ignore[no-any-return]
+
+    @tool
+    async def editor_command_search(query: str) -> dict[str, Any]:
+        """Search the editor command palette by id, label or category (case-insensitive)."""
+        from ..core.editor_commands import search, to_dict
+
+        hits = await asyncio.to_thread(search, query)
         return _jsonable({"commands": [to_dict(c) for c in hits]})  # type: ignore[no-any-return]
 
     @tool

@@ -192,6 +192,166 @@ def test_enhance_available() -> None:
     assert "ok" in r3
 
 
+def test_matting_plan_mapping() -> None:
+    from vicp.core.enhance import MattingQuality, plan_matting
+
+    fast = plan_matting(MattingQuality.FAST)
+    high = plan_matting(MattingQuality.HIGH)
+    ultra = plan_matting(MattingQuality.ULTRA)
+    assert fast["model"] == "u2netp"
+    assert fast["refine_edges"] is False and fast["feather_px"] == 0
+    assert high["model"] == "u2net"
+    assert high["refine_edges"] is False and high["feather_px"] > 0
+    assert ultra["model"] == "isnet"
+    assert ultra["refine_edges"] is True
+    assert len({fast["describe"], high["describe"], ultra["describe"]}) == 3
+    assert plan_matting() == high
+    # Each call returns a copy: callers cannot corrupt the mapping.
+    high["model"] = "tampered"
+    assert plan_matting(MattingQuality.HIGH)["model"] == "u2net"
+
+
+def test_matting_plan_validates_quality() -> None:
+    from vicp.core.enhance import plan_matting
+
+    with pytest.raises(ValueError, match="matting quality"):
+        plan_matting("amazing")
+    with pytest.raises(ValueError, match="matting quality"):
+        remove_background("/x.png", quality="amazing")
+
+
+def test_remove_background_quality_modes_produce_rgba(tmp_path: Path, monkeypatch) -> None:
+    from PIL import Image
+
+    from vicp.core.enhance import MattingQuality, remove_background
+
+    src = tmp_path / "src.png"
+    Image.new("RGB", (24, 24), (255, 255, 255)).save(src)
+
+    def fake_run_onnx(image, spec, cache_dir):
+        mask = Image.new("L", image.size, 0)
+        mask.paste(255, (6, 6, 18, 18))
+        return mask
+
+    monkeypatch.setattr("vicp.core.enhance.onnx_available", lambda: True)
+    monkeypatch.setattr("vicp.core.enhance.run_onnx", fake_run_onnx)
+
+    tools = set()
+    for quality in MattingQuality:
+        out = tmp_path / f"{quality.value}.png"
+        result = remove_background(str(src), output=str(out), quality=quality)
+        assert result["ok"] is True
+        assert result["path"] == str(out)
+        tools.add(result["tool"])
+        with Image.open(out) as img:
+            assert img.mode == "RGBA"
+            assert img.size == (24, 24)
+    assert tools == {"onnx-u2netp", "onnx-u2net", "onnx-isnet"}
+
+
+def test_remove_background_alpha_refinement_changes_mask(tmp_path: Path, monkeypatch) -> None:
+    from PIL import Image
+
+    from vicp.core.enhance import MattingQuality, remove_background
+
+    src = tmp_path / "src.png"
+    Image.new("RGB", (32, 32), (255, 255, 255)).save(src)
+
+    def fake_run_onnx(image, spec, cache_dir):
+        mask = Image.new("L", image.size, 0)
+        mask.paste(255, (8, 8, 24, 24))
+        return mask
+
+    monkeypatch.setattr("vicp.core.enhance.onnx_available", lambda: True)
+    monkeypatch.setattr("vicp.core.enhance.run_onnx", fake_run_onnx)
+
+    def soft_pixels(quality: MattingQuality) -> int:
+        out = tmp_path / f"edge-{quality.value}.png"
+        assert remove_background(str(src), output=str(out), quality=quality)["ok"] is True
+        with Image.open(out) as img:
+            return sum(1 for value in img.getchannel("A").getdata() if 0 < value < 255)
+
+    fast = soft_pixels(MattingQuality.FAST)
+    high = soft_pixels(MattingQuality.HIGH)
+    ultra = soft_pixels(MattingQuality.ULTRA)
+    assert fast == 0  # a hard mask, no feather
+    assert high > fast  # the light feather creates a soft ramp
+    assert ultra > fast  # refinement keeps a soft edge
+
+
+def test_remove_background_falls_back_when_model_missing(tmp_path: Path, monkeypatch) -> None:
+    from PIL import Image
+
+    from vicp.core.enhance import remove_background
+
+    src = tmp_path / "src.png"
+    Image.new("RGB", (8, 8), (255, 255, 255)).save(src)
+    tried: list[str] = []
+
+    def fake_run_onnx(image, spec, cache_dir):
+        tried.append(spec.name)
+
+    monkeypatch.setattr("vicp.core.enhance.onnx_available", lambda: True)
+    monkeypatch.setattr("vicp.core.enhance.run_onnx", fake_run_onnx)
+
+    result = remove_background(str(src), output=str(tmp_path / "out.png"))
+    assert result["ok"] is True and result["tool"] == "pillow-keying"
+    assert tried == ["u2net"]  # nothing cached: the planned model is attempted
+
+
+def test_remove_background_uses_next_available_model(tmp_path: Path, monkeypatch) -> None:
+    from PIL import Image
+
+    from vicp.core.enhance import MattingQuality, remove_background
+    from vicp.core.enhance.onnx_runner import ENHANCE_MODELS
+
+    src = tmp_path / "src.png"
+    Image.new("RGB", (16, 16), (255, 255, 255)).save(src)
+    # isnet (the ULTRA model) is not cached; u2net is.
+    u2net_spec = ENHANCE_MODELS["u2net"]
+    cached = tmp_path / u2net_spec.name / Path(u2net_spec.filename).name
+    cached.parent.mkdir(parents=True)
+    cached.write_bytes(b"placeholder")
+    tried: list[str] = []
+
+    def fake_run_onnx(image, spec, cache_dir):
+        tried.append(spec.name)
+        return Image.new("L", image.size, 200)
+
+    monkeypatch.setattr("vicp.core.enhance.onnx_available", lambda: True)
+    monkeypatch.setattr("vicp.core.enhance.run_onnx", fake_run_onnx)
+
+    result = remove_background(str(src), output=str(tmp_path / "out.png"), quality=MattingQuality.ULTRA)
+    assert result["tool"] == "onnx-u2net"
+    assert tried == ["u2net"]
+
+
+def test_remove_background_default_is_backward_compatible(tmp_path: Path, monkeypatch) -> None:
+    from PIL import Image
+
+    from vicp.core.enhance import MattingQuality, remove_background
+
+    src = tmp_path / "src.png"
+    img = Image.new("RGB", (16, 16), (255, 255, 255))
+    img.paste((30, 60, 90), (4, 4, 12, 12))
+    img.save(src)
+
+    def fake_run_onnx(image, spec, cache_dir):
+        mask = Image.new("L", image.size, 0)
+        mask.paste(255, (4, 4, 12, 12))
+        return mask
+
+    monkeypatch.setattr("vicp.core.enhance.onnx_available", lambda: True)
+    monkeypatch.setattr("vicp.core.enhance.run_onnx", fake_run_onnx)
+
+    default = remove_background(str(src), output=str(tmp_path / "default.png"))
+    explicit = remove_background(str(src), output=str(tmp_path / "explicit.png"), quality=MattingQuality.HIGH)
+    assert default["tool"] == explicit["tool"] == "onnx-u2net"
+    assert (tmp_path / "default.png").read_bytes() == (tmp_path / "explicit.png").read_bytes()
+    # The historical output naming is unchanged when no output path is given.
+    assert Path(remove_background(str(src))["path"]) == src.with_name("src_nobg.png")
+
+
 def test_audio_mixer_filter() -> None:
     plan = MixPlan(tracks=[Track(path="a.wav", gain_db=2.0, fade_in_s=0.5), Track(path="b.wav")])
     f = plan.ffmpeg_filter()

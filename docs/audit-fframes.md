@@ -1,5 +1,7 @@
 # Audit: `docs/feature-matrix-fframes.md` against the vicp code
 
+Refreshed at v0.4.96 against the codebase; rows verified individually.
+
 Systematic, row-by-row audit of the fframes feature matrix (79 rows) against `vicp/core/`,
 `vicp/server/` and the web editor assets. Every claim below was checked with `grep`/`ls`/file reads;
 no module or function is cited unless it exists in the tree.
@@ -25,28 +27,28 @@ Verification at audit time: `ruff check vicp tests` -> all checks passed;
 
 | Status | Count |
 |---|---|
-| implemented | 10 |
-| partial | 39 |
+| implemented | 40 |
+| partial | 19 |
 | out-of-scope | 12 |
-| missing | 18 |
+| missing | 8 |
 | **Total rows** | **79** |
 
 By section:
 
 | Section | Rows | implemented | partial | out-of-scope | missing |
 |---|---|---|---|---|---|
-| Core rendering model | 1-7 | 2 | 5 | 0 | 0 |
-| Animation & text | 8-12 | 2 | 3 | 0 | 0 |
-| Media & assets | 13-21 | 4 | 3 | 0 | 2 |
-| Shaders, 3D, GPU | 22-27 | 0 | 2 | 3 | 1 |
-| Audio | 28-33 | 0 | 6 | 0 | 0 |
-| Preview, scrubbing, UX | 34-39 | 0 | 3 | 2 | 1 |
-| CLI & inspection | 40-49 | 1 | 8 | 0 | 1 |
-| Batch render & scaffolding | 50-53 | 0 | 1 | 1 | 2 |
+| Core rendering model | 1-7 | 7 | 0 | 0 | 0 |
+| Animation & text | 8-12 | 5 | 0 | 0 | 0 |
+| Media & assets | 13-21 | 8 | 1 | 0 | 0 |
+| Shaders, 3D, GPU | 22-27 | 1 | 1 | 3 | 1 |
+| Audio | 28-33 | 5 | 1 | 0 | 0 |
+| Preview, scrubbing, UX | 34-39 | 2 | 2 | 2 | 0 |
+| CLI & inspection | 40-49 | 5 | 5 | 0 | 0 |
+| Batch render & scaffolding | 50-53 | 2 | 1 | 1 | 0 |
 | Captions & subtitles | 54-56 | 1 | 2 | 0 | 0 |
-| Audio visualization & Lottie | 57-59 | 0 | 0 | 0 | 3 |
-| Examples | 60-73 | 0 | 4 | 4 | 6 |
-| Preview UX details | 74-79 | 0 | 2 | 2 | 2 |
+| Audio visualization & Lottie | 57-59 | 1 | 1 | 0 | 1 |
+| Examples | 60-73 | 1 | 4 | 4 | 5 |
+| Preview UX details | 74-79 | 2 | 1 | 2 | 1 |
 
 The pattern: the pure-data / contract layer of fframes has been ported well (SVG tree, keyframes and
 easings, media directory, duration kinds, scene planning, contact sheets, audio mixing). The gaps
@@ -62,34 +64,34 @@ the native GPU player, shaders, in-process 3D or a browser runtime.
 |---|---|---|---|---|
 | 1 | Rust SVG tree per frame | implemented | `vicp/core/svg_scene.py`: `SvgNode` (L20), `render()` (L106), `validate()` (L123); exercised by `tests/unit/test_svg_scene.py` | Python analog: a frame is a plain tree serialised to SVG. Determinism comes from pure functions; no thread-per-frame execution model. |
 | 2 | `svgr!` macro | implemented | `vicp/core/svg_scene.py`: `svg`/`rect`/`circle`/`text`/`group`/`path` factories, `_has_marker()` (L139), `static_hash()` (L154), `SubtreeCache` (L184) | Factories + `{...}` marker detection + static-subtree hashing cover the macro's semantics. Compile-time codegen does not apply in Python; callers interpolate values directly. |
-| 3 | `Video` trait | partial | `vicp/core/video_spec.py`: `VideoSpec` (L38), `FrameContext` (L59), `frame_context()` (L153); `vicp/core/render/__init__.py`: `FrameRenderer` protocol (L9) | Missing: one unified `Video` abstraction exposing `render_frame()`, `define_scenes()` and `audio()` (the pieces exist separately), and `FrameContext.get_lottie()`. |
-| 4 | `Duration` / `AudioTimestamp` | partial | `vicp/core/duration.py`: all five kinds (`seconds`, `frames`, `from_audio`, `from_video`, `auto`), `resolve()` (L77), `add`/`sub` (L121/L133), `to_frames()` (L140); MCP `duration_resolve` | Missing: the `AudioTimestamp` variants (`Second`, `Frame`, `Time`, `Eof`, `DurationOfAudio`). Media lengths must be supplied by the caller, not probed. |
-| 5 | `Frame` / `FFramesContext` | partial | `vicp/core/video_spec.py`: `FrameContext` with `get_image` (L76), `get_audio` (L80), `get_subtitles` (L84), `get_video` (L88), `text_context()` (L172) | Missing: `get_lottie()`. Media resolution returns validated paths, not decoded pixels/samples; scene info is only `scene_name`. |
-| 6 | `Scene` trait | partial | `vicp/core/scene_graph.py`: `Scene` (L21), `plan_scenes()` (L54, overlap cross-fades), `scene_at()` (L96), `auto_duration()` (L108), `validate()` (L118) | Missing: renderer integration - no `ctx.render_scenes` and no `get_scene_info`; scenes are a planning model only (nothing outside the module calls `plan_scenes`; only `docs/ARCHITECTURE.md` mentions it). |
-| 7 | `RenderOptions` / `Previewer` | partial | `vicp/core/render/__init__.py`: `RenderJob`/`SceneMarker`; `vicp/core/media/render.py`: `RenderSpec.start_f/end_f`, `render()` (L157) slices audio to the range; `Compositor` caches fonts/images across frames | Missing: the `Previewer` (interactive preview object) and caches that outlive one render. Range render with matching audio is implemented. |
+| 3 | `Video` trait | implemented | `vicp/core/video_spec.py`: `Video` Protocol (L167: `duration`, `audio`, `render_frame`, `define_scenes`), `SpecVideo` (L206), `validate_video` (L282), `frame_context` (L318); `vicp/core/render/__init__.py`: `FrameRenderer` protocol (L9) | `FrameContext.get_lottie()` exists too (L116). The protocol is runtime-checkable over `VideoSpec`/`FrameContext`. |
+| 4 | `Duration` / `AudioTimestamp` | implemented | `vicp/core/duration.py`: all five kinds (`seconds`, `frames`, `from_audio`, `from_video`, `auto`), `resolve()` (L84), `add`/`sub` (L181/L193), `to_frames()` (L200); `AudioTimestamp` (L259) with `second`/`frame`/`time`/`eof`/`duration_of_audio`, `resolve_ts` (L315), `compare` (L348); `probe_duration` (L128) and `resolve_media` (L154) read media lengths; MCP `duration_resolve` | All five timestamp variants exist and media lengths can be probed instead of supplied by the caller. |
+| 5 | `Frame` / `FFramesContext` | implemented | `vicp/core/video_spec.py`: `FrameContext` with `get_image` (L76), `get_audio` (L80), `get_subtitles` (L84), `get_video` (L88), `get_video_synced` (L99), `get_lottie` (L116), `text_context()` (L381) | Media resolution returns validated paths (and Lottie returns rendered SVG markup); decoding stays in the compositor. |
+| 6 | `Scene` trait | implemented | `vicp/core/scene_graph.py`: `Scene` (L28), `plan_scenes()` (L61, overlap cross-fades), `scene_at()` (L103), `auto_duration()` (L115), `validate()` (L125), `get_scene_info()` (L161), `render_scenes()` (L186); MCP `scene_render_info`; `examples/scene_plan.py` renders a cross-faded contact sheet through a fake compositor | Renderer integration exists: `render_scenes` draws a plan through any compositor and `get_scene_info` is exposed as a tool. |
+| 7 | `RenderOptions` / `Previewer` | implemented | `vicp/core/render/__init__.py`: `RenderJob`/`SceneMarker`; `vicp/core/media/render.py`: `RenderSpec.start_f/end_f`, `render()` (L157) slices audio to the range; `vicp/core/previewer.py`: `PreviewOptions` (L24), `Previewer` (L54) with an LRU frame cache, cursor (`next`/`prev`), `stats` and `clear`; `examples/preview_frames.py` | A reusable interactive preview object exists on top of `Compositor`, sharing its source caches across frames. |
 
 ## Animation & text
 
 | # | Feature | Status | Evidence | Notes |
 |---|---|---|---|---|
-| 8 | `timeline!` + `frame.animate` | partial | `vicp/core/keyframes.py`: `Keyframe` (L212), `KeyframeTrack` (L227), `track()` (L246), `interpolate()` (L259), `animate()` (L282); `vicp/core/schemas.py`: `Keyframe` (L97); `vicp/core/media/compositor.py`: `interpolate()` (L60), `state()` (L483); MCP `keyframes_evaluate` | Missing: the declarative `timeline!` DSL (`at start [=> end \| , duration d], animate from => to`) and `animate_loop` time wrapping. Keyframe sampling itself works. |
+| 8 | `timeline!` + `frame.animate` | implemented | `vicp/core/keyframes.py`: `Keyframe` (L213), `KeyframeTrack` (L228), `track()` (L247), `interpolate()` (L260), `animate()` (L314), `animate_loop()` (L283), `TimelineBuilder` (L371) with `at()`/`animate()`/`loop()`; `vicp/core/schemas.py`: `Keyframe` (L97); `vicp/core/media/compositor.py`: `interpolate()` (L60), `state()` (L483); `TimelineBuilder` used by `vicp/core/pipelines/handlers.py` (animation and explainer compose); MCP `keyframes_evaluate` | The declarative track builder and the looping sampler exist beside keyframe sampling. |
 | 9 | Easings | implemented | `vicp/core/keyframes.py`: `EASINGS` (L194) with linear/ease_in/ease_out/ease_in_out/step plus `spring()` (L165, settle time L139) and `cubic_bezier()` (L53); `vicp/core/media/easing.py`: `EASES` (L48), `ease()` (L80) | All six fframes easings exist, including spring with computed settle time and CSS-style cubic-bezier; the media layer adds 23 more curves. |
 | 10 | `Transform` | implemented | `vicp/core/schemas.py`: `Transform` (L85), `Keyframe` x/y/scale/rotation/opacity (L97); `vicp/core/media/compositor.py`: `interpolate()` (L60), `state()` (L483) | Translate-like x/y, rotation, scale and opacity are animated per frame. |
-| 11 | Text measurement | partial | `vicp/core/text_layout.py`: `FontQuery` (L44), `measure()` (L95), `break_lines()` (L121), `fit()` (L155), `ellipsis()` (L171), `align()` (L187) | Missing: `TextAlign`/`TextOverflow` as types - alignment is a string argument and only the Ellipsis overflow mode exists (no Clip or Marker). Measurement falls back to a heuristic when no font file is given. |
-| 12 | `Color` | partial | `vicp/core/palettes.py`: `validate_hex()` (L50), `blend()` (L64); `vicp/core/media/colors.py`: `rgba()` | Hex strings and RGBA parsing only; no linear/sRGB colour value type and no animatable colour attribute. |
+| 11 | Text measurement | implemented | `vicp/core/text_layout.py`: `FontQuery` (L63), `TextAlign` (L39)/`TextOverflow` (L31), `measure()` (L122), `break_lines()` (L148), `fit()` (L182), `ellipsis()` (L198), `overflow()` (L228: Ellipsis/Clip/Marker), `align()` (L214), `layout_block()` (L311) | Alignment is a typed mode and all three overflow modes exist; measurement still falls back to a heuristic when no font file is given. |
+| 12 | `Color` | implemented | `vicp/core/color.py`: `Color` (L48) with hex/RGB parsing, sRGB↔linear conversion and channel validation; `animated(colors, track)` (L176) samples a colour per keyframe value | A linear/sRGB colour value type exists and can be animated through `KeyframeTrack`. |
 
 ## Media & assets
 
 | # | Feature | Status | Evidence | Notes |
 |---|---|---|---|---|
-| 13 | `include_media_dir!` macro | partial | `vicp/core/media_dir.py`: `embed_plan()` (L129), `stereo_decode_plan()` (L150), `MediaDirectory` | Missing: actual embedding - files stay on disk at runtime (nothing to compile into). Fonts are registered by file name in `vicp/core/fonts.py`, not by family from an embedded folder. |
+| 13 | `include_media_dir!` macro | implemented | `vicp/core/media_dir.py`: `MediaDirectory` (L144), `register_fonts()` (L121, family+style from the file stem), `embed_plan()` (L129), `embed_markup()` (renders `@font-face` blocks plus the asset list), `stereo_decode_plan()` / `decode_audio()` (ffmpeg decode step) | There is nothing to compile into in Python, but the embed plan, family-based font registration and audio decode step are real functions. |
 | 14 | `MediaDirectory` (runtime folder) | implemented | `vicp/core/media_dir.py`: `MediaDirectory` (L65) with `scan()` (L99), `get()` (L104), `by_kind()` (L117), `manifest()` (L121); path-escape guards | Runtime folder that re-reads on every lookup; `process_media_source()` is replaced by `get()` + `EXT_KINDS` classification. |
 | 15 | Image media (`ctx.get_image`) | implemented | `vicp/core/video_spec.py`: `FrameContext.get_image` (L76); `vicp/core/media/compositor.py`: `source()` ImageSource branch (L306) opens and caches the image | PNG/JPG/WebP by extension allow-list. |
 | 16 | Audio media (`ctx.get_audio`) | implemented | `vicp/core/video_spec.py`: `get_audio` (L80); `vicp/core/media/audio.py`: `mix()` (L664), `render_timeline_track` (L632); `vicp/core/media/ffmpeg.py`: `decode_audio` | WAV/MP3/M4A; multiformat decoding is delegated to ffmpeg. |
 | 17 | Subtitles (`ctx.get_subtitles` + `get_subtitle_phrase`) | partial | `vicp/core/video_spec.py`: `get_subtitles` (L84); `vicp/core/film/vtt.py`: `parse_vtt()` (L24); `vicp/core/media/captions.py`: `to_srt`/`to_vtt`/`to_ass`/`CaptionTrack` | Missing: `get_subtitle_phrase` - no current-cue lookup for a frame from parsed VTT cues (`CaptionTrack.active` works from word timings, not VTT cues). |
-| 18 | Video sources (`get_synced_video_frame`, `Clip`, `video_frame_at`) | partial | `vicp/core/schemas.py`: `VideoSource` (L131: start_s, speed, loop, audio, volume_db); `vicp/core/media/compositor.py`: `_video_frame()` (L336) with speed/loop/freeze clamp; `render_video_layer_audio` (L646) | Missing: reverse playback, the per-frame synced video API on the context (`FrameContext.get_video` only resolves a path), and per-clip decoder objects. Video layers do decode frames with offset/speed/loop/freeze today. |
-| 19 | Audio visualization (`visualize_audio_frame`) | missing | none - `vicp/core/waveform.py` only computes peak envelopes (`from_samples` L64, `decode_peaks` L75, `to_svg` L99) | No spectrum bars, windowing or smoothing for a frame. |
-| 20 | Lottie (feature `lottie`) | missing | none - `vicp/core/media_dir.py` only classifies `.json` as `lottie` (`LOTTIE_EXT`, L25) | No Lottie evaluation or rendering; JSON is never parsed as an animation. |
+| 18 | Video sources (`get_synced_video_frame`, `Clip`, `video_frame_at`) | implemented | `vicp/core/schemas.py`: `VideoSource` (L131: start_s, end_s, speed 0.1-100, reverse, loop, audio, volume_db); `vicp/core/media/compositor.py`: `_video_frame()` (L336), `_source_time()` reverse branch (L645), `VideoDecoder`; `vicp/core/video_spec.py`: `FrameContext.get_video_synced` (L99), `reversed_source_frames` (L356) | Reverse playback works in picture and in the layer's soundtrack, and the context exposes a per-frame synced video reference. |
+| 19 | Audio visualization (`visualize_audio_frame`) | implemented | `vicp/core/spectrum.py`: `SpectrumFrame` (L20), `spectrum_bands()` (L36), `frames()` (L88), `to_svg()` (L113); `examples/spectrum.py` renders a synthesized chord | Per-frame spectrum bars with windowing are implemented and drawn as SVG. |
+| 20 | Lottie (feature `lottie`) | implemented | `vicp/core/lottie.py`: `LottieAnimation` (L60), `parse_lottie()` (L226), `layer_transform()` (L197), `render_frame()` (L419), `duration_s()` (L448); `examples/lottie_frame.py` | A pure-Python evaluator renders shape/solid/null layers with transforms, ellipses, rectangles and paths into `SvgNode` trees. Documented limits: linear keyframes only (hold honoured), no masks/mattes/expressions/parenting, no path morphing. |
 | 21 | Fonts | implemented | `vicp/core/fonts.py`: `font_index()` (L85), `coverage()` (L151), `find_font()` (L230), `find_shared_font()` (L272); `vicp/core/text_layout.py`: `_font()` (L66) real Pillow metrics; `vicp/core/media/text.py`: `missing_glyphs()` (L51) | System + user fonts indexed per process, glyph coverage checked with fontTools, metrics measured from the actual font file. |
 
 ## Shaders, 3D, GPU
@@ -100,53 +102,53 @@ the native GPU player, shaders, in-process 3D or a browser runtime.
 | 23 | 3D scenes (`fframes::three_d`) | out-of-scope | Python substitute: `vicp/core/engines/blender.py`: `BlenderScene` (L85), `run()` (L113), with glTF/OBJ/STL models, materials, lights, camera and world | The three.js-style scene graph with wgpu/CPU rasterizer is a Rust/GPU runtime; vicp's 3D is an external Blender (bpy) render, not in-process. |
 | 24 | Custom wgpu passes (`fframes::wgpu_layer`) | out-of-scope | Nearest Python side: `vicp/core/media/skia_canvas.py`: `SkiaCanvas` (optional `skia` backend) | Arbitrary wgpu rendering into a frame texture shared with Skia cannot be replicated in pure Python; SkiaCanvas only offers fixed drawing primitives. |
 | 25 | GPU preview (Skia Metal/Vulkan) | out-of-scope | Python substitute: `vicp/server/mcp_server.py`: `preview_frame` (L181) and the editor pages (`vicp/server/web/`) | Native GPU preview window is a Rust player + Skia GPU surface; the dashboard preview renders frames server-side instead. |
-| 26 | Skia renderer (10x faster than CPU) | partial | `vicp/core/media/skia_canvas.py`: `SkiaCanvas` (L54), `make_canvas()` (L242), `save_svg()` (L222), `save_pdf()` (L231); optional compositor backend `VICP_GRAPHICS_BACKEND=skia` (`compositor.py` L250-L253); `vicp/core/svg_scene.py`: `SubtreeCache` (L184) | Missing: the Skia renderer that walks an `SvgNode` tree and caches static subtrees as pictures. The Skia canvas is a shape-drawing backend and the subtree cache is only exposed through parity tools (`parity_svg_render_cached`), never used by the compositor. |
+| 26 | Skia renderer (10x faster than CPU) | implemented | `vicp/core/media/skia_canvas.py`: `SkiaCanvas` (L54), `draw_svg()` (SVGDOM), `make_canvas()` (L242), `save_svg()` (L222), `save_pdf()` (L231); `vicp/core/media/compositor.py`: `svg_markup()` (L530) renders through a shared `SubtreeCache` (L405), `svg_image()` (L542) draws through Skia's SVGDOM when the skia backend is active and falls back to `media/svg_raster.rasterize_svg`; `VICP_GRAPHICS_BACKEND=skia` selects the backend | The SvgNode tree is now rendered with static-subtree caching in the compositor; the Skia path is optional and the Pillow rasteriser is the default. |
 | 27 | Hardware frame export | partial | `vicp/core/media/ffmpeg.py`: `HW_ENCODERS` (L19: nvenc/qsv/videotoolbox), `encoder_works()` (L93), `pick_encoder()` (L122), `encoder_args()` (L79) | Hardware encoding is selected when usable, but the fframes feature is zero-readback export from the Skia texture (yuv420p/nv12) - a Rust/Skia integration that stays out of reach. |
 
 ## Audio
 
 | # | Feature | Status | Evidence | Notes |
 |---|---|---|---|---|
-| 28 | `AudioMap` / `AudioTrack` | partial | `vicp/core/schemas.py`: `AudioTrack` (L230: start_f, role, volume, fades, trim, duration, loop, effects); `vicp/core/audio_mixer.py`: `Track` (L10), `MixPlan` (L21), `MixPlan.ffmpeg_filter()` (L27); `vicp/core/media/audio.py`: `mix()` (L664) | Missing: first-class pan/width/offset/rate fields (pan is an effect, rate is the speed effect), and `duck_under` on `Track` is not honoured by `MixPlan.ffmpeg_filter()` (only the numpy mixer ducks, by role bus). |
-| 29 | Audio effects (highpass, peak, shelf, compress, normalize_lufs, rate, width) | partial | `vicp/core/media/audio.py`: `highpass` (L113), `lowpass` (L107), `bandpass` (L125), `eq` peaking (L137), `compressor` (L244), `normalize` peak (L91), `speed` (L217), `pan` (L228), plus reverb/chorus/pitch/bitcrush/tremolo/echo | Missing: shelf EQ, `normalize_lufs`, mid/side `width`, and tape-style `rate`. |
-| 30 | Ducking (`duck_under_voice`) | partial | `vicp/core/ducking.py`: `DuckConfig` (L18), `duck_envelope()` (L75), `plan_ducking()` (L101), `ffmpeg_sidechain_filter()` (L118); `vicp/core/media/audio.py`: `duck_gain()` (L618); `vicp/core/schemas.py`: `Ducking` (L243) | Missing: the `hold` stage. Attack, release and merge-gap are implemented, both as a dB envelope plan and as an ffmpeg sidechain filter. |
+| 28 | `AudioMap` / `AudioTrack` | implemented | `vicp/core/schemas.py`: `AudioTrack` (L230: start_f, role, volume, fades, trim, duration, loop, effects); `vicp/core/audio_mixer.py`: `Track` (L10: pan, width, offset_s, rate, volume_points, duck_under), `MixPlan` (L21), `MixPlan.ffmpeg_filter()` (L27) emits `sidechaincompress` per ducked track; `vicp/core/media/audio.py`: `mix()` (L664); `examples/audio_map.py` | First-class pan/width/offset/rate exist and `duck_under` is honoured by the ffmpeg plan. |
+| 29 | Audio effects (highpass, peak, shelf, compress, normalize_lufs, rate, width) | implemented | `vicp/core/audio_dsp.py`: `shelf_eq()` (L30), `normalize_lufs()` (L62), `mid_side_width()` (L86), `tape_rate()` (L102); `vicp/core/media/audio.py`: `highpass` (L113), `lowpass` (L107), `bandpass` (L125), `eq` peaking (L137), `compressor` (L244), `normalize` peak (L91), `speed` (L217), `pan` (L228), plus reverb/chorus/pitch/bitcrush/tremolo/echo; MCP `audio_dsp_shelf` | Every named effect now exists (shelf EQ, LUFS normalize, mid/side width, tape rate in `audio_dsp`). |
+| 30 | Ducking (`duck_under_voice`) | implemented | `vicp/core/ducking.py`: `DuckConfig` (L19, `hold_s` L31), `_extend_runs()` (L79), `duck_envelope()` (L92), `plan_ducking()` (L101), `ffmpeg_sidechain_filter()` (L118); `vicp/core/media/audio.py`: `duck_gain()` (L618); `vicp/core/schemas.py`: `Ducking` (L243) | Hold is implemented alongside attack, release and merge-gap, both as a dB envelope plan and as an ffmpeg sidechain filter. |
 | 31 | Master bus limiter | partial | `vicp/core/media/ffmpeg.py`: `mux()` (L189) applies a second `loudnorm` pass with `TP=-1.5`; `vicp/core/loudness.py`: delivery profiles + `loudnorm_filter()` | ffmpeg's loudnorm includes true-peak limiting, but there is no explicit -1 dBFS lookahead limiter in the numpy mixer and no windowed-sinc resampler (resampling is ffmpeg's). |
-| 32 | Audio mix analysis (`audio analyze`/`at`) | partial | `vicp/core/frame_inspect.py`: `audio_analyze()` (L186) integrated LUFS, true peak, LRA; `vicp/core/audio_analysis.py`: `analyze_audio()` (L23) clipping + silence ratio; `vicp/core/waveform.py`: `to_svg()` (L99) | Missing: short-term LUFS, per-scene loudness, waveform PNG (SVG only), and "which tracks play at time" (no `audio at` equivalent). |
-| 33 | `FromAudio`/`FromVideo` duration | partial | `vicp/core/duration.py`: `from_audio()` (L55), `from_video()` (L60), `resolve(audio_s=, video_s=)` (L77) | The duration kinds exist, but vicp never reads media metadata to infer them: the caller must pass the measured length. |
+| 32 | Audio mix analysis (`audio analyze`/`at`) | implemented | `vicp/core/frame_inspect.py`: `audio_analyze()` (L195) integrated LUFS, true peak, LRA; `vicp/core/audio_analysis.py`: `analyze_audio()` (L34) clipping + silence ratio, `short_term_lufs()` (L183), `per_scene_loudness()` (L209), `waveform_png()` (L245), `tracks_at_time()` (L287); CLI `vicp inspect audio` | Short-term LUFS, per-scene loudness, a waveform PNG and which tracks play at a time all exist now. |
+| 33 | `FromAudio`/`FromVideo` duration | implemented | `vicp/core/duration.py`: `from_audio()` (L62), `from_video()` (L67), `resolve(audio_s=, video_s=)` (L84), `probe_duration()` (L128), `resolve_media()` (L154) | Media lengths can now be probed from a file instead of being supplied by the caller. |
 
 ## Preview, scrubbing, UX
 
 | # | Feature | Status | Evidence | Notes |
 |---|---|---|---|---|
 | 34 | Native preview window | out-of-scope | Python substitute: `preview_frame` MCP tool (`vicp/server/mcp_server.py` L181) + editor pages | A real-time native GPU window with audio is the Rust player; server-side frame preview is what the Python port offers. |
-| 35 | Filmstrip scrubbing | partial | `vicp/server/web/static/editor_transport.js`: scrubber input (L10, L44-L46, L161-L166), command palette; `vicp/server/web/static/edit_timeline.js`: arrow-key stepping (L277-L283) | Missing: the filmstrip itself (thumbnail strip), and click-a-scene-marker to pause on its first frame. The slider scrub and frame stepping exist. |
-| 36 | Scene markers | partial | `vicp/core/render/__init__.py`: `SceneMarker` (L17) data model | Missing: any editor UI or behaviour (markers on the timeline, pause-on-first-frame). Nothing renders markers today. |
+| 35 | Filmstrip scrubbing | implemented | `vicp/server/web/static/editor_transport.js`: scrubber input, command palette; `vicp/server/web/static/edit_timeline.js`: filmstrip thumbnails on clip blocks (`/api/editors/timeline/thumbnails`, L306), pointer scrubbing (L179), arrow-key stepping | The timeline now shows a filmstrip, drags to scrub and jumps on scene markers. |
+| 36 | Scene markers | implemented | `vicp/server/web/static/edit_timeline.js`: `renderMarkers()` (L228) draws one clickable dashed marker per scene boundary (`setPlayhead(frame, { seek: true })`) plus ruler ticks; `vicp/core/timeline_edit.py`: `derived_scenes()` (L157), `scene_ranges()` (L180) | Markers are rendered on the timeline and clicking one jumps the playhead to it. |
 | 37 | Editor preview (WASM) | out-of-scope | Python substitute: `vicp/server/web/editors.py` + REST endpoints in `vicp/server/web/app.py` | The WASM bridge/Vite editor is a browser runtime; vicp's editors are server-rendered pages. |
-| 38 | Preview buffer (4 prepared scene trees) | missing | none - `vicp/core/media/compositor.py` only has per-layer `_cache`/`_videos` dicts | No prepared-scene-tree ring buffer, no prepare-only-frame-under-pointer policy, no decoder pixel-buffer reuse. |
+| 38 | Preview buffer (4 prepared scene trees) | partial | `vicp/core/media/compositor.py`: `buffer_frames` constructor option (L376), LRU in `frame()` (L953), `buffer_stats()` | A frame LRU now exists in the compositor (off by default, not wired into the service), but there is no prepared-scene-tree ring buffer, no prepare-only-frame-under-pointer policy and no decoder pixel-buffer reuse. |
 | 39 | `--scale`, `--renderer` global flags | partial | `vicp/core/service.py`: `preview_frame(..., width)` (L382); `VICP_GRAPHICS_BACKEND` (compositor L250-L253); runtime encoder preference (`Settings.encoder`, `ffmpeg.pick_encoder`) | The capabilities exist as settings/arguments, but the CLI (`vicp/server/__main__.py`) only accepts `--host`/`--port`: no `--scale` or `--renderer` flags. |
 
 ## CLI & inspection
 
 | # | Feature | Status | Evidence | Notes |
 |---|---|---|---|---|
-| 40 | `fframes::cli` command set | partial | `vicp/server/__main__.py`: only `serve`, `stdio`, `token`. Equivalents as MCP tools: `render`, `still_save`, `preview_frame`, `contact_sheet`, `inspect_frame`, `quality_check`, `timeline_summary`, `analysis_audio` | Missing from the command surface: `onion`, `svg`. Everything else is reachable as an MCP tool instead of a CLI subcommand. |
-| 41 | `render [RANGE] [--draft]` | partial | `vicp/core/service.py`: `render(..., start_f, end_f)` (L424); `vicp/server/mcp_server.py`: `render(start_f, end_f)` (L198) | Missing: `--draft` (half size + fastest preset). Range rendering, parallel segments and GPU encoder selection are implemented. |
+| 40 | `fframes::cli` command set | implemented | `vicp/server/__main__.py`: `serve`, `stdio`, `token`, `new` (scaffold), `projects` (list), `inspect` with `strip`/`frame`/`onion`/`audio`/`svg`/`info`. Equivalents as MCP tools: `render`, `still_save`, `preview_frame`, `contact_sheet`, `inspect_frame`, `quality_check`, `timeline_summary`, `analysis_audio` | The previously missing `onion` and `svg` commands now exist as CLI subcommands. |
+| 41 | `render [RANGE] [--draft]` | implemented | `vicp/core/service.py`: `render(..., start_f, end_f, draft)` (L517); `vicp/core/media/render.py`: `RenderSpec.draft` (L61), `effective_spec()` (L76); `vicp/server/mcp_server.py`: `render(start_f, end_f, draft)` (L240) | `--draft` renders half size at crf 28 with the ultrafast preset and no loudness pass; range rendering, parallel segments and GPU encoder selection still work. |
 | 42 | `frame TIME [--svg] [--crop] [--zoom] [--ids]` | partial | `vicp/core/service.py`: `save_still()` (L388), `preview_frame()` (L382), `inspect_frame()` (L753); MCP `still_save`/`preview_frame`/`inspect_frame` | Missing: `--svg`, `--crop`, `--zoom` and `--ids` (element outlining). Frame PNG export and width-scaled preview work. |
 | 43 | `strip [RANGE\|TIMES] -n N` | implemented | `vicp/core/media/qc.py`: `contact_sheet()` (L172) - evenly spaced, labelled tiles; `vicp/core/service.py`: `contact_sheet()` (L764); MCP `contact_sheet` (L333) | Labelled grid implemented; time-range/times-list selection is replaced by even sampling over the asset. |
-| 44 | `onion RANGE -n N` | partial | `vicp/core/frame_inspect.py`: `onion_times()` (L105) | Only timestamp planning exists; no blended onion-skin image and no command.|
+| 44 | `onion RANGE -n N` | implemented | `vicp/core/frame_inspect.py`: `onion_times()` (L114), `onion_blend()` (L413); `vicp/server/__main__.py`: `vicp inspect onion <video> <center_s> -n N --out png` | Frames around a time are blended into one onion-skin PNG from the CLI. |
 | 45 | `svg TIME` | partial | `vicp/core/svg_scene.py`: `render()` (L106); `vicp/core/media/skia_canvas.py`: `save_svg()` (L222, Skia backend only, falls back to PNG) | Missing: exporting one timeline frame as an SVG document end to end (no command or service method does it; the compositor rasterises with Pillow/Skia).|
 | 46 | `timeline` | partial | `vicp/core/timeline_edit.py`: `summary()` (L103) - fps, size, duration, layers, audio; MCP `timeline_summary` (L686) | Missing: scene frame/second ranges (the `Timeline` model has no scene concept) and a CLI output.|
 | 47 | `inspect [RANGE] [--every] [--pops]` | partial | `vicp/core/media/qc.py`: `report()` (L127) - duration window, A/V length, codec/pix_fmt, fps, audio, loudness, true peak, black, freeze, flash; `vicp/core/service.py`: `lint_timeline()` (L105) - poster frame, legibility floor, flash density, layers past the end; `vicp/core/composition_validator.py`: `validate_composition()` (L22) | Missing: missing media/fonts/glyphs against the asset set, text cut by canvas edge (only a legibility floor is checked), NaN transforms, `--pops` one-frame-pop detection, `--every` sampling, and the exit-code contract. |
 | 48 | `--json` global flag | partial | `vicp/server/mcp_server.py`: every tool returns JSON (`_jsonable`, L67) | Structured JSON output exists over MCP; there is no CLI `--json` flag and no JSON progress events on stderr (progress lives in the job record).|
-| 49 | `--crop`, `--zoom` frame options | missing | none - `inspect_frame()` only accepts a `width` (L753); `reframe_plan`/`reframe` crop the output video, not a frame for detail inspection | No rectangle crop or zoom for inspection.|
+| 49 | `--crop`, `--zoom` frame options | implemented | `vicp/core/service.py`: `inspect_frame(..., crop, zoom, ids)` (L863), `save_still(..., crop, zoom, ids)` (L458); `vicp/server/mcp_server.py`: `inspect_frame(crop, zoom, ids)` (L372), `still_save` (L236) | Rectangle crop, centre zoom and layer-id labelling are applied to the extracted frame. |
 
 ## Batch render & scaffolding
 
 | # | Feature | Status | Evidence | Notes |
 |---|---|---|---|---|
 | 50 | Batch render example (conference-splash-screen) | partial | `vicp/core/batch_render.py`: `RenderJob` (L12), `BatchPlan` (L24), `plan_batch()` (L72), `partition()` (L102); `vicp/core/render_queue.py`: `RenderQueue` (L22), `plan_queue()` (L56) | Planning and partitioning exist; no batch execution path (neither module is used outside tests) and no example film. |
-| 51 | `cargo fframes new` scaffolding | missing | none - `vicp/core/templates.py` is a timeline-slot template library (`TEMPLATES`, `instantiate()` L131), not project scaffolding | Nothing scaffolds a video project/crate with an editor bridge. |
-| 52 | `scripts/new-video.sh` bootstrap | missing | none | No bootstrap script for new video projects. |
+| 51 | `cargo fframes new` scaffolding | implemented | `vicp/core/project_scaffold.py`: `create_project()` (L146), `available_pipelines()` (L55), `load_pipeline()` (L61), `frame_size()` (L70), `list_projects()` (L184); CLI `vicp new [--pipeline]` and `vicp projects` | A ready-to-run video project is scaffolded from a pipeline manifest instead of a timeline-slot template. |
+| 52 | `scripts/new-video.sh` bootstrap | implemented | `vicp/core/project_scaffold.py::create_project` (L146) behind the CLI `vicp new` (`vicp/server/__main__.py::_new`) | The shell bootstrap is replaced by a first-class CLI subcommand; no shell script exists. |
 | 53 | Nightly/release publishing | out-of-scope | upstream CI/crates publishing, not a runtime feature | Not applicable to the Python port; vicp has its own `.github` workflows. |
 
 ## Captions & subtitles
@@ -161,8 +163,8 @@ the native GPU player, shaders, in-process 3D or a browser runtime.
 
 | # | Feature | Status | Evidence | Notes |
 |---|---|---|---|---|
-| 57 | Lottie support (feature `lottie`) | missing | none - only `.json` extension classification in `vicp/core/media_dir.py` (L25) | No Lottie player/evaluator. |
-| 58 | Audio announce example | missing | none - waveform peaks exist (`vicp/core/waveform.py`), no spectrum visualisation | Example depends on the missing audio-visualisation feature. |
+| 57 | Lottie support (feature `lottie`) | implemented | `vicp/core/lottie.py`: `parse_lottie` (L226), `render_frame` (L419); `vicp/core/video_spec.py`: `FrameContext.get_lottie` (L116); `examples/lottie_frame.py` | A pure-Python Lottie evaluator renders frames to SVG. |
+| 58 | Audio announce example | partial | `vicp/core/spectrum.py` + `examples/spectrum.py` draw a synthesized chord as per-frame spectrum bars | The audio-visualisation capability and one spectrum example exist; the announce/podcast-style example does not. |
 | 59 | Podcast/teej-podcast examples | missing | none | No podcast visualisation example.|
 
 ## Examples (ecosystem)
@@ -180,7 +182,7 @@ the native GPU player, shaders, in-process 3D or a browser runtime.
 | 68 | svg-in-3d | out-of-scope | depends on 3D (#23) | Nested SVG inside a 3D monitor. |
 | 69 | captions | partial | `vicp/core/media/captions.py`, `vicp/core/caption_styles.py` (see #54) | Caption presets and highlights exist; the example film does not. |
 | 70 | audio-announce / podcast / teej-podcast / tiktok | missing | none | Depends on audio visualisation (#19). |
-| 71 | lottie | missing | none | Depends on Lottie (#20/#57); no example. |
+| 71 | lottie | implemented | `examples/lottie_frame.py`: a tiny inline Lottie document parsed with `parse_lottie` and drawn frame by frame with `render_frame` | The example now ships (see #20/#57). |
 | 72 | conference-splash-screen | partial | `vicp/core/batch_render.py`: `plan_batch()` (L72), `partition()` (L102) | Batch planning exists; no splash-screen example. |
 | 73 | low-poly-art / pixel-memory / anamorphic-video | missing | none | Renderer stress-test and memorial examples do not exist. |
 
@@ -189,10 +191,10 @@ the native GPU player, shaders, in-process 3D or a browser runtime.
 | # | Feature | Status | Evidence | Notes |
 |---|---|---|---|---|
 | 74 | Preview timeline layout | missing | none - editor pages have their own layout (`vicp/server/web/templates/*.html`), with no landscape/portrait placement rule | The fframes layout rule is not implemented.|
-| 75 | Drag filmstrip to scrub | partial | `vicp/server/web/static/editor_transport.js` scrubber; `edit_timeline.js` arrows | Scrubbing works via the slider; no filmstrip thumbnails and no scene-marker click.|
+| 75 | Drag filmstrip to scrub | implemented | `vicp/server/web/static/edit_timeline.js`: filmstrip thumbnails (L306), pointer scrubbing (L179), marker click to seek (L247); `editor_transport.js` scrubber | The filmstrip exists and the timeline can be dragged to scrub; scene markers are clickable. |
 | 76 | Keyboard shortcuts | partial | `vicp/core/editor_commands.py`: `COMMANDS` (L36) - Space, Shift+Space, S, T, Delete, Ctrl+A, Ctrl+Z, Ctrl+Shift+Z, +, -, Ctrl+E; `vicp/server/web/static/edit_timeline.js`: arrow stepping (L277-L283) | Missing: `[`/`]` scene jump, `,`/`.` frame step and `T` hide timeline (and the fframes keys are not wired in the browser).|
 | 77 | VideoToolbox / software decode | out-of-scope | Python substitute: ffmpeg software decode (`vicp/core/media/ffmpeg.py`); hardware *encoders* are supported (`pick_encoder`, L122) | Hardware decode selection belongs to the Rust native player.|
-| 78 | Idle decoder release | missing | none - `vicp/core/media/compositor.py`: `_videos` dict is closed only in `close()` (L276-L280) | No idle release or pixel-buffer reuse across frames.|
+| 78 | Idle decoder release | implemented | `vicp/core/media/compositor.py`: `IDLE_RELEASE_S` (L58), `VideoDecoder` in-use bookkeeping (L84), `release_idle()` (L447) closes decoders idle past the threshold, called opportunistically from `frame()` (L956) | Idle decoders are released; pixel-buffer reuse is still not done. |
 | 79 | GPU preview draws via Skia | out-of-scope | Python substitute: `preview_frame` server-side render | Needs the native GPU player.|
 
 ---

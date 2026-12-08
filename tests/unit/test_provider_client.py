@@ -317,6 +317,11 @@ _HTTP_CASES: list[tuple[str, str, str, str, str, dict[str, str]]] = [
     ("heygen", "video_gen", "/v2/video/generate", "X-Api-Key", "", {}),
     ("heygen", "tts", "/v3/models/audio/tts", "X-Api-Key", "", {}),
     ("mureka", "music", "/v1/song/generate", "Authorization", "Bearer ", {}),
+    ("luma", "video_gen", "/dream-machine/v1/generations", "Authorization", "Bearer ", {}),
+    ("pika", "video_gen", "/v1/media/pika/pika-2.5/text-to-video", "X-API-Key", "", {}),
+    ("ideogram", "image_gen", "/v2/image/generate/ideogram-4-5", "Api-Key", "", {}),
+    ("dashscope", "tts", "/api/v1/services/aigc/multimodal-generation/generation", "Authorization", "Bearer ", {}),
+    ("assemblyai", "stt", "/v2/transcript", "Authorization", "", {}),
 ]
 
 
@@ -422,6 +427,45 @@ _PARSE_CASES: list[tuple[str, str, dict[str, object], str, str]] = [
         "audio_url",
         "https://cdn.example/m.mp3",
     ),
+    (
+        "luma",
+        "video_gen",
+        {"id": "gen-1", "state": "completed", "assets": {"video": "https://cdn.example/l.mp4"}},
+        "asset_url",
+        "https://cdn.example/l.mp4",
+    ),
+    (
+        "pika",
+        "video_gen",
+        {
+            "id": "media-1",
+            "status": "completed",
+            "output": {"media_type": "video", "video": {"url": "https://cdn.example/p.mp4"}},
+        },
+        "asset_url",
+        "https://cdn.example/p.mp4",
+    ),
+    (
+        "ideogram",
+        "image_gen",
+        {"generation_id": "g-1", "data": [{"url": "https://cdn.example/i.png", "seed": 1}]},
+        "asset_url",
+        "https://cdn.example/i.png",
+    ),
+    (
+        "dashscope",
+        "tts",
+        {"request_id": "req-1", "output": {"audio": {"url": "https://cdn.example/d.wav"}}},
+        "audio_url",
+        "https://cdn.example/d.wav",
+    ),
+    (
+        "assemblyai",
+        "stt",
+        {"id": "t-1", "status": "completed", "audio_url": "https://cdn.example/in.mp3", "text": "hello"},
+        "text",
+        "hello",
+    ),
 ]
 
 
@@ -443,6 +487,14 @@ def test_new_provider_unsupported_capability_raises() -> None:
         parse_response("runway", "tts", {})
 
 
+@pytest.mark.parametrize(("provider", "capability"), [("luma", "tts"), ("assemblyai", "video_gen")])
+def test_added_provider_unsupported_capability_raises(provider: str, capability: str) -> None:
+    with pytest.raises(ValueError, match="does not support"):
+        build_request(provider, capability, {})
+    with pytest.raises(ValueError, match="does not support"):
+        parse_response(provider, capability, {})
+
+
 def test_provider_static_header_without_a_key() -> None:
     sent: list[httpx.Request] = []
     client = ProviderClient(transport=_recording_transport(sent))
@@ -459,6 +511,7 @@ def test_provider_static_header_without_a_key() -> None:
         ("veo", "video_gen", {"response": {}}),
         ("kling", "video_gen", {"data": {"task_result": {"videos": []}}}),
         ("mureka", "music", {"choices": [{}]}),
+        ("assemblyai", "stt", {"status": "queued", "audio_url": "https://cdn.example/in.mp3", "text": None}),
     ],
 )
 def test_new_provider_parse_tolerates_missing_keys(provider: str, capability: str, data: dict[str, object]) -> None:
@@ -486,5 +539,18 @@ def test_error_message_redacts_google_api_key() -> None:
 
     message = str(excinfo.value)
     assert "400" in message
+    assert key not in message
+    assert "[redacted]" in message
+
+
+def test_error_message_redacts_ideogram_api_key() -> None:
+    key = "ideo-super-secret"
+    transport = httpx.MockTransport(lambda request: httpx.Response(401, text=f"Api-Key {key} rejected"))
+
+    with pytest.raises(RuntimeError) as excinfo:
+        ProviderClient(transport=transport).post(build_request("ideogram", "image_gen", {"prompt": "x"}, api_key=key))
+
+    message = str(excinfo.value)
+    assert "401" in message
     assert key not in message
     assert "[redacted]" in message

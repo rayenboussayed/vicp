@@ -36,10 +36,22 @@ class ModelSpec:
 
 
 # Small, widely mirrored ONNX models. Downloads happen once and are cached.
+# The three matting models are interchangeable for background removal: u2netp is
+# the fast small variant, u2net the default, isnet the high-quality one.
 ENHANCE_MODELS: dict[str, ModelSpec] = {
     "realesrgan_x2": ModelSpec("realesrgan_x2", "Xenova/Real-ESRGAN-x2", "onnx/model.onnx", scale=2),
     "realesrgan_x4": ModelSpec("realesrgan_x4", "Xenova/Real-ESRGAN-x4", "onnx/model.onnx", scale=4),
     "u2net": ModelSpec("u2net", "Xenova/u2net", "onnx/model.onnx", scale=1, input_size=320),
+    "u2netp": ModelSpec("u2netp", "Heliosoph/u2net-onnx", "u2netp.onnx", scale=1, input_size=320),
+    # IS-Net expects (pixel / 255 - 0.5), hence the 0.5 mean with a unit std.
+    "isnet": ModelSpec(
+        "isnet",
+        "Ko033/isnet-general-use-onnx",
+        "onnx/model.onnx",
+        scale=1,
+        input_size=1024,
+        mean=(0.5, 0.5, 0.5),
+    ),
     "gfpgan": ModelSpec("gfpgan", "Xenova/gfpgan", "onnx/model.onnx", scale=1, input_size=512),
 }
 
