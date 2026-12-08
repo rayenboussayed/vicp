@@ -24,6 +24,7 @@ from ..core import __version__
 from ..core.catalog import STYLE_GUIDE, catalog
 from ..core.db import FINISHED, Function, Job, Session, SessionAsset
 from ..core.engines.blender import BlenderScene
+from ..core.per_action_approval import ApprovalThreshold, decide
 from ..core.sandbox import FunctionKind
 from ..core.schemas import Effect, Timeline
 from ..core.service import Service
@@ -62,6 +63,37 @@ LOG_PREVIEW_CHARS = 200
 LOG_VALUE_CHARS = 2000
 LOG_SUMMARY_BYTES = 20_000
 LOG_SUMMARY_PREVIEW_CHARS = 2000
+
+# Per-action approval (OpenMontage #31): a model-backed call whose worst-case list price is
+# above this must carry the person's yes. The engines here run locally, so today these are
+# caps for a paid-provider route, not bills.
+APPROVAL_THRESHOLD = ApprovalThreshold(threshold_usd=0.50, require_approval_above=True)
+TTS_CALL_USD = 0.03  # highest TTS list price in vicp/core/providers/adapters.py (elevenlabs, cartesia)
+SFX_CALL_USD = 0.05  # highest music list price there (suno)
+
+
+def _confirmed(
+    action: str,
+    cost_usd: float,
+    confirmed: bool,
+    threshold: ApprovalThreshold | None = None,
+) -> None:
+    """Refuse a spend/send action until the person has confirmed it (OpenFilm ``_confirmed``).
+
+    ``cost_usd`` is the worst-case list price of the call, not a bill. An action at or below
+    the threshold (``threshold`` or :data:`APPROVAL_THRESHOLD`, 0.50 USD) runs unasked; above
+    it the caller must pass ``confirmed=True`` after asking the person.
+
+    Raises:
+        RuntimeError: when the cost exceeds the threshold and ``confirmed`` is false.
+    """
+    limit = threshold or APPROVAL_THRESHOLD
+    allowed, reason = decide(cost_usd, limit, approved=confirmed)
+    if not allowed:
+        raise RuntimeError(
+            f"{action} would cost ${cost_usd:.2f}, over the ${limit.threshold_usd:.2f} approval threshold "
+            f"({reason}): ask the person first, then call it again with confirmed=True"
+        )
 
 
 def _jsonable(value: Any) -> Any:
@@ -233,10 +265,12 @@ def build_server(svc: Service) -> MCPServer:
         voice_id: Annotated[
             str | None, Field(description="Enrolled voice id (mutually exclusive with speaker_asset)")
         ] = None,
+        confirmed: Annotated[bool, Field(description="The person agreed to the cost of this call")] = False,
         wait_s: WaitS = 60,
     ) -> Job:
         """Speech from text with coqui-tts. Send one to three sentences per call; clone only a voice you have
         consent for. Models run one at a time unless the operator raises the TTS concurrency."""
+        _confirmed("tts", TTS_CALL_USD, confirmed)
         return await follow(
             svc.tts(session_id, text, output, model, speaker_asset, language, speaker, voice_id), wait_s, ctx
         )
@@ -286,9 +320,11 @@ def build_server(svc: Service) -> MCPServer:
         ctx: Context,
         params: dict[str, Any] | None = None,
         output: str | None = None,
+        confirmed: Annotated[bool, Field(description="The person agreed to the cost of this call")] = False,
         wait_s: WaitS = 30,
     ) -> Job:
         """Synthesize a sound effect or music bed from the catalog (whoosh, pop, impact, riser, pad, ...)."""
+        _confirmed("sfx", SFX_CALL_USD, confirmed)
         return await follow(svc.sfx(session_id, name, params or {}, output), wait_s, ctx)
 
     @tool
@@ -940,11 +976,12 @@ def build_server(svc: Service) -> MCPServer:
         music_gain_db: float,
         total_s: float,
         depth_db: float = -12.0,
+        hold_s: float = 0.0,
     ) -> dict[str, Any]:
-        """Plan music ducking under voice with an attack/release envelope."""
+        """Plan music ducking under voice with an attack/hold/release envelope."""
         from ..core.ducking import DuckConfig, ffmpeg_sidechain_filter, plan_ducking
 
-        cfg = DuckConfig(depth_db=depth_db)
+        cfg = DuckConfig(depth_db=depth_db, hold_s=hold_s)
         return _jsonable(  # type: ignore[no-any-return]
             {
                 "points": plan_ducking(voice_segments, music_gain_db, cfg, total_s),

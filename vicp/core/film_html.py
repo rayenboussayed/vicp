@@ -10,11 +10,24 @@ renderer that emits a film.html from a Timeline.
 from __future__ import annotations
 
 import json
+import math
 from html import escape
 from typing import Any
 
+from vicp.core.film.models import Clip
 from vicp.core.film.parser import parse_film
-from vicp.core.schemas import ImageSource, Layer, TextSource, Timeline, VideoSource
+from vicp.core.schemas import (
+    AudioSource,
+    ColorSource,
+    ImageSource,
+    Layer,
+    PageSource,
+    Source,
+    TextSource,
+    Timeline,
+    Transform,
+    VideoSource,
+)
 
 _OVERRIDES_MARKER = '<script id="overrides" type="application/json">'
 _OVERRIDES_KEYS = frozenset({"version", "edits"})
@@ -52,24 +65,25 @@ def _clip_html(layer: Layer, width: int, height: int, fps: int) -> str:
     source = layer.source
     style = _placement(layer, width, height)
     timing = f'data-at="{layer.start_f / fps:.3f}" data-end="{layer.end_f / fps:.3f}"'
+    clip_id = f'id="{escape(layer.id, quote=True)}"'
     if isinstance(source, VideoSource):
         src = escape(source.asset, quote=True)
         flags = (
             'data-muted="true" data-autoplay="true" data-playsinline="true" '
             f'data-loop="{str(source.loop).lower()}" data-speed="{source.speed:g}"'
         )
-        return f'<video src="{src}" class="clip" {flags} {timing} style="{style}"></video>'
+        return f'<video src="{src}" class="clip" {clip_id} {flags} {timing} style="{style}"></video>'
     if isinstance(source, ImageSource):
         src = escape(source.asset, quote=True)
-        return f'<img src="{src}" class="clip" {timing} style="{style}">'
+        return f'<img src="{src}" class="clip" {clip_id} {timing} style="{style}">'
     if isinstance(source, TextSource):
-        return f'<div class="text" {timing} style="{style}">{escape(source.text)}</div>'
+        return f'<div class="text" {clip_id} {timing} style="{style}">{escape(source.text)}</div>'
     kind = _source_kind(source)
     if kind == "audio":
-        return f'<div class="audio" hidden><audio src="{_source_src(source)}" {timing}></audio></div>'
+        return f'<div class="audio" {clip_id} hidden><audio src="{_source_src(source)}" {timing}></audio></div>'
     if kind in _IFRAME_KINDS:
-        return f'<iframe src="{_source_src(source)}" class="clip" {timing} style="{style}"></iframe>'
-    return f'<div class="clip" {timing} style="{style}"></div>'
+        return f'<iframe src="{_source_src(source)}" class="clip" {clip_id} {timing} style="{style}"></iframe>'
+    return f'<div class="clip" {clip_id} {timing} style="{style}"></div>'
 
 
 def _audio_tracks_html(tl: Timeline) -> list[str]:
@@ -130,6 +144,178 @@ def parse_film_html(html: str) -> dict[str, Any]:
         "clips": sum(len(t.clips) for t in film.tracks),
     }
     return result
+
+
+# Bounds of the Timeline schema, applied when a film value falls outside them.
+_VIDEO_SPEED_MIN = 0.01
+_VIDEO_SPEED_MAX = 16.0
+_ASSET_MAX = 200
+_URL_MAX = 2000
+_TEXT_MAX = 2000
+_DEFAULT_CLIP_S = 1.0
+_MIN_FRAME = 16
+_MAX_FRAME = 7680
+
+
+def _frame_size(value: int) -> int:
+    """A Timeline frame size: even (yuv420p), within 16..7680 px."""
+    return max(_MIN_FRAME, min(_MAX_FRAME, value + value % 2))
+
+
+def _clamped_fps(fps: int) -> int:
+    """``fps`` inside the Timeline schema's 1..120 range."""
+    return max(1, min(120, fps))
+
+
+def _volume_db(volume: float) -> float:
+    """Linear clip volume as decibels, clamped to the audio track range."""
+    if volume <= 0:
+        return -60.0
+    return max(-60.0, min(24.0, round(20 * math.log10(volume), 2)))
+
+
+def _asset(clip: Clip) -> str:
+    """The clip's media reference (its id when the element has no src), capped to a valid AssetRef."""
+    return (clip.src or clip.clip_id)[:_ASSET_MAX]
+
+
+def _clip_source(clip: Clip) -> Source:
+    """The Timeline source for one parsed film clip, chosen by element tag."""
+    if clip.tag == "video":
+        start = max(0.0, clip.fragment.start or 0.0)
+        end = clip.fragment.end
+        return VideoSource(
+            asset=_asset(clip),
+            start_s=start,
+            end_s=end if end is not None and end > start else None,
+            speed=min(max(clip.speed, _VIDEO_SPEED_MIN), _VIDEO_SPEED_MAX),
+            audio=not clip.muted,
+            volume_db=_volume_db(clip.volume),
+        )
+    if clip.tag == "img":
+        return ImageSource(asset=_asset(clip))
+    if clip.tag == "audio":
+        return AudioSource(asset=_asset(clip), volume_db=_volume_db(clip.volume))
+    if clip.tag == "iframe":
+        return PageSource(url=(clip.src or clip.clip_id)[:_URL_MAX])
+    text = clip.text.strip()
+    # A timed div with text is a text clip; an empty one keeps its timing as a transparent box.
+    return TextSource(text=text[:_TEXT_MAX]) if text else ColorSource(color="#00000000")
+
+
+def _clip_transform(clip: Clip, width: int, height: int) -> Transform:
+    """Map a clip's CSS box into the Timeline's fraction geometry.
+
+    CSS ``left``/``top`` place the clip's top-left corner, so the layer's anchor is ``(0, 0)``.
+    ``rotation`` is negated because CSS turns clockwise and the compositor counter-clockwise.
+    """
+    box_w = clip.width if clip.width is not None and clip.width > 0 else None
+    box_h = clip.height if clip.height is not None and clip.height > 0 else None
+    return Transform(
+        x=(clip.left or 0.0) / width,
+        y=(clip.top or 0.0) / height,
+        anchor=(0.0, 0.0),
+        width=box_w / width if box_w is not None else None,
+        height=box_h / height if box_h is not None else None,
+        rotation=-clip.rotate,
+    )
+
+
+def _clip_span(clip: Clip, later: list[Clip], film_end: float) -> tuple[float, float]:
+    """A clip's (start, end) in seconds: its data-end, else the next start, else the film's end."""
+    start = max(0.0, clip.at)
+    if clip.end is not None and clip.end > start:
+        return start, clip.end
+    next_start = next((other.at for other in later if other.at > start), None)
+    if next_start is not None:
+        return start, next_start
+    if film_end > start:
+        return start, film_end
+    return start, start + _DEFAULT_CLIP_S
+
+
+def _unique_id(clip_id: str, seen: dict[str, int]) -> str:
+    """``clip_id`` capped to the schema's 64 chars, then ``-2``, ``-3``... on repeats."""
+    base = clip_id[:64]
+    count = seen.get(base, 0) + 1
+    seen[base] = count
+    return base if count == 1 else f"{base[:60]}-{count}"
+
+
+def film_to_timeline(html: str, *, fps: int = 30) -> Timeline:
+    """Import a film.html document into a Timeline.
+
+    Each parsed clip becomes one layer: its id is the clip's id (suffixed on duplicates), its
+    span is the clip's ``data-at``/``data-end`` (falling back to the next clip's start, then the
+    film's duration), and its source follows the element tag - video, image, audio, page
+    (iframe) or text (a timed div). The CSS box becomes the layer transform as fractions of the
+    film's viewport; the anchor is the box's top-left corner.
+
+    Args:
+        html: The film.html document.
+        fps: Frame rate of the produced Timeline, clamped to the schema's 1..120.
+
+    Returns:
+        The imported Timeline; an empty document yields no layers, and malformed attribute
+        values fall back to the schema defaults instead of failing the import.
+    """
+    rate = _clamped_fps(fps)
+    film = parse_film(html)
+    width, height = _frame_size(film.width), _frame_size(film.height)
+    film_end = film.duration()
+    layers: list[Layer] = []
+    seen: dict[str, int] = {}
+    for track in film.tracks:
+        for index, clip in enumerate(track.clips):
+            start_s, end_s = _clip_span(clip, track.clips[index + 1 :], film_end)
+            start_f = max(0, round(start_s * rate))
+            end_f = max(start_f + 1, round(end_s * rate))
+            layers.append(
+                Layer(
+                    id=_unique_id(clip.clip_id or f"clip-{len(layers)}", seen),
+                    start_f=start_f,
+                    end_f=end_f,
+                    z=len(layers),
+                    source=_clip_source(clip),
+                    transform=_clip_transform(clip, width, height),
+                )
+            )
+    duration_f = max(1, max((layer.end_f for layer in layers), default=0))
+    return Timeline(fps=rate, width=width, height=height, duration_f=duration_f, layers=layers)
+
+
+def validate_timeline_import(tl: Timeline) -> list[str]:
+    """Check a Timeline produced by :func:`film_to_timeline`, returning readable errors.
+
+    Reports an empty layer list, a non-positive duration, layers with negative or inverted
+    times, duplicate layer ids, layers that share an id and overlap in time, and audio tracks
+    that start before zero. An empty list means the import is sound.
+    """
+    errors: list[str] = []
+    if not tl.layers:
+        errors.append("timeline has no layers")
+    if tl.duration_f <= 0:
+        errors.append(f"timeline duration must be positive, got {tl.duration_f}")
+    first: dict[str, Layer] = {}
+    for layer in tl.layers:
+        if layer.start_f < 0 or layer.end_f < 0:
+            errors.append(f"layer {layer.id!r} has negative times [{layer.start_f}, {layer.end_f})")
+        if layer.end_f <= layer.start_f:
+            errors.append(f"layer {layer.id!r} ends at or before its start [{layer.start_f}, {layer.end_f})")
+        previous = first.get(layer.id)
+        if previous is None:
+            first[layer.id] = layer
+            continue
+        errors.append(f"duplicate layer id {layer.id!r}")
+        if layer.start_f < previous.end_f and previous.start_f < layer.end_f:
+            errors.append(
+                f"layers with id {layer.id!r} overlap: "
+                f"[{previous.start_f}, {previous.end_f}) and [{layer.start_f}, {layer.end_f})"
+            )
+    for index, track in enumerate(tl.audio):
+        if track.start_f < 0:
+            errors.append(f"audio track {index} starts before 0: {track.start_f}")
+    return errors
 
 
 def _overrides_bounds(html: str) -> tuple[int, int] | None:

@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from vicp.core.duration import fragment_span
+
 
 @dataclass(frozen=True)
 class MediaFragment:
@@ -15,19 +17,25 @@ class MediaFragment:
     track: int | None = None
 
     def duration(self) -> float | None:
+        """Fragment length in seconds, or ``None`` when the in or out point is missing.
+
+        Raises:
+            ValueError: the out point is not after the in point (an inverted fragment).
+        """
         if self.start is None or self.end is None:
             return None
-        return max(0.0, round(self.end - self.start, 3))
+        return round(fragment_span(self.start, self.end), 3)
 
 
 @dataclass
 class Clip:
     """A single clip element inside a track."""
 
-    tag: str  # iframe | video | img | audio
+    tag: str  # iframe | video | img | audio | div
     src: str
     clip_id: str
     at: float = 0.0
+    end: float | None = None  # declared out point (data-end), seconds on the film
     speed: float = 1.0
     reverse: bool = False
     volume: float = 1.0
@@ -46,6 +54,7 @@ class Clip:
     size: str | None = None  # "WxH" for pages
     alt: str | None = None
     title: str | None = None
+    text: str = ""  # inner text of a text clip
 
     def duration_on_film(self) -> float:
         """Duration of this clip on the film timeline (seconds)."""

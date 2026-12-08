@@ -1,0 +1,267 @@
+"""film.html -> Timeline import: source mapping, timing, placement, validation and rendering."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from tests.conftest import FF, FP
+from vicp.core.film_html import film_to_timeline, parse_film_html, timeline_to_film_html, validate_timeline_import
+from vicp.core.media import audio
+from vicp.core.media.compositor import Compositor
+from vicp.core.schemas import (
+    AudioSource,
+    AudioTrack,
+    ImageSource,
+    Layer,
+    PageSource,
+    TextSource,
+    Timeline,
+    Transform,
+    VideoSource,
+)
+
+W, H, FPS = 640, 360, 30
+
+
+def _timeline() -> Timeline:
+    """A Timeline with a video, a placed image and a text layer."""
+    return Timeline(
+        fps=FPS,
+        width=W,
+        height=H,
+        duration_f=90,
+        layers=[
+            Layer(id="vid", start_f=0, end_f=45, source=VideoSource(asset="v.mp4", speed=2.0)),
+            Layer(
+                id="img",
+                start_f=15,
+                end_f=60,
+                source=ImageSource(asset="i.png"),
+                transform=Transform(x=0.1, y=0.2, anchor=(0.0, 0.0), width=0.5, height=0.4),
+            ),
+            Layer(id="txt", start_f=30, end_f=90, source=TextSource(text="Hello & <world>")),
+        ],
+    )
+
+
+def test_export_import_roundtrip_keeps_layers_sources_and_placement() -> None:
+    original = _timeline()
+    imported = film_to_timeline(timeline_to_film_html(original))
+
+    assert (imported.fps, imported.width, imported.height) == (FPS, W, H)
+    assert [layer.id for layer in imported.layers] == ["vid", "img", "txt"]
+    assert [layer.start_f for layer in imported.layers] == [0, 15, 30]
+    assert [layer.end_f for layer in imported.layers] == [45, 60, 90]
+    assert isinstance(imported.layers[0].source, VideoSource) and imported.layers[0].source.speed == 2.0
+    assert isinstance(imported.layers[1].source, ImageSource)
+    assert isinstance(imported.layers[2].source, TextSource)
+    assert imported.layers[2].source.text == "Hello & <world>"
+
+    tr, want = imported.layers[1].transform, original.layers[1].transform
+    assert abs(tr.x - want.x) * W <= 1 and abs(tr.y - want.y) * H <= 1
+    assert abs(tr.width - want.width) * W <= 1 and abs(tr.height - want.height) * H <= 1
+    assert tr.anchor == (0.0, 0.0)
+
+
+def test_parse_summary_keeps_its_contract() -> None:
+    summary = parse_film_html(timeline_to_film_html(_timeline()))
+    assert set(summary) == {"width", "height", "duration", "tracks", "clips"}
+
+
+def test_audio_clips_import_as_audio_source_layers() -> None:
+    source = Timeline(
+        fps=FPS,
+        width=W,
+        height=H,
+        duration_f=60,
+        audio=[AudioTrack(asset="voice.wav", duration_s=1.5, role="voice")],
+    )
+    imported = film_to_timeline(timeline_to_film_html(source))
+    assert len(imported.layers) == 1
+    layer = imported.layers[0]
+    assert isinstance(layer.source, AudioSource) and layer.source.asset == "voice.wav"
+    assert (layer.start_f, layer.end_f) == (0, 45)
+
+
+def test_iframe_imports_as_a_page_source() -> None:
+    html = (
+        '<meta name="viewport" content="width=640,height=360">'
+        '<section><iframe id="page" src="pages/intro.html" data-at="1" data-end="3" '
+        'style="left: 64px; top: 36px; width: 320px; height: 180px"></iframe></section>'
+    )
+    layer = film_to_timeline(html, fps=30).layers[0]
+    assert layer.id == "page"
+    assert isinstance(layer.source, PageSource) and layer.source.url == "pages/intro.html"
+    assert (layer.start_f, layer.end_f) == (30, 90)
+    assert (layer.transform.x, layer.transform.y) == (pytest.approx(0.1), pytest.approx(0.1))
+    assert (layer.transform.width, layer.transform.height) == (pytest.approx(0.5), pytest.approx(0.5))
+
+
+def test_data_end_wins_then_the_next_start_then_the_film_duration() -> None:
+    html = (
+        "<section>"
+        '<video id="a" src="a.mp4" data-at="1"></video>'
+        '<video id="b" src="b.mp4" data-at="4" data-end="6"></video>'
+        "</section>"
+    )
+    first, second = film_to_timeline(html).layers
+    assert (first.start_f, first.end_f) == (30, 120)  # no data-end: ends where b starts
+    assert (second.start_f, second.end_f) == (120, 180)  # its own data-end
+
+    single = film_to_timeline('<section><video id="a" src="a.mp4#t=0,2" data-at="1"></video></section>')
+    assert (single.layers[0].start_f, single.layers[0].end_f) == (30, 90)  # the film ends at 1 + 2 s
+
+
+def test_empty_film_imports_to_an_empty_timeline() -> None:
+    imported = film_to_timeline("")
+    assert imported.layers == []
+    assert imported.duration_f == 1
+    assert (imported.width, imported.height, imported.fps) == (1920, 1080, 30)
+    assert validate_timeline_import(imported) == ["timeline has no layers"]
+
+
+def test_malformed_document_is_tolerated() -> None:
+    html = (
+        "<html><body><section>"
+        '<video id="v" src="v.mp4" data-at="oops" data-end="-3" style="left: nope; width: -5px">'
+        '<div data-at="2" data-end="1">x'
+    )
+    imported = film_to_timeline(html)
+    assert [layer.id for layer in imported.layers] == ["v", "div-1"]
+    assert (imported.layers[0].start_f, imported.layers[0].end_f) == (0, 60)
+    assert (imported.layers[1].start_f, imported.layers[1].end_f) == (60, 90)
+    assert validate_timeline_import(imported) == []
+
+
+def test_clip_outside_a_section_gets_an_implicit_track() -> None:
+    imported = film_to_timeline('<video id="v" src="v.mp4" data-at="0" data-end="1"></video>')
+    assert [layer.id for layer in imported.layers] == ["v"]
+
+
+def test_duplicate_clip_ids_are_disambiguated() -> None:
+    html = (
+        "<section>"
+        '<video id="x" src="a.mp4" data-at="0" data-end="1"></video>'
+        '<img id="x" src="b.png" data-at="1" data-end="2">'
+        "</section>"
+    )
+    assert [layer.id for layer in film_to_timeline(html).layers] == ["x", "x-2"]
+
+
+def test_long_clip_ids_are_capped_to_the_schema() -> None:
+    long_id = "c" * 100
+    html = (
+        f'<section><video id="{long_id}" src="a.mp4" data-at="0" data-end="1"></video>'
+        f'<img id="{long_id}" src="b.png" data-at="1" data-end="2"></section>'
+    )
+    assert [layer.id for layer in film_to_timeline(html).layers] == ["c" * 64, "c" * 60 + "-2"]
+
+
+def test_viewport_is_made_even_and_bounded() -> None:
+    odd = film_to_timeline('<meta name="viewport" content="width=321,height=181">')
+    assert (odd.width, odd.height) == (322, 182)
+    tiny = film_to_timeline('<meta name="viewport" content="width=10,height=10">')
+    assert (tiny.width, tiny.height) == (16, 16)
+    huge = film_to_timeline('<meta name="viewport" content="width=9000,height=9000">')
+    assert (huge.width, huge.height) == (7680, 7680)
+
+
+@pytest.mark.parametrize(("fps", "want"), [(0, 1), (999, 120), (24, 24)])
+def test_fps_is_clamped_to_the_schema(fps: int, want: int) -> None:
+    assert film_to_timeline("", fps=fps).fps == want
+
+
+@pytest.mark.parametrize(("volume", "want"), [("-2", -60.0), ("0.5", -6.02), ("100", 24.0)])
+def test_clip_volume_maps_to_db(volume: str, want: float) -> None:
+    html = f'<section><video id="v" src="v.mp4" data-at="0" data-end="1" volume="{volume}"></video></section>'
+    source = film_to_timeline(html).layers[0].source
+    assert isinstance(source, VideoSource)
+    assert source.volume_db == pytest.approx(want)
+
+
+@pytest.mark.parametrize(("speed", "want"), [("-5", 0.01), ("100", 16.0), ("2", 2.0)])
+def test_video_speed_is_clamped_to_the_schema(speed: str, want: float) -> None:
+    html = f'<section><video id="v" src="v.mp4" data-at="0" data-end="1" speed="{speed}"></video></section>'
+    source = film_to_timeline(html).layers[0].source
+    assert isinstance(source, VideoSource)
+    assert source.speed == pytest.approx(want)
+
+
+def test_sources_without_src_fall_back_to_the_clip_id() -> None:
+    html = (
+        '<section><video id="v" data-at="0" data-end="1"></video>'
+        '<iframe id="p" data-at="0" data-end="1"></iframe></section>'
+    )
+    video, page = film_to_timeline(html).layers
+    assert isinstance(video.source, VideoSource) and video.source.asset == "v"
+    assert isinstance(page.source, PageSource) and page.source.url == "p"
+
+
+def test_validate_reports_empty_duplicate_overlap_negative_and_inverted_times() -> None:
+    empty = Timeline(fps=30, width=W, height=H, duration_f=1)
+    assert validate_timeline_import(empty) == ["timeline has no layers"]
+
+    good = Timeline(
+        fps=30,
+        width=W,
+        height=H,
+        duration_f=30,
+        layers=[Layer(id="a", start_f=0, end_f=10, source=TextSource(text="hi"))],
+    )
+    assert validate_timeline_import(good) == []
+
+    bad = Timeline.model_construct(
+        fps=30,
+        width=W,
+        height=H,
+        duration_f=0,
+        layers=[
+            Layer(id="a", start_f=0, end_f=10, source=TextSource(text="hi")),
+            Layer(id="a", start_f=5, end_f=15, source=TextSource(text="ho")),  # duplicate and overlapping
+            Layer(id="a", start_f=20, end_f=25, source=TextSource(text="hey")),  # duplicate, no overlap
+            Layer.model_construct(id="n", start_f=-5, end_f=10, source=TextSource(text="neg")),
+            Layer.model_construct(id="i", start_f=10, end_f=10, source=TextSource(text="inv")),
+        ],
+        audio=[AudioTrack.model_construct(asset="a.wav", start_f=-1)],
+    )
+    errors = validate_timeline_import(bad)
+    assert "timeline duration must be positive, got 0" in errors
+    assert sum(error.startswith("duplicate layer id 'a'") for error in errors) == 2
+    assert any("overlap" in error and "'a'" in error for error in errors)
+    assert any("negative times" in error and "'n'" in error for error in errors)
+    assert any("ends at or before its start" in error and "'i'" in error for error in errors)
+    assert any("audio track 0" in error for error in errors)
+
+
+def test_imported_page_and_audio_layers_render_transparently() -> None:
+    tl = Timeline(
+        fps=30,
+        width=W,
+        height=H,
+        duration_f=30,
+        background="#000000",
+        layers=[
+            Layer(id="page", start_f=0, end_f=30, source=PageSource(url="p.html")),
+            Layer(id="sound", start_f=0, end_f=30, source=AudioSource(asset="a.wav")),
+        ],
+    )
+    frame = Compositor(tl, lambda ref: Path("/nonexistent") / ref).frame(0)
+    assert frame.shape == (H, W, 3)
+    assert not np.asarray(frame).any()  # only the black background: neither source draws
+
+
+def test_audio_source_layers_are_mixed(media: dict[str, Path]) -> None:
+    paths = {"tone.wav": media["tone"]}
+    tl = Timeline(
+        fps=30,
+        width=W,
+        height=H,
+        duration_f=30,
+        layers=[Layer(id="a", start_f=0, end_f=30, source=AudioSource(asset="tone.wav", volume_db=-6))],
+    )
+    mixed = audio.mix(tl, lambda ref: paths[ref], FF, FP)
+    assert mixed.shape[0] == round(tl.duration_s * audio.SR)
+    assert np.abs(mixed).max() > 0

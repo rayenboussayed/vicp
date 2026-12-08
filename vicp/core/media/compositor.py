@@ -24,10 +24,12 @@ from PIL import Image, ImageDraw, ImageFilter
 
 from ..config import skia_available
 from ..schemas import (
+    AudioSource,
     ColorSource,
     GradientSource,
     ImageSource,
     Layer,
+    PageSource,
     ParticlesSource,
     ShapeSource,
     TextSource,
@@ -325,6 +327,9 @@ class Compositor:
                 return self._cached((layer.id, chars), lambda: render_text(src, self.w, self.h, font, chars))
             case ShapeSource():
                 return self._cached(layer.id, lambda: self._shape(src))
+            case AudioSource() | PageSource():
+                # Audio has no picture and a page needs a browser: neither is drawn here.
+                return Image.new("RGBA", (self.w, self.h), (0, 0, 0, 0))
             case _:
                 return self._particles_frame(layer.id, src, t)
 
@@ -340,7 +345,7 @@ class Compositor:
         clip = self._videos.get(key)
         if clip is None:
             clip = self._videos[key] = VideoFileClip(str(self.resolve(src.asset)), audio=False)
-        local = src.start_s + t * src.speed
+        local = src.start_s + src.clamped_duration(t * src.speed)
         local = local % clip.duration if src.loop else min(local, clip.duration - 0.5 / clip.fps)
         return Image.fromarray(clip.get_frame(local)).convert("RGBA")
 

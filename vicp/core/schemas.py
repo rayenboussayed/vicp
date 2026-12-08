@@ -11,6 +11,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .duration import clamp_duration
+
 Color = Annotated[str, Field(pattern=r"^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$", examples=["#ffcc00", "#00000080"])]
 AssetRef = Annotated[str, Field(min_length=1, max_length=200, description="Session asset name or 'sha256:<hex>'")]
 Ease = Literal[
@@ -132,10 +134,33 @@ class VideoSource(Strict):
     kind: Literal["video"] = "video"
     asset: AssetRef
     start_s: float = Field(0.0, ge=0, description="Offset into the source")
+    end_s: float | None = Field(None, description="Out point into the source (exclusive); default: to the end")
     speed: float = Field(1.0, gt=0, le=16)
     loop: bool = False
     audio: bool = Field(True, description="Mix the clip's own sound")
     volume_db: float = 0.0
+
+    def clamped_duration(self, duration_s: float) -> float:
+        """``duration_s`` of source capped to ``[start_s, end_s)``.
+
+        Args:
+            duration_s: Wanted duration, in source seconds.
+
+        Returns:
+            The wanted duration, or the fragment span when that is shorter.
+
+        Raises:
+            ValueError: the out point is not after the start (an inverted fragment).
+        """
+        return clamp_duration(self.start_s, self.end_s, duration_s)
+
+
+class AudioSource(Strict):
+    """An audio asset under the picture (a film.html audio clip); it draws no pixels."""
+
+    kind: Literal["audio"] = "audio"
+    asset: AssetRef
+    volume_db: float = Field(0.0, ge=-60, le=24)
 
 
 class ColorSource(Strict):
@@ -168,6 +193,13 @@ class TextSource(Strict):
     typewriter_frames: int | None = Field(None, ge=1, description="Reveal characters over this many frames")
 
 
+class PageSource(Strict):
+    """A web page or nested film (a film.html iframe); it needs a browser to render."""
+
+    kind: Literal["page"] = "page"
+    url: str = Field(min_length=1, max_length=2000)
+
+
 class ShapeSource(Strict):
     kind: Literal["shape"] = "shape"
     shape: Literal["rect", "rounded", "circle", "ellipse", "triangle", "star", "arrow", "line", "ring"]
@@ -191,7 +223,15 @@ class ParticlesSource(Strict):
 
 
 Source = Annotated[
-    ImageSource | VideoSource | ColorSource | GradientSource | TextSource | ShapeSource | ParticlesSource,
+    ImageSource
+    | VideoSource
+    | AudioSource
+    | ColorSource
+    | GradientSource
+    | TextSource
+    | PageSource
+    | ShapeSource
+    | ParticlesSource,
     Field(discriminator="kind"),
 ]
 

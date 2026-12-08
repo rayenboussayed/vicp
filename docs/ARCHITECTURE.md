@@ -76,7 +76,30 @@ vicp/
 │   ├── checkpoint.py      generic JSON checkpoint store
 │   ├── decision_log.py    append-only decision audit trail
 │   ├── audit/             decision records (kind, chosen, alternatives)
-│   └── ...                134 top-level modules in total (film, qc, render, profiles,
+│   ├── video_spec.py      fframes Video contract: VideoSpec + per-frame context
+│   ├── duration.py        duration kinds for timeline values (fframes parity)
+│   ├── scene_graph.py     scene spans on a seconds timeline (fframes Scene parity)
+│   ├── media_dir.py       media folder scan and classification (fframes parity)
+│   ├── text_layout.py     deterministic text measurement, fitting, line breaking
+│   ├── frame_inspect.py   fframes-style frame probe/strip/onion/audio analysis
+│   ├── scene_components.py
+│   │                      Remotion-style scene components as SVG builders
+│   ├── interchange.py     timeline export: CMX3600 EDL and FCPXML 1.10
+│   ├── waveform.py        audio waveform peaks for the editor timeline
+│   ├── keyframes.py       keyframed property overrides for page-clip elements
+│   ├── autosave.py        timestamped JSON autosave snapshots with rotation
+│   ├── transcript_edit.py Descript-style text-based editing from word timings
+│   ├── multicam.py        multicam angle sync and switch planning
+│   ├── chroma_key.py      chroma key / despill matting plan for ffmpeg
+│   ├── beauty.py          beauty / skin-smoothing filter planning
+│   ├── proxy_media.py     proxy media plan: resolution, ffmpeg command, validation
+│   ├── face_tracking.py   face box tracking across frames
+│   ├── compound.py        compound clips / nested films
+│   ├── css_transform.py   CSS-driven placement for film.html clips
+│   ├── frame_protocol.py  deterministic frame(t) page protocol (host side)
+│   ├── editor_commands.py command palette registry for the editor panels
+│   ├── plugin_manifest.py plugin.json manifest parsing, validation and discovery
+│   └── ...                158 top-level modules in total (film, qc, render, profiles,
 │                          plugins, corpus, reference, enhance, rig, character, ...)
 ├── server/                framework-bound: FastAPI, MCP SDK, uvicorn
 │   ├── __main__.py        `vicp serve` / `stdio` / `token` CLI
@@ -100,7 +123,7 @@ Other top-level directories:
 
 | Path | Contents |
 | --- | --- |
-| `pipeline_defs/` | 17 YAML pipeline manifests |
+| `pipeline_defs/` | 18 YAML pipeline manifests |
 | `tests/` | `unit/`, `integration/`, `e2e/`, `perf/` suites plus `conftest.py` |
 | `docs/` | Feature matrices, audit, architecture notes, this reference |
 | `.github/workflows/` | `ci.yml` (checks, tests, docker), `docker.yml` (GHCR on tags) |
@@ -253,10 +276,10 @@ A pipeline is a YAML manifest plus a table of stage handlers.
 
 ### Manifests (`pipeline_defs/`)
 
-17 manifests: `analysis`, `animated_explainer`, `animation`, `avatar`,
+18 manifests: `analysis`, `animated_explainer`, `animation`, `avatar`,
 `avatar_spokesperson`, `character`, `character_animation`, `cinematic`, `clip_factory`,
 `documentary_montage`, `hybrid`, `localization`, `music`, `podcast`, `polish`,
-`screen_demo`, `talking_head`.
+`screen_demo`, `talking_head`, `vlog`.
 
 `vicp/core/pipelines/manifest.py` loads them into a `PipelineManifest`:
 
@@ -316,7 +339,7 @@ Handler tables per pipeline (`HANDLERS`, `ANALYSIS_HANDLERS`, `ANIMATION_HANDLER
 `CHARACTER_ANIMATION_HANDLERS`, `CINEMATIC_HANDLERS`, `CLIP_FACTORY_HANDLERS`,
 `DOCUMENTARY_MONTAGE_HANDLERS`, `HYBRID_HANDLERS`, `LOCALIZATION_HANDLERS`,
 `MUSIC_HANDLERS`, `PODCAST_HANDLERS`, `POLISH_HANDLERS`, `SCREEN_DEMO_HANDLERS`,
-`TALKING_HEAD_HANDLERS`). Handlers are pure functions over a checkpoint; heavy asset
+`TALKING_HEAD_HANDLERS`, `VLOG_HANDLERS`). Handlers are pure functions over a checkpoint; heavy asset
 generation is stubbed with deterministic scaffolds so a pipeline runs end to end without
 API keys.
 

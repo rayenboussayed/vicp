@@ -10,6 +10,7 @@ from vicp.core.film.models import Clip, Film, Override, Track
 
 _VIEWPORT_RE = re.compile(r"width\s*=\s*(\d+)\s*,\s*height\s*=\s*(\d+)", re.I)
 _NUM_RE = re.compile(r"^-?\d+(\.\d+)?$")
+_PX_RE = re.compile(r"^(-?\d+(?:\.\d+)?)px$", re.I)
 
 
 def _f(v: str | None) -> float | None:
@@ -22,6 +23,32 @@ def _f(v: str | None) -> float | None:
         return float(v)
     except ValueError:
         return None
+
+
+def _css_px(v: str | None) -> float | None:
+    """A CSS length in px as a float (``'64px'`` -> 64); a bare number is accepted too."""
+    if v is None:
+        return None
+    match = _PX_RE.match(v.strip())
+    return float(match.group(1)) if match else _f(v)
+
+
+def _attr(attrs: dict[str, str], *names: str) -> str | None:
+    """First present attribute among ``names`` (accepts both ``at`` and ``data-at`` spellings)."""
+    for name in names:
+        value = attrs.get(name)
+        if value is not None:
+            return value
+    return None
+
+
+def _flag(attrs: dict[str, str], *names: str) -> bool:
+    """True when a boolean attribute is present with a truthy (or empty) value."""
+    for name in names:
+        if name in attrs:
+            raw = str(attrs.get(name, "")).strip().lower()
+            return raw in {"", "1", "true", "yes", "on"}
+    return False
 
 
 def _parse_overrides(raw: str | None) -> list[Override]:
@@ -82,6 +109,7 @@ class _FilmParser(HTMLParser):
         self.styles = ""
         self.tracks: list[Track] = []
         self._current_track: Track | None = None
+        self._current_clip: Clip | None = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         d = {k.lower(): (v or "") for k, v in attrs}
@@ -97,13 +125,15 @@ class _FilmParser(HTMLParser):
         if tag == "section":
             self._current_track = Track(
                 hidden="hidden" in d,
-                muted="muted" in d,
+                muted=_flag(d, "muted", "data-muted"),
                 locked="locked" in d,
                 track_id=d.get("id"),
             )
             self.tracks.append(self._current_track)
             return
-        if tag in {"iframe", "video", "img", "audio"}:
+        # Media elements are clips; a div is a clip only when it carries timing
+        # (the exporter writes text and audio-wrapper clips as timed divs).
+        if tag in {"iframe", "video", "img", "audio"} or (tag == "div" and _attr(d, "at", "data-at") is not None):
             track = self._current_track
             if track is None:
                 track = Track()
@@ -111,7 +141,7 @@ class _FilmParser(HTMLParser):
                 self._current_track = track
             src_raw = d.get("src", "")
             base, frag = parse_fragment(src_raw)
-            cid = d.get("id") or base.rsplit("/", 1)[-1]
+            cid = d.get("id") or (base.rsplit("/", 1)[-1] if base else f"{tag}-{len(track.clips)}")
             # placement from style
             style = {}
             # collect style attr
@@ -120,21 +150,22 @@ class _FilmParser(HTMLParser):
                 if ":" in part:
                     k, v = part.split(":", 1)
                     style[k.strip()] = v.strip()
-            left = _f(style.get("left"))
-            top = _f(style.get("top"))
-            width = _f(style.get("width"))
-            height = _f(style.get("height"))
-            rotate = _f(style.get("rotate")) or 0.0
+            left = _css_px(style.get("left"))
+            top = _css_px(style.get("top"))
+            width = _css_px(style.get("width"))
+            height = _css_px(style.get("height"))
+            rotate = _css_px(style.get("rotate")) or 0.0
             clip = Clip(
                 tag=tag,
                 src=base,
                 clip_id=cid,
-                at=float(_f(d.get("at")) or 0.0),
-                speed=float(_f(d.get("speed")) or 1.0),
-                reverse=d.get("reverse", "").lower() in {"1", "true", "yes"},
-                volume=float(_f(d.get("volume")) or 1.0),
-                muted="muted" in d,
-                disabled="disabled" in d,
+                at=float(_f(_attr(d, "at", "data-at")) or 0.0),
+                end=_f(_attr(d, "end", "data-end")),
+                speed=float(_f(_attr(d, "speed", "data-speed")) or 1.0),
+                reverse=_flag(d, "reverse", "data-reverse"),
+                volume=float(_f(_attr(d, "volume", "data-volume")) or 1.0),
+                muted=_flag(d, "muted", "data-muted"),
+                disabled=_flag(d, "disabled", "data-disabled"),
                 fragment=frag,
                 style=style,
                 classes=d.get("class", "").split(),
@@ -149,14 +180,19 @@ class _FilmParser(HTMLParser):
                 title=d.get("title"),
             )
             track.clips.append(clip)
+            # Text clips collect their inner text; a void element never gets an end tag.
+            self._current_clip = None if tag in {"img", "meta", "link", "br", "hr"} else clip
 
     def handle_data(self, data: str) -> None:
-        # collect style text (best effort)
-        pass
+        if self._current_clip is not None:
+            self._current_clip.text += data
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "section":
             self._current_track = None
+            self._current_clip = None
+        if self._current_clip is not None and tag == self._current_clip.tag:
+            self._current_clip = None
 
 
 def parse_film(html: str) -> Film:

@@ -153,6 +153,43 @@ def to_frames(d: Duration, fps: float) -> int:
     return round(resolve(d, fps=fps) * fps)
 
 
+def fragment_span(start_s: float, end_s: float) -> float:
+    """Seconds covered by a media fragment ``#t=start,end``.
+
+    Args:
+        start_s: In point, in seconds.
+        end_s: Out point, in seconds.
+
+    Returns:
+        ``end_s - start_s``.
+
+    Raises:
+        ValueError: ``end_s`` is not after ``start_s`` (an inverted fragment).
+    """
+    if end_s <= start_s:
+        raise ValueError(f"media fragment out point {end_s}s must be after its start {start_s}s")
+    return end_s - start_s
+
+
+def clamp_duration(start_s: float, end_s: float | None, duration_s: float) -> float:
+    """Cap ``duration_s`` to the span between ``start_s`` and an optional out point.
+
+    Args:
+        start_s: In point, in seconds.
+        end_s: Out point, in seconds; ``None`` leaves the duration uncapped.
+        duration_s: Wanted duration, in seconds.
+
+    Returns:
+        ``duration_s``, or the fragment span when that is shorter.
+
+    Raises:
+        ValueError: ``end_s`` is set but not after ``start_s``.
+    """
+    if end_s is None:
+        return duration_s
+    return min(duration_s, fragment_span(start_s, end_s))
+
+
 def to_dict(d: Duration) -> dict[str, object]:
     """Serialise ``d`` to a plain, JSON-friendly dict."""
     return {"kind": d.kind, "value": d.value}

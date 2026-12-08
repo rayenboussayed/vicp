@@ -249,6 +249,33 @@ async def test_speech_blender_and_captions_tools(
         ] == "done"
 
 
+def test_confirmed_gate() -> None:
+    mcp_server._confirmed("tts", 0.25, confirmed=False)  # under the default 0.50 threshold
+    with pytest.raises(RuntimeError, match=r"tts.*0\.75.*confirmed=True"):
+        mcp_server._confirmed("tts", 0.75, confirmed=False)
+    mcp_server._confirmed("tts", 0.75, confirmed=True)
+    mcp_server._confirmed("tts", 0.75, confirmed=False, threshold=mcp_server.ApprovalThreshold(5.0, True))
+
+
+async def test_spend_tool_needs_confirmation(
+    svc: Service, media: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def synthesize(*_a: Any, out: Path, **_k: Any) -> dict[str, Any]:
+        out.write_bytes(media["tone"].read_bytes())
+        return {"model": "m", "device": "cpu"}
+
+    monkeypatch.setattr("vicp.service.speech.synthesize", synthesize)
+    monkeypatch.setattr(
+        mcp_server, "APPROVAL_THRESHOLD", mcp_server.ApprovalThreshold(threshold_usd=0.0, require_approval_above=True)
+    )
+    async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
+        sid = (await call(c, "session_create"))["id"]
+        refused = await c.call_tool("tts", {"session_id": sid, "text": "hello"})
+        assert refused.is_error
+        assert "tts" in refused.content[0].text and "confirmed=True" in refused.content[0].text  # type: ignore[union-attr]
+        assert (await call(c, "tts", session_id=sid, text="hello", confirmed=True))["status"] == "done"
+
+
 async def test_errors_and_the_off_switch(svc: Service) -> None:
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         bad = await c.call_tool("session_info", {"session_id": "00000000-0000-0000-0000-000000000000"})

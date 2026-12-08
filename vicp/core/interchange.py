@@ -35,6 +35,19 @@ def _source_in(layer: Layer, fps: float) -> int:
     return 0
 
 
+def _source_duration(layer: Layer, fps: float) -> int:
+    """Source frames a layer reads: its timeline length, capped by a video's out point."""
+    duration_f = layer.end_f - layer.start_f
+    if isinstance(layer.source, VideoSource):
+        return round(layer.source.clamped_duration(duration_f / fps) * fps)
+    return duration_f
+
+
+def _source_out(layer: Layer, fps: float) -> int:
+    """Exclusive source frame a layer ends on: its trim offset plus the capped duration."""
+    return _source_in(layer, fps) + _source_duration(layer, fps)
+
+
 def _clip_name(layer: Layer) -> str:
     """Short, NLE-friendly name of a layer's media: asset, text, or source kind."""
     source = layer.source
@@ -94,7 +107,7 @@ def to_edl(timeline: Timeline, *, title: str = "vicp", reel: str = "AX") -> str:
     lines = [f"TITLE: {title}", "FCM: NON-DROP FRAME", ""]
     for index, layer in enumerate(_ordered(timeline), start=1):
         source_in = _source_in(layer, fps)
-        source_out = source_in + layer.end_f - layer.start_f
+        source_out = _source_out(layer, fps)
         lines.append(
             f"{index:03d}  {reel[:8]:<8} V     C        "
             f"{timecode(source_in, fps)} {timecode(source_out, fps)} "
@@ -133,7 +146,6 @@ def to_fcpxml(timeline: Timeline, *, project_name: str = "vicp") -> str:
     for index, layer in enumerate(layers):
         ref = f"r{index + 2}"
         refs[layer.id] = ref
-        source_in = _source_in(layer, fps)
         ElementTree.SubElement(
             resources,
             "asset",
@@ -141,7 +153,7 @@ def to_fcpxml(timeline: Timeline, *, project_name: str = "vicp") -> str:
                 "id": ref,
                 "name": _clip_name(layer),
                 "start": "0s",
-                "duration": frames_to_rational(source_in + layer.end_f - layer.start_f, fps),
+                "duration": frames_to_rational(_source_out(layer, fps), fps),
                 "hasVideo": "1",
                 "format": "r1",
             },

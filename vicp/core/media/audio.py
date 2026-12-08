@@ -21,7 +21,7 @@ from numpy.typing import NDArray
 from pydantic import BaseModel, Field
 from scipy import signal
 
-from ..schemas import AudioTrack, Effect, Layer, Strict, Timeline, VideoSource
+from ..schemas import AudioSource, AudioTrack, Effect, Layer, Strict, Timeline, VideoSource
 from . import ffmpeg
 from .registry import Registry
 
@@ -652,10 +652,14 @@ def render_video_layer_audio(
     already-probed maps from the parent when batching layers (see audit N4).
     """
     src = layer.source
+    length = (layer.end_f - layer.start_f) / tl.fps
+    if isinstance(src, AudioSource):
+        samples = ffmpeg.decode_audio(ff, resolve(src.asset), duration_s=length)
+        return samples * db(src.volume_db), round(layer.start_f / tl.fps * SR)
     if not (isinstance(src, VideoSource) and src.audio and ffmpeg.has_audio(ffprobe, resolve(src.asset))):
         return None
-    length = (layer.end_f - layer.start_f) / tl.fps
-    samples = ffmpeg.decode_audio(ff, resolve(src.asset), start_s=src.start_s, duration_s=length * src.speed)
+    duration = src.clamped_duration(length * src.speed)
+    samples = ffmpeg.decode_audio(ff, resolve(src.asset), start_s=src.start_s, duration_s=duration)
     if src.speed != 1:
         samples = speed(samples, Speed(factor=src.speed))
     return samples * db(src.volume_db), round(layer.start_f / tl.fps * SR)

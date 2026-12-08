@@ -53,9 +53,11 @@ IDLES = {
 SOURCES = {
     "image": "an image asset (PNG with alpha for cut-outs)",
     "video": "a video asset, with offset, speed, loop, sound",
+    "audio": "an audio asset under the picture (kept for the mix; draws nothing)",
     "color": "full-frame solid colour",
     "gradient": "full-frame multi-stop gradient, optionally turning",
     "text": "styled text: outline, glow, pill, wrapping, typewriter reveal, Arabic/Hebrew shaping",
+    "page": "a web page or nested film (browser-rendered; the Python compositor draws nothing)",
     "shape": "rect, rounded, circle, ellipse, triangle, star, arrow, line, ring",
     "particles": "drift, rise, snow, burst or sparkle particles over the whole frame",
 }

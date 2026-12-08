@@ -6,6 +6,11 @@ separate processes (true parallelism, no GIL) and joined without re-encoding. Wo
 host program's ``__main__``, a crash surfaces with its traceback instead of hanging a pool, and cancelling a job
 terminates them at once. Each segment is encoded through MoviePy's ffmpeg writer with the encoder chosen at
 start-up (a GPU encoder when one really works, else x264).
+
+Each output frame can also be accumulated from several sub-frame samples (motion blur) and rendered at a
+multiple of the output size before a LANCZOS downscale (supersampling); both are off by default, so the plain
+path is unchanged. A range render can resume: finished segment files from an interrupted run of the same range
+are reused instead of rendered again.
 """
 
 from __future__ import annotations
@@ -20,9 +25,12 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
+import numpy as np
 from moviepy.video.io import ffmpeg_writer
+from numpy.typing import NDArray
+from PIL import Image
 
 from ..schemas import Timeline
 from . import audio, ffmpeg
@@ -47,17 +55,62 @@ class RenderSpec:
     loudness_lufs: float = -14.0  # used when the timeline does not set its own target
     start_f: int = 0
     end_f: int | None = None
+    motion_blur_samples: int = 1  # sub-frame samples averaged per output frame; 1 = off
+    supersample: int = 1  # render scale before the LANCZOS downscale; 1 = off
+    resume: bool = False  # reuse finished segment files of an interrupted render of the same range
+
+    def __post_init__(self) -> None:
+        if self.motion_blur_samples < 1:
+            raise ValueError("motion_blur_samples must be >= 1")
+        if self.supersample < 1:
+            raise ValueError("supersample must be >= 1")
 
 
 def _resolver(assets: dict[str, str]) -> Callable[[str], Path]:
     return lambda ref: Path(assets[ref])
 
 
+def _scaled(tl: Timeline, supersample: int) -> Timeline:
+    """The timeline at ``supersample`` times the pixel size; fraction-based layout keeps its shape."""
+    if supersample == 1:
+        return tl
+    return tl.model_copy(update={"width": tl.width * supersample, "height": tl.height * supersample})
+
+
+def render_frame(comp: Compositor, f: int, samples: int = 1) -> NDArray[np.uint8]:
+    """Frame ``f`` as the mean of ``samples`` sub-frame shutter positions (1 = the plain frame).
+
+    Sample ``i`` sits at ``t + i / samples`` of a frame. The compositor is frame-discrete, so each sample is
+    the linear blend of the two whole frames around it - every sample lies in ``[f, f + 1)`` - and the mean is
+    accumulated in float before rounding back to uint8. ``samples=1`` returns the frame untouched, which keeps
+    the default output byte-identical.
+    """
+    if samples == 1:
+        return comp.frame(f)
+    first = comp.frame(f).astype(np.float32)
+    second = comp.frame(f + 1).astype(np.float32)  # every sub-frame sample lies in [f, f + 1)
+    acc = np.zeros_like(first)
+    for i in range(samples):
+        frac = i / samples
+        acc += (1 - frac) * first + frac * second
+    return np.round(acc / samples).astype(np.uint8)
+
+
+def _downscale(frame: NDArray[np.uint8], width: int, height: int) -> NDArray[np.uint8]:
+    """LANCZOS-resize a supersampled frame back to the output size."""
+    return np.asarray(Image.fromarray(frame).resize((width, height), Image.Resampling.LANCZOS))
+
+
 def render_segment(spec: RenderSpec, a: int, b: int, out: Path, threads: int, progress: Path | None = None) -> None:
-    """Encode frames [a, b) to ``out``; the number of frames done is written to ``progress`` as it goes."""
+    """Encode frames [a, b) to ``out``; the number of frames done is written to ``progress`` as it goes.
+
+    Frames are optionally accumulated from sub-frame samples and rendered supersampled (see
+    :class:`RenderSpec`); with both options at 1 the compositor's frame is encoded unchanged.
+    """
     tl = Timeline.model_validate_json(spec.timeline_json)
     ffmpeg_writer.FFMPEG_BINARY = spec.ffmpeg  # moviepy reads its binary from a module global
-    comp = Compositor(tl, _resolver(spec.assets), spec.ffmpeg)
+    comp = Compositor(_scaled(tl, spec.supersample), _resolver(spec.assets), spec.ffmpeg)
+
     params = [
         *ffmpeg.encoder_args(spec.encoder, spec.crf, spec.preset),
         "-g",
@@ -81,7 +134,10 @@ def render_segment(spec: RenderSpec, a: int, b: int, out: Path, threads: int, pr
     )
     try:
         for f in range(a, b):
-            writer.write_frame(comp.frame(f))
+            frame = render_frame(comp, f, spec.motion_blur_samples)
+            if spec.supersample > 1:
+                frame = _downscale(frame, tl.width, tl.height)
+            writer.write_frame(frame)
             if progress is not None and ((f - a) % 5 == 4 or f == b - 1):
                 progress.write_text(str(f - a + 1))
     finally:
@@ -103,39 +159,76 @@ def _done(path: Path) -> int:
         return 0
 
 
+class _Segment(NamedTuple):
+    """One contiguous frame range of a render, with the files its worker reads and writes."""
+
+    a: int
+    b: int
+    part: Path
+    counter: Path
+    log: Path
+
+    @property
+    def frames(self) -> int:
+        return self.b - self.a
+
+
+def _complete(seg: _Segment, fps: int, ffprobe: str) -> bool:
+    """True when the segment file is finished: non-empty and holding exactly its frame count."""
+    if not seg.part.exists() or seg.part.stat().st_size == 0:
+        return False
+    try:
+        stream = ffmpeg.probe(ffprobe, seg.part)["streams"][0]
+    except (ffmpeg.FFmpegError, KeyError, IndexError):
+        return False
+    if (count := stream.get("nb_frames")) not in (None, "N/A"):
+        return int(count) == seg.frames
+    return float(stream.get("duration", 0.0)) * fps >= seg.frames - 0.5
+
+
+def _spawn_segment(spec_file: Path, seg: _Segment, threads: int) -> subprocess.Popen[bytes]:
+    """Start the worker for one segment; its stderr goes to the segment log."""
+    with seg.log.open("wb") as err:
+        return subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "vicp.media.render",
+                str(spec_file),
+                str(seg.a),
+                str(seg.b),
+                str(seg.part),
+                str(threads),
+                str(seg.counter),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=err,
+        )
+
+
 def render_video(spec: RenderSpec, start: int, end: int, work: Path, progress: Progress) -> tuple[Path, int]:
-    """Render frames [start, end) in parallel workers and join them; returns the silent video and segment count."""
+    """Render frames [start, end) in parallel workers and join them; returns the silent video and segment count.
+
+    With ``spec.resume`` a segment whose file already exists complete is reused, so an interrupted
+    render of the same range only renders the missing segments.
+    """
     spec_file = work / "spec.json"
     spec_file.write_text(json.dumps(dataclasses.asdict(spec)), encoding="utf-8")
-    segments = split(start, end, spec.workers, min_len=Timeline.model_validate_json(spec.timeline_json).fps)
-    threads = max(1, (os.cpu_count() or 2) // len(segments))
+    tl = Timeline.model_validate_json(spec.timeline_json)
+    segments = split(start, end, spec.workers, min_len=tl.fps)
     parts = [work / f"seg{i:03d}.mp4" for i in range(len(segments))]
-    counters = [p.with_suffix(".progress") for p in parts]
-    logs = [p.with_suffix(".log") for p in parts]
-    procs = []
-    for (a, b), part, counter, log in zip(segments, parts, counters, logs, strict=True):
-        with log.open("wb") as err:
-            procs.append(
-                subprocess.Popen(
-                    [
-                        sys.executable,
-                        "-m",
-                        "vicp.media.render",
-                        str(spec_file),
-                        str(a),
-                        str(b),
-                        str(part),
-                        str(threads),
-                        str(counter),
-                    ],
-                    stdout=subprocess.DEVNULL,
-                    stderr=err,
-                )
-            )
+    planned = [
+        _Segment(a, b, part, part.with_suffix(".progress"), part.with_suffix(".log"))
+        for (a, b), part in zip(segments, parts, strict=True)
+    ]
+    jobs = [seg for seg in planned if not (spec.resume and _complete(seg, tl.fps, spec.ffprobe))]
+    threads = max(1, (os.cpu_count() or 2) // max(1, len(jobs)))
+    procs = [_spawn_segment(spec_file, seg, threads) for seg in jobs]
     total = end - start
+    reused = total - sum(seg.frames for seg in jobs)
     try:
         while any(p.poll() is None for p in procs):
-            done = sum(_done(c) for c in counters)
+            done = reused + sum(_done(seg.counter) for seg in jobs)
             progress(0.9 * done / total, f"frame {done}/{total}")  # raises when the job is cancelled
             time.sleep(0.2)
     finally:
@@ -143,8 +236,8 @@ def render_video(spec: RenderSpec, start: int, end: int, work: Path, progress: P
             p.terminate()
             p.wait()
     failed = [
-        log.read_text(encoding="utf-8", errors="replace") or f"exit code {p.returncode}"
-        for p, log in zip(procs, logs, strict=True)
+        seg.log.read_text(encoding="utf-8", errors="replace") or f"exit code {p.returncode}"
+        for p, seg in zip(procs, jobs, strict=True)
         if p.returncode
     ]
     if failed:

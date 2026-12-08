@@ -2585,7 +2585,7 @@ def test_film_html_source_elements() -> None:
 
     # an audio-kind layer is hidden too
     audio_layer = export(layer("a", SimpleNamespace(kind="audio", asset="a.mp3")))
-    assert '<div class="audio" hidden><audio src="a.mp3"' in audio_layer
+    assert '<div class="audio" id="a" hidden><audio src="a.mp3"' in audio_layer
 
     # text is escaped into a text div
     text = export(layer("t", TextSource(text="Hi <b> & 'q'")))
@@ -4151,3 +4151,21 @@ def test_editor_state() -> None:
     assert loaded.inspector.target_id is None
     assert loaded.inspector.fields == {"a": "1", "b": "x"}
     assert loaded.undo_stack == ["u"] and loaded.redo_stack == []
+
+
+def test_film_html_roundtrip_timing() -> None:
+    """Exported film.html parses back with the clip id and its timing intact."""
+    from vicp.core.film.parser import parse_film
+    from vicp.core.film_html import timeline_to_film_html
+    from vicp.core.schemas import Layer, TextSource, Timeline
+
+    timeline = Timeline(
+        fps=30,
+        width=320,
+        height=180,
+        duration_f=90,
+        layers=[Layer(id="a", start_f=30, end_f=60, source=TextSource(text="Hi"))],
+    )
+    film = parse_film(timeline_to_film_html(timeline, "t"))
+    clips = [c for track in film.tracks for c in track.clips]
+    assert [(c.clip_id, c.tag, c.at) for c in clips] == [("a", "div", 1.0)]

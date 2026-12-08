@@ -651,13 +651,14 @@ class DuckingBody(BaseModel):
     depth_db: float = -12.0
     attack_s: float = 0.05
     release_s: float = 0.35
+    hold_s: float = 0.0
 
 
 @router.post("/audio/ducking-plan")
 def ducking_plan_endpoint(body: DuckingBody) -> dict[str, Any]:
     from ...core.ducking import DuckConfig, ffmpeg_sidechain_filter, plan_ducking
 
-    cfg = DuckConfig(depth_db=body.depth_db, attack_s=body.attack_s, release_s=body.release_s)
+    cfg = DuckConfig(depth_db=body.depth_db, attack_s=body.attack_s, release_s=body.release_s, hold_s=body.hold_s)
     return {
         "points": plan_ducking(body.voice_segments, body.music_gain_db, cfg, body.total_s),
         "filter": ffmpeg_sidechain_filter(cfg),
