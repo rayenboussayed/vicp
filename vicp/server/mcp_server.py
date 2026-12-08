@@ -1695,6 +1695,184 @@ def build_server(svc: Service) -> MCPServer:
 
         return _jsonable(await asyncio.to_thread(run))  # type: ignore[no-any-return]
 
+    @tool
+    async def spectrum_svg(samples: list[float], rate: int = 44100, bands: int = 32) -> dict[str, Any]:
+        """Draw the first spectrum frame of a PCM slice as SVG bars (log-spaced bands, normalised per
+        frame), with the frame's bars, band centres, RMS and timestamp as data."""
+        from ..core.spectrum import SpectrumFrame, frames, to_dict, to_svg
+
+        rendered = await asyncio.to_thread(frames, samples, rate, 30, bands)
+        frame = rendered[0] if rendered else SpectrumFrame(bars=[], freqs=[], rms=0.0, timestamp_s=0.0)
+        return {"svg": to_svg(frame), "frame": to_dict(frame)}
+
+    @tool
+    async def lottie_render(data: dict[str, Any], frame: int = 0) -> dict[str, Any]:
+        """Render one frame of a Lottie animation to SVG (shape, solid and null layers; keyframes are
+        linear, mattes and effects are not evaluated)."""
+        from ..core.lottie import duration_s, parse_lottie, render_frame
+        from ..core.svg_scene import render
+
+        def run() -> dict[str, Any]:
+            anim = parse_lottie(data)
+            return {
+                "svg": render(render_frame(anim, frame)),
+                "width": anim.width,
+                "height": anim.height,
+                "fps": anim.fps,
+                "duration_s": duration_s(anim),
+                "layers": len(anim.layers),
+            }
+
+        return await asyncio.to_thread(run)
+
+    @tool
+    async def batch_render_execute(jobs: list[dict[str, Any]], workers: int = 1, retries: int = 0) -> dict[str, Any]:
+        """Validate and exercise a render batch: plan every job, run it through the worker pool and
+        retry policy with a simulated renderer and report results.
+
+        This MCP tool does NOT render media - nothing is written to disk and each simulated job just
+        echoes its output path. It is for checking a batch plan (ids, frame ranges, duplicates) and the
+        executor's bookkeeping before rendering; real rendering stays local."""
+        from ..core.batch_render import RenderJob, execute, plan_batch, summarize
+
+        def simulate(job: RenderJob) -> str:
+            return job.output_path
+
+        def run() -> dict[str, Any]:
+            plan = plan_batch(jobs)
+            results = execute(plan, simulate, workers=workers, retries=retries)
+            return {
+                "plan": {
+                    "jobs": [
+                        {
+                            "id": job.id,
+                            "timeline_path": job.timeline_path,
+                            "output_path": job.output_path,
+                            "start_f": job.start_f,
+                            "end_f": job.end_f,
+                            "profile": job.profile,
+                        }
+                        for job in plan.jobs
+                    ],
+                    "total_frames": plan.total_frames,
+                    "estimated_seconds": plan.estimated_seconds,
+                },
+                "results": [
+                    {
+                        "job_id": r.job_id,
+                        "ok": r.ok,
+                        "output": r.output,
+                        "error": r.error,
+                        "frames": r.frames,
+                        "elapsed_s": r.elapsed_s,
+                    }
+                    for r in results
+                ],
+                "summary": summarize(results),
+            }
+
+        return await asyncio.to_thread(run)
+
+    @tool
+    async def scene_render_info(lengths_s: list[float], overlap_s: float = 0.0, t: float = 0.0) -> dict[str, Any]:
+        """Lay scene lengths on a seconds timeline (overlapping adjacent scenes for cross-fades) and
+        describe the scene covering time t: name, index, span, local time and progress."""
+        from ..core.scene_graph import get_scene_info, plan_scenes, to_dict, validate
+
+        def run() -> dict[str, Any]:
+            plan = plan_scenes(lengths_s, overlap_s=overlap_s)
+            return {"scene": get_scene_info(plan, t), **to_dict(plan), "errors": validate(plan)}
+
+        return await asyncio.to_thread(run)
+
+    @tool
+    async def audio_dsp_shelf(gain_db: float, hz: float = 1000.0) -> dict[str, Any]:
+        """Filter a short generated sine at hz through the shelf EQ (low shelf cornered at hz, with
+        gain_db) and report level statistics - peaks, RMS and the RMS change - instead of samples."""
+        import numpy as np
+
+        from ..core.audio_dsp import shelf_eq
+
+        rate = 48000
+        duration_s = 0.5
+
+        def run() -> dict[str, Any]:
+            times = np.arange(round(duration_s * rate)) / rate
+            sine = 0.5 * np.sin(2 * np.pi * hz * times)
+            filtered = shelf_eq(sine, rate, low_gain_db=gain_db, low_hz=hz)
+            in_rms = float(np.sqrt(np.mean(sine**2)))
+            out_rms = float(np.sqrt(np.mean(filtered**2)))
+            return {
+                "rate": rate,
+                "duration_s": duration_s,
+                "hz": hz,
+                "gain_db": gain_db,
+                "samples": int(sine.size),
+                "in_peak": float(np.max(np.abs(sine))),
+                "out_peak": float(np.max(np.abs(filtered))),
+                "in_rms": in_rms,
+                "out_rms": out_rms,
+                "rms_delta_db": 20.0 * float(np.log10(max(out_rms, 1e-12) / max(in_rms, 1e-12))),
+            }
+
+        return await asyncio.to_thread(run)
+
+    @tool
+    async def provider_request(
+        provider: str, capability: str, payload: dict[str, Any], api_key: str | None = None
+    ) -> dict[str, Any]:
+        """Build a provider request for one provider/capability pair: payload copy and auth header
+        names. The key goes into the header only - it is never returned."""
+        from ..core.provider_client import build_request
+
+        req = await asyncio.to_thread(build_request, provider, capability, payload, api_key=api_key)
+        return {
+            "provider": req.provider,
+            "capability": req.capability,
+            "payload": req.payload,
+            "headers": dict.fromkeys(req.headers, "<redacted>"),
+        }
+
+    @tool
+    async def determinism_compare(hashes_a: list[str], hashes_b: list[str]) -> dict[str, Any]:
+        """Compare two runs by frame digest, index by index, without decoding any files.
+
+        ``compare_runs`` digests image files first; here each list is already one run's frame hashes
+        in frame order (e.g. the sha256 values from digest_frames), so the same report is computed
+        directly: pairs are compared by index and indices present in only one run are missing."""
+        from ..core.determinism import DeterminismReport, to_dict
+
+        def run() -> dict[str, Any]:
+            pairs = list(zip(hashes_a, hashes_b, strict=False))
+            mismatches = [(index, first, second) for index, (first, second) in enumerate(pairs) if first != second]
+            missing = list(range(len(pairs), max(len(hashes_a), len(hashes_b))))
+            report = DeterminismReport(
+                ok=not mismatches and not missing, checked=len(pairs), mismatches=mismatches, missing=missing
+            )
+            return to_dict(report)
+
+        return await asyncio.to_thread(run)
+
+    @tool
+    async def film_to_timeline(html: str, fps: int = 30) -> dict[str, Any]:
+        """Import a film.html into a Timeline and summarise it: frame size, duration, layer count and
+        the import errors worth fixing."""
+        from ..core.film_html import film_to_timeline as import_film
+        from ..core.film_html import validate_timeline_import
+
+        def run() -> dict[str, Any]:
+            tl = import_film(html, fps=fps)
+            return {
+                "fps": tl.fps,
+                "width": tl.width,
+                "height": tl.height,
+                "duration_f": tl.duration_f,
+                "layers": len(tl.layers),
+                "errors": validate_timeline_import(tl),
+            }
+
+        return await asyncio.to_thread(run)
+
     # ---------------------------------------------------------------------------------------------- server
     @tool
     async def server_status() -> dict[str, Any]:

@@ -547,3 +547,92 @@ def test_timeline_thumbnails_skips_an_unreadable_asset(client: TestClient, tmp_p
     r = client.post("/api/editors/timeline/thumbnails", json={"asset": str(broken), "times_s": [0.0]})
     assert r.status_code == 200
     assert r.json() == []
+
+
+# ---------------------------------------------------------------------------
+# The version-history panel (OpenFilm audit row #33): list, diff, merge, restore.
+# ---------------------------------------------------------------------------
+
+
+def test_screening_page_renders_version_history_panel_and_script(client: TestClient) -> None:
+    r = client.get("/ui/screening")
+    assert r.status_code == 200
+    html = r.text
+    for element_id in (
+        "version-history",
+        "versions-root",
+        "versions-current-files",
+        "versions-list",
+        "versions-empty",
+        "versions-status",
+        "versions-merge",
+        "merge-base",
+        "merge-ours",
+        "merge-theirs",
+        "merge-run",
+        "version-list-summary",
+        "version-diff",
+        "version-diff-body",
+    ):
+        assert f'id="{element_id}"' in html, element_id
+    assert '<ul id="versions-list"' in html  # list semantics, not a div soup
+    assert 'aria-label="Stored versions"' in html
+    assert 'id="versions-status" role="status" aria-live="polite"' in html
+    assert 'id="version-diff" tabindex="-1" role="region"' in html
+    assert 'src="/static/version_history.js"' in html
+    # Included in exactly one editor page.
+    for path in ("/ui/edit", "/ui/canvas", "/ui/color", "/ui/backlot", "/ui/library"):
+        assert 'id="version-history"' not in client.get(path).text, path
+
+
+def test_version_history_script_is_served_as_javascript(client: TestClient) -> None:
+    r = client.get("/static/version_history.js")
+    assert r.status_code == 200
+    assert "javascript" in r.headers["content-type"].lower()
+    js = r.text
+    for endpoint in ("/versions/list", "/versions/restore", "/versions/merge", "/versions/diff"):
+        assert endpoint in js, endpoint
+    # Results are built with safe DOM APIs, never by injecting server strings as HTML.
+    assert "innerHTML" not in js
+    assert "textContent" in js
+    assert "aria-busy" in js
+    assert ".focus()" in js
+
+
+def test_version_history_list_merge_diff_and_restore_round_trip(client: TestClient, tmp_path: Path) -> None:
+    from vicp.core.version_history import VersionStore
+
+    root = tmp_path / "versions"
+    src = tmp_path / "intro.txt"
+    src.write_text("intro", encoding="utf-8")
+    store = VersionStore(root)
+    store.snapshot("v1", [src], summary="first")
+    store.snapshot("v2", [src], summary="second")
+
+    listed = client.get("/api/editors/versions/list", params={"root": str(root)}).json()
+    assert listed["count"] == 2
+    assert [v["version"] for v in listed["versions"]] == ["v2", "v1"]
+    for version in listed["versions"]:
+        assert {"version", "timestamp", "files", "summary"} <= set(version)
+
+    # The merge payload the panel sends: base/ours/theirs JSON documents.
+    ours = {"files": ["intro.txt", "score.json"]}
+    theirs = {"files": ["intro.txt"], "version": "v1", "summary": "first"}
+    merged = client.post("/api/editors/versions/merge", json={"base": {}, "ours": ours, "theirs": theirs}).json()
+    assert merged["merged"]["files"] == ours["files"]  # a conflicting list keeps ours
+    assert merged["merged"]["version"] == "v1"
+    assert len(merged["conflicts"]) == 1
+    assert merged["conflicts"][0].startswith("conflict at 'files'")
+
+    diff = client.post(
+        "/api/editors/versions/diff",
+        json={"old_files": listed["versions"][1]["files"], "new_files": ours["files"]},
+    ).json()
+    assert diff["added"] == ["score.json"]
+    assert diff["unchanged"] == ["intro.txt"]
+    assert diff["summary"] == "added 1, removed 0, changed 0, unchanged 1"
+
+    restored = client.post("/api/editors/versions/restore", json={"root": str(root), "version_id": "v1"})
+    assert restored.status_code == 200
+    assert restored.json()["ok"] is True
+    assert restored.json()["version"]["version"].startswith("v1-restored-")

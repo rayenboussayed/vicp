@@ -1,0 +1,58 @@
+{# Version history panel for the Screening page (driven by version_history.js). #}
+<section
+  id="version-history"
+  class="rounded border border-base-300 p-3"
+  aria-labelledby="version-history-title"
+  data-api-base="/api/editors"
+>
+  <div class="flex items-center justify-between mb-2">
+    <h2 id="version-history-title" class="text-xs uppercase opacity-60">Version history</h2>
+    <button id="versions-refresh" type="button" class="btn btn-xs" aria-label="Refresh version list">Refresh</button>
+  </div>
+  <p class="text-xs opacity-60 mb-2">
+    Snapshots of a project folder: restore one, compare it with the current file set, or 3-way merge JSON documents.
+  </p>
+  <div class="grid grid-cols-1 md:grid-cols-2 gap-2 mb-3">
+    <label class="form-control" for="versions-root">
+      <span class="label-text text-xs">Versions root</span>
+      <input id="versions-root" class="input input-bordered input-sm font-mono text-xs" value="/tmp/vicp-versions"
+        autocomplete="off" spellcheck="false">
+    </label>
+    <label class="form-control" for="versions-current-files">
+      <span class="label-text text-xs">Current files (comma separated; empty uses the newest version)</span>
+      <input id="versions-current-files" class="input input-bordered input-sm font-mono text-xs"
+        placeholder="intro.mp4, score.json" autocomplete="off" spellcheck="false">
+    </label>
+  </div>
+  <ul id="versions-list" class="space-y-2" aria-label="Stored versions"></ul>
+  <p id="versions-empty" class="text-xs opacity-60" hidden>No versions stored under this root.</p>
+  <p id="versions-status" role="status" aria-live="polite" class="text-xs text-warning min-h-4"></p>
+
+  <details id="versions-merge" class="rounded border border-base-300 p-2 mt-2">
+    <summary class="cursor-pointer text-xs uppercase opacity-60">3-way merge</summary>
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-2 mt-2">
+      <label class="form-control" for="merge-base">
+        <span class="label-text text-xs">Base JSON</span>
+        <textarea id="merge-base" class="textarea textarea-bordered text-xs font-mono" rows="4" spellcheck="false">{}</textarea>
+      </label>
+      <label class="form-control" for="merge-ours">
+        <span class="label-text text-xs">Ours JSON</span>
+        <textarea id="merge-ours" class="textarea textarea-bordered text-xs font-mono" rows="4" spellcheck="false">{}</textarea>
+      </label>
+      <label class="form-control" for="merge-theirs">
+        <span class="label-text text-xs">Theirs JSON</span>
+        <textarea id="merge-theirs" class="textarea textarea-bordered text-xs font-mono" rows="4" spellcheck="false">{}</textarea>
+      </label>
+    </div>
+    <button id="merge-run" type="button" class="btn btn-xs mt-2" aria-label="Run the 3-way merge">Merge</button>
+  </details>
+
+  <div id="version-diff" tabindex="-1" role="region" aria-label="Version diff and merge result"
+    class="mt-2 rounded border border-base-300 p-2 min-h-16">
+    <p id="version-list-summary" class="text-xs opacity-70">–</p>
+    <div id="version-diff-body" aria-live="polite">
+      <p class="text-xs opacity-60">Diff and merge results appear here.</p>
+    </div>
+  </div>
+</section>
+<script src="/static/version_history.js" defer></script>

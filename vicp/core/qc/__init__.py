@@ -50,17 +50,20 @@ def slideshow_risk_score(
     return SlideshowRisk(score=round(risk, 3), dimensions=dims, level=level)
 
 
-def inspect_media(path: str | Path) -> dict[str, Any]:
-    """Probe a media file via ffprobe. Returns {} on failure."""
+def inspect_media(path: str | Path, ffprobe: str | None = None) -> dict[str, Any]:
+    """Probe a media file via ffprobe. Returns {} on failure.
+
+    ``ffprobe`` overrides the executable resolved from ``PATH``.
+    """
     import shutil
     import subprocess
 
-    ffprobe = shutil.which("ffprobe")
-    if ffprobe is None:
+    exe = ffprobe or shutil.which("ffprobe")
+    if exe is None:
         return {}
     try:
         out = subprocess.run(
-            [ffprobe, "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)],
+            [exe, "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)],
             capture_output=True,
             text=True,
             timeout=30,

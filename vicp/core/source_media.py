@@ -8,9 +8,12 @@ from typing import Any
 from vicp.core.qc import inspect_media
 
 
-def probe(path: str | Path) -> dict[str, Any]:
-    """Return ffprobe-derived facts for a media file (best effort)."""
-    info = inspect_media(path)
+def probe(path: str | Path, ffprobe: str | None = None) -> dict[str, Any]:
+    """Return ffprobe-derived facts for a media file (best effort).
+
+    ``ffprobe`` picks the executable to run; by default the one on ``PATH``.
+    """
+    info = inspect_media(path, ffprobe)
     if not info:
         return {"path": str(path), "ok": False}
     fmt = info.get("format", {}) or {}

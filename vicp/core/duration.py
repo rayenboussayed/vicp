@@ -14,13 +14,15 @@ snaps a resolved duration onto an integer frame grid.
 timeline authored as a second, a frame, a wall-clock time, the end of the audio
 or the audio's full duration. :func:`resolve_ts` turns it into seconds given
 the timeline ``fps`` and the measured audio length. Framework-free: only the
-standard library is used.
+standard library and other ``vicp.core`` helpers are used.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Literal
+
+from vicp.core import source_media
 
 DurationKind = Literal["seconds", "frames", "from_audio", "from_video", "auto"]
 
@@ -121,6 +123,59 @@ def resolve(
             raise ValueError("auto duration requires scene_total_s")
         return scene_total_s
     raise ValueError(f"unknown duration kind {d.kind!r}")
+
+
+def probe_duration(path: str, ffprobe: str = "ffprobe") -> Duration:
+    """Measure a media file's length with ffprobe.
+
+    A file with a video stream becomes a ``from_video`` duration, an
+    audio-only file a ``from_audio`` one.
+
+    Args:
+        path: Media file to probe.
+        ffprobe: ffprobe executable to run.
+
+    Returns:
+        The measured duration, tagged with the stream it was read from.
+
+    Raises:
+        ValueError: The file cannot be read or has no audio or video stream.
+    """
+    facts = source_media.probe(path, ffprobe=ffprobe)
+    if not facts.get("ok"):
+        raise ValueError(f"could not probe duration of {path!r}")
+    has_video = facts.get("video") is not None
+    if not has_video and facts.get("audio") is None:
+        raise ValueError(f"no audio or video stream in {path!r}")
+    length = float(facts.get("duration_s") or 0.0)
+    return from_video(length) if has_video else from_audio(length)
+
+
+def resolve_media(d: Duration, path: str, *, fps: float) -> float:
+    """Resolve ``d`` in seconds, probing ``path`` when it carries no media length.
+
+    ``from_audio``/``from_video`` durations created without a measured length
+    (``value <= 0``) are filled from :func:`probe_duration`; a positive stored
+    length is used as-is, so a resolved duration never re-probes the file.
+    Other kinds resolve exactly as :func:`resolve` does.
+
+    Args:
+        d: Duration to resolve.
+        path: Media file probed for a missing ``from_audio``/``from_video`` length.
+        fps: Frame rate of the target timeline; must be positive.
+
+    Returns:
+        The duration in seconds.
+
+    Raises:
+        ValueError: As :func:`resolve`, or when ``path`` cannot be probed.
+    """
+    if d.kind in ("from_audio", "from_video") and d.value <= 0:
+        probed = probe_duration(path).value
+        if d.kind == "from_audio":
+            return resolve(d, fps=fps, audio_s=probed)
+        return resolve(d, fps=fps, video_s=probed)
+    return resolve(d, fps=fps)
 
 
 def add(a: Duration, b: Duration) -> Duration:

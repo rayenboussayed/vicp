@@ -8,6 +8,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel
 
 from ...core.corpus import CorpusClip
+from ...core.corpus.embedder import ClipEmbedder
 from ...core.corpus.search import CorpusIndex
 
 router = APIRouter(prefix="/api/corpus", tags=["corpus"])
@@ -26,7 +27,7 @@ def build_corpus(body: BuildBody) -> dict[str, Any]:
     ]
     idx = CorpusIndex()
     n = idx.build(clips)
-    return {"count": n, "clip_available": idx._model is not None}
+    return {"count": n, "clip_available": ClipEmbedder.available()}
 
 
 class SearchBody(BaseModel):

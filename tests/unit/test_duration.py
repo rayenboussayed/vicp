@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+import shutil
+import subprocess
+import wave
+from pathlib import Path
+from typing import Any
+
 import pytest
 
 from vicp.core.duration import (
@@ -18,7 +24,9 @@ from vicp.core.duration import (
     from_audio,
     from_dict,
     from_video,
+    probe_duration,
     resolve,
+    resolve_media,
     resolve_ts,
     second,
     seconds,
@@ -27,6 +35,54 @@ from vicp.core.duration import (
     to_dict,
     to_frames,
 )
+
+FFMPEG = shutil.which("ffmpeg")
+FFPROBE = shutil.which("ffprobe")
+needs_ffprobe = pytest.mark.skipif(FFPROBE is None, reason="ffprobe not installed")
+needs_ffmpeg = pytest.mark.skipif(FFMPEG is None or FFPROBE is None, reason="ffmpeg/ffprobe not installed")
+
+
+def _make_video(path: Path) -> None:
+    assert FFMPEG is not None
+    subprocess.run(
+        [
+            FFMPEG,
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=64x36:rate=10:duration=1",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(path),
+        ],
+        check=True,
+    )
+
+
+def _make_wav(path: Path, seconds: float = 1.0, rate: int = 8000) -> None:
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(b"\x00\x00" * int(rate * seconds))
+
+
+def _facts(*, video: bool = False, audio: bool = False, duration_s: float = 2.0) -> dict[str, Any]:
+    """Fake source_media.probe facts for the no-ffmpeg paths."""
+    return {
+        "path": "media.mp4",
+        "ok": True,
+        "duration_s": duration_s,
+        "size_bytes": 1,
+        "format": "mp4",
+        "video": {"width": 2, "height": 2, "codec": "h264", "fps": "30/1"} if video else None,
+        "audio": {"codec": "aac", "channels": 2, "sample_rate": 48000} if audio else None,
+    }
 
 
 def test_seconds_constructor() -> None:
@@ -108,6 +164,86 @@ def test_resolve_rejects_bad_fps(bad_fps: float) -> None:
 def test_resolve_unknown_kind_raises() -> None:
     with pytest.raises(ValueError, match="unknown duration kind"):
         resolve(Duration(kind="weeks", value=1.0), fps=30)
+
+
+@needs_ffmpeg
+def test_probe_duration_video(tmp_path: Path) -> None:
+    out = tmp_path / "tiny.mp4"
+    _make_video(out)
+    assert FFPROBE is not None
+    d = probe_duration(str(out), ffprobe=FFPROBE)
+    assert d.kind == "from_video"
+    assert d.value == pytest.approx(1.0, abs=0.2)
+
+
+@needs_ffprobe
+def test_probe_duration_audio(tmp_path: Path) -> None:
+    out = tmp_path / "tone.wav"
+    _make_wav(out)
+    d = probe_duration(str(out))
+    assert d.kind == "from_audio"
+    assert d.value == pytest.approx(1.0, abs=0.1)
+
+
+def test_probe_duration_missing_file(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="probe duration"):
+        probe_duration(str(tmp_path / "missing.mp4"))
+
+
+def test_probe_duration_unreadable_without_ffmpeg(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("vicp.core.source_media.probe", lambda path, ffprobe=None: {"path": path, "ok": False})
+    with pytest.raises(ValueError, match="probe duration"):
+        probe_duration("broken.mp4")
+
+
+def test_probe_duration_no_streams(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("vicp.core.source_media.probe", lambda path, ffprobe=None: _facts())
+    with pytest.raises(ValueError, match="stream"):
+        probe_duration("empty.mp4")
+
+
+def test_probe_duration_video_without_ffmpeg(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("vicp.core.source_media.probe", lambda path, ffprobe=None: _facts(video=True, duration_s=2.5))
+    assert probe_duration("clip.mp4") == from_video(2.5)
+
+
+def test_probe_duration_audio_without_ffmpeg(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("vicp.core.source_media.probe", lambda path, ffprobe=None: _facts(audio=True, duration_s=3.5))
+    assert probe_duration("tone.wav") == from_audio(3.5)
+
+
+def test_resolve_media_uses_stored_lengths() -> None:
+    # Positive stored lengths resolve without touching the file.
+    assert resolve_media(from_audio(4.0), "missing.wav", fps=30) == pytest.approx(4.0)
+    assert resolve_media(from_video(2.0), "missing.mp4", fps=30) == pytest.approx(2.0)
+    assert resolve_media(seconds(1.5), "missing.mp4", fps=30) == pytest.approx(1.5)
+
+
+def test_resolve_media_probes_missing_video_length(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("vicp.core.source_media.probe", lambda path, ffprobe=None: _facts(video=True, duration_s=7.5))
+    assert resolve_media(from_video(0.0), "clip.mp4", fps=30) == pytest.approx(7.5)
+
+
+def test_resolve_media_probes_missing_audio_length(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("vicp.core.source_media.probe", lambda path, ffprobe=None: _facts(audio=True, duration_s=3.5))
+    assert resolve_media(from_audio(-1.0), "tone.wav", fps=30) == pytest.approx(3.5)
+
+
+@needs_ffmpeg
+def test_resolve_media_probes_a_real_file(tmp_path: Path) -> None:
+    out = tmp_path / "tiny.mp4"
+    _make_video(out)
+    assert resolve_media(from_video(0.0), str(out), fps=30) == pytest.approx(1.0, abs=0.2)
+
+
+def test_resolve_media_rejects_bad_fps() -> None:
+    with pytest.raises(ValueError, match="fps"):
+        resolve_media(from_audio(1.0), "missing.wav", fps=0.0)
+
+
+def test_resolve_media_auto_without_scenes_raises() -> None:
+    with pytest.raises(ValueError, match="scene_total_s"):
+        resolve_media(auto(), "missing.mp4", fps=30)
 
 
 def test_add_same_kind_keeps_kind() -> None:

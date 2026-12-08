@@ -25,10 +25,12 @@ REMAINING_TOOL_NAMES = frozenset(
         "analysis_pacing",
         "analysis_scenes",
         "analysis_subtitle_sync",
+        "audio_dsp_shelf",
         "audio_ducking_plan",
         "audio_enhance",
         "autosave_snapshot",
         "avatar_bundle",
+        "batch_render_execute",
         "beauty_filter",
         "budget_mode_decide",
         "bundle_build",
@@ -49,6 +51,7 @@ REMAINING_TOOL_NAMES = frozenset(
         "face_tracks",
         "film_html_overrides",
         "film_html_parse",
+        "film_to_timeline",
         "finish_audio_mix",
         "finish_reframe",
         "finish_silence_cut",
@@ -66,6 +69,7 @@ REMAINING_TOOL_NAMES = frozenset(
         "library_templates",
         "library_transitions",
         "library_typography",
+        "lottie_render",
         "media_profile_inspect",
         "media_profile_list",
         "multicam_plan",
@@ -89,6 +93,7 @@ REMAINING_TOOL_NAMES = frozenset(
         "reframe",
         "reframe_plan",
         "runtime_lock",
+        "scene_render_info",
         "score_provider",
         "select_provider",
         "silence_cut",
@@ -125,7 +130,7 @@ async def call(c: Client, tool: str, **args: Any) -> Any:
 async def test_tools_end_to_end(svc: Service, media: dict[str, Path]) -> None:
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         names = {t.name for t in (await c.list_tools()).tools}
-        assert len(names) == 134
+        assert len(names) == 142
         assert {"render", "tts", "function_run", "catalog_get", "film_parse", "profile_list", "corpus_search"} <= names
         assert {"stage_skill_parse", "library_scan", "action_timeline", "checkpoint_status"} <= names
         assert names >= REMAINING_TOOL_NAMES
@@ -228,6 +233,27 @@ async def test_core_module_tools(svc: Service, tmp_path: Path) -> None:
             c, "action_timeline", character_id="c1", poses=[{"pose": "idle", "start_f": 0, "end_f": 30}]
         )
         assert actions["total_duration_f"] == 30 and actions["errors"] == []
+
+
+async def test_spectrum_provider_and_determinism_tools(svc: Service) -> None:
+    import math
+
+    async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
+        samples = [math.sin(2 * math.pi * 440 * i / 8000) for i in range(8000)]
+        spectrum = await call(c, "spectrum_svg", samples=samples, rate=8000, bands=16)
+        assert spectrum["svg"].startswith("<svg") and len(spectrum["frame"]["bars"]) == 16
+        request = await call(
+            c, "provider_request", provider="openai", capability="tts", payload={"input": "hi"}, api_key="sk-secret"
+        )
+        assert request["headers"] == {"Authorization": "<redacted>"}
+        assert "sk-secret" not in str(request)
+        report = await call(c, "determinism_compare", hashes_a=["a", "b", "c"], hashes_b=["a", "x"])
+        assert report == {
+            "ok": False,
+            "checked": 2,
+            "mismatches": [{"index": 1, "first": "b", "second": "x"}],
+            "missing": [2],
+        }
 
 
 async def test_speech_blender_and_captions_tools(
