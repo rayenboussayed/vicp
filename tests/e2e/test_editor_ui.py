@@ -953,3 +953,241 @@ def test_canvas_generate_rejects_an_empty_node_id(client: TestClient) -> None:
     assert client.post("/api/editors/canvas/generate", json={"node_id": ""}).status_code == 400
     assert client.post("/api/editors/canvas/generate", json={"node_id": "   "}).status_code == 400
     assert client.post("/api/editors/canvas/generate", json={}).status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# Edit timeline EDL / FCPXML import (OpenFilm audit row #20): core parsing, in the UI.
+# ---------------------------------------------------------------------------
+
+
+EDL_IMPORT = """TITLE: imported cut
+FCM: NON-DROP FRAME
+
+001  AX       V     C        00:00:00:00 00:00:02:00 00:00:00:00 00:00:02:00
+* FROM CLIP NAME: intro.mp4
+002  AX       V     C        00:00:01:00 00:00:03:00 00:00:02:00 00:00:04:00
+* FROM CLIP NAME: outro.mp4
+"""
+
+FCPXML_IMPORT = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE fcpxml>
+<fcpxml version="1.10">
+  <resources>
+    <format id="r1" name="FFVideoFormat1080p30" frameDuration="100/3000s" width="1920" height="1080"/>
+    <asset id="r2" name="intro.mp4" start="0s" duration="6000/3000s" hasVideo="1" format="r1"/>
+  </resources>
+  <library>
+    <event name="demo">
+      <project name="demo">
+        <sequence format="r1" duration="6000/3000s" tcStart="0s" tcFormat="NDF">
+          <spine>
+            <asset-clip ref="r2" offset="0s" start="0s" duration="3000/3000s" name="intro.mp4"/>
+          </spine>
+        </sequence>
+      </project>
+    </event>
+  </library>
+</fcpxml>
+"""
+
+
+def test_edit_page_renders_import_controls(client: TestClient) -> None:
+    r = client.get("/ui/edit")
+    assert r.status_code == 200
+    html = r.text
+    for element_id in ("tl-import", "tl-import-file", "tl-import-format", "tl-import-run", "tl-import-status"):
+        assert f'id="{element_id}"' in html, element_id
+    assert 'accept=".edl,.xml"' in html
+    # Every control is labelled and the result is announced.
+    assert 'for="tl-import-file"' in html
+    assert 'for="tl-import-format"' in html
+    assert 'aria-describedby="tl-import-status"' in html
+    assert 'id="tl-import-status"' in html
+    assert 'role="status"' in html
+    assert 'aria-live="polite"' in html
+
+
+def test_edit_timeline_script_wires_the_import_panel(client: TestClient) -> None:
+    r = client.get("/static/edit_timeline.js")
+    assert r.status_code == 200
+    js = r.text
+    assert "/api/edit/timeline/import" in js
+    for hook in ("runImport", "tl-import-file", "tl-import-format", "tl-import-run", "file.text()"):
+        assert hook in js, hook
+
+
+def test_timeline_import_edl_replaces_the_layers(client: TestClient) -> None:
+    r = client.post("/api/edit/timeline/import", json={"format": "edl", "text": EDL_IMPORT})
+    assert r.status_code == 200
+    data = r.json()
+    # Same shape as the other edit actions: summary keys plus the full timeline.
+    assert data["fps"] == 30
+    assert data["size"] == [1920, 1080]
+    assert data["duration_f"] == 120
+    assert [(layer["id"], layer["start_f"], layer["end_f"], layer["kind"]) for layer in data["layers"]] == [
+        ("intro.mp4", 0, 60, "video"),
+        ("outro.mp4", 60, 120, "video"),
+    ]
+    timeline = data["timeline"]
+    assert [layer["id"] for layer in timeline["layers"]] == ["intro.mp4", "outro.mp4"]
+    assert timeline["layers"][0]["source"]["asset"] == "intro.mp4"
+    assert timeline["layers"][1]["source"]["start_s"] == 1.0
+
+
+def test_timeline_import_edl_honours_fps(client: TestClient) -> None:
+    r = client.post("/api/edit/timeline/import", json={"format": "edl", "text": EDL_IMPORT, "fps": 25})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["fps"] == 25
+    assert data["duration_f"] == 100
+
+
+def test_timeline_import_fcpxml_works(client: TestClient) -> None:
+    r = client.post("/api/edit/timeline/import", json={"format": "fcpxml", "text": FCPXML_IMPORT})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["fps"] == 30
+    assert data["duration_f"] == 60
+    assert [layer["id"] for layer in data["layers"]] == ["intro.mp4"]
+    first = data["timeline"]["layers"][0]
+    assert (first["start_f"], first["end_f"]) == (0, 30)
+    assert first["source"]["kind"] == "video"
+
+
+def test_timeline_import_invalid_text_is_422(client: TestClient) -> None:
+    edl = client.post("/api/edit/timeline/import", json={"format": "edl", "text": "not an edl"})
+    assert edl.status_code == 422
+    assert "TITLE" in edl.json()["detail"]
+    fcpxml = client.post("/api/edit/timeline/import", json={"format": "fcpxml", "text": "<fcpxml"})
+    assert fcpxml.status_code == 422
+    assert "well-formed" in fcpxml.json()["detail"]
+    empty = client.post("/api/edit/timeline/import", json={"format": "edl", "text": "  "})
+    assert empty.status_code == 422
+    assert "empty" in empty.json()["detail"]
+
+
+def test_timeline_import_unknown_format_is_422(client: TestClient) -> None:
+    r = client.post("/api/edit/timeline/import", json={"format": "aaf", "text": EDL_IMPORT})
+    assert r.status_code == 422
+    detail = r.json()["detail"]
+    assert "aaf" in detail
+    assert "edl" in detail and "fcpxml" in detail
+
+
+# ---------------------------------------------------------------------------
+# The plugin runtime host surface (OpenFilm audit rows #29-#31): load, list, unload.
+# ---------------------------------------------------------------------------
+
+
+def test_plugins_page_renders_the_runtime_section(client: TestClient) -> None:
+    r = client.get("/ui/plugins")
+    assert r.status_code == 200
+    html = r.text
+    for element_id in (
+        "plugins-runtime",
+        "plugins-runtime-load",
+        "plugins-runtime-sandboxed",
+        "plugins-runtime-status",
+        "plugins-runtime-table",
+        "plugins-runtime-rows",
+        "plugins-runtime-empty",
+    ):
+        assert f'id="{element_id}"' in html, element_id
+    # The table is labelled, the status announces, and the load control is a real button.
+    assert 'aria-label="Loaded plugins"' in html
+    assert 'id="plugins-runtime-status"' in html
+    assert 'role="status"' in html
+    assert 'aria-live="polite"' in html
+    assert 'for="plugins-runtime-sandboxed"' in html
+
+
+def test_plugins_runtime_script_wires_load_list_and_unload(client: TestClient) -> None:
+    r = client.get("/static/plugins.js")
+    assert r.status_code == 200
+    js = r.text
+    for endpoint in ("/runtime/load", "/runtime/list", "/runtime/unload"):
+        assert endpoint in js, endpoint
+    for hook in ("renderRuntime", "runtimeLoad", "runtimeRefresh", "runtimeUnload", "runtimeSummaryText"):
+        assert hook in js, hook
+    # Rows are built with safe DOM APIs, never by injecting server strings as HTML.
+    assert "innerHTML" not in js
+    assert "textContent" in js
+
+
+def test_plugin_runtime_load_list_unload_round_trip(client: TestClient, tmp_path: Path) -> None:
+    root = tmp_path / "runtime-plugins"
+    _write_plugin(
+        root,
+        "alpha",
+        {
+            "name": "alpha",
+            "version": "1.0.0",
+            "kind": "editor",
+            "entry": "main.py",
+            "workbenches": ["cut"],
+            "services": [{"name": "tts", "model": "kokoro"}],
+            "connectors": ["github"],
+        },
+    )
+
+    loaded = client.post("/api/editors/plugins/runtime/load", json={"directory": str(root), "sandboxed": False})
+    assert loaded.status_code == 200
+    data = loaded.json()
+    assert data["directory"] == str(root)
+    assert data["loaded"] == ["alpha"]
+    assert data["summary"] == {"workbench": 1, "service": 1, "connector": 1}
+    (plugin,) = data["plugins"]
+    assert plugin["name"] == "alpha"
+    assert plugin["version"] == "1.0.0"
+    assert plugin["kind"] == "editor"
+    assert plugin["workbenches"] == ["cut"]
+    assert plugin["services"] == ["tts"]
+    assert plugin["connectors"] == ["github"]
+    assert plugin["counts"] == {"workbench": 1, "service": 1, "connector": 1}
+    assert plugin["errors"] == []
+
+    listed = client.get("/api/editors/plugins/runtime/list")
+    assert listed.status_code == 200
+    assert listed.json()["summary"] == data["summary"]
+    assert [p["name"] for p in listed.json()["plugins"]] == ["alpha"]
+
+    unloaded = client.post("/api/editors/plugins/runtime/unload", json={"name": "alpha"})
+    assert unloaded.status_code == 200
+    assert unloaded.json()["name"] == "alpha"
+    assert unloaded.json()["removed"] is True
+    assert unloaded.json()["summary"] == {"workbench": 0, "service": 0, "connector": 0}
+    assert unloaded.json()["plugins"] == []
+    assert client.get("/api/editors/plugins/runtime/list").json()["plugins"] == []
+
+    # A missing directory is an empty load, not an error.
+    missing = client.post(
+        "/api/editors/plugins/runtime/load", json={"directory": str(tmp_path / "missing"), "sandboxed": False}
+    )
+    assert missing.status_code == 200
+    assert missing.json()["plugins"] == []
+
+
+def test_plugin_runtime_reports_a_broken_plugin_without_failing(client: TestClient, tmp_path: Path) -> None:
+    root = tmp_path / "broken-plugins"
+    plugin_dir = _write_plugin(
+        root,
+        "broken",
+        {"name": "broken", "version": "0.0.1", "kind": "editor", "entry": "main.py", "workbenches": ["edit"]},
+    )
+    (plugin_dir / "main.py").write_text("raise RuntimeError('boom')\n", encoding="utf-8")
+
+    r = client.post("/api/editors/plugins/runtime/load", json={"directory": str(root), "sandboxed": False})
+    assert r.status_code == 200  # one broken plugin never fails the request
+    data = r.json()
+    (plugin,) = data["plugins"]
+    assert plugin["name"] == "broken"
+    assert plugin["counts"] == {"workbench": 0, "service": 0, "connector": 0}
+    assert plugin["errors"]
+    assert all("boom" in error for error in plugin["errors"])
+    assert data["summary"] == {"workbench": 0, "service": 0, "connector": 0}
+
+    # It stays listed and unloadable by name even though nothing loaded.
+    unloaded = client.post("/api/editors/plugins/runtime/unload", json={"name": "broken"})
+    assert unloaded.status_code == 200
+    assert unloaded.json()["removed"] is True
+    assert unloaded.json()["plugins"] == []

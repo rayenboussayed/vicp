@@ -196,3 +196,26 @@ def timeline_fade(body: FadeBody) -> dict[str, Any]:
     if body.fade_in_s is None and body.fade_out_s is None:
         raise HTTPException(status_code=422, detail="fade_in_s or fade_out_s is required")
     return _apply_timeline_edit(body.timeline, lambda tl: set_fades(tl, body.layer_id, body.fade_in_s, body.fade_out_s))
+
+
+class ImportBody(BaseModel):
+    format: str = Field(description="Timeline file format: 'edl' or 'fcpxml'")
+    text: str
+    fps: float | None = Field(None, gt=0, allow_inf_nan=False, description="EDL frame rate; defaults to 30")
+
+
+@router.post("/timeline/import")
+def timeline_import(body: ImportBody) -> dict[str, Any]:
+    from ...core.interchange import from_edl, from_fcpxml
+
+    fmt = body.format.strip().lower()
+    if fmt not in ("edl", "fcpxml"):
+        raise HTTPException(status_code=422, detail=f"unknown format {body.format!r}: use 'edl' or 'fcpxml'")
+    try:
+        if fmt == "edl":
+            timeline = from_edl(body.text, fps=30.0 if body.fps is None else body.fps)
+        else:
+            timeline = from_fcpxml(body.text)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _edit_result(timeline)

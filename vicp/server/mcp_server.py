@@ -278,12 +278,21 @@ def build_server(svc: Service) -> MCPServer:
         voice_id: Annotated[
             str | None, Field(description="Enrolled voice id (mutually exclusive with speaker_asset)")
         ] = None,
+        provider: Annotated[
+            str | None, Field(description="Cloud provider to generate with instead of the local engine")
+        ] = None,
         confirmed: Annotated[bool, Field(description="The person agreed to the cost of this call")] = False,
         wait_s: WaitS = 60,
     ) -> Job:
         """Speech from text with coqui-tts. Send one to three sentences per call; clone only a voice you have
-        consent for. Models run one at a time unless the operator raises the TTS concurrency."""
+        consent for. Models run one at a time unless the operator raises the TTS concurrency.
+
+        Name a ``provider`` (elevenlabs, openai, heygen, dashscope ...) to generate through the provider
+        catalog instead: the job's result carries the GenerationResult - provider, ok, audio_url, meta,
+        dry_run and error - and a dry run is returned when that provider has no key configured."""
         _confirmed("tts", TTS_CALL_USD, confirmed)
+        if provider is not None:
+            return await follow(svc.provider_generate(session_id, "tts", {"text": text}, provider), wait_s, ctx)
         return await follow(
             svc.tts(session_id, text, output, model, speaker_asset, language, speaker, voice_id), wait_s, ctx
         )
@@ -1464,6 +1473,35 @@ def build_server(svc: Service) -> MCPServer:
 
         found = await asyncio.to_thread(discover, directory)
         return _jsonable({"plugins": [to_dict(m) for m in found]})  # type: ignore[no-any-return]
+
+    @tool
+    async def plugin_runtime_load(directory: str, sandboxed: bool = True) -> dict[str, Any]:
+        """Load plugins under a directory into the process-local runtime registry."""
+        from ..core.plugin_runtime import registry_state, shared_registry
+
+        registry = shared_registry()
+        loaded = await asyncio.to_thread(registry.load, directory, sandboxed)
+        payload: dict[str, Any] = _jsonable(
+            {"directory": directory, "loaded": [plugin.manifest.name for plugin in loaded], **registry_state(registry)}
+        )
+        return payload
+
+    @tool
+    async def plugin_runtime_list() -> dict[str, Any]:
+        """List the plugins loaded in the process-local runtime registry, with their errors."""
+        from ..core.plugin_runtime import registry_state, shared_registry
+
+        return _jsonable(registry_state(shared_registry()))  # type: ignore[no-any-return]
+
+    @tool
+    async def plugin_runtime_unload(name: str) -> dict[str, Any]:
+        """Unload an entry or a whole plugin from the process-local runtime registry."""
+        from ..core.plugin_runtime import registry_state, shared_registry
+
+        registry = shared_registry()
+        removed = await asyncio.to_thread(registry.unload, name)
+        payload: dict[str, Any] = _jsonable({"name": name, "removed": removed, **registry_state(registry)})
+        return payload
 
     @tool
     async def editor_commands(query: str = "") -> dict[str, Any]:

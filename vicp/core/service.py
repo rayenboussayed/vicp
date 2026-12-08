@@ -15,8 +15,9 @@ import shutil
 import subprocess
 import time
 from collections.abc import AsyncIterator, Callable
+from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import psutil
 from fontTools.ttLib import TTFont
@@ -641,6 +642,32 @@ class Service:
             {"name": name, "params": params},
             make,
         )
+
+    def provider_generate(
+        self,
+        session_id: str,
+        capability: str,
+        payload: dict[str, JsonValue],
+        provider: str | None = None,
+        pool: PoolName = PoolName.TTS,
+    ) -> Job:
+        """Generate one asset through the cloud provider catalog as a job.
+
+        ``provider`` pins a provider when it can serve the capability; otherwise routing
+        picks one. The job's result is the serialised
+        :class:`~vicp.core.provider_engine.GenerationResult` (provider, capability, ok,
+        asset/audio URL, text, meta, dry_run, error); with no key and no transport that is
+        a dry run describing the request - no network, same structured result.
+        """
+        from .provider_engine import generate  # lazy: the HTTP path is optional
+
+        params: dict[str, JsonValue] = {"capability": capability, "provider": provider, "payload": payload}
+
+        def work(ctx: JobContext) -> dict[str, JsonValue]:
+            ctx.progress(0.05, f"generating {capability} with {provider or 'the routed provider'}")
+            return cast("dict[str, JsonValue]", asdict(generate(capability, payload, user_pref=provider)))
+
+        return self.jobs.submit(pool, f"{capability}_provider", params, work, session_id)
 
     def audio_effects(self, session_id: str, asset: str, effects: list[Effect], output: str) -> Job:
         for effect in effects:

@@ -302,6 +302,22 @@ chain_for("video_gen", {"atlas"})        # ['fal', 'seedance', 'kling', 'local_w
 validate_routes()                       # [] when the table is well formed
 ```
 
+### Generation path
+
+`vicp/core/provider_engine.py` joins routing and the HTTP client into one call:
+`generate(capability, payload, transport=..., api_key=..., user_pref=...)` routes the
+capability, dispatches the request and normalises the outcome into a
+`GenerationResult` (`provider`, `capability`, `ok`, `asset_url`, `audio_url`, `text`,
+`meta`, `dry_run`, `error`). It never raises for a provider failure: errors come back
+with `ok=False` and the key redacted. Without a transport or a configured key nothing
+touches the network - the result is a dry run carrying the request template.
+`engine_status()` reports which providers have a key configured (the variable name and
+a boolean, never the key) and which local engines are available.
+
+The MCP `tts` tool takes an optional `provider` name and runs
+`Service.provider_generate` (a job whose result is the `GenerationResult`) instead of
+the local coqui engine; without it the local path is unchanged.
+
 ## 5. Scoring and selection
 
 There are three scoring layers, all pure arithmetic:

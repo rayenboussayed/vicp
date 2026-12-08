@@ -16,7 +16,13 @@
   const drawerTitle = document.getElementById("plugins-detail-title");
   const drawerBody = document.getElementById("plugins-detail-body");
   const drawerClose = document.getElementById("plugins-detail-close");
+  const runtimeLoadButton = document.getElementById("plugins-runtime-load");
+  const runtimeSandboxed = document.getElementById("plugins-runtime-sandboxed");
+  const runtimeStatus = document.getElementById("plugins-runtime-status");
+  const runtimeRows = document.getElementById("plugins-runtime-rows");
+  const runtimeEmpty = document.getElementById("plugins-runtime-empty");
   const API = "/api/editors/plugins";
+  const KIND_LABELS = { workbench: "Workbench", service: "Service", connector: "Connector" };
 
   let directory = (directoryInput?.value || "").trim();
 
@@ -143,6 +149,134 @@
     drawerBody.replaceChildren(...blocks);
   }
 
+  function setRuntimeStatus(message, tone = "") {
+    if (!runtimeStatus) return;
+    runtimeStatus.textContent = message;
+    runtimeStatus.dataset.tone = tone;
+  }
+
+  function runtimeSummaryText(state) {
+    const summary = state && typeof state.summary === "object" && state.summary ? state.summary : {};
+    const parts = Object.entries(summary).map(([kind, count]) => `${KIND_LABELS[kind] || kind} ${count}`);
+    return parts.length ? parts.join(" · ") : "nothing loaded";
+  }
+
+  function runtimeRow(plugin) {
+    const name = String(plugin.name || "unnamed plugin");
+    const row = element("tr");
+    row.dataset.name = name;
+
+    const nameCell = element("th", "align-top");
+    nameCell.scope = "row";
+    nameCell.append(element("div", "font-semibold", name));
+    const meta = [plugin.version ? `v${plugin.version}` : "", plugin.kind ? String(plugin.kind) : ""].filter(Boolean);
+    if (meta.length) nameCell.append(element("div", "text-xs opacity-60", meta.join(" · ")));
+    const kindsCell = element("td", "align-top");
+    const counts = plugin.counts && typeof plugin.counts === "object" ? plugin.counts : {};
+    const entries = {
+      workbench: asList(plugin.workbenches),
+      service: asList(plugin.services),
+      connector: asList(plugin.connectors),
+    };
+    for (const kind of Object.keys(KIND_LABELS)) {
+      const names = entries[kind];
+      const count = Number(counts[kind] ?? names.length) || 0;
+      const tone = count ? "badge-outline" : "badge-ghost";
+      const badge = element("span", `badge badge-sm mr-1 ${tone}`, `${KIND_LABELS[kind]} ${count}`);
+      badge.title = names.length ? names.join(", ") : `No ${kind} entries loaded`;
+      kindsCell.append(badge);
+    }
+
+    const errorsCell = element("td", "align-top text-xs");
+    const errors = asList(plugin.errors);
+    if (errors.length) {
+      const items = element("ul", "list-disc list-inside text-error space-y-0.5");
+      for (const error of errors) items.append(element("li", "", error));
+      errorsCell.append(items);
+    } else {
+      errorsCell.append(element("span", "opacity-60", "None"));
+    }
+
+    const actionsCell = element("td", "align-top text-right");
+    const unload = element("button", "btn btn-xs btn-ghost", "Unload");
+    unload.type = "button";
+    unload.setAttribute("aria-label", `Unload ${name} from the runtime`);
+    unload.addEventListener("click", () => void runtimeUnload(name));
+    actionsCell.append(unload);
+
+    row.append(nameCell, kindsCell, errorsCell, actionsCell);
+    return row;
+  }
+
+  function renderRuntime(state) {
+    if (!runtimeRows) return;
+    const plugins = Array.isArray(state?.plugins)
+      ? state.plugins.filter((plugin) => plugin && typeof plugin === "object")
+      : [];
+    runtimeRows.replaceChildren(...plugins.map(runtimeRow));
+    if (runtimeEmpty) runtimeEmpty.hidden = plugins.length > 0;
+  }
+
+  async function runtimeFetch(path, options) {
+    const response = await fetch(`${API}${path}`, options);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return response.json();
+  }
+
+  async function runtimeRefresh() {
+    try {
+      const state = await runtimeFetch("/runtime/list");
+      renderRuntime(state);
+      setRuntimeStatus(`Runtime: ${runtimeSummaryText(state)}.`, "success");
+    } catch (error) {
+      renderRuntime({});
+      setRuntimeStatus(`Could not read the runtime (${error instanceof Error ? error.message : error}).`, "error");
+    }
+  }
+
+  async function runtimeLoad() {
+    directory = (directoryInput?.value || "").trim();
+    if (!directory) {
+      setRuntimeStatus("Enter a plugins folder first.", "warning");
+      return;
+    }
+    runtimeLoadButton?.setAttribute("aria-busy", "true");
+    try {
+      const sandboxed = runtimeSandboxed ? runtimeSandboxed.checked : true;
+      const state = await runtimeFetch("/runtime/load", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ directory, sandboxed }),
+      });
+      renderRuntime(state);
+      const errors = (Array.isArray(state.plugins) ? state.plugins : []).reduce(
+        (total, plugin) => total + asList(plugin.errors).length,
+        0,
+      );
+      const suffix = errors ? `, ${errors} error${errors === 1 ? "" : "s"}` : "";
+      setRuntimeStatus(`Loaded ${directory}: ${runtimeSummaryText(state)}${suffix}.`, errors ? "warning" : "success");
+    } catch (error) {
+      setRuntimeStatus(`Could not load ${directory} (${error instanceof Error ? error.message : error}).`, "error");
+    } finally {
+      runtimeLoadButton?.removeAttribute("aria-busy");
+    }
+  }
+
+  async function runtimeUnload(name) {
+    try {
+      const state = await runtimeFetch("/runtime/unload", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+      renderRuntime(state);
+      const outcome = state.removed ? `Unloaded ${name}` : `${name} was not loaded`;
+      setRuntimeStatus(`${outcome}: ${runtimeSummaryText(state)}.`, state.removed ? "success" : "warning");
+    } catch (error) {
+      setRuntimeStatus(`Could not unload ${name} (${error instanceof Error ? error.message : error}).`, "error");
+    }
+  }
+
   async function load() {
     directory = (directoryInput?.value || "").trim();
     if (!directory) {
@@ -185,7 +319,10 @@
     void load();
   });
 
+  runtimeLoadButton?.addEventListener("click", () => void runtimeLoad());
+
   drawerClose?.addEventListener("click", () => drawer?.close());
 
   void load();
+  void runtimeRefresh();
 })();

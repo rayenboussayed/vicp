@@ -8,7 +8,9 @@ Source: https://github.com/openfilm/openfilm (cloned at `/tmp/opencode/refs/open
 - **vicp mapping**: existing vicp capability or gap.
 - **Deps**: upstream/runtime dependencies.
 
-## Status update (v0.4.97)
+## Status update (v0.4.99)
+
+v0.4.98-0.4.99 added the expanded CLI surface, a lookahead limiter and sinc resampler, the prepared-scene buffer and more examples.
 
 v0.4.96-0.4.97 added EDL/FCPXML import, 3D tilt transform, canvas node versions/groups, matting quality modes, 6 MCP tools, 12 provider clients, 4 examples and expanded e2e/perf/memory tests.
 

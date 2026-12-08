@@ -1,10 +1,11 @@
 /* Edit-page timeline strip.
    Renders a Timeline as one row of clip blocks per layer, keeps a single working
-   timeline in sync with the JSON textarea, and drives trim / split / reorder
-   through the existing /api/edit/timeline/* endpoints. Dragging the ruler or the
-   playhead scrubs the transport (via window.vicpTransport.seek, throttled to
-   ~10 fps), image/video clip blocks carry filmstrip thumbnails, and every layer
-   boundary gets a scene marker. Vanilla JS, no build step. */
+   timeline in sync with the JSON textarea, drives trim / split / reorder through
+   the existing /api/edit/timeline/* endpoints, and imports EDL / FCPXML files
+   into that working timeline. Dragging the ruler or the playhead scrubs the
+   transport (via window.vicpTransport.seek, throttled to ~10 fps), image/video
+   clip blocks carry filmstrip thumbnails, and every layer boundary gets a scene
+   marker. Vanilla JS, no build step. */
 (() => {
   "use strict";
 
@@ -20,6 +21,7 @@
     gain: "/api/edit/timeline/gain",
     speed: "/api/edit/timeline/speed",
     fade: "/api/edit/timeline/fade",
+    importTimeline: "/api/edit/timeline/import",
     thumbnails: "/api/editors/timeline/thumbnails",
   };
   const LANE_H = 26;
@@ -66,6 +68,10 @@
     applyGain: el("tl-apply-gain"),
     applySpeed: el("tl-apply-speed"),
     applyFade: el("tl-apply-fade"),
+    importFile: el("tl-import-file"),
+    importFormat: el("tl-import-format"),
+    importRun: el("tl-import-run"),
+    importStatus: el("tl-import-status"),
   };
 
   const state = {
@@ -107,6 +113,14 @@
 
   function setStatus(message) {
     if (ui.status) ui.status.textContent = message;
+  }
+
+  function setImportStatus(message) {
+    if (ui.importStatus) ui.importStatus.textContent = message;
+  }
+
+  function hasImportFile() {
+    return Boolean(ui.importFile && ui.importFile.files && ui.importFile.files.length);
   }
 
   function showJson(value) {
@@ -471,6 +485,7 @@
     setDisabled(ui.applyGain, !ready);
     setDisabled(ui.applySpeed, !ready);
     setDisabled(ui.applyFade, !ready);
+    setDisabled(ui.importRun, state.busy || !hasImportFile());
   }
 
   function select(id) {
@@ -588,6 +603,30 @@
     }
   }
 
+  async function runImport() {
+    if (state.busy || !hasImportFile()) return;
+    const file = ui.importFile.files[0];
+    const format = ui.importFormat ? ui.importFormat.value : "edl";
+    state.busy = true;
+    syncActions();
+    setImportStatus(`Reading ${file.name}…`);
+    try {
+      const text = await file.text();
+      const body = { format, text };
+      // EDL timecodes count at the working timeline's rate when one is loaded.
+      if (format === "edl" && state.timeline && Number(state.timeline.fps) > 0) body.fps = Number(state.timeline.fps);
+      const data = await post(ENDPOINTS.importTimeline, body);
+      if (data && data.timeline) adopt(data.timeline);
+      showJson(data);
+      setImportStatus(`Imported ${state.timeline.layers.length} clip(s) from ${file.name}.`);
+    } catch (error) {
+      setImportStatus(`Import failed: ${error.message}`);
+    } finally {
+      state.busy = false;
+      syncActions();
+    }
+  }
+
   ui.load?.addEventListener("click", () => void load());
   ui.trimIn?.addEventListener("click", () => void run("trim-in"));
   ui.trimOut?.addEventListener("click", () => void run("trim-out"));
@@ -597,6 +636,20 @@
   ui.applyGain?.addEventListener("click", () => void run("gain"));
   ui.applySpeed?.addEventListener("click", () => void run("speed"));
   ui.applyFade?.addEventListener("click", () => void run("fade"));
+  ui.importRun?.addEventListener("click", () => void runImport());
+  ui.importFile?.addEventListener("change", () => {
+    const file = ui.importFile.files && ui.importFile.files[0];
+    if (!file) {
+      setImportStatus("No import file chosen.");
+    } else {
+      const lower = file.name.toLowerCase();
+      if (ui.importFormat && lower.endsWith(".edl")) ui.importFormat.value = "edl";
+      else if (ui.importFormat && (lower.endsWith(".xml") || lower.endsWith(".fcpxml"))) ui.importFormat.value = "fcpxml";
+      const format = ui.importFormat ? ui.importFormat.value : "edl";
+      setImportStatus(`${file.name} ready to import as ${format}.`);
+    }
+    syncActions();
+  });
   // Enter in a value field applies it, so the controls stay usable from the keyboard alone.
   for (const [input, action] of [
     [ui.gain, "gain"],

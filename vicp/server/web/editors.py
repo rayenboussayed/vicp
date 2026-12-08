@@ -22,6 +22,7 @@ from ...core.config import Settings
 from ...core.film.parser import parse_film
 from ...core.film.vtt import parse_vtt
 from ...core.media.lut import load_cube
+from ...core.plugin_runtime import registry_state, shared_registry
 from ...core.profiles import PROFILES, get_profile
 from ...core.qc import inspect_media, slideshow_risk_score
 from ...core.storyboard_gate import GateStatus, GateStore, StoryboardGate, approve, gate_blocks, reject
@@ -1398,6 +1399,50 @@ def plugin_detail_endpoint(directory: str = "", name: str = "") -> dict[str, Any
             if manifest.name == name:
                 return {"plugin": to_dict(manifest), "entry": str(entry_path)}
     raise HTTPException(status_code=404, detail="plugin not found")
+
+
+# Process-local plugin runtime registry (like the Screening scenes above): a plugin loaded
+# from this page stays addressable for the life of the server process, and the MCP tools
+# share the same registry.
+_PLUGIN_REGISTRY = shared_registry()
+
+
+def _plugin_runtime_state() -> dict[str, Any]:
+    """The runtime registry as the Plugins page and the MCP tools read it."""
+    return registry_state(_PLUGIN_REGISTRY)
+
+
+class PluginRuntimeLoadBody(BaseModel):
+    directory: str
+    sandboxed: bool = True
+
+
+class PluginRuntimeUnloadBody(BaseModel):
+    name: str
+
+
+@router.post("/plugins/runtime/load")
+def plugin_runtime_load_endpoint(body: PluginRuntimeLoadBody) -> dict[str, Any]:
+    """Load every plugin under ``directory``; a broken plugin is reported, never raised."""
+    loaded = _PLUGIN_REGISTRY.load(body.directory, sandboxed=body.sandboxed)
+    return {
+        "directory": body.directory,
+        "loaded": [plugin.manifest.name for plugin in loaded],
+        **_plugin_runtime_state(),
+    }
+
+
+@router.get("/plugins/runtime/list")
+def plugin_runtime_list_endpoint() -> dict[str, Any]:
+    """The current runtime registry: per-kind summary and every loaded plugin with its errors."""
+    return _plugin_runtime_state()
+
+
+@router.post("/plugins/runtime/unload")
+def plugin_runtime_unload_endpoint(body: PluginRuntimeUnloadBody) -> dict[str, Any]:
+    """Unload one entry name or a whole plugin and return the updated registry."""
+    removed = _PLUGIN_REGISTRY.unload(body.name)
+    return {"name": body.name, "removed": removed, **_plugin_runtime_state()}
 
 
 @router.get("/commands/search")

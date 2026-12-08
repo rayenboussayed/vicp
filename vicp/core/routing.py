@@ -328,6 +328,7 @@ def dispatch(
     *,
     transport: httpx.BaseTransport | None = None,
     api_key: str | None = None,
+    user_pref: str | None = None,
 ) -> dict[str, Any]:
     """Route ``capability`` and POST ``payload`` through :class:`ProviderClient`.
 
@@ -335,6 +336,7 @@ def dispatch(
     when a key is configured (``api_key``, else the routed provider's ``PROVIDER_ENV_KEYS``
     variable). Without either, nothing touches the network: the result is
     ``{provider, request, dry_run: True}`` with the request template for the payload.
+    ``user_pref`` names a provider the caller wants when it is among the candidates.
 
     Routing for a live call only considers providers the client has an endpoint for, so
     the selected provider can actually serve the request. The key is placed in the request
@@ -344,11 +346,11 @@ def dispatch(
     if transport is None and api_key is None:
         keyed = [provider for provider in candidates if _env_key(provider)]
         if not keyed:
-            routed = route_provider(capability, available=candidates or None)
+            routed = route_provider(capability, available=candidates or None, user_pref=user_pref)
             provider = str(routed["provider"])
             return {"provider": provider, "request": _request_template(provider, capability, payload), "dry_run": True}
         candidates = keyed
-    routed = route_provider(capability, available=candidates or None)
+    routed = route_provider(capability, available=candidates or None, user_pref=user_pref)
     provider = str(routed["provider"])
     key = api_key if api_key is not None else _env_key(provider)
     request = build_request(provider, capability, payload, api_key=key)

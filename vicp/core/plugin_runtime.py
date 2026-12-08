@@ -14,6 +14,7 @@ Pure Python, standard library only.
 
 from __future__ import annotations
 
+import builtins
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -85,25 +86,27 @@ class PluginRegistry:
         self._plugins: dict[str, LoadedPlugin] = {}
         self._entries: dict[str, dict[str, Any]] = {kind: {} for kind in RUNTIME_KINDS}
 
-    def load(self, directory: str) -> list[LoadedPlugin]:
+    def load(self, directory: str, sandboxed: bool | None = None) -> list[LoadedPlugin]:
         """Load every plugin under ``directory`` and register its declared entries.
 
         Discovers manifests with :func:`vicp.core.plugin_manifest.discover_entries`,
         loads each plugin's entry once through
         :func:`vicp.core.plugin_manifest.load_entry` and registers it under every
-        declared workbench, service and connector name. A plugin whose entry
+        declared workbench, service and connector name. ``sandboxed`` overrides
+        the registry's own setting for this call when given. A plugin whose entry
         fails to load keeps its place in the result with the failure in
         :attr:`LoadedPlugin.errors`; nothing is raised. Loading a plugin name
         again replaces its previous registration.
         """
         loaded: list[LoadedPlugin] = []
+        sandboxed = self._sandboxed if sandboxed is None else sandboxed
         for manifest, _entry_path in discover_entries(directory):
             self._forget_plugin(manifest.name)
             plugin = LoadedPlugin(manifest=manifest)
             declared = _declared(manifest, plugin.errors)
             if declared:
                 try:
-                    entry = load_entry(manifest, sandboxed=self._sandboxed)
+                    entry = load_entry(manifest, sandboxed=sandboxed)
                 except Exception as exc:  # one broken plugin must never stop the rest
                     plugin.errors.extend(f"{kind} {name!r}: {exc}" for kind, name in declared)
                 else:
@@ -148,6 +151,13 @@ class PluginRegistry:
         """Return how many entries are registered per runtime kind."""
         return {kind: len(entries) for kind, entries in self._entries.items()}
 
+    def loaded(self) -> builtins.list[LoadedPlugin]:
+        """Return the loaded plugins, sorted by manifest name.
+
+        The return type qualifies ``list`` because this class defines a ``list`` method.
+        """
+        return [self._plugins[name] for name in sorted(self._plugins)]
+
     def _forget_plugin(self, name: str) -> bool:
         """Drop the loaded plugin ``name`` and the entries it still owns."""
         plugin = self._plugins.pop(name, None)
@@ -158,3 +168,41 @@ class PluginRegistry:
                 if self._entries[kind].get(entry_name) is value:
                     del self._entries[kind][entry_name]
         return True
+
+
+def to_dict(plugin: LoadedPlugin) -> dict[str, Any]:
+    """Return a JSON-ready view of one loaded plugin.
+
+    The entry names loaded per runtime kind sit beside their counts, and
+    ``errors`` keeps every failure that left an entry unloaded.
+    """
+    return {
+        "name": plugin.manifest.name,
+        "version": plugin.manifest.version,
+        "kind": plugin.manifest.kind,
+        "workbenches": sorted(plugin.workbenches),
+        "services": sorted(plugin.services),
+        "connectors": sorted(plugin.connectors),
+        "counts": {
+            "workbench": len(plugin.workbenches),
+            "service": len(plugin.services),
+            "connector": len(plugin.connectors),
+        },
+        "errors": list(plugin.errors),
+    }
+
+
+def registry_state(registry: PluginRegistry) -> dict[str, Any]:
+    """Return a JSON-ready snapshot of ``registry``: the per-kind summary and every loaded plugin."""
+    return {"summary": registry.summary(), "plugins": [to_dict(plugin) for plugin in registry.loaded()]}
+
+
+# Process-local registry shared by the runtime host surfaces: the web endpoints in
+# ``vicp/server/web/editors.py`` and the MCP tools in ``vicp/server/mcp_server.py`` load
+# into the same object, so a plugin loaded from one surface is addressable from the other.
+_SHARED_REGISTRY = PluginRegistry()
+
+
+def shared_registry() -> PluginRegistry:
+    """Return the process-local registry every plugin runtime surface shares."""
+    return _SHARED_REGISTRY

@@ -25,6 +25,35 @@
 
   <ul id="plugins-list" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3" aria-label="Discovered plugins"></ul>
   <p id="plugins-empty" class="text-sm opacity-60" hidden>No plugins found in this folder.</p>
+
+  <section id="plugins-runtime" class="rounded-lg border border-base-300 bg-base-100 p-4 space-y-3" aria-labelledby="plugins-runtime-title">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h2 id="plugins-runtime-title" class="text-lg font-semibold">Runtime</h2>
+      <div class="flex flex-wrap items-center gap-2">
+        <label class="label cursor-pointer gap-2 py-0" for="plugins-runtime-sandboxed">
+          <span class="text-xs">Sandboxed</span>
+          <input id="plugins-runtime-sandboxed" type="checkbox" class="checkbox checkbox-sm" checked />
+        </label>
+        <button type="button" id="plugins-runtime-load" class="btn btn-sm btn-primary">Load directory</button>
+      </div>
+    </div>
+    <p class="text-xs opacity-70">Load the folder above into this server process and address its workbenches, services and connectors by name.</p>
+    <p id="plugins-runtime-status" class="min-h-4 text-xs" role="status" aria-live="polite">Nothing loaded yet.</p>
+    <div class="overflow-x-auto rounded border border-base-300">
+      <table class="table table-sm" id="plugins-runtime-table" aria-label="Loaded plugins">
+        <thead>
+          <tr>
+            <th scope="col">Plugin</th>
+            <th scope="col">Kinds</th>
+            <th scope="col">Errors</th>
+            <th scope="col" class="text-right">Actions</th>
+          </tr>
+        </thead>
+        <tbody id="plugins-runtime-rows"></tbody>
+      </table>
+    </div>
+    <p id="plugins-runtime-empty" class="text-sm opacity-60" hidden>No plugins loaded.</p>
+  </section>
 </section>
 
 <dialog id="plugins-detail" class="modal" aria-labelledby="plugins-detail-title">

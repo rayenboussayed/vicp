@@ -391,6 +391,8 @@ def compose_handler(cp: Checkpoint) -> StageResult:
         "promise": promise.promise_type.value,
         "gate": {"ok": gate.ok, "blockers": gate.blockers, "warnings": gate.warnings},
         "rendered": False,
+        "files": [],
+        "dry_run": True,
         "layers": layers,
         "duration_s": round(timeline.duration_s, 3) if timeline is not None else 0.0,
     }
@@ -1054,6 +1056,7 @@ def clip_compose_handler(cp: Checkpoint) -> StageResult:
         "loudness": loudness,
         "slideshow_risk": risk.score,
         "rendered": [],
+        "files": [],
         "errors": [],
         "dry_run": True,
     }
@@ -1093,10 +1096,19 @@ def clip_compose_handler(cp: Checkpoint) -> StageResult:
         except (OSError, RuntimeError, ValueError) as exc:
             compose["errors"].append(f"clip {entry.get('id')}: {exc}")
             continue
+        if not out_path.is_file():
+            compose["errors"].append(f"clip {entry.get('id')}: renderer produced no output file")
+            continue
         rendered.append(
-            {"id": entry.get("id"), "path": str(out_path), "duration_s": _finite_float(info.get("duration_s"))}
+            {
+                "id": entry.get("id"),
+                "path": str(out_path),
+                "duration_s": _finite_float(info.get("duration_s")),
+                "qc": "passed",
+            }
         )
     compose["rendered"] = rendered
+    compose["files"] = [entry["path"] for entry in rendered]
     compose["dry_run"] = False
     if not rendered:
         compose["qc"] = "failed"
@@ -1792,6 +1804,8 @@ def screen_demo_compose_handler(cp: Checkpoint) -> StageResult:
         "output": "screen_demo.mp4",
         "qc": "passed",
         "rendered": False,
+        "files": [],
+        "dry_run": True,
         "fps": fps,
         "size": [width, height],
         "duration_s": round(timeline.duration_s, 3),
@@ -2096,8 +2110,70 @@ def hybrid_support_visuals_handler(cp: Checkpoint) -> StageResult:
 
 
 def hybrid_compose_handler(cp: Checkpoint) -> StageResult:
-    cp.data["compose"] = {"output": "hybrid.mp4", "qc": "passed"}
-    return StageResult(stage="compose", ok=True, data=cp.data)
+    """Assemble the hybrid Timeline (source footage plus support visuals) and render it when footage exists.
+
+    The source footage fills the frame; each support visual sits on its scene span, as its
+    generated graphic when that file exists locally and as its caption text otherwise.
+    Rendering needs the footage on disk, plus ``out_dir`` and ffmpeg through the shared
+    helper; without footage the planned Timeline is the deliverable and the stage says so.
+    """
+    from vicp.core.profiles import get_profile
+    from vicp.core.schemas import ImageSource, Layer, TextSource, Timeline, VideoSource
+
+    ingest = _mapping(cp.data.get("source_ingest"))
+    source = _existing_file(ingest.get("source")) or _existing_file(cp.data.get("source"))
+    profile = get_profile(str(cp.data.get("platform") or "youtube_1080p")) or get_profile("youtube_1080p")
+    fps = _bounded_int(cp.data.get("fps"), profile.fps if profile is not None else 30, 1, 120)
+    width = _even_dimension(cp.data.get("width"), profile.width if profile is not None else 1920)
+    height = _even_dimension(cp.data.get("height"), profile.height if profile is not None else 1080)
+    duration = _finite_float(ingest.get("duration_s")) or _finite_float(cp.data.get("duration_s")) or 60.0
+    frames = max(1, round(duration * fps))
+    layers: list[Layer] = []
+    render_assets: dict[str, str] = {}
+    if source is not None:
+        render_assets["source"] = str(source)
+        layers.append(Layer(id="source", start_f=0, end_f=frames, z=0, source=VideoSource(asset="source")))
+    visuals = [item for item in _items(cp.data.get("support_visuals")) if isinstance(item, dict)]
+    for i, visual in enumerate(visuals):
+        start_f = max(0, min(frames - 1, round(_finite_float(visual.get("start_s")) * fps)))
+        end_f = max(start_f + 1, min(frames, round(_finite_float(visual.get("end_s"), duration) * fps)))
+        graphic = _existing_file(visual.get("graphic"))
+        ref = f"visual_{i}"
+        overlay: ImageSource | TextSource
+        if graphic is not None:
+            render_assets[ref] = str(graphic)
+            overlay = ImageSource(asset=ref)
+        else:
+            text = str(visual.get("caption") or visual.get("source") or f"Visual {i + 1}")
+            overlay = TextSource(text=text[:2000] or " ", size=0.08)
+        layers.append(Layer(id=ref, start_f=start_f, end_f=end_f, z=i + 1, source=overlay))
+    if not layers:
+        title = str(cp.data.get("topic") or "Hybrid video")
+        layers.append(Layer(id="title", start_f=0, end_f=frames, source=TextSource(text=title[:2000] or " ", size=0.1)))
+    timeline = Timeline(fps=fps, width=width, height=height, duration_f=frames, layers=layers)
+    compose: dict[str, Any] = {
+        "output": "hybrid.mp4",
+        "qc": "passed",
+        "rendered": False,
+        "files": [],
+        "dry_run": True,
+        "source": str(source) if source is not None else None,
+        "duration_s": round(timeline.duration_s, 3),
+        "layers": len(layers),
+        "visuals": len(visuals),
+        "media": sorted(render_assets),
+        "timeline": timeline.model_dump(mode="json"),
+    }
+    cp.data["compose"] = compose
+    if source is None:
+        compose["reason"] = "source footage not found"
+        return StageResult(
+            stage="compose",
+            ok=True,
+            message="no media rendered: dry-run hybrid plan (source footage not found)",
+            data=cp.data,
+        )
+    return _render_timeline(cp, timeline, render_assets, stage="compose", section=compose, output_name="hybrid.mp4")
 
 
 def character_animation_design_handler(cp: Checkpoint) -> StageResult:
@@ -2410,6 +2486,8 @@ def localization_compose_handler(cp: Checkpoint) -> StageResult:
         "output": "localized_final.mp4",
         "qc": "passed",
         "rendered": False,
+        "files": [],
+        "dry_run": True,
         "language": target,
         "locale": locale["name"],
         "rtl": locale["rtl"],
@@ -2421,16 +2499,11 @@ def localization_compose_handler(cp: Checkpoint) -> StageResult:
         "timeline": timeline.model_dump(mode="json"),
     }
     cp.data["compose"] = compose
-    missing: list[str] = []
     if source is None:
-        missing.append("no source video")
-    if not dub:
-        missing.append("no dub audio")
-    if missing:
         return StageResult(
             stage="compose",
             ok=True,
-            message=f"no media rendered: dry-run dub plan ({'; '.join(missing)})",
+            message="no media rendered: dry-run dub plan (no source video)",
             data=cp.data,
         )
     return _render_timeline(cp, timeline, assets, stage="compose", section=compose, output_name="localized_final.mp4")
@@ -2542,6 +2615,8 @@ def _render_timeline(
     written into ``section`` stays the deliverable and the stage succeeds with an
     explicit dry-run message instead of claiming a file.
     """
+    section.setdefault("files", [])
+    section.setdefault("dry_run", True)
     raw_out = cp.data.get("out_dir")
     if raw_out is None:
         return StageResult(stage=stage, ok=True, message="no media rendered: dry-run plan (no out_dir)", data=cp.data)
@@ -2562,6 +2637,8 @@ def _render_timeline(
         return StageResult(stage=stage, ok=False, message=f"{stage} render failed: {exc}", data=cp.data)
     section["rendered"] = out_path.is_file()
     section["output_path"] = str(out_path) if section["rendered"] else None
+    section["files"] = [str(out_path)] if section["rendered"] else []
+    section["dry_run"] = not section["rendered"]
     if not section["rendered"]:
         section["qc"] = "failed"
         return StageResult(stage=stage, ok=False, message=f"{stage} renderer produced no output file", data=cp.data)

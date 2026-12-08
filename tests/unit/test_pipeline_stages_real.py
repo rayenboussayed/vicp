@@ -7,6 +7,8 @@ dry-run instead when its media is missing.
 
 from __future__ import annotations
 
+import shutil
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -38,6 +40,7 @@ from vicp.core.pipelines.handlers import (
     clip_rank_handler,
     compose_handler,
     edit_handler,
+    hybrid_compose_handler,
     hybrid_source_ingest_handler,
     hybrid_support_visuals_handler,
     localization_compose_handler,
@@ -873,3 +876,102 @@ def test_podcast_handler_compose_builds_chapters_thumbnail_and_dry_runs() -> Non
     assert compose["chapters"]["timestamps"].startswith("0:00")
     assert compose["thumbnail"]["chosen_s"] >= 0.0
     assert compose["loudness"]["profile"] == "youtube"
+
+
+# --- Compose stages that render media when it exists (OpenMontage audit partial pipeline rows) ---
+
+
+def test_clip_factory_compose_keeps_the_dry_run_without_source(tmp_path: Path) -> None:
+    cp = Checkpoint(
+        stage="compose",
+        data={"cut": {"clips": [{"id": "0"}], "timelines": []}, "out_dir": str(tmp_path)},
+    )
+    res = clip_compose_handler(cp)
+    assert res.ok and "no media rendered" in res.message
+    compose = cp.data["compose"]
+    assert compose["rendered"] == [] and compose["files"] == []
+    assert compose["dry_run"] is True and compose["reason"] == "source media not found"
+
+
+def test_hybrid_compose_keeps_the_dry_run_without_footage() -> None:
+    cp = Checkpoint(stage="compose", data={"source_ingest": {"scenes": 2, "duration_s": 4.0}, "fps": 10})
+    res = hybrid_compose_handler(cp)
+    assert res.ok and "no media rendered" in res.message
+    compose = cp.data["compose"]
+    assert compose["output"] == "hybrid.mp4" and compose["qc"] == "passed"
+    assert compose["rendered"] is False and compose["files"] == []
+    assert compose["dry_run"] is True and compose["reason"] == "source footage not found"
+    assert compose["duration_s"] == pytest.approx(4.0)
+    assert compose["timeline"]["duration_f"] == 40
+
+
+def test_screen_demo_compose_keeps_the_dry_run_without_recording() -> None:
+    cp = Checkpoint(stage="compose", data={"capture": {"frames": 60, "fps": 30}})
+    res = screen_demo_compose_handler(cp)
+    assert res.ok and "no media rendered" in res.message
+    compose = cp.data["compose"]
+    assert compose["rendered"] is False and compose["files"] == []
+    assert compose["dry_run"] is True
+
+
+def test_localization_compose_keeps_the_dry_run_without_source_media() -> None:
+    cp = Checkpoint(
+        stage="compose",
+        data={"target_language": "fr", "translate": {"target": "fr"}, "transcribe": {"duration_s": 2.0}},
+    )
+    res = localization_compose_handler(cp)
+    assert res.ok and "no media rendered" in res.message
+    compose = cp.data["compose"]
+    assert compose["rendered"] is False and compose["files"] == []
+    assert compose["dry_run"] is True
+
+
+def test_explainer_compose_keeps_the_dry_run_without_out_dir() -> None:
+    cp = _explainer_cp()
+    assets_handler(cp)
+    edit_handler(cp)
+    res = compose_handler(cp)
+    assert res.ok and "no media rendered" in res.message
+    compose = cp.data["compose"]
+    assert compose["rendered"] is False and compose["files"] == []
+    assert compose["dry_run"] is True
+
+
+def _colour_clip(path: Path, *, seconds: float = 1.0) -> Path:
+    """A tiny real colour clip made with ffmpeg; skips the test when ffmpeg is missing."""
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        pytest.skip("ffmpeg is not installed")
+    subprocess.run(
+        [
+            ffmpeg,
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=c=teal:s=160x90:r=10:d={seconds}",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(path),
+        ],
+        check=True,
+    )
+    return path
+
+
+def test_hybrid_compose_renders_when_footage_exists(tmp_path: Path) -> None:
+    clip = _colour_clip(tmp_path / "footage.mp4")
+    cp = Checkpoint(stage="source_ingest", data={"source": str(clip)})
+    hybrid_source_ingest_handler(cp)
+    cp.data.update({"fps": 10, "width": 160, "height": 90, "out_dir": str(tmp_path / "out")})
+    res = hybrid_compose_handler(cp)
+    assert res.ok, res.message
+    compose = cp.data["compose"]
+    assert compose["rendered"] is True and compose["dry_run"] is False
+    assert compose["files"] == [compose["output_path"]]
+    assert Path(compose["files"][0]).is_file()
+    assert compose["timeline"]["layers"][0]["source"]["kind"] == "video"

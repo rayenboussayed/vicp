@@ -105,7 +105,8 @@ vicp/
 │   ├── frame_protocol.py  deterministic frame(t) page protocol (host side)
 │   ├── editor_commands.py command palette registry for the editor panels
 │   ├── plugin_manifest.py plugin.json manifest parsing, validation and discovery
-│   └── ...                202 top-level modules in total (film, qc, render, profiles,
+│   ├── plugin_runtime.py  plugin runtime registry: workbenches, services, connectors
+│   └── ...                171 top-level modules in total (film, qc, render, profiles,
 │                          plugins, corpus, reference, enhance, rig, character, ...)
 ├── server/                framework-bound: FastAPI, MCP SDK, uvicorn
 │   ├── __main__.py        `vicp serve` / `stdio` / `token` CLI

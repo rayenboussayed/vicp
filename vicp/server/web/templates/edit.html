@@ -58,6 +58,18 @@
             class="input input-sm w-20" aria-label="Fade out seconds" />
           <button id="tl-apply-fade" type="button" class="btn btn-sm" disabled>Apply fade</button>
         </div>
+        <div id="tl-import" class="flex gap-2 flex-wrap mt-3 items-center" role="group" aria-label="Import timeline">
+          <label class="text-xs" for="tl-import-format">Import format</label>
+          <select id="tl-import-format" class="select select-sm" aria-label="Import file format">
+            <option value="edl">EDL (CMX3600)</option>
+            <option value="fcpxml">FCPXML</option>
+          </select>
+          <label class="text-xs" for="tl-import-file">Timeline file</label>
+          <input id="tl-import-file" type="file" accept=".edl,.xml" class="file-input file-input-sm"
+            aria-describedby="tl-import-status" />
+          <button id="tl-import-run" type="button" class="btn btn-sm" disabled>Import</button>
+        </div>
+        <p id="tl-import-status" class="text-xs opacity-70 mt-2" role="status" aria-live="polite">No import file chosen.</p>
         <p id="tl-status" class="text-xs opacity-70 mt-2" role="status" aria-live="polite">No timeline loaded.</p>
       </div>
       <textarea id="timeline" class="textarea textarea-bordered w-full font-mono text-xs" rows="10"
