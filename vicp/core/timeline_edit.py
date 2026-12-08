@@ -188,6 +188,7 @@ def summary(tl: Timeline) -> dict[str, Any]:
         "fps": tl.fps,
         "size": [tl.width, tl.height],
         "duration_f": tl.duration_f,
+        "duration_s": round(tl.duration_s, 3),
         "scene_count": len(derived_scenes(tl)),
         "layers": [
             {"id": layer.id, "start_f": layer.start_f, "end_f": layer.end_f, "z": layer.z, "kind": layer.source.kind}

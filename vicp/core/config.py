@@ -67,6 +67,9 @@ class Settings(BaseSettings):
     import_roots: list[Path] = Field(default_factory=list, description="Server folders asset_import may read")
     max_upload_mb: int = Field(default=4096, ge=1)
     inline_upload_mb: int = Field(default=3, ge=1, le=3, description="Base64 imports; MCP caps bodies at 4 MiB")
+    preview_scale: float = Field(
+        default=1.0, gt=0, le=1, description="Scale of preview frames when the caller asks for no width (1 = native)"
+    )
 
     @field_validator("data_dir", mode="after")
     @classmethod

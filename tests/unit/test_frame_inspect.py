@@ -592,3 +592,142 @@ def test_frame_to_svg_renders_valid_markup() -> None:
     with Image.open(io.BytesIO(base64.b64decode(payload))) as decoded:
         assert decoded.mode == "RGBA"
         assert decoded.getpixel((0, 0)) == (1, 2, 3, 4)
+
+
+# ------------------------------------------------------------------------------------------ every / view / regions
+def test_every_times_steps_and_limits() -> None:
+    assert frame_inspect.every_times(1.0, 0.25) == [0.0, 0.25, 0.5, 0.75]
+    assert frame_inspect.every_times(1.0, 0.4) == pytest.approx([0.0, 0.4, 0.8])
+    assert frame_inspect.every_times(1.0, 0.4, limit=2) == pytest.approx([0.0, 0.4])
+    assert frame_inspect.every_times(1.0, 2.0) == [0.0]
+    assert frame_inspect.every_times(0.0, 0.5) == []
+    assert frame_inspect.every_times(1.0, 0.5, limit=0) == []
+
+
+def test_every_times_rejects_bad_arguments() -> None:
+    for every in (0.0, -1.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="every"):
+            frame_inspect.every_times(1.0, every)
+    with pytest.raises(ValueError, match="limit"):
+        frame_inspect.every_times(1.0, 0.5, limit=-1)
+
+
+def test_crop_zoom_clamps_and_zooms() -> None:
+    img = Image.new("RGB", (20, 10), (0, 0, 0))
+    view, origin = frame_inspect.crop_zoom(img, None, 1.0)
+    assert view.size == (20, 10) and origin == (0, 0)
+    view, origin = frame_inspect.crop_zoom(img, (5, 2, 10, 6), 2.0)
+    assert view.size == (5, 3) and origin == (7, 3)
+    # A crop wider than the frame clamps to it; one fully outside keeps one pixel.
+    view, origin = frame_inspect.crop_zoom(img, (-5, -5, 100, 100), 1.0)
+    assert view.size == (20, 10) and origin == (0, 0)
+    view, origin = frame_inspect.crop_zoom(img, (100, 100, 5, 5), 1.0)
+    assert view.size == (1, 1) and origin == (19, 9)
+
+
+def test_crop_zoom_rejects_bad_arguments() -> None:
+    img = Image.new("RGB", (4, 4))
+    for zoom in (0.5, 0.0, -2.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="zoom"):
+            frame_inspect.crop_zoom(img, None, zoom)
+    with pytest.raises(ValueError, match="crop"):
+        frame_inspect.crop_zoom(img, (0, 0, 0, 4), 1.0)
+
+
+def _blocky() -> Image.Image:
+    img = Image.new("RGB", (20, 10), (255, 255, 255))
+    for x in range(2, 8):
+        for y in range(2, 6):
+            img.putpixel((x, y), (0, 0, 0))
+    for x in range(10, 16):
+        for y in range(5, 10):
+            img.putpixel((x, y), (0, 0, 0))
+    return img
+
+
+def test_region_boxes_labels_content_biggest_first() -> None:
+    boxes = frame_inspect.region_boxes(_blocky())
+    assert [name for name, _ in boxes] == ["r0", "r1"]
+    assert boxes[0][1] == (10, 5, 16, 10)
+    assert boxes[1][1] == (2, 2, 8, 6)
+    assert frame_inspect.region_boxes(_blocky(), max_regions=1) == [("r0", (10, 5, 16, 10))]
+    assert frame_inspect.region_boxes(_blocky(), min_area=100) == []
+    assert frame_inspect.region_boxes(Image.new("RGB", (4, 4), (1, 2, 3))) == []
+    assert frame_inspect.region_boxes(Image.new("RGB", (0, 0))) == []
+
+
+def test_label_boxes_draws_and_shifts_by_origin() -> None:
+    img = Image.new("RGB", (20, 10), (255, 255, 255))
+    labelled = frame_inspect.label_boxes(img, [("r0", (2, 2, 8, 6))])
+    assert labelled.size == img.size and labelled.mode == "RGBA"
+    assert labelled.getpixel((2, 2)) != (255, 255, 255, 255)
+    shifted = frame_inspect.label_boxes(img, [("r0", (2, 2, 8, 6))], origin=(2, 2))
+    assert shifted.getpixel((0, 0)) != (255, 255, 255, 255)
+    # A box completely outside the view is dropped, leaving the picture untouched.
+    assert frame_inspect.label_boxes(img, [("r0", (50, 50, 60, 60))]).getpixel((0, 0)) == (255, 255, 255, 255)
+
+
+def test_frame_difference_and_resize() -> None:
+    assert frame_inspect.frame_difference(Image.new("L", (4, 4), 0), Image.new("L", (4, 4), 0)) == 0.0
+    assert frame_inspect.frame_difference(Image.new("L", (2, 2), 0), Image.new("L", (2, 2), 100)) == 100.0
+    assert frame_inspect.frame_difference(Image.new("L", (4, 4), 0), Image.new("L", (2, 2), 0)) == 0.0
+
+
+def test_pop_frames_finds_a_one_frame_flash() -> None:
+    black, white = Image.new("L", (8, 8), 0), Image.new("L", (8, 8), 255)
+    scan = frame_inspect.pop_frames([black, black, white, black, black, black], fps=10.0)
+    assert scan.frames == 6
+    assert [(pop.frame, pop.t_s) for pop in scan.pops] == [(2, 0.2)]
+    assert (scan.pops[0].before, scan.pops[0].after, scan.pops[0].across) == (255.0, 255.0, 0.0)
+    assert scan.pops[0].score == 255.0
+
+
+def test_pop_frames_ignores_steady_motion() -> None:
+    frames = [Image.new("L", (8, 8), value) for value in (0, 60, 120, 180, 240)]
+    assert frame_inspect.pop_frames(frames, fps=10.0).pops == []
+
+
+def test_pop_frames_short_sequence_and_unknown_fps() -> None:
+    black, white = Image.new("L", (4, 4), 0), Image.new("L", (4, 4), 255)
+    assert frame_inspect.pop_frames([black, white], fps=0.0).pops == []
+    scan = frame_inspect.pop_frames([black, black, white, black], fps=0.0)
+    assert [pop.t_s for pop in scan.pops] == [0.0]
+
+
+def test_detect_pops_reports_missing_ffmpeg(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(frame_inspect, "probe", lambda path, ffprobe="ffprobe": FrameSpec(path, 16, 8, 10.0, 1.0))
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise OSError("cannot exec")
+
+    monkeypatch.setattr(subprocess, "Popen", fail)
+    with pytest.raises(RuntimeError, match="ffmpeg"):
+        frame_inspect.detect_pops("clip.mp4")
+
+
+def test_detect_pops_reports_ffmpeg_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(frame_inspect, "probe", lambda path, ffprobe="ffprobe": FrameSpec(path, 16, 8, 10.0, 1.0))
+
+    class FakeProc:
+        def __init__(self, cmd: list[str], stdout: object = None, stderr: object = None) -> None:
+            self.stdout = io.BytesIO(b"")
+            if stderr is not None:
+                stderr.write(b"boom")
+
+        def wait(self) -> int:
+            return 1
+
+    monkeypatch.setattr(subprocess, "Popen", FakeProc)
+    with pytest.raises(RuntimeError, match="boom"):
+        frame_inspect.detect_pops("clip.mp4")
+
+
+def test_detect_pops_rejects_a_zero_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(frame_inspect, "probe", lambda path, ffprobe="ffprobe": FrameSpec(path, 0, 0, 10.0, 1.0))
+    with pytest.raises(RuntimeError, match="size"):
+        frame_inspect.detect_pops("clip.mp4")
+
+
+def test_detect_pops_rejects_a_bad_width() -> None:
+    with pytest.raises(ValueError, match="width"):
+        frame_inspect.detect_pops("clip.mp4", width=0)

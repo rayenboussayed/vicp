@@ -11,17 +11,16 @@ import contextlib
 import importlib.util
 import io
 import json
-import math
 import shutil
 import subprocess
 import time
-from collections.abc import AsyncIterator, Callable, Iterable
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any, Literal
 
 import psutil
 from fontTools.ttLib import TTFont
-from PIL import Image, ImageDraw
+from PIL import Image
 
 from . import __version__, fonts, sandbox
 from .assets import KINDS, AssetStore, check_name
@@ -32,11 +31,12 @@ from .config import PoolName, RuntimeConfig, Settings
 from .db import Function, Job, JobStatus, JsonValue, NotFoundError, Session, SessionAsset, Store
 from .engines import blender, speech
 from .engines.models import Engine, ModelInfo, ModelManager
+from .frame_inspect import crop_zoom, label_boxes
 from .jobs import JobContext, JobManager, ModelCache
 from .log import traced
 from .media import audio, captions, ffmpeg, qc, render
 from .media.compositor import Compositor
-from .media.text import RAQM, find_font, load_font
+from .media.text import RAQM
 from .schemas import Effect, Layer, TextSource, Timeline
 from .uploads import UploadStore
 from .voices import Voice, check_consent, check_duration, check_extension, sample_duration, voice_dest
@@ -65,56 +65,6 @@ def png_bytes(img: Image.Image) -> bytes:
     buf = io.BytesIO()
     img.save(buf, "PNG")
     return buf.getvalue()
-
-
-def _frame_view(
-    img: Image.Image, crop: tuple[int, int, int, int] | None, zoom: float
-) -> tuple[Image.Image, tuple[int, int]]:
-    """Crop then centre-zoom one inspection frame; returns the view and its top-left in ``img``.
-
-    ``crop`` is ``(x, y, w, h)`` in pixels, clamped to the frame; ``zoom`` (>= 1) then keeps
-    the centre ``1/zoom`` of it at native pixels, so detail is inspected sharp, not scaled.
-
-    Raises:
-        ValueError: when ``zoom`` is not a finite factor >= 1, or the crop has no area.
-    """
-    if not math.isfinite(zoom) or zoom < 1.0:
-        raise ValueError(f"zoom must be a finite factor >= 1.0, got {zoom!r}")
-    left = top = 0
-    if crop is not None:
-        x, y, w, h = crop
-        if w <= 0 or h <= 0:
-            raise ValueError(f"crop width and height must be positive, got {crop!r}")
-        left, top = min(max(x, 0), img.width - 1), min(max(y, 0), img.height - 1)
-        img = img.crop((left, top, min(max(x + w, left + 1), img.width), min(max(y + h, top + 1), img.height)))
-    if zoom > 1.0:
-        w, h = max(1, round(img.width / zoom)), max(1, round(img.height / zoom))
-        dx, dy = (img.width - w) // 2, (img.height - h) // 2
-        img = img.crop((dx, dy, dx + w, dy + h))
-        left, top = left + dx, top + dy
-    return img, (left, top)
-
-
-def _label_layers(
-    img: Image.Image,
-    boxes: Iterable[tuple[str, tuple[int, int, int, int]]],
-    origin: tuple[int, int],
-) -> Image.Image:
-    """Outline each layer box (moved by ``origin``) and write its id in the corner: which shape is which."""
-    out = img.convert("RGBA").copy()
-    draw = ImageDraw.Draw(out)
-    size = max(10, min(48, min(out.width, out.height) // 8))
-    font = load_font(find_font("id"), size)
-    ox, oy = origin
-    for layer_id, (bx0, by0, bx1, by1) in boxes:
-        x0, y0, x1, y1 = max(0, bx0 - ox), max(0, by0 - oy), min(out.width, bx1 - ox), min(out.height, by1 - oy)
-        if x1 <= x0 or y1 <= y0:
-            continue
-        draw.rectangle((x0, y0, x1 - 1, y1 - 1), outline=(255, 64, 64, 255), width=2)
-        label_w = draw.textlength(layer_id, font=font)
-        draw.rectangle((x0, y0, x0 + label_w + 6, y0 + size + 4), fill=(255, 64, 64, 235))
-        draw.text((x0 + 3, y0 + 1), layer_id, font=font, fill=(255, 255, 255, 255))
-    return out
 
 
 def _transform_box(tl: Timeline, layer: Layer) -> tuple[int, int, int, int]:
@@ -451,8 +401,9 @@ class Service:
 
     def preview_frame(self, session_id: str, name: str, frame: int, width: int | None) -> bytes:
         img = self.render_frame(session_id, name, frame)
-        if width and width < img.width:
-            img.thumbnail((width, width * img.height // img.width))
+        target = width if width else round(img.width * self.settings.preview_scale)
+        if target and target < img.width:
+            img.thumbnail((target, target * img.height // img.width))
         return png_bytes(img)
 
     def save_still(
@@ -469,9 +420,9 @@ class Service:
         """Save one frame as a PNG asset; ``crop``/``zoom`` inspect a region and ``ids`` labels the layers."""
         boxes: dict[str, tuple[int, int, int, int]] = {}
         img = self._compose_frame(session_id, name, frame, boxes if ids else None)
-        img, origin = _frame_view(img, crop, zoom)
+        img, origin = crop_zoom(img, crop, zoom)
         if ids:
-            img = _label_layers(img, boxes.items(), origin)
+            img = label_boxes(img, boxes.items(), origin)
         blob = self.assets.ingest_bytes(png_bytes(img), "png")
         return self.store.link_asset(
             session_id,
@@ -898,9 +849,9 @@ class Service:
                 (layer_id, (round(x0 * sx), round(y0 * sy), round(x1 * sx), round(y1 * sy)))
                 for layer_id, (x0, y0, x1, y1) in boxes
             ]
-        img, origin = _frame_view(img, crop, zoom)
+        img, origin = crop_zoom(img, crop, zoom)
         if ids:
-            img = _label_layers(img, labels, origin)
+            img = label_boxes(img, labels, origin)
         return png_bytes(img)
 
     def contact_sheet(self, session_id: str, asset: str) -> bytes:

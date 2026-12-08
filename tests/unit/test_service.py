@@ -150,6 +150,18 @@ async def test_timelines_lint_preview_and_stills(svc: Service, settings: Any) ->
         )
 
 
+async def test_preview_frame_honours_the_preview_scale(settings: Any) -> None:
+    scaled = Service(settings.model_copy(update={"preview_scale": 0.5}))
+    await scaled.start()
+    try:
+        s = scaled.create_session("scale")
+        scaled.save_timeline(s.id, "main", simple())
+        assert Image.open(io.BytesIO(scaled.preview_frame(s.id, "main", 0, None))).size == (32, 18)
+        assert Image.open(io.BytesIO(scaled.preview_frame(s.id, "main", 0, 16))).size == (16, 9)
+    finally:
+        await scaled.stop()
+
+
 def test_lint_rules() -> None:
     bad = Timeline.model_validate(
         {

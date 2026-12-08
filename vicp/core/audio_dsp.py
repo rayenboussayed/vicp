@@ -6,7 +6,8 @@ frequency domain: ``rfft`` the signal, multiply by the filter's response evaluat
 linear filtering for the filter's decay. Loudness follows ITU-R BS.1770-4 (K-weighting, gated
 400 ms blocks) and true peak is estimated by 4x FFT (sinc) oversampling. :func:`tape_rate` covers
 both tape behaviours: resampling, where pitch follows speed, and a plain overlap-add stretch,
-which keeps pitch.
+which keeps pitch. :func:`limiter` is the true-peak mastering limiter and :func:`resample_sinc`
+the windowed-sinc sample-rate converter.
 """
 
 from __future__ import annotations
@@ -25,6 +26,10 @@ _ABSOLUTE_GATE_LUFS = -70.0
 _RELATIVE_GATE_LU = -10.0
 _TRUE_PEAK_CEILING_DBTP = -1.0
 _OVERSAMPLE = 4
+# The limiter's gain is smooth, but the interpolated product can still overshoot by a fraction
+# of a dB; one tiny correction pass with a small margin closes that gap.
+_LIMIT_RADIUS = 16
+_LIMIT_SLACK_DB = 0.2
 
 
 def shelf_eq(
@@ -118,6 +123,124 @@ def tape_rate(samples: FloatArray, rate: int, speed: float = 1.0, *, pitch: bool
         return _restore(x.copy(), samples)
     y = _resample_linear(x, speed) if pitch else _ola_stretch(x, speed, rate)
     return _restore(y, samples)
+
+
+def limiter(
+    samples: FloatArray,
+    rate: int,
+    ceiling_db: float = -1.0,
+    lookahead_ms: float = 5.0,
+    release_ms: float = 50.0,
+) -> FloatArray:
+    """Peak-limit the signal so its true peak stays at or under ``ceiling_db`` dBTP.
+
+    The detector is a true-peak one: the signal is oversampled 4x with the same band-limited
+    (FFT sinc) interpolation as :func:`_true_peak_db`, and each sample's peak ``p[n]`` is the
+    largest magnitude over its four phases, so inter-sample peaks are seen, not just sample
+    peaks. The reduction a peak needs is ``a[n] = max(0, 1 - ceiling / p[n])``. A peak at ``m``
+    must be fully attenuated by the time it plays, so its reduction is ramped in linearly over
+    the lookahead window::
+
+        r_attack[n] = max_{0 <= d <= look} (look - d) / look * a[n + d]
+
+    The attack *is* that ramp: it starts ``lookahead_ms`` before the peak and reaches the full
+    reduction exactly on it. The release is a one-pole decay of the remaining reduction with
+    time constant ``release_ms``, ``r[n] = max(r_attack[n], exp(-1/tau) * r[n-1])``, so the gain
+    comes back smoothly instead of pumping. The applied gain is ``1 - r[n]``, then one small
+    correction pass (:func:`_clamp_true_peak`) keeps the interpolated peak of the result under
+    the ceiling with a 0.2 dB safety margin.
+
+    No latency is added: instead of delaying the audio by the lookahead, the gain is lowered
+    before the peak arrives. ``samples`` is mono ``(n,)`` or ``(n, ch)``; all channels share one
+    gain per sample, so the stereo image is kept, and shape and dtype are preserved. Empty input
+    returns empty, silence stays silent, and a signal already below the ceiling passes through
+    unchanged (gain exactly 1). ``ceiling_db`` must be in [-60, 0], ``lookahead_ms`` in
+    (0, 100] and ``release_ms`` in (0, 10000].
+    """
+    x = _signal(samples)
+    _check_rate(rate)
+    _check_finite("ceiling_db", ceiling_db)
+    _check_finite("lookahead_ms", lookahead_ms)
+    _check_finite("release_ms", release_ms)
+    if not -60.0 <= ceiling_db <= 0.0:
+        raise ValueError(f"ceiling_db must be in [-60, 0], got {ceiling_db!r}")
+    if not 0.0 < lookahead_ms <= 100.0:
+        raise ValueError(f"lookahead_ms must be in (0, 100], got {lookahead_ms!r}")
+    if not 0.0 < release_ms <= 10000.0:
+        raise ValueError(f"release_ms must be in (0, 10000], got {release_ms!r}")
+    n = x.shape[0]
+    if n == 0:
+        return _restore(x.copy(), samples)
+    ceiling = _db_to_gain(ceiling_db)
+    look = max(1, round(lookahead_ms * rate / 1000.0))
+    needed = np.maximum(0.0, 1.0 - ceiling / np.maximum(_true_peak_inst(x), 1e-12))
+    if not needed.any():
+        return _restore(x.copy(), samples)
+    reduction = np.zeros(n, np.float64)
+    for d in range(min(look, n - 1) + 1):
+        weight = (look - d) / look
+        if weight == 0.0:
+            continue
+        np.maximum(reduction[: n - d], weight * needed[d:], out=reduction[: n - d])
+    tau = max(1.0, release_ms * rate / 1000.0)
+    gain = 1.0 - _max_release(reduction, float(np.exp(-1.0 / tau)))
+    gain = _clamp_true_peak(x, gain, ceiling)
+    return _restore(x * gain.reshape((-1,) + (1,) * (x.ndim - 1)), samples)
+
+
+def resample_sinc(samples: FloatArray, src_rate: int, dst_rate: int, *, taps: int = 16) -> FloatArray:
+    """Convert between sample rates with a windowed-sinc (polyphase) interpolator.
+
+    The output has ``round(n * dst_rate / src_rate)`` samples, so the duration is preserved and
+    the pitch in Hz does not change. Output sample ``i`` sits at source position
+    ``t = i * src_rate / dst_rate`` and is a weighted sum of the ``2 * taps`` source samples
+    around it::
+
+        y[i] = sum_k h(t - k) * x[k]
+        h(u) = sinc(cutoff * u) * w(u)
+        w(u) = 0.42 + 0.5 cos(pi u / taps) + 0.08 cos(2 pi u / taps)   (Blackman, |u| <= taps)
+
+    with ``cutoff = min(1, dst_rate / src_rate)``: upsampling just interpolates (cutoff 1),
+    while downsampling first low-passes to the new Nyquist, which is what prevents aliasing.
+    The weights are normalized per output sample so DC gain stays 1. ``taps`` is the number of
+    source samples on each side of the interpolation point (kernel length ``2 * taps``, allowed
+    1..128; more taps is sharper and slower).
+
+    ``samples`` is mono ``(n,)`` or ``(n, ch)``; channel count and dtype are preserved and only
+    the length changes. Samples outside the signal count as zero, so the edges fade instead of
+    wrapping. Equal rates return ``samples`` unchanged, and empty input returns empty.
+    """
+    _check_rate(src_rate)
+    _check_rate(dst_rate)
+    if not 1 <= taps <= 128:
+        raise ValueError(f"taps must be in [1, 128], got {taps!r}")
+    if src_rate == dst_rate:
+        return samples
+    x = _signal(samples)
+    n = x.shape[0]
+    if n == 0:
+        return _restore(x.copy(), samples)
+    n_out = max(1, round(n * dst_rate / src_rate))
+    cutoff = min(1.0, dst_rate / src_rate)
+    offsets = np.arange(-taps + 1, taps + 1, dtype=np.float64)
+    out = np.zeros((n_out, *x.shape[1:]), np.float64)
+    chunk = 1 << 16
+    for start in range(0, n_out, chunk):
+        stop = min(n_out, start + chunk)
+        pos = np.arange(start, stop, dtype=np.float64) * src_rate / dst_rate
+        base = np.floor(pos)
+        rel = pos[:, None] - base[:, None] - offsets[None, :]
+        weights = cutoff * np.sinc(cutoff * rel) * _blackman(rel, taps)
+        weights /= weights.sum(axis=1, keepdims=True)
+        idx = (base[:, None] + offsets[None, :]).astype(np.int64)
+        weights = np.where((idx >= 0) & (idx < n), weights, 0.0)
+        np.clip(idx, 0, n - 1, out=idx)
+        taken = x[idx]
+        if x.ndim == 1:
+            out[start:stop] = np.sum(weights * taken, axis=1)
+        else:
+            out[start:stop] = np.sum(weights[:, :, None] * taken, axis=1)
+    return _restore(out, samples)
 
 
 def to_int16(samples: FloatArray) -> bytes:
@@ -346,3 +469,79 @@ def _ola_stretch(x: NDArray[np.float64], speed: float, rate: int) -> NDArray[np.
     fade = min(hop, n_out)
     out[-fade:] *= np.linspace(1.0, 0.0, fade).reshape((-1,) + (1,) * (x.ndim - 1))
     return out
+
+
+def _true_peak_inst(x: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Per-sample true peak: max magnitude over each sample's four oversampled phases.
+
+    Chunked like :func:`_true_peak_db` (1M-sample chunks with 512 samples of context on each
+    side, only the interior kept) so memory stays bounded on long clips.
+    """
+    n = x.shape[0]
+    out = np.zeros(n, np.float64)
+    chunk, margin = 1 << 20, 512
+    for start in range(0, n, chunk):
+        stop = min(n, start + chunk)
+        lo, hi = max(0, start - margin), min(n, stop + margin)
+        over = np.abs(_oversample(x[lo:hi]))
+        if over.ndim == 2:
+            over = over.max(axis=1)
+        per_sample = over.reshape(-1, _OVERSAMPLE).max(axis=1)
+        out[start:stop] = per_sample[start - lo : stop - lo]
+    return out
+
+
+def _max_release(x: NDArray[np.float64], coeff: float) -> NDArray[np.float64]:
+    """Exact one-pole max-release ``y[n] = max(x[n], coeff * y[n-1])`` in O(n).
+
+    The closed form is ``y[n] = max_{m <= n} x[m] * coeff ** (n - m)``: every past value
+    decays exponentially and the envelope keeps the largest. Instead of a per-sample loop the
+    signal is processed in blocks of a few time constants: inside a block the powers are
+    rescaled by ``coeff ** -(m - start)`` (at most ``exp(8)``, so no overflow), a
+    ``maximum.accumulate`` takes the max, and only the block's final value is carried into
+    the next block.
+    """
+    n = x.shape[0]
+    log_coeff = float(np.log(coeff))
+    tau = -1.0 / log_coeff
+    block = max(1, min(n, int(np.ceil(8.0 * tau))))
+    decay = np.exp(np.arange(block + 1, dtype=np.float64) * log_coeff)
+    out = np.empty(n, np.float64)
+    carry = -np.inf
+    for start in range(0, n, block):
+        stop = min(n, start + block)
+        span = stop - start
+        local = np.maximum.accumulate(x[start:stop] / decay[:span]) * decay[:span]
+        out[start:stop] = np.maximum(local, carry * decay[1 : span + 1])
+        carry = out[stop - 1]
+    return out
+
+
+def _clamp_true_peak(x: NDArray[np.float64], gain: NDArray[np.float64], ceiling: float) -> NDArray[np.float64]:
+    """Lower ``gain`` where the limited signal's interpolated peak still exceeds ``ceiling``.
+
+    The gain is smooth, yet interpolating the *product* can land a fraction of a dB over the
+    ceiling. So the limited signal is re-measured: every sample over the ceiling gets a
+    correction, spread over its neighbours by a sliding minimum so the correction is locally
+    constant across the interpolation kernel (which is what makes the product scale cleanly).
+    A 0.2 dB margin covers the kernel's tails.
+    """
+    shape = (-1,) + (1,) * (x.ndim - 1)
+    target = ceiling * _db_to_gain(-_LIMIT_SLACK_DB)
+    peak = _true_peak_inst(x * gain.reshape(shape))
+    return gain * _sliding_min(np.minimum(1.0, target / np.maximum(peak, 1e-12)), _LIMIT_RADIUS)
+
+
+def _sliding_min(x: NDArray[np.float64], radius: int) -> NDArray[np.float64]:
+    """Minimum over ``[i - radius, i + radius]`` (the edges keep their nearest value)."""
+    out = x.copy()
+    for d in range(1, min(radius, x.shape[0] - 1) + 1):
+        out[d:] = np.minimum(out[d:], x[:-d])
+        out[:-d] = np.minimum(out[:-d], x[d:])
+    return out
+
+
+def _blackman(u: NDArray[np.float64], taps: int) -> NDArray[np.float64]:
+    """Blackman window on ``u`` in ``[-taps, taps]``: 0 at the ends, 1 at the center."""
+    weights = 0.42 + 0.5 * np.cos(np.pi * u / taps) + 0.08 * np.cos(2.0 * np.pi * u / taps)
+    return np.asarray(weights, np.float64)

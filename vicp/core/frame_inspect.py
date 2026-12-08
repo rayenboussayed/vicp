@@ -16,9 +16,11 @@ import math
 import re
 import subprocess
 import tempfile
-from dataclasses import dataclass
+from collections import deque
+from collections.abc import Iterable, Iterator
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import IO, TYPE_CHECKING, Any
 
 from .svg_scene import SvgNode, svg
 
@@ -145,22 +147,27 @@ def extract_frame(path: str, at_s: float, out: str, ffmpeg: str = "ffmpeg") -> s
     return out
 
 
-def contact_sheet(path: str, out: str, n: int = 12, cols: int = 4, ffmpeg: str = "ffmpeg") -> str:
+def contact_sheet(
+    path: str, out: str, n: int = 12, cols: int = 4, ffmpeg: str = "ffmpeg", every: float | None = None
+) -> str:
     """Tile ``n`` evenly spaced frames of ``path`` into a ``cols``-wide grid at ``out``.
 
     Frames are extracted to a temporary directory, then pasted left to right,
     top to bottom, with ``ceil(n / cols)`` rows; every tile takes the size of
-    the first frame. Returns ``out``.
+    the first frame. With ``every`` (seconds), frames are taken at that interval
+    from time zero instead, at most ``n`` of them (see :func:`every_times`).
+    Returns ``out``.
 
     Raises:
-        ValueError: when ``n`` or ``cols`` is not positive.
+        ValueError: when ``n`` or ``cols`` is not positive, or ``every`` is not positive.
         RuntimeError: when the clip has no duration to sample.
     """
     from PIL import Image
 
     if n <= 0 or cols <= 0:
         raise ValueError(f"n and cols must be positive, got n={n}, cols={cols}")
-    times = strip_times(probe(path).duration_s, n)
+    duration_s = probe(path).duration_s
+    times = strip_times(duration_s, n) if every is None else every_times(duration_s, every, limit=n)
     if not times:
         raise RuntimeError(f"nothing to sample in {path!r}: duration is zero")
     tiles: list[Image.Image] = []
@@ -464,3 +471,254 @@ def frame_to_svg(image: Image.Image) -> SvgNode:
     href = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
     inner = SvgNode("image", {"x": "0", "y": "0", "width": str(width), "height": str(height), "href": href})
     return svg(width, height, [inner])
+
+
+def every_times(duration_s: float, every_s: float, limit: int | None = None) -> list[float]:
+    """Timestamps ``0, every_s, 2*every_s, ...`` strictly below ``duration_s``, at most ``limit``.
+
+    Raises:
+        ValueError: when ``every_s`` is not a positive finite number, or ``limit`` is negative.
+    """
+    if not math.isfinite(every_s) or every_s <= 0:
+        raise ValueError(f"every must be a positive number of seconds, got {every_s!r}")
+    if limit is not None and limit < 0:
+        raise ValueError(f"limit must be non-negative, got {limit!r}")
+    if duration_s <= 0 or limit == 0:
+        return []
+    count = math.ceil(duration_s / every_s)
+    if limit is not None:
+        count = min(count, limit)
+    return [round(index * every_s, 9) for index in range(count)]
+
+
+def crop_zoom(
+    img: Image.Image, crop: tuple[int, int, int, int] | None, zoom: float
+) -> tuple[Image.Image, tuple[int, int]]:
+    """Crop then centre-zoom one frame; returns the view and its top-left in ``img``.
+
+    ``crop`` is ``(x, y, w, h)`` in pixels, clamped to the frame; ``zoom`` (>= 1) then keeps
+    the centre ``1/zoom`` of it at native pixels, so detail is inspected sharp, not scaled.
+
+    Raises:
+        ValueError: when ``zoom`` is not a finite factor >= 1, or the crop has no area.
+    """
+    if not math.isfinite(zoom) or zoom < 1.0:
+        raise ValueError(f"zoom must be a finite factor >= 1.0, got {zoom!r}")
+    left = top = 0
+    if crop is not None:
+        x, y, w, h = crop
+        if w <= 0 or h <= 0:
+            raise ValueError(f"crop width and height must be positive, got {crop!r}")
+        left, top = min(max(x, 0), img.width - 1), min(max(y, 0), img.height - 1)
+        img = img.crop((left, top, min(max(x + w, left + 1), img.width), min(max(y + h, top + 1), img.height)))
+    if zoom > 1.0:
+        w, h = max(1, round(img.width / zoom)), max(1, round(img.height / zoom))
+        dx, dy = (img.width - w) // 2, (img.height - h) // 2
+        img = img.crop((dx, dy, dx + w, dy + h))
+        left, top = left + dx, top + dy
+    return img, (left, top)
+
+
+def label_boxes(
+    img: Image.Image, boxes: Iterable[tuple[str, tuple[int, int, int, int]]], origin: tuple[int, int] = (0, 0)
+) -> Image.Image:
+    """Outline each box (moved by ``origin``) and write its id in the corner: which shape is which."""
+    from PIL import ImageDraw
+
+    from .media.text import find_font, load_font
+
+    out = img.convert("RGBA").copy()
+    draw = ImageDraw.Draw(out)
+    size = max(10, min(48, min(out.width, out.height) // 8))
+    font = load_font(find_font("id"), size)
+    ox, oy = origin
+    for box_id, (bx0, by0, bx1, by1) in boxes:
+        x0, y0, x1, y1 = max(0, bx0 - ox), max(0, by0 - oy), min(out.width, bx1 - ox), min(out.height, by1 - oy)
+        if x1 <= x0 or y1 <= y0:
+            continue
+        draw.rectangle((x0, y0, x1 - 1, y1 - 1), outline=(255, 64, 64, 255), width=2)
+        label_w = draw.textlength(box_id, font=font)
+        draw.rectangle((x0, y0, x0 + label_w + 6, y0 + size + 4), fill=(255, 64, 64, 235))
+        draw.text((x0 + 3, y0 + 1), box_id, font=font, fill=(255, 255, 255, 255))
+    return out
+
+
+def region_boxes(
+    img: Image.Image, *, threshold: int = 32, min_area: int = 16, max_regions: int = 8
+) -> list[tuple[str, tuple[int, int, int, int]]]:
+    """Bounding boxes of the picture's distinct content regions, labelled ``r0``, ``r1``, ...
+
+    The most common colour is taken as the background; every connected run of pixels
+    that differs from it by more than ``threshold`` (summed over R, G and B) is one
+    region. Regions smaller than ``min_area`` pixels are dropped, the largest
+    ``max_regions`` are kept and named in size order. With no timeline to read layer
+    ids from, this is what ``--ids`` can honestly show for a plain file.
+    """
+    import numpy as np
+    from scipy import ndimage
+
+    arr = np.asarray(img.convert("RGB"), dtype=np.int16)
+    if arr.size == 0:
+        return []
+    colors, counts = np.unique(arr.reshape(-1, 3), axis=0, return_counts=True)
+    background = colors[int(counts.argmax())]
+    mask = np.abs(arr - background).sum(axis=2) > threshold
+    labels, _ = ndimage.label(mask)
+    found: list[tuple[int, tuple[int, int, int, int]]] = []
+    for slice_y, slice_x in ndimage.find_objects(labels):
+        box = (int(slice_x.start), int(slice_y.start), int(slice_x.stop), int(slice_y.stop))
+        area = (box[2] - box[0]) * (box[3] - box[1])
+        if area >= min_area:
+            found.append((area, box))
+    found.sort(key=lambda item: (-item[0], item[1][1], item[1][0]))
+    return [(f"r{index}", box) for index, (_, box) in enumerate(found[:max_regions])]
+
+
+# ------------------------------------------------------------------------------------------ one-frame pops
+
+
+def frame_difference(a: Image.Image, b: Image.Image) -> float:
+    """Mean absolute luma difference (0..255) between two frames; the second is resized to the first."""
+    from PIL import ImageChops, ImageStat
+
+    left, right = a.convert("L"), b.convert("L")
+    if left.size != right.size:
+        right = right.resize(left.size)
+    return float(ImageStat.Stat(ImageChops.difference(left, right)).mean[0])
+
+
+@dataclass
+class FramePop:
+    """One frame that pops: it differs from both neighbours while they agree with each other.
+
+    Attributes:
+        frame: Zero-based index of the popping frame.
+        t_s: Its time in seconds (0.0 when the fps is unknown).
+        score: ``min(before, after) - across``: how isolated the change is.
+        before: Mean difference from the previous frame.
+        after: Mean difference from the next frame.
+        across: Mean difference between the previous and the next frame.
+    """
+
+    frame: int
+    t_s: float
+    score: float
+    before: float
+    after: float
+    across: float
+
+
+@dataclass
+class PopScan:
+    """What a pop scan saw: the frames compared and the ones that popped.
+
+    Attributes:
+        frames: Number of frames compared.
+        pops: The isolated one-frame changes, in order.
+    """
+
+    frames: int
+    pops: list[FramePop]
+
+
+def pop_frames(frames: Iterable[Image.Image], fps: float, threshold: float = 12.0, ratio: float = 2.0) -> PopScan:
+    """One-frame pops in a sequence: frames that change in a single frame between still ones.
+
+    A pop has a large difference to the frame before and after it while those two
+    barely differ from each other (``across``); real motion keeps changing across,
+    so it is not reported. A frame is a pop when ``min(before, after)`` is at least
+    ``threshold`` (0..255 mean difference) and at least ``ratio`` times ``across``.
+    """
+    scan = PopScan(frames=0, pops=[])
+    window: deque[Image.Image] = deque(maxlen=3)
+    for index, frame in enumerate(frames):
+        scan.frames += 1
+        window.append(frame.convert("L"))
+        if len(window) < 3:
+            continue
+        prev, current, following = window[0], window[1], window[2]
+        before, after = frame_difference(prev, current), frame_difference(current, following)
+        across = frame_difference(prev, following)
+        weakest = min(before, after)
+        if weakest >= threshold and weakest >= ratio * across:
+            scan.pops.append(
+                FramePop(
+                    frame=index - 1,
+                    t_s=round((index - 1) / fps, 3) if fps > 0 else 0.0,
+                    score=round(weakest - across, 2),
+                    before=round(before, 2),
+                    after=round(after, 2),
+                    across=round(across, 2),
+                )
+            )
+    return scan
+
+
+def _gray_frames(stream: IO[bytes], width: int, height: int) -> Iterator[Image.Image]:
+    """Yield the raw 8-bit grey frames ffmpeg writes to ``stream``."""
+    from PIL import Image
+
+    size = width * height
+    pending = b""
+    while chunk := stream.read(size * 16):
+        pending += chunk
+        while len(pending) >= size:
+            yield Image.frombytes("L", (width, height), pending[:size])
+            pending = pending[size:]
+
+
+def detect_pops(
+    path: str, *, ffmpeg: str = "ffmpeg", width: int = 64, threshold: float = 12.0, ratio: float = 2.0
+) -> dict[str, Any]:
+    """Find one-frame pops in a video by comparing small consecutive frames.
+
+    Every frame is decoded once at ``width`` pixels wide in one ffmpeg pass (grey,
+    streamed, never a file per frame) and :func:`pop_frames` scores the triplets.
+    The result is JSON-ready: ``path``, ``fps``, ``frames``, ``count`` and ``pops``
+    (each :class:`FramePop` as a dict).
+
+    Raises:
+        ValueError: when ``width`` is not positive.
+        RuntimeError: when ffprobe cannot read the file, or ffmpeg is missing or fails.
+    """
+    if width <= 0:
+        raise ValueError(f"width must be positive, got {width!r}")
+    spec = probe(path)
+    if spec.width <= 0 or spec.height <= 0:
+        raise RuntimeError(f"no usable video size in {path!r}")
+    height = max(2, round(width * spec.height / spec.width / 2) * 2)
+    cmd = [
+        ffmpeg,
+        "-v",
+        "error",
+        "-i",
+        path,
+        "-vf",
+        f"scale={width}:{height},format=gray",
+        "-fps_mode",
+        "passthrough",
+        "-f",
+        "rawvideo",
+        "-",
+    ]
+    with tempfile.TemporaryFile() as errors:
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=errors)
+        except OSError as exc:
+            raise RuntimeError(f"ffmpeg executable not available: {ffmpeg!r}: {exc}") from exc
+        stdout = proc.stdout
+        if stdout is None:  # pragma: no cover - PIPE always gives one
+            raise RuntimeError("ffmpeg produced no output stream")
+        scan = pop_frames(_gray_frames(stdout, width, height), spec.fps, threshold, ratio)
+        code = proc.wait()
+        if code != 0:
+            errors.seek(0)
+            detail = errors.read().decode(errors="replace").strip()[-400:] or f"exit code {code}"
+            raise RuntimeError(f"ffmpeg failed to decode {path!r}: {detail}")
+    return {
+        "path": path,
+        "fps": spec.fps,
+        "frames": scan.frames,
+        "count": len(scan.pops),
+        "pops": [asdict(pop) for pop in scan.pops],
+    }

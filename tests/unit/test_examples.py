@@ -22,6 +22,17 @@ EXPECTED: dict[str, list[str]] = {
     "audio_map": ["ffmpeg_filter.txt", "mix.wav"],
     "lottie_frame": [f"lottie_{frame:02d}.svg" for frame in range(8)],
     "preview_frames": ["preview_strip.png"],
+    "captions": [
+        "captions.srt",
+        "captions.vtt",
+        "captions.ass",
+        "caption_style_headers.txt",
+        *[f"caption_{name}_{frame:02d}.svg" for name in ("clean", "karaoke") for frame in range(6)],
+    ],
+    "audio_announce": ["announce.wav", "announce_waveform.svg", "announce_spectrum.svg"],
+    "intro": ["intro_click.wav", "intro_beats.json", *[f"intro_{frame:02d}.svg" for frame in range(40)]],
+    "signal_lab": [f"signal_lab_{frame:02d}.svg" for frame in range(12)],
+    "splash": ["splash_1080x1920.svg", "splash_1920x1080.svg", "splash_1080x1080.svg", "splash_plan.json"],
 }
 
 

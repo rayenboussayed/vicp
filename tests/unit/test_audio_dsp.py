@@ -1,4 +1,4 @@
-"""The pure-numpy audio DSP helpers: shelf EQ, LUFS normalize, mid/side width and tape rate."""
+"""The pure-numpy audio DSP helpers: shelf EQ, LUFS normalize, mid/side width, tape rate, limiter, resampler."""
 
 from __future__ import annotations
 
@@ -10,8 +10,10 @@ import pytest
 from vicp.core.audio_dsp import (
     _integrated_lufs,
     _true_peak_db,
+    limiter,
     mid_side_width,
     normalize_lufs,
+    resample_sinc,
     shelf_eq,
     tape_rate,
     to_int16,
@@ -33,10 +35,10 @@ def _band_energy(x: np.ndarray, lo: float, hi: float) -> float:
     return float(spectrum[(freqs >= lo) & (freqs < hi)].sum())
 
 
-def _peak_hz(x: np.ndarray) -> float:
+def _peak_hz(x: np.ndarray, rate: int = SR) -> float:
     mono = x if x.ndim == 1 else x[:, 0]
     spectrum = np.abs(np.fft.rfft(mono * np.hanning(len(mono))))
-    return float(np.fft.rfftfreq(len(mono), 1 / SR)[np.argmax(spectrum)])
+    return float(np.fft.rfftfreq(len(mono), 1 / rate)[np.argmax(spectrum)])
 
 
 def test_shelf_eq_boosts_the_chosen_band() -> None:
@@ -119,6 +121,60 @@ def test_tape_rate_unity_returns_a_copy() -> None:
     assert x[1] != 1.0
 
 
+def test_limiter_caps_a_hot_sine_at_the_ceiling() -> None:
+    x = 2.0 * _sine(440, seconds=0.5)
+    out = limiter(x, SR, ceiling_db=-1.0)
+    assert out.shape == x.shape and out.dtype == x.dtype
+    peak_db = _true_peak_db(out.astype(np.float64))
+    assert peak_db <= -1.0 + 1e-6
+    assert peak_db >= -1.5  # limited, not muted
+
+
+def test_limiter_leaves_a_quiet_signal_alone() -> None:
+    x = 0.1 * _sine(440, seconds=0.25)
+    out = limiter(x, SR, ceiling_db=-1.0)
+    assert np.allclose(out, x, atol=1e-6)
+
+
+def test_limiter_handles_stereo_short_and_empty_input() -> None:
+    stereo = 2.0 * _sine(330, seconds=0.25, channels=2)
+    out = limiter(stereo, SR)
+    assert out.shape == stereo.shape
+    assert _true_peak_db(out.astype(np.float64)) <= -1.0 + 1e-6
+    short = limiter(np.array([2.0, -2.0, 0.5]), SR)
+    assert short.shape == (3,)
+    assert np.abs(short).max() <= 10 ** (-1 / 20) + 1e-6
+    empty = limiter(np.zeros(0, np.float32), SR)
+    assert empty.shape == (0,) and empty.dtype == np.float32
+    silence = limiter(np.zeros(SR, np.float64), SR)
+    assert np.array_equal(silence, np.zeros(SR))
+
+
+def test_resample_sinc_changes_length_by_the_rate_ratio() -> None:
+    x = _sine(440, seconds=0.5)
+    assert len(resample_sinc(x, SR, SR // 2)) == round(len(x) / 2)
+    assert len(resample_sinc(x, SR, 2 * SR)) == 2 * len(x)
+    assert len(resample_sinc(x, SR, 44100)) == round(len(x) * 44100 / SR)
+
+
+@pytest.mark.parametrize("dst", [SR // 2, 44100, 2 * SR])
+def test_resample_sinc_preserves_the_frequency(dst: int) -> None:
+    x = _sine(440, seconds=1.0)
+    out = resample_sinc(x, SR, dst)
+    assert _peak_hz(out, dst) == pytest.approx(440, abs=5)
+
+
+def test_resample_sinc_identity_stereo_and_edge_cases() -> None:
+    x = _sine(440, seconds=0.25)
+    assert resample_sinc(x, SR, SR) is x
+    stereo = _sine(440, seconds=0.25, channels=2).astype(np.float32)
+    out = resample_sinc(stereo, SR, SR // 2)
+    assert out.shape == (round(len(stereo) / 2), 2) and out.dtype == np.float32
+    empty = resample_sinc(np.zeros((0, 2), np.float64), SR, SR // 2)
+    assert empty.shape == (0, 2)
+    assert len(resample_sinc(np.array([1.0, -1.0, 0.5]), SR, 2 * SR)) == 6
+
+
 def test_to_int16_maps_and_clips() -> None:
     decoded = np.frombuffer(to_int16(np.array([0.0, 1.0, -1.0, 0.5, -0.5, 2.0, -2.0])), "<i2")
     assert decoded.tolist() == [0, 32767, -32768, 16384, -16384, 32767, -32768]
@@ -167,6 +223,15 @@ def test_lufs_weights_surround_channels() -> None:
         lambda: tape_rate(_sine(440), SR, 5.0),
         lambda: tape_rate(_sine(440), SR, float("nan")),
         lambda: tape_rate(_sine(440), 0),
+        lambda: limiter(_sine(440), SR, ceiling_db=1.0),
+        lambda: limiter(_sine(440), SR, ceiling_db=float("nan")),
+        lambda: limiter(_sine(440), SR, lookahead_ms=0.0),
+        lambda: limiter(_sine(440), SR, release_ms=0.0),
+        lambda: limiter(_sine(440), 0),
+        lambda: resample_sinc(_sine(440), 0, SR),
+        lambda: resample_sinc(_sine(440), SR, -1),
+        lambda: resample_sinc(_sine(440), SR, SR // 2, taps=0),
+        lambda: resample_sinc(_sine(440), SR, SR // 2, taps=1000),
         lambda: to_int16(np.array([np.nan])),
     ],
 )

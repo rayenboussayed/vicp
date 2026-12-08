@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 import shutil
 import subprocess
@@ -248,3 +250,222 @@ def test_unknown_subcommand_exits_2(capsys: pytest.CaptureFixture[str]) -> None:
         main(["inspect", "bogus"])
     assert stop.value.code == 2
     assert "invalid choice" in capsys.readouterr().err
+
+
+# ------------------------------------------------------------------------------------------ new flags
+def _write_frame(path: Path, size: tuple[int, int] = (40, 30)) -> None:
+    """A light frame with a dark 10x10 square at (10, 10), so regions are easy to find."""
+    img = Image.new("RGB", size, (240, 240, 240))
+    for x in range(10, 20):
+        for y in range(10, 20):
+            img.putpixel((x, y), (10, 10, 10))
+    img.save(path)
+
+
+def test_frame_applies_crop_zoom_and_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clip, out = _file(tmp_path), tmp_path / "frame.png"
+
+    def fake_extract(path: str, at_s: float, out_path: str, ffmpeg: str = "ffmpeg") -> str:
+        _write_frame(Path(out_path))
+        return out_path
+
+    monkeypatch.setattr(frame_inspect, "extract_frame", fake_extract)
+    argv = ["inspect", "frame", str(clip), "0.5", "--out", str(out)]
+    main([*argv, "--crop", "2,2,20,20", "--zoom", "2", "--ids", "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["crop"] == [2, 2, 20, 20]
+    assert payload["zoom"] == 2.0 and payload["ids"] is True
+    assert [region["box"] for region in payload["regions"]] == [[3, 3, 10, 10]]
+    with Image.open(out) as img:
+        assert img.size == (10, 10)
+
+
+def test_frame_keeps_the_old_call_shape_without_view_options(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clip, out = _file(tmp_path), tmp_path / "frame.png"
+
+    def fake_extract(path: str, at_s: float, out_path: str, ffmpeg: str = "ffmpeg") -> str:
+        return out_path  # writes nothing: any attempt to open it would fail
+
+    monkeypatch.setattr(frame_inspect, "extract_frame", fake_extract)
+    main(["inspect", "frame", str(clip), "0.5", "--out", str(out)])
+    assert capsys.readouterr().out.strip() == str(out)
+
+
+def test_frame_rejects_bad_crop_and_zoom(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    clip, out = _file(tmp_path), tmp_path / "frame.png"
+    for extra in (
+        ["--crop", "1,2,3"],
+        ["--crop", "a,b,c,d"],
+        ["--crop", "1,2,0,4"],
+        ["--zoom", "0.5"],
+        ["--zoom", "inf"],
+        ["--zoom", "wide"],
+    ):
+        with pytest.raises(SystemExit) as stop:
+            main(["inspect", "frame", str(clip), "0", "--out", str(out), *extra])
+        assert stop.value.code == 2
+        capsys.readouterr()
+
+
+def test_frame_crop_without_ids_skips_labelling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clip, out = _file(tmp_path), tmp_path / "frame.png"
+
+    def fake_extract(path: str, at_s: float, out_path: str, ffmpeg: str = "ffmpeg") -> str:
+        _write_frame(Path(out_path))
+        return out_path
+
+    monkeypatch.setattr(frame_inspect, "extract_frame", fake_extract)
+    main(["inspect", "frame", str(clip), "0", "--out", str(out), "--crop", "2,2,20,20", "--zoom", "2", "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ids"] is False
+    assert payload["regions"] == []
+    with Image.open(out) as img:
+        assert img.size == (10, 10)
+
+
+def test_strip_every_passes_through(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clip, out = _file(tmp_path), tmp_path / "sheet.png"
+    calls: list[tuple[str, str, int, int, float | None]] = []
+
+    def fake_contact_sheet(path: str, out_path: str, n: int = 12, cols: int = 4, every: float | None = None) -> str:
+        calls.append((path, out_path, n, cols, every))
+        return out_path
+
+    monkeypatch.setattr(frame_inspect, "contact_sheet", fake_contact_sheet)
+    main(["inspect", "strip", str(clip), "--out", str(out), "-n", "4", "--cols", "2", "--every", "0.5s"])
+    assert calls == [(str(clip), str(out), 4, 2, 0.5)]
+    assert capsys.readouterr().out.strip() == str(out)
+
+
+def test_strip_every_must_be_positive(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    clip, out = _file(tmp_path), tmp_path / "sheet.png"
+    with pytest.raises(SystemExit) as stop:
+        main(["inspect", "strip", str(clip), "--out", str(out), "--every", "0"])
+    assert stop.value.code == 2
+    assert "every" in capsys.readouterr().err
+
+
+def test_info_every_lists_the_sampled_frames(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clip = _file(tmp_path)
+    monkeypatch.setattr(frame_inspect, "probe", lambda path, ffprobe="ffprobe": FrameSpec(path, 64, 36, 10.0, 1.0))
+    main(["inspect", "info", str(clip), "--every", "0.4"])
+    info = json.loads(capsys.readouterr().out)
+    assert info["every_s"] == 0.4
+    assert info["samples"] == [{"frame": 0, "t_s": 0.0}, {"frame": 4, "t_s": 0.4}, {"frame": 8, "t_s": 0.8}]
+    assert info["truncated"] is False
+
+
+def test_svg_applies_crop_zoom_and_ids(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    image, out = tmp_path / "frame.png", tmp_path / "frame.svg"
+    _write_frame(image)
+    main(["inspect", "svg", str(image), "--out", str(out), "--crop", "0,0,20,20", "--zoom", "2", "--ids", "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["crop"] == [0, 0, 20, 20] and payload["zoom"] == 2.0 and payload["ids"] is True
+    assert payload["regions"]
+    markup = out.read_text()
+    assert markup.startswith("<svg")
+    embedded = markup.split("base64,", 1)[1].split('"', 1)[0]
+    with Image.open(io.BytesIO(base64.b64decode(embedded))) as decoded:
+        assert decoded.size == (10, 10)
+
+
+def test_onion_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    clip, out = _file(tmp_path), tmp_path / "onion.png"
+    monkeypatch.setattr(frame_inspect, "probe", lambda path, ffprobe="ffprobe": FrameSpec(path, 4, 4, 5.0, 1.0))
+
+    def fake_extract(path: str, at_s: float, out_path: str, ffmpeg: str = "ffmpeg") -> str:
+        Image.new("RGB", (4, 4)).save(out_path)
+        return out_path
+
+    monkeypatch.setattr(frame_inspect, "extract_frame", fake_extract)
+    main(["inspect", "onion", str(clip), "0.5", "--out", str(out), "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert payload == {"command": "onion", "source": str(clip), "center_s": 0.5, "out": str(out), "n": 5}
+
+
+def test_pops_prints_json_and_passes_options(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clip = _file(tmp_path)
+    result = {"path": str(clip), "fps": 10.0, "frames": 5, "count": 0, "pops": []}
+    calls: list[tuple[str, dict[str, object]]] = []
+
+    def fake_detect(path: str, **kwargs: object) -> dict[str, object]:
+        calls.append((path, kwargs))
+        return result
+
+    monkeypatch.setattr(frame_inspect, "detect_pops", fake_detect)
+    main(["inspect", "pops", str(clip), "--threshold", "8", "--width", "32"])
+    assert json.loads(capsys.readouterr().out) == result
+    assert calls == [(str(clip), {"width": 32, "threshold": 8.0})]
+
+
+def test_pops_real_clip(tiny_clip: Path) -> None:
+    done = cli("inspect", "pops", str(tiny_clip))
+    assert done.returncode == 0, done.stderr
+    result = json.loads(done.stdout)
+    assert result["frames"] >= 1
+    assert result["count"] == len(result["pops"])
+
+
+def _timeline_json(tmp_path: Path) -> Path:
+    from vicp.core.schemas import AudioTrack, Layer, TextSource, Timeline
+
+    tl = Timeline(
+        fps=10,
+        width=64,
+        height=36,
+        duration_f=30,
+        layers=[Layer(id="title", start_f=0, end_f=20, source=TextSource(text="Hi"))],
+        audio=[AudioTrack(asset="bed.wav", role="music", duration_s=2.0)],
+    )
+    path = tmp_path / "tl.json"
+    path.write_text(json.dumps(tl.model_dump(mode="json")))
+    return path
+
+
+def test_timeline_prints_a_text_summary(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    main(["timeline", str(_timeline_json(tmp_path))])
+    out = capsys.readouterr().out
+    assert "64x36 @ 10 fps" in out
+    assert "30 frames (3 s), 1 scene" in out
+    assert "title  [0, 20)" in out
+    assert "bed.wav" in out
+
+
+def test_timeline_json_matches_the_summary(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    main(["timeline", str(_timeline_json(tmp_path)), "--json"])
+    data = json.loads(capsys.readouterr().out)
+    assert data["fps"] == 10 and data["size"] == [64, 36]
+    assert data["duration_f"] == 30 and data["duration_s"] == 3.0
+    assert data["scene_count"] == 1
+    assert [layer["id"] for layer in data["layers"]] == ["title"]
+    assert data["audio"][0]["asset"] == "bed.wav"
+
+
+def test_timeline_missing_or_invalid_exits_2(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as stop:
+        main(["timeline", str(tmp_path / "gone.json")])
+    assert stop.value.code == 2
+    assert "file not found" in capsys.readouterr().err
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json")
+    with pytest.raises(SystemExit) as stop:
+        main(["timeline", str(bad)])
+    assert stop.value.code == 2
+    assert "Traceback" not in capsys.readouterr().err
+    wrong = tmp_path / "wrong.json"
+    wrong.write_text('{"fps": 0}')
+    with pytest.raises(SystemExit) as stop:
+        main(["timeline", str(wrong)])
+    assert stop.value.code == 2
