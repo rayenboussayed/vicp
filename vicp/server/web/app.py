@@ -18,6 +18,7 @@ from typing import Annotated, Any, get_args
 
 from fastapi import FastAPI, Form, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import ValidationError
@@ -379,6 +380,7 @@ def create_app(svc: Service) -> FastAPI:
     app.include_router(pipeline_router)
     app.include_router(screening_router)
 
+    app.mount("/static", StaticFiles(directory=Path(__file__).with_name("static")), name="static")
     app.mount("/", mcp_app)  # serves /mcp; mounted last so the routes above win
     app.add_middleware(Guard, svc=svc)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts(svc))

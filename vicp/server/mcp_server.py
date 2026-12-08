@@ -1308,6 +1308,64 @@ def build_server(svc: Service) -> MCPServer:
         hits = await asyncio.to_thread(search, query) if query else COMMANDS
         return _jsonable({"commands": [to_dict(c) for c in hits]})  # type: ignore[no-any-return]
 
+    @tool
+    async def interchange_edl(timeline: dict[str, Any], title: str = "vicp", reel: str = "AX") -> dict[str, Any]:
+        """Export a timeline as a CMX3600 EDL (Final Cut / Premiere / Resolve compatible)."""
+        from ..core.interchange import to_edl, validate_export
+        from ..core.schemas import Timeline
+
+        text = await asyncio.to_thread(lambda: to_edl(Timeline.model_validate(timeline), title=title, reel=reel))
+        return _jsonable({"edl": text, "errors": validate_export(text)})  # type: ignore[no-any-return]
+
+    @tool
+    async def interchange_fcpxml(timeline: dict[str, Any], project_name: str = "vicp") -> dict[str, Any]:
+        """Export a timeline as FCPXML 1.10 for Final Cut Pro."""
+        from ..core.interchange import to_fcpxml, validate_export
+        from ..core.schemas import Timeline
+
+        text = await asyncio.to_thread(lambda: to_fcpxml(Timeline.model_validate(timeline), project_name=project_name))
+        return _jsonable({"fcpxml": text, "errors": validate_export(text)})  # type: ignore[no-any-return]
+
+    @tool
+    async def waveform_peaks(samples: list[float], buckets: int = 100) -> dict[str, Any]:
+        """Compute waveform min/max peaks (and an SVG) for the editor timeline."""
+        from ..core.waveform import from_samples, to_dict, to_svg
+
+        peaks = await asyncio.to_thread(from_samples, samples, buckets)
+        return _jsonable({"peaks": to_dict(peaks), "svg": to_svg(peaks)})  # type: ignore[no-any-return]
+
+    @tool
+    async def keyframes_evaluate(
+        keyframes: list[dict[str, Any]],
+        property_name: str = "x",
+        t: float = 0.0,
+        duration_s: float | None = None,
+        fps: int = 30,
+    ) -> dict[str, Any]:
+        """Interpolate a keyframe track at time t (optionally sampling every frame)."""
+        from ..core.keyframes import Keyframe, animate, interpolate, track, validate
+
+        kfs = [
+            Keyframe(t=float(k.get("t", 0.0)), value=float(k.get("value", 0.0)), easing=str(k.get("easing", "linear")))
+            for k in keyframes
+        ]
+        tr = await asyncio.to_thread(track, property_name, kfs)
+        result: dict[str, Any] = {"value": interpolate(tr, t), "errors": validate(tr)}
+        if duration_s is not None:
+            result["frames"] = animate(tr, duration_s, fps)
+        return _jsonable(result)  # type: ignore[no-any-return]
+
+    @tool
+    async def autosave_snapshot(payload: dict[str, Any], label: str = "", keep: int = 10) -> dict[str, Any]:
+        """Save a rotating autosave snapshot of editor state and report the latest one."""
+        from pathlib import Path
+
+        from ..core.autosave import Autosaver
+
+        saver = Autosaver(Path("/tmp/vicp-autosave"), keep=keep)  # noqa: S108
+        snap = await asyncio.to_thread(saver.save, payload, label)
+        return _jsonable({"path": snap.path, "size_bytes": snap.size_bytes, "count": len(saver.list())})  # type: ignore[no-any-return]
+
     # ---------------------------------------------------------------------------------------------- server
     @tool
     async def server_status() -> dict[str, Any]:

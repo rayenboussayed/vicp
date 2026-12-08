@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from vicp.core.service import Service
 
 
@@ -340,3 +342,49 @@ def test_media_tools_endpoints(tmp_path: Path) -> None:
     assert [p["name"] for p in found["plugins"]] == ["demo"]
 
     assert commands_search_endpoint("undo")["commands"]
+
+
+def test_interchange_waveform_keyframes_autosave_endpoints(tmp_path: Path) -> None:
+    from vicp.server.web.editors import (
+        AutosaveBody,
+        InterchangeBody,
+        KeyframeBody,
+        WaveformBody,
+        audio_waveform_endpoint,
+        autosave_restore_endpoint,
+        autosave_save_endpoint,
+        interchange_edl_endpoint,
+        interchange_fcpxml_endpoint,
+        keyframes_endpoint,
+    )
+
+    timeline = {
+        "fps": 30,
+        "width": 320,
+        "height": 180,
+        "duration_f": 60,
+        "layers": [{"id": "a", "start_f": 0, "end_f": 30, "source": {"kind": "text", "text": "Hi"}}],
+    }
+    body = InterchangeBody(timeline=timeline)
+    edl = interchange_edl_endpoint(body)
+    assert "TITLE:" in edl["edl"] and "FCM: NON-DROP FRAME" in edl["edl"]
+    assert edl["errors"] == []
+    xml = interchange_fcpxml_endpoint(body)
+    assert xml["fcpxml"].startswith("<?xml") or xml["fcpxml"].startswith("<fcpxml")
+    assert xml["errors"] == []
+
+    wave = audio_waveform_endpoint(WaveformBody(samples=[0.0, 0.5, -0.5, 1.0], buckets=2))
+    assert len(wave["peaks"]["max_values"]) == 2
+    assert "<svg" in wave["svg"]
+
+    kf = keyframes_endpoint(
+        KeyframeBody(keyframes=[{"t": 0.0, "value": 0.0}, {"t": 1.0, "value": 10.0}], t=0.5, duration_s=1.0, fps=10)
+    )
+    assert kf["value"] == pytest.approx(5.0)
+    assert len(kf["frames"]) == 10
+    assert kf["errors"] == []
+
+    saved = autosave_save_endpoint(AutosaveBody(payload={"cursor": 42}, label="unit test", keep=3))
+    assert saved["count"] >= 1
+    restored = autosave_restore_endpoint()
+    assert restored["payload"]["cursor"] == 42

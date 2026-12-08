@@ -1,0 +1,81 @@
+{# Transport bar + command palette shared by the Screening and Edit pages (driven by editor_transport.js). #}
+<div
+  id="transport-bar"
+  class="rounded border border-base-300 p-3 flex flex-wrap items-center gap-2"
+  role="group"
+  aria-label="Playback transport"
+  data-api-base="/api/editors"
+  data-duration-f="300"
+>
+  <button id="transport-play" type="button" class="btn btn-sm btn-primary" aria-label="Play">Play</button>
+  <button id="transport-pause" type="button" class="btn btn-sm" aria-label="Pause">Pause</button>
+  <label class="flex items-center gap-2 text-xs grow min-w-48">
+    <span>Frame</span>
+    <input
+      id="transport-scrubber"
+      type="range"
+      class="range range-xs grow"
+      min="0"
+      max="300"
+      step="1"
+      value="0"
+      aria-label="Playhead frame"
+    />
+    <output id="transport-position" for="transport-scrubber" class="tabular-nums w-24 text-right">0 / 300</output>
+  </label>
+  <label class="flex items-center gap-2 text-xs">
+    <span>Rate</span>
+    <select id="transport-rate" class="select select-xs" aria-label="Playback rate">
+      <option value="0.25">0.25×</option>
+      <option value="0.5">0.5×</option>
+      <option value="1" selected>1×</option>
+      <option value="1.5">1.5×</option>
+      <option value="2">2×</option>
+    </select>
+  </label>
+  <button
+    id="command-palette-open"
+    type="button"
+    class="btn btn-sm"
+    aria-haspopup="dialog"
+    aria-expanded="false"
+    aria-controls="command-palette"
+  >
+    Commands <kbd class="kbd kbd-xs">Ctrl/Cmd K</kbd>
+  </button>
+</div>
+
+<div
+  id="command-palette"
+  class="fixed inset-0 z-50 bg-black/60 p-4 hidden"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="command-palette-title"
+  hidden
+>
+  <div class="mx-auto mt-24 max-w-xl rounded-lg border border-base-300 bg-base-100 shadow-xl">
+    <h2 id="command-palette-title" class="sr-only">Command palette</h2>
+    <input
+      id="command-palette-input"
+      type="search"
+      class="input input-bordered w-full"
+      placeholder="Search commands…"
+      role="combobox"
+      aria-expanded="false"
+      aria-controls="command-palette-results"
+      aria-autocomplete="list"
+      aria-label="Search commands"
+      autocomplete="off"
+    />
+    <div
+      id="command-palette-results"
+      class="max-h-80 overflow-auto p-2 space-y-2"
+      role="listbox"
+      aria-label="Commands"
+    ></div>
+  </div>
+</div>
+
+<div id="transport-toast" class="toast toast-end toast-bottom" role="status" aria-live="polite"></div>
+
+<script src="/static/editor_transport.js" defer></script>

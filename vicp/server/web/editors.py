@@ -1028,7 +1028,11 @@ def editor_state_transport(body: EditorStateBody, action: str = "play") -> dict[
         case "seek":
             state = seek(state, body.frame or 0)
         case "rate":
-            state = set_rate(state, body.rate or 1.0)
+            from fastapi import HTTPException
+
+            if body.rate is not None and body.rate <= 0:
+                raise HTTPException(status_code=422, detail="rate must be > 0")
+            state = set_rate(state, 1.0 if body.rate is None else body.rate)
     return to_dict(state)
 
 
@@ -1148,3 +1152,91 @@ def commands_search_endpoint(q: str = "") -> dict[str, Any]:
 
     hits = search(q) if q else COMMANDS
     return {"commands": [to_dict(c) for c in hits]}
+
+
+class InterchangeBody(BaseModel):
+    timeline: dict[str, Any]
+    title: str = "vicp"
+    reel: str = "AX"
+    project_name: str = "vicp"
+
+
+@router.post("/interchange/edl")
+def interchange_edl_endpoint(body: InterchangeBody) -> dict[str, Any]:
+    from ...core.interchange import to_edl, validate_export
+    from ...core.schemas import Timeline
+
+    text = to_edl(Timeline.model_validate(body.timeline), title=body.title, reel=body.reel)
+    return {"edl": text, "errors": validate_export(text)}
+
+
+@router.post("/interchange/fcpxml")
+def interchange_fcpxml_endpoint(body: InterchangeBody) -> dict[str, Any]:
+    from ...core.interchange import to_fcpxml, validate_export
+    from ...core.schemas import Timeline
+
+    text = to_fcpxml(Timeline.model_validate(body.timeline), project_name=body.project_name)
+    return {"fcpxml": text, "errors": validate_export(text)}
+
+
+class WaveformBody(BaseModel):
+    samples: list[float]
+    buckets: int = 100
+
+
+@router.post("/waveform/peaks")
+def audio_waveform_endpoint(body: WaveformBody) -> dict[str, Any]:
+    from ...core.waveform import from_samples, to_dict, to_svg
+
+    peaks = from_samples(body.samples, body.buckets)
+    return {"peaks": to_dict(peaks), "svg": to_svg(peaks)}
+
+
+class KeyframeBody(BaseModel):
+    property_name: str = "x"
+    keyframes: list[dict[str, Any]]
+    t: float = 0.0
+    duration_s: float | None = None
+    fps: int = 30
+
+
+@router.post("/keyframes/evaluate")
+def keyframes_endpoint(body: KeyframeBody) -> dict[str, Any]:
+    from ...core.keyframes import Keyframe, animate, interpolate, track, validate
+
+    kfs = [
+        Keyframe(t=float(k.get("t", 0.0)), value=float(k.get("value", 0.0)), easing=str(k.get("easing", "linear")))
+        for k in body.keyframes
+    ]
+    tr = track(body.property_name, kfs)
+    result: dict[str, Any] = {"value": interpolate(tr, body.t), "errors": validate(tr)}
+    if body.duration_s is not None:
+        result["frames"] = animate(tr, body.duration_s, body.fps)
+    return result
+
+
+class AutosaveBody(BaseModel):
+    payload: dict[str, Any] = {}
+    label: str = ""
+    keep: int = 10
+
+
+@router.post("/autosave/save")
+def autosave_save_endpoint(body: AutosaveBody) -> dict[str, Any]:
+    from pathlib import Path
+
+    from ...core.autosave import Autosaver
+
+    saver = Autosaver(Path("/tmp/vicp-autosave"), keep=body.keep)  # noqa: S108
+    snap = saver.save(body.payload, label=body.label)
+    return {"path": snap.path, "size_bytes": snap.size_bytes, "count": len(saver.list())}
+
+
+@router.post("/autosave/restore")
+def autosave_restore_endpoint() -> dict[str, Any]:
+    from pathlib import Path
+
+    from ...core.autosave import Autosaver
+
+    saver = Autosaver(Path("/tmp/vicp-autosave"))  # noqa: S108
+    return {"payload": saver.restore()}
