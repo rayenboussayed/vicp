@@ -43,6 +43,20 @@ The per-row "vicp mapping" notes below were written at the start of the port and
 
 ---
 
+### Explicitly out of scope (pure-Python constraint)
+
+The project constraint is Python only, so Node/JS runtimes cannot be ported. Each is scoped out with a Python-side substitute:
+
+| # | Upstream item | Why not ported | Python substitute |
+|---|---|---|---|
+| 61 | Remotion (React) composer | Node + React runtime | vicp's own frame compositor (`render.py`, `compose_dispatcher.py`) |
+| 62 | HyperFrames (HTML/GSAP) composer | Node >= 22 + GSAP | `film_html.py` (HTML film import/export) + `precompose.py` + the Python compositor |
+| 68 | Ink-theater HyperFrames runtime | HyperFrames JS runtime | `ink_theater.py` produces the stroke/mocap plan; the Python compositor renders it |
+
+Everything else in the matrix is either implemented (see the status section above) or tracked as an incremental gap.
+
+---
+
 ## Pipelines (12 production pipelines)
 
 | # | Feature | Description | vicp mapping | Priority | Deps |

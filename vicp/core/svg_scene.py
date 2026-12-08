@@ -194,6 +194,10 @@ class SubtreeCache:
         self._entries: dict[int, str] = {}
         self._stats = RenderStats()
 
+    def __len__(self) -> int:
+        """Number of cached subtrees (never more than ``max_entries``)."""
+        return len(self._entries)
+
     def get(self, node: SvgNode) -> str | None:
         """Cached depth-0 markup for ``node``, or ``None`` when absent or dynamic."""
         if not _is_static(node):

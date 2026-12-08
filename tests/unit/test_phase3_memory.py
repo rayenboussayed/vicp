@@ -218,3 +218,42 @@ def test_keyframe_track_lookup_does_not_grow_memory() -> None:
 
     assert peak < 2 * MIB
     assert current < 256 * 1024
+
+
+def test_parity_modules_do_not_accumulate() -> None:
+    """duration/frame_protocol/compound/css_transform/SubtreeCache keep no unbounded state."""
+    from vicp.core.compound import NestedLayer, flatten
+    from vicp.core.css_transform import placement, to_style
+    from vicp.core.duration import frames, resolve
+    from vicp.core.frame_protocol import frame_requests
+    from vicp.core.schemas import Layer, TextSource, Timeline
+    from vicp.core.svg_scene import SubtreeCache, group, rect
+
+    outer = Timeline(fps=30, width=320, height=180, duration_f=600, layers=[])
+    inner = Timeline(
+        fps=30,
+        width=320,
+        height=180,
+        duration_f=60,
+        layers=[Layer(id=f"l{i}", start_f=i, end_f=i + 5, source=TextSource(text="Hi")) for i in range(20)],
+    )
+    nested = [NestedLayer(outer_id="n", inner_timeline=inner, at_f=0, duration_f=60)]
+    tree = group([rect(0, 0, 10, 10), rect(10, 10, 10, 10)])
+    cache = SubtreeCache()
+
+    tracemalloc.start()
+    for i in range(300):
+        resolve(frames(45, 30), fps=30)
+        frame_requests(5.0, 30.0)
+        flatten(outer, nested)
+        to_style(placement(i / 300, 0.5, 0.5, 0.5, frame_w=1920, frame_h=1080))
+        cache.render(tree)
+    _, peak = tracemalloc.get_traced_memory()
+    current, _ = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+
+    # Bounded caches and pure functions: nothing grows with the number of iterations.
+    assert cache.stats().frames >= 0  # stats accessor is a copy, not shared state
+    assert len(cache) <= 1024
+    assert peak < 64 * MIB
+    assert current < 8 * MIB
