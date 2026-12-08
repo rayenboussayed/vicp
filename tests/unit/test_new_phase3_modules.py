@@ -13,6 +13,8 @@ from vicp.core.budget_modes import BudgetDecision, BudgetMode, decide, is_over_b
 from vicp.core.caption_styles import STYLES, CaptionStyle, get_style, list_styles, resolve_size, to_ass_header
 from vicp.core.chapters import Chapter, build_chapters, format_timestamp, validate_chapters, youtube_timestamps
 from vicp.core.color_grade import apply_lut
+from vicp.core.compatible_playbooks import PLAYBOOKS, Playbook, compatible, get_playbook, validate_playbook
+from vicp.core.compatible_playbooks import to_dict as playbook_to_dict
 from vicp.core.cost_log import CostEntry, CostLog
 from vicp.core.cost_tracker import CostTracker
 from vicp.core.creative_gates import CreativeGate, answer, hold, is_waiting, pending_gates, to_dict
@@ -3437,3 +3439,203 @@ def test_per_action_approval() -> None:
     assert validate_threshold(ApprovalThreshold(5.0, True)) == []
     errs = validate_threshold(ApprovalThreshold(-1.0, True))
     assert isinstance(errs, list) and len(errs) > 0
+
+
+def test_compatible_playbooks() -> None:
+    assert {"clean-professional", "flat-motion-graphics", "minimalist-diagram"} <= set(PLAYBOOKS)
+
+    # compatible: filters by pipeline and sorts the names
+    assert compatible("animated_explainer") == ["flat-motion-graphics", "minimalist-diagram"]
+    assert compatible("talking_head") == ["clean-professional"]
+    assert compatible("no-such-pipeline") == []
+
+    # get_playbook: hit and miss
+    pb = get_playbook("clean-professional")
+    assert pb is not None
+    assert pb.pipeline == "talking_head"
+    assert get_playbook("missing") is None
+
+    # validate_playbook: a shipped playbook is valid, an empty one reports every problem
+    assert validate_playbook(pb) == []
+    problems = validate_playbook(Playbook("", "", {}, {}, {}, {}, {}))
+    assert any("name" in p for p in problems)
+    assert any("pipeline" in p for p in problems)
+    assert any("colors" in p for p in problems)
+
+    # to_dict: plain data that keeps the sections
+    data = playbook_to_dict(pb)
+    assert data["name"] == pb.name
+    assert data["pipeline"] == pb.pipeline
+    assert data["typography"] == pb.typography
+    assert data["quality"] == pb.quality
+
+
+def test_eval_harness() -> None:
+    from vicp.core.eval_harness import EvalCase, compare, run_case, run_suite, summarize
+
+    # compare: exact match
+    ok, diff = compare({"a": 1, "b": "x"}, {"a": 1, "b": "x"})
+    assert ok is True and diff == []
+
+    # compare: numbers within tolerance pass, outside fail
+    ok, diff = compare({"a": 1.04}, {"a": 1.0}, tolerance=0.05)
+    assert ok is True and diff == []
+    ok, diff = compare({"a": 1.2}, {"a": 1.0}, tolerance=0.05)
+    assert ok is False and len(diff) == 1 and "tolerance" in diff[0]
+
+    # compare: missing and unexpected keys are differences
+    ok, diff = compare({}, {"a": 1})
+    assert ok is False and "missing" in diff[0]
+    ok, diff = compare({"a": 1, "extra": 2}, {"a": 1})
+    assert ok is False and "unexpected" in diff[0]
+
+    # compare: booleans are exact, never matched by tolerance
+    ok, _ = compare({"flag": True}, {"flag": 0}, tolerance=1.0)
+    assert ok is False
+
+    # compare: non-numeric mismatch
+    ok, diff = compare({"b": "x"}, {"b": "y"})
+    assert ok is False and "x" in diff[0] and "y" in diff[0]
+
+    # run_case: a passing case
+    case = EvalCase("double", {"n": 2}, {"result": 4})
+    result = run_case(case, lambda data: {"result": data["n"] * 2})
+    assert result.case_name == "double"
+    assert result.passed is True
+    assert result.actual == {"result": 4}
+    assert result.diff == []
+    assert result.message == "ok"
+
+    # run_case: a failing case keeps the actual output and the diff
+    bad = run_case(EvalCase("bad", {"n": 2}, {"result": 5}), lambda data: {"result": data["n"] * 2})
+    assert bad.passed is False
+    assert bad.actual == {"result": 4}
+    assert bad.diff
+    assert "difference" in bad.message
+
+    # run_case: an exception is a failed case, not a crashed harness
+    def boom(_: dict) -> dict:
+        raise ValueError("nope")
+
+    crashed = run_case(EvalCase("boom", {}, {}), boom)
+    assert crashed.passed is False
+    assert crashed.actual == {}
+    assert crashed.diff == ["raised ValueError: nope"]
+    assert "ValueError" in crashed.message
+
+    # run_suite: every case runs, in order, with its own tolerance
+    cases = [
+        EvalCase("ok", {"n": 1}, {"result": 2}),
+        EvalCase("tolerant", {"n": 3}, {"result": 6.01}, tolerance=0.02),
+        EvalCase("fail", {"n": 2}, {"result": 5}),
+    ]
+    results = run_suite(cases, lambda data: {"result": data["n"] * 2})
+    assert [r.case_name for r in results] == ["ok", "tolerant", "fail"]
+    assert [r.passed for r in results] == [True, True, False]
+
+    # summarize: counts and pass rate, empty suite is a 0.0 rate
+    assert summarize(results) == {"total": 3, "passed": 2, "failed": 1, "pass_rate": 2 / 3}
+    assert summarize([]) == {"total": 0, "passed": 0, "failed": 0, "pass_rate": 0.0}
+
+
+def test_loose_context() -> None:
+    from vicp.core.loose_context import NormalizedContext, extract_signals, normalize, to_dict
+
+    # extract_signals: vague phrases become named keywords, de-duplicated in brief order
+    signals = extract_signals("Pixar-style animated short")
+    assert signals == [
+        "3d",
+        "cartoon",
+        "warm",
+        "character-led",
+        "animation",
+        "illustrated",
+        "vertical",
+        "fast-paced",
+        "hook",
+    ]
+    assert extract_signals("") == []
+    assert extract_signals("a quiet DOCUMENTARY about tea") == extract_signals("A quiet documentary about tea")
+
+    # normalize: first explicit intent/style wins, brief kept and expanded
+    ctx = normalize("Pixar-style animated short about a lonely robot")
+    assert isinstance(ctx, NormalizedContext)
+    assert ctx.intent == "short-form"
+    assert ctx.style == "3d-cartoon"
+    assert ctx.signals == signals
+    assert ctx.expanded_brief.startswith("Pixar-style animated short about a lonely robot [")
+    assert "intent: short-form" in ctx.expanded_brief
+    assert "style: 3d-cartoon" in ctx.expanded_brief
+    assert "signals: 3d, cartoon" in ctx.expanded_brief
+
+    # specific look beats generic wording wherever it appears
+    assert normalize("animated film in the style of Pixar").style == "animation"
+    assert normalize("Pixar take on an animated film").style == "3d-cartoon"
+
+    # no recognisable phrase: neutral defaults, no signals
+    fallback = normalize("  something about tea  ")
+    assert (fallback.intent, fallback.style, fallback.signals) == ("general", "neutral", [])
+    assert fallback.expanded_brief == "something about tea [intent: general | style: neutral]"
+    assert normalize("").expanded_brief == "[intent: general | style: neutral]"
+
+    # to_dict: plain, JSON-friendly copy
+    d = to_dict(ctx)
+    assert d == {
+        "intent": "short-form",
+        "style": "3d-cartoon",
+        "signals": signals,
+        "expanded_brief": ctx.expanded_brief,
+    }
+    assert d["signals"] is not ctx.signals
+    assert to_dict(fallback)["signals"] == []
+
+
+def test_agent_skills() -> None:
+    from vicp.core.agent_skills import (
+        AgentSkill,
+        list_all,
+        register_skill,
+        skills_for_capability,
+        skills_for_provider,
+        to_dict,
+    )
+
+    fal_skill = register_skill("agent_skills_test_fal", "fal", "fal helper", "/skills/fal/SKILL.md")
+    assert isinstance(fal_skill, AgentSkill)
+    assert (fal_skill.name, fal_skill.provider, fal_skill.description, fal_skill.path) == (
+        "agent_skills_test_fal",
+        "fal",
+        "fal helper",
+        "/skills/fal/SKILL.md",
+    )
+
+    provider = "agent_skills_test_provider"
+    video = register_skill("video", provider, "video helper", "/skills/video/SKILL.md")
+    audio = register_skill("audio", provider, "audio helper", "/skills/audio/SKILL.md")
+    assert skills_for_provider(provider) == [audio, video]  # sorted by skill name
+    assert skills_for_provider("agent_skills_test_nobody") == []
+
+    # a provider contract surfaces every skill of that provider for its capabilities
+    assert skills_for_capability("video_gen", "fal") == [fal_skill]
+    assert skills_for_capability("tts", "fal") == []
+    # a skill named after the capability is surfaced even without a contract
+    assert skills_for_capability("video", provider) == [video]
+    assert skills_for_capability("music", provider) == []
+
+    # re-registering the same provider+name replaces that entry only
+    replaced = register_skill("video", provider, "video helper v2", "/skills/video/v2.md")
+    assert replaced.description == "video helper v2"
+    assert skills_for_provider(provider) == [audio, replaced]
+
+    everything = list_all()
+    assert fal_skill in everything
+    assert audio in everything
+    assert replaced in everything
+    assert everything == sorted(everything, key=lambda s: (s.provider, s.name))
+
+    assert to_dict(replaced) == {
+        "name": "video",
+        "provider": provider,
+        "description": "video helper v2",
+        "path": "/skills/video/v2.md",
+    }
