@@ -332,3 +332,34 @@ def test_color_page_body_renders(client: TestClient) -> None:
     assert r.status_code == 200
     assert "Grade clips with scopes, curves and LUTs" in r.text
     assert 'id="histogram"' in r.text or "Run scopes" in r.text
+
+
+# ---------------------------------------------------------------------------
+# The Backlot SSE stream (OpenMontage audit P1 #39): push instead of a 2 s poll.
+# ---------------------------------------------------------------------------
+
+
+def test_backlot_events_streams_the_board_state(client: TestClient, tmp_path: Path) -> None:
+    proj = tmp_path / "streamed"
+    proj.mkdir()
+    (proj / "board.json").write_text(
+        json.dumps([{"name": "script", "status": "running", "cost_usd": 1.0}]), encoding="utf-8"
+    )
+    with client.stream("GET", "/api/backlot/events", params={"root": str(proj)}) as response:
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/event-stream")
+        lines = response.iter_lines()
+        assert next(lines) == "event: state"
+        data = next(lines)
+        assert data.startswith("data: ")
+        board = json.loads(data.removeprefix("data: "))
+        assert board["project"] == "streamed"
+        assert [stage["name"] for stage in board["stages"]] == ["script"]
+        assert board["stages"][0]["status"] == "running"
+        assert board["total_cost_usd"] == 1.0
+
+
+def test_backlot_events_404s_on_a_missing_root(client: TestClient, tmp_path: Path) -> None:
+    for bad_root in ("", str(tmp_path / "missing")):
+        r = client.get("/api/backlot/events", params={"root": bad_root})
+        assert r.status_code == 404

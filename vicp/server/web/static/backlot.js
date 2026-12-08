@@ -1,4 +1,5 @@
-/* Backlot living storyboard: stage cards polled from /api/backlot/state every 2 s.
+/* Backlot living storyboard: stage cards pushed over SSE from /api/backlot/events,
+   with the 2 s /api/backlot/state poll as a fallback when the stream errors.
    Vanilla JS, no build step. Status colours follow the suite theme:
    teal = ready/done, amber = running, red = failed, grey = pending. */
 (() => {
@@ -33,6 +34,7 @@
 
   let root = "";
   let timer = 0;
+  let stream = null;
   let paused = false;
 
   function setStatus(message, tone = "") {
@@ -166,6 +168,48 @@
     timer = window.setInterval(() => void load(), POLL_MS);
   }
 
+  function stopStream() {
+    if (stream) stream.close();
+    stream = null;
+  }
+
+  function stopRefresh() {
+    stopStream();
+    stopPolling();
+  }
+
+  function onBoardEvent(event) {
+    let data = null;
+    try {
+      data = JSON.parse(event.data);
+    } catch {
+      return; /* a malformed event is skipped; the next one replaces it */
+    }
+    render(data);
+    setStatus(`Board loaded from ${root} · ${new Date().toLocaleTimeString()}`, "success");
+  }
+
+  function startStream() {
+    stopRefresh();
+    if (paused || !root) return;
+    if (typeof window.EventSource !== "function") {
+      void load();
+      startPolling();
+      return;
+    }
+    stream = new EventSource(`/api/backlot/events?root=${encodeURIComponent(root)}`);
+    stream.addEventListener("state", onBoardEvent);
+    stream.addEventListener("board", onBoardEvent);
+    stream.onerror = () => {
+      if (!stream) return;
+      stopStream();
+      if (paused || !root) return;
+      setStatus("Live stream unavailable; polling every 2 s.", "warning");
+      void load();
+      startPolling();
+    };
+  }
+
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     root = (input?.value || "").trim();
@@ -174,17 +218,16 @@
       return;
     }
     remember(root);
-    void load();
-    startPolling();
+    startStream();
   });
 
   pauseBtn?.addEventListener("click", () => {
     paused = !paused;
     pauseBtn.setAttribute("aria-pressed", String(paused));
     pauseBtn.textContent = paused ? "Resume refresh" : "Pause refresh";
-    if (paused) stopPolling();
-    else startPolling();
-    setStatus(paused ? "Auto-refresh paused." : "Auto-refresh every 2 s.");
+    if (paused) stopRefresh();
+    else startStream();
+    setStatus(paused ? "Auto-refresh paused." : "Live board stream resumed.");
   });
 
   renderRecent();
@@ -192,7 +235,6 @@
   if (last) {
     if (input) input.value = last;
     root = last;
-    void load();
-    startPolling();
+    startStream();
   }
 })();

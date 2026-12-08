@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "vicp"
-version = "0.4.90"
+version = "0.4.91"
 description = "Battery-included MCP server that lets any AI agent edit, animate, voice and render videos."
 readme = "README.md"
 license = "MIT"
@@ -29,6 +29,7 @@ dependencies = [
     # fastapi >=0.165.2 no longer calls otel get_logger positionally, so api 1.46 is safe.
     "opentelemetry-api>=1.46.0,<1.47",
     "pyyaml>=6.0.2,<7",
+    "httpx>=0.29",
 ]
 
 [project.optional-dependencies]
@@ -49,7 +50,6 @@ dev = [
     "pytest>=9.2",
     "pytest-cov>=7.1",
     "coverage>=7.18",
-    "httpx>=0.29",
     "ruff>=0.17",
     "mypy>=2.4.1",
     "vulture>=2.14",

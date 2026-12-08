@@ -7,17 +7,21 @@ core/media and is invoked via the job queue.
 
 from __future__ import annotations
 
+import time
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from ...core.config import Settings
 from ...core.film.parser import parse_film
 from ...core.film.vtt import parse_vtt
 from ...core.media.lut import load_cube
 from ...core.profiles import PROFILES, get_profile
 from ...core.qc import inspect_media, slideshow_risk_score
+from ...core.storyboard_gate import GateStatus, GateStore, StoryboardGate, approve, gate_blocks, reject
 
 router = APIRouter(prefix="/api/editors", tags=["editors"])
 
@@ -497,9 +501,9 @@ class StockSearchBody(BaseModel):
 
 @router.post("/stock/search")
 def stock_search_live_endpoint(body: StockSearchBody) -> dict[str, Any]:
-    from ...core.stock_fetch import nasa_search, wikimedia_search
+    from ...core.stock_fetch import search_all
 
-    hits = nasa_search(body.query, body.limit) + wikimedia_search(body.query, body.limit)
+    hits = search_all(body.query, body.limit)
     return {
         "hits": [
             {"source": h.source, "title": h.title, "url": h.url, "thumb": h.thumb, "license": h.license} for h in hits
@@ -825,6 +829,95 @@ def shot_list_endpoint(body: ShotListBody) -> dict[str, Any]:
         "markdown": to_markdown(shots),
         "total_duration": total_duration(shots),
     }
+
+
+_STORYBOARD_GATES_DIR = "storyboard_gates"
+
+
+def _gate_store() -> GateStore:
+    """Storyboard gates live under the service data directory (``VICP_DATA_DIR``)."""
+    return GateStore(Settings().data_dir / _STORYBOARD_GATES_DIR)
+
+
+def _gate_payload(gate: StoryboardGate) -> dict[str, Any]:
+    """A gate as a JSON-ready dict, with ``status`` as a plain string."""
+    payload = asdict(gate)
+    payload["status"] = str(gate.status)
+    return payload
+
+
+class StoryboardGateBody(BaseModel):
+    scene_id: str
+    status: str | None = None
+    contact_sheet_path: str | None = None
+    takes: list[str] | None = None
+    prompts: list[str] | None = None
+    per_asset_cost: dict[str, float] | None = None
+    quality_scores: dict[str, float] | None = None
+
+
+@router.get("/storyboard/gates")
+def storyboard_gates_endpoint() -> dict[str, Any]:
+    """Every scene gate, plus the scene ids an asset stage must not generate yet."""
+    store = _gate_store()
+    gates = sorted(store.list(), key=lambda gate: gate.scene_id)
+    return {
+        "gates": [_gate_payload(gate) for gate in gates],
+        "count": len(gates),
+        "blocked": gate_blocks([gate.scene_id for gate in gates], store),
+    }
+
+
+@router.post("/storyboard/gates")
+def storyboard_gate_upsert_endpoint(body: StoryboardGateBody) -> dict[str, Any]:
+    """Create or update one scene's gate: contact sheet, takes, prompts, cost, quality."""
+    store = _gate_store()
+    gate = store.get(body.scene_id) or StoryboardGate(scene_id=body.scene_id)
+    if body.status is not None:
+        try:
+            gate.status = GateStatus(body.status)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="unknown gate status") from None
+    if body.contact_sheet_path is not None:
+        gate.contact_sheet_path = body.contact_sheet_path
+    if body.takes is not None:
+        gate.takes = body.takes
+    if body.prompts is not None:
+        gate.prompts = body.prompts
+    if body.per_asset_cost is not None:
+        gate.per_asset_cost = body.per_asset_cost
+    if body.quality_scores is not None:
+        gate.quality_scores = body.quality_scores
+    gate.updated_at = time.time()
+    store.upsert(gate)
+    return _gate_payload(gate)
+
+
+class StoryboardGateDecisionBody(BaseModel):
+    scene_id: str
+    reason: str = ""
+
+
+@router.post("/storyboard/gates/approve")
+def storyboard_gate_approve_endpoint(body: StoryboardGateDecisionBody) -> dict[str, Any]:
+    """Approve one scene's gate; ``reason`` names the approver (``approved_by``)."""
+    store = _gate_store()
+    gate = store.get(body.scene_id)
+    if gate is None:
+        raise HTTPException(status_code=404, detail="unknown scene gate")
+    store.upsert(approve(gate, by=body.reason or "user"))
+    return _gate_payload(gate)
+
+
+@router.post("/storyboard/gates/reject")
+def storyboard_gate_reject_endpoint(body: StoryboardGateDecisionBody) -> dict[str, Any]:
+    """Reject one scene's gate with *reason*; the asset stage reports it back."""
+    store = _gate_store()
+    gate = store.get(body.scene_id)
+    if gate is None:
+        raise HTTPException(status_code=404, detail="unknown scene gate")
+    store.upsert(reject(gate, reason=body.reason))
+    return _gate_payload(gate)
 
 
 class PublishLogBody(BaseModel):

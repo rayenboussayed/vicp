@@ -807,3 +807,57 @@ def test_version_history_routes_over_http(editors_client: TestClient, tmp_path: 
         json={"base": {"a": 1}, "ours": {"a": 2}, "theirs": {"a": 1}},
     ).json()
     assert clean == {"merged": {"a": 2}, "conflicts": []}
+
+
+def test_storyboard_gate_routes_over_http(
+    editors_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("VICP_DATA_DIR", str(tmp_path / "data"))
+    c = editors_client
+    assert c.get("/api/editors/storyboard/gates").json() == {"gates": [], "count": 0, "blocked": []}
+
+    sheet = tmp_path / "sheet.png"
+    created = c.post(
+        "/api/editors/storyboard/gates",
+        json={
+            "scene_id": "s1",
+            "contact_sheet_path": str(sheet),
+            "takes": ["take-a.mp4", "take-b.mp4"],
+            "prompts": ["a city at dusk"],
+            "per_asset_cost": {"take-a.mp4": 0.4, "take-b.mp4": 0.2},
+            "quality_scores": {"take-a.mp4": 0.8},
+        },
+    )
+    assert created.status_code == 200
+    gate = created.json()
+    assert gate["status"] == "pending"
+    assert gate["contact_sheet_path"] == str(sheet)
+    assert gate["takes"] == ["take-a.mp4", "take-b.mp4"]
+    assert gate["prompts"] == ["a city at dusk"]
+    assert gate["per_asset_cost"] == {"take-a.mp4": 0.4, "take-b.mp4": 0.2}
+    assert gate["quality_scores"] == {"take-a.mp4": 0.8}
+    listed = c.get("/api/editors/storyboard/gates").json()
+    assert listed["count"] == 1 and listed["blocked"] == ["s1"]
+
+    # An upsert keeps the fields the update does not mention.
+    updated = c.post(
+        "/api/editors/storyboard/gates",
+        json={"scene_id": "s1", "status": "pending", "takes": ["take-c.mp4"]},
+    ).json()
+    assert updated["takes"] == ["take-c.mp4"]
+    assert updated["per_asset_cost"] == {"take-a.mp4": 0.4, "take-b.mp4": 0.2}
+
+    # Only scene_id: every optional branch stays untouched.
+    assert c.post("/api/editors/storyboard/gates", json={"scene_id": "s1"}).json()["scene_id"] == "s1"
+
+    approved = c.post("/api/editors/storyboard/gates/approve", json={"scene_id": "s1", "reason": "alice"}).json()
+    assert approved["status"] == "approved" and approved["approved_by"] == "alice"
+    assert c.get("/api/editors/storyboard/gates").json()["blocked"] == []
+
+    rejected = c.post("/api/editors/storyboard/gates/reject", json={"scene_id": "s1", "reason": "wrong framing"}).json()
+    assert rejected["status"] == "rejected" and rejected["rejected_reason"] == "wrong framing"
+    assert c.get("/api/editors/storyboard/gates").json()["blocked"] == ["s1"]
+
+    assert c.post("/api/editors/storyboard/gates/approve", json={"scene_id": "nope"}).status_code == 404
+    assert c.post("/api/editors/storyboard/gates/reject", json={"scene_id": "nope"}).status_code == 404
+    assert c.post("/api/editors/storyboard/gates", json={"scene_id": "s2", "status": "wat"}).status_code == 400

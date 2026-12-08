@@ -3,6 +3,13 @@
 A gate tracks a single scene's approval state, its contact sheet, candidate
 takes, prompts, per-asset cost and quality scores. Gates are persisted to a
 JSON file by :class:`GateStore`, mirroring the :class:`DecisionLog` pattern.
+
+Wiring: :func:`gate_blocks` is the blocking hook. The ``asset_gen`` stage
+handlers of the cinematic and animation pipelines consult it before generating
+assets (opt-in through the checkpoint's ``require_storyboard_approval``, so runs
+that never create gates keep working), and the Screening page lists, approves
+and rejects gates over ``/api/editors/storyboard/gates``. A scene with no gate
+counts as not approved: generation needs an explicit approval, never a default.
 """
 
 from __future__ import annotations
@@ -158,3 +165,18 @@ class GateStore:
 
     def clear(self) -> None:
         self._write_raw([])
+
+
+def gate_blocks(scene_ids: list[str], store: GateStore) -> list[str]:
+    """Return the scene ids from *scene_ids* that are not approved.
+
+    A scene is blocked when its gate is missing, pending or rejected; order
+    follows *scene_ids* and a repeated id is reported once. This is what an
+    asset-generation stage checks before spending on a scene.
+    """
+    blocked: list[str] = []
+    for scene_id in scene_ids:
+        gate = store.get(scene_id)
+        if (gate is None or not check_approval(gate)) and scene_id not in blocked:
+            blocked.append(scene_id)
+    return blocked

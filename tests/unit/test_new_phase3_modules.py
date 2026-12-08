@@ -95,6 +95,7 @@ from vicp.core.typography import (
     stagger_offsets,
     word_times,
 )
+from vicp.core.volume import VolumePoint
 from vicp.core.watermark import Watermark, ffmpeg_args, overlay_filter, validate
 
 
@@ -325,6 +326,38 @@ def test_audio_mixer_atempo_chain_for_extremes() -> None:
     assert _atempo_chain(0.25) == ["atempo=0.5", "atempo=0.5"]
 
 
+def test_audio_mixer_volume_points_in_filter_and_numpy() -> None:
+    points = [VolumePoint(at_f=0, gain=0.0), VolumePoint(at_f=30, gain=1.0)]
+    f = MixPlan(tracks=[Track(path="a.wav", volume_points=points)]).ffmpeg_filter()
+    # One nested if per segment, clamped before the first point and after the last, evaluated per frame.
+    assert "volume=eval=frame:volume='if(lt(t,0),0,if(lt(t,1),0+(t-0)*1,1))'" in f
+    assert (
+        MixPlan(tracks=[Track(path="a.wav", volume_points=[VolumePoint(at_f=5, gain=0.5)])])
+        .ffmpeg_filter()
+        .count("volume=eval=frame:volume='0.5'")
+    )
+    ramp = MixPlan(
+        sample_rate=100,
+        fps=10,
+        tracks=[Track(path="a.wav", volume_points=[VolumePoint(at_f=0, gain=0.0), VolumePoint(at_f=10, gain=1.0)])],
+    )
+    out = ramp.mix_numpy([np.ones((100, 2), np.float32)])
+    assert out[0, 0] == 0 and out[50, 0] == pytest.approx(0.5) and out[-1, 0] == pytest.approx(0.99)
+
+
+def test_audio_mixer_rejects_bad_volume_points() -> None:
+    with pytest.raises(ValueError, match="sorted"):
+        Track(path="a.wav", volume_points=[VolumePoint(at_f=5, gain=1.0), VolumePoint(at_f=5, gain=1.0)])
+    with pytest.raises(ValueError, match="sorted"):
+        Track(path="a.wav", volume_points=[VolumePoint(at_f=5, gain=1.0), VolumePoint(at_f=0, gain=1.0)])
+    with pytest.raises(ValueError, match="gain"):
+        VolumePoint(at_f=0, gain=-1.0)
+    with pytest.raises(ValueError, match="frame"):
+        VolumePoint(at_f=-1, gain=1.0)
+    with pytest.raises(ValueError, match="fps"):
+        MixPlan(fps=0)
+
+
 def test_color_grade_missing_lut() -> None:
     r = apply_lut("/a.mp4", "/nope.cube", "/out.mp4")
     assert r["ok"] is False
@@ -541,6 +574,126 @@ def test_video_analysis_brief() -> None:
 
     b = analyze("/nonexistent.mp4")
     assert b.path == "/nonexistent.mp4"
+
+
+def test_video_analysis_brief_enriched(media: dict[str, Path]) -> None:
+    from vicp.core.video_analysis_brief import enrich_brief
+
+    brief = enrich_brief(
+        str(media["clip"]),
+        transcript_cues=[(0.0, 2.0, "Hello world"), (2.0, 4.0, " again ")],
+        scenes=[(0.0, 1.0), (1.0, 3.0)],
+        keyframes=["frame_000.png", "frame_001.png"],
+        style_tags=["talking-head", " captions ", "talking-head"],
+    )
+    assert brief["path"] == str(media["clip"])
+    assert brief["probed"] is True
+    assert brief["facts"]["format"]["duration"]
+    assert brief["duration_s"] == pytest.approx(1.0, abs=0.1)
+    assert brief["transcript"] == "Hello world again"
+    assert brief["word_count"] == 3
+    assert brief["speaking_rate_wpm"] == pytest.approx(45.0)
+    assert brief["pacing"]["scene_count"] == 2
+    assert brief["pacing"]["total_scene_duration_s"] == pytest.approx(3.0)
+    assert brief["pacing"]["mean_shot_length_s"] == pytest.approx(1.5)
+    assert brief["pacing"]["cuts_per_minute"] == pytest.approx(40.0)
+    assert [scene["duration_s"] for scene in brief["scenes"]] == [1.0, 2.0]
+    assert brief["keyframes"] == ["frame_000.png", "frame_001.png"]
+    assert brief["style_tags"] == ["talking-head", "captions"]
+    assert brief["style_notes"] == brief["style_tags"]
+    assert "160x90" in brief["summary"]
+    assert "h264" in brief["summary"]
+    assert "3 transcript words at 45.0 wpm" in brief["summary"]
+    assert "talking-head, captions" in brief["summary"]
+
+
+def test_video_analysis_brief_missing_source() -> None:
+    from vicp.core.video_analysis_brief import enrich_brief
+
+    brief = enrich_brief(
+        "/nonexistent/reference.mp4",
+        transcript_cues=[(0.0, 2.0, "one two"), (2.0, 4.0, "three")],
+        scenes=[(0.0, 2.0), (2.0, 5.0)],
+        style_tags=["interview"],
+    )
+    assert brief["probed"] is False
+    assert brief["facts"] == {}
+    assert brief["duration_s"] == pytest.approx(5.0)
+    assert brief["word_count"] == 3
+    assert brief["speaking_rate_wpm"] == pytest.approx(45.0)
+    assert brief["pacing"]["scene_count"] == 2
+    assert brief["summary"].startswith("Unprobed source")
+
+
+def test_video_analysis_brief_empty_cues() -> None:
+    from vicp.core.video_analysis_brief import enrich_brief
+
+    brief = enrich_brief("/nonexistent/reference.mp4", transcript_cues=[])
+    assert brief["transcript"] == ""
+    assert brief["word_count"] == 0
+    assert brief["speaking_rate_wpm"] == 0.0
+    assert brief["pacing"]["scene_count"] == 0
+    assert brief["pacing"]["cuts_per_minute"] == 0.0
+    assert brief["pacing"]["mean_shot_length_s"] == 0.0
+    assert brief["scenes"] == []
+    assert brief["keyframes"] == []
+    assert brief["style_tags"] == []
+    assert "no transcript" in brief["summary"]
+
+
+def test_video_analysis_brief_style_tags() -> None:
+    from vicp.core.video_analysis_brief import enrich_brief
+
+    brief = enrich_brief("/nonexistent.mp4", style_tags=["ugc", "", "ugc", " handheld "])
+    assert brief["style_tags"] == ["ugc", "handheld"]
+    assert brief["style_notes"] == ["ugc", "handheld"]
+    assert "style: ugc, handheld" in brief["summary"]
+
+
+def test_video_analysis_brief_pacing() -> None:
+    from vicp.core.video_analysis_brief import enrich_brief
+
+    brief = enrich_brief("/nonexistent.mp4", scenes=[(0.0, 2.0), (2.0, 4.0), (4.0, 6.0)])
+    pacing = brief["pacing"]
+    assert pacing["scene_count"] == 3
+    assert pacing["total_scene_duration_s"] == pytest.approx(6.0)
+    assert pacing["mean_shot_length_s"] == pytest.approx(2.0)
+    assert pacing["cuts_per_minute"] == pytest.approx(30.0)
+    # cuts per minute and mean shot length describe the same rhythm
+    assert pacing["cuts_per_minute"] * pacing["mean_shot_length_s"] == pytest.approx(60.0)
+
+
+def test_video_analysis_brief_summary() -> None:
+    from vicp.core.video_analysis_brief import enrich_brief
+
+    brief = enrich_brief(
+        "/nonexistent.mp4",
+        transcript_cues=[(0.0, 1.0, "one two three four")],
+        scenes=[(0.0, 4.0)],
+        keyframes=["a.png"],
+        style_tags=["demo"],
+    )
+    summary = brief["summary"]
+    assert isinstance(summary, str)
+    assert summary.endswith(".")
+    assert "Unprobed source" in summary
+    assert "4 transcript words at 240.0 wpm" in summary
+    assert "1 scene, mean shot 4.0 s (15.0 cuts/min)" in summary
+    assert "style: demo" in summary
+    assert "1 keyframe" in summary
+
+
+def test_video_analysis_brief_probe_parsing_edges() -> None:
+    from vicp.core.video_analysis_brief import _as_float, _parse_fps
+
+    assert _as_float(True) == 0.0
+    assert _as_float("nope") == 0.0
+    assert _as_float(None) == 0.0
+    assert _as_float("1.5") == 1.5
+    assert _parse_fps("30000/1001") == pytest.approx(29.97, abs=0.01)
+    assert _parse_fps("25") == 25.0
+    assert _parse_fps("25/0") == 0.0
+    assert _parse_fps(None) == 0.0
 
 
 def test_self_review_missing_file() -> None:
@@ -1319,6 +1472,263 @@ def test_stock_fetch_validation() -> None:
         raise AssertionError("file scheme should be rejected")
     r = download("file:///etc/passwd", "/tmp/should-not-exist")
     assert r["ok"] is False
+
+
+def test_stock_live_toggle(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import httpx
+
+    from vicp.core.stock_fetch import LIVE_ENV, download, live_enabled, nasa_search, search_all
+
+    monkeypatch.delenv(LIVE_ENV, raising=False)
+    assert live_enabled() is False
+    assert live_enabled({LIVE_ENV: "1"}) is True
+    assert live_enabled({LIVE_ENV: "YES"}) is True
+    assert live_enabled({LIVE_ENV: "0"}) is False
+    calls: list[httpx.Request] = []
+    transport = httpx.MockTransport(lambda request: calls.append(request) or httpx.Response(200, json={}))
+    assert nasa_search("ocean", 2, transport=transport) == []
+    assert search_all("ocean", 2) == []
+    refused = download("https://example.com/x.bin", tmp_path / "x.bin", transport=transport)
+    assert refused["ok"] is False
+    assert LIVE_ENV in refused["error"]
+    assert not (tmp_path / "x.bin").exists()
+    assert download("https://", tmp_path / "y.bin")["ok"] is False
+    assert calls == []
+
+
+def test_stock_nasa_wikimedia_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from vicp.core.stock_fetch import LIVE_ENV, nasa_search, wikimedia_search
+
+    monkeypatch.setenv(LIVE_ENV, "1")
+
+    nasa = httpx.MockTransport(
+        lambda request: httpx.Response(
+            200,
+            json={
+                "collection": {
+                    "items": [
+                        {"data": [{"title": "Earth"}], "links": [{"href": "https://images.example/earth.jpg"}]},
+                        {"data": [{"title": "Moon"}]},
+                    ]
+                }
+            },
+        )
+    )
+    hits = nasa_search("earth", 2, transport=nasa)
+    assert [h.title for h in hits] == ["Earth", "Moon"]
+    assert hits[0].thumb == "https://images.example/earth.jpg"
+    assert hits[0].license == "Public Domain"
+    assert hits[1].url == ""
+
+    wiki = httpx.MockTransport(
+        lambda request: httpx.Response(
+            200,
+            json={
+                "query": {
+                    "pages": {
+                        "1": {
+                            "title": "File:Moon.jpg",
+                            "imageinfo": [
+                                {
+                                    "url": "https://commons.example/moon.jpg",
+                                    "thumburl": "https://commons.example/moon-thumb.jpg",
+                                    "extmetadata": {"LicenseShortName": {"value": "CC0"}},
+                                }
+                            ],
+                        },
+                        "2": {"title": "File:Empty.svg"},
+                    }
+                }
+            },
+        )
+    )
+    whits = wikimedia_search("moon", transport=wiki)
+    assert [h.title for h in whits] == ["File:Moon.jpg", "File:Empty.svg"]
+    assert whits[0].license == "CC0"
+    assert whits[0].thumb == "https://commons.example/moon-thumb.jpg"
+    assert whits[1].url == ""
+
+
+def test_stock_openverse_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from vicp.core.stock_fetch import LIVE_ENV, openverse_search
+
+    monkeypatch.setenv(LIVE_ENV, "1")
+
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["ua"] = request.headers.get("user-agent", "")
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {
+                        "title": "Ocean",
+                        "url": "https://cdn.example/o.jpg",
+                        "thumbnail": "https://cdn.example/o-thumb.jpg",
+                        "license": "by-sa",
+                        "license_version": "4.0",
+                        "creator": "Ana",
+                        "provider": "flickr",
+                        "foreign_landing_url": "https://flickr.example/o",
+                    },
+                    {"title": "Dots", "url": "", "license": "cc0", "license_version": "1.0"},
+                ]
+            },
+        )
+
+    hits = openverse_search("ocean waves", 5, transport=httpx.MockTransport(handler))
+    assert "/v1/images/" in seen["url"]
+    assert "q=ocean+waves" in seen["url"]
+    assert seen["ua"].startswith("vicp/")
+    assert [h.title for h in hits] == ["Ocean", "Dots"]
+    assert hits[0].source == "openverse"
+    assert hits[0].url == "https://cdn.example/o.jpg"
+    assert hits[0].thumb == "https://cdn.example/o-thumb.jpg"
+    assert hits[0].license == "CC BY-SA 4.0"
+    assert hits[0].extra["creator"] == "Ana"
+    assert hits[1].license == "CC0 1.0"
+    assert hits[1].thumb is None
+    audio = openverse_search("ocean", 1, "audio", transport=httpx.MockTransport(handler))
+    assert "/v1/audio/" in seen["url"]
+    assert len(audio) == 1
+
+
+def test_stock_archive_org_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from vicp.core.stock_fetch import LIVE_ENV, archive_org_search
+
+    monkeypatch.setenv(LIVE_ENV, "1")
+
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["q"] = request.url.params["q"]
+        return httpx.Response(
+            200,
+            json={
+                "response": {
+                    "docs": [
+                        {
+                            "identifier": "item1",
+                            "title": "Old Film",
+                            "licenseurl": "https://creativecommons.org/publicdomain/mark/1.0/",
+                        },
+                        {"title": "No id"},
+                        {"identifier": "item2", "title": ""},
+                    ]
+                }
+            },
+        )
+
+    hits = archive_org_search("train", 3, transport=httpx.MockTransport(handler))
+    assert "advancedsearch.php" in seen["url"]
+    assert seen["q"] == "train AND mediatype:movies"
+    assert [h.extra["identifier"] for h in hits] == ["item1", "item2"]
+    assert hits[0].url == "https://archive.org/details/item1"
+    assert hits[0].thumb == "https://archive.org/services/img/item1"
+    assert hits[0].license.startswith("https://creativecommons")
+    assert hits[1].title == "item2"
+    assert hits[1].license == "Various (PD/CC)"
+    archive_org_search("train", 1, "audio", transport=httpx.MockTransport(handler))
+    assert seen["q"] == "train AND mediatype:audio"
+
+
+def test_stock_search_empty_and_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from vicp.core.stock_fetch import LIVE_ENV, archive_org_search, nasa_search, openverse_search, wikimedia_search
+
+    monkeypatch.setenv(LIVE_ENV, "1")
+
+    empty = httpx.MockTransport(lambda request: httpx.Response(200, json={}))
+    assert nasa_search("x", transport=empty) == []
+    assert wikimedia_search("x", transport=empty) == []
+    assert openverse_search("x", transport=empty) == []
+    assert archive_org_search("x", transport=empty) == []
+    failing = httpx.MockTransport(lambda request: httpx.Response(503, text="unavailable"))
+    assert nasa_search("x", transport=failing) == []
+    assert openverse_search("x", transport=failing) == []
+    assert archive_org_search("x", transport=failing) == []
+    not_json = httpx.MockTransport(lambda request: httpx.Response(200, text="<html>"))
+    assert wikimedia_search("x", transport=not_json) == []
+
+
+def test_stock_download_transport(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import httpx
+
+    from vicp.core.stock_fetch import LIVE_ENV, download
+
+    monkeypatch.setenv(LIVE_ENV, "1")
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["ua"] = request.headers.get("user-agent", "")
+        return httpx.Response(200, content=b"x" * 4096)
+
+    transport = httpx.MockTransport(handler)
+    ok = download("https://example.com/a.bin", tmp_path / "a.bin", transport=transport)
+    assert ok == {"ok": True, "path": str(tmp_path / "a.bin"), "bytes": 4096}
+    assert (tmp_path / "a.bin").read_bytes() == b"x" * 4096
+    assert seen["ua"].startswith("vicp/")
+    capped = download("https://example.com/b.bin", tmp_path / "b.bin", max_bytes=1024, transport=transport)
+    assert capped == {"ok": False, "error": "size cap exceeded"}
+    assert not (tmp_path / "b.bin").exists()
+    failing = httpx.MockTransport(lambda request: httpx.Response(500, text="boom"))
+    err = download("https://example.com/c.bin", tmp_path / "c.bin", transport=failing)
+    assert err["ok"] is False
+    assert not (tmp_path / "c.bin").exists()
+
+
+def test_stock_archive_org_fetch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import httpx
+
+    from vicp.core.stock_fetch import LIVE_ENV, archive_org_fetch, archive_org_files
+
+    monkeypatch.setenv(LIVE_ENV, "1")
+    files = [
+        "junk",
+        {"name": "cover.jpg", "private": "true", "size": "10"},
+        {"name": "notes.txt", "size": "10"},
+        {"name": "movie.mpg", "size": "12"},
+        {"name": "movie.mp4", "size": "4"},
+    ]
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        if "/metadata/" in str(request.url):
+            return httpx.Response(200, json={"files": files})
+        return httpx.Response(200, content=b"data")
+
+    transport = httpx.MockTransport(handler)
+    listed = archive_org_files("item1", transport=transport)
+    assert [f["name"] for f in listed] == ["cover.jpg", "notes.txt", "movie.mpg", "movie.mp4"]
+    result = archive_org_fetch("item1", tmp_path / "movie.mp4", transport=transport)
+    assert result["ok"] is True
+    assert result["bytes"] == 4
+    assert seen[-1] == "https://archive.org/download/item1/movie.mp4"
+
+    big = httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"files": [{"name": "movie.mp4", "size": "999999"}]})
+    )
+    capped = archive_org_fetch("item1", tmp_path / "big.mp4", max_bytes=10, transport=big)
+    assert capped == {"ok": False, "error": "size cap exceeded"}
+
+    none = httpx.MockTransport(lambda request: httpx.Response(200, json={"files": [{"name": "notes.txt"}]}))
+    no_media = archive_org_fetch("item1", tmp_path / "none.bin", transport=none)
+    assert no_media == {"ok": False, "error": "no downloadable media file"}
+
+    down = httpx.MockTransport(lambda request: httpx.Response(503, text="unavailable"))
+    unavailable = archive_org_fetch("item1", tmp_path / "down.bin", transport=down)
+    assert unavailable == {"ok": False, "error": "no downloadable media file"}
 
 
 def test_provider_adapters_expanded() -> None:

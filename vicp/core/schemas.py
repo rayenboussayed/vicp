@@ -12,6 +12,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .duration import clamp_duration
+from .volume import VolumePoint, validate_points
 
 Color = Annotated[str, Field(pattern=r"^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$", examples=["#ffcc00", "#00000080"])]
 AssetRef = Annotated[str, Field(min_length=1, max_length=200, description="Session asset name or 'sha256:<hex>'")]
@@ -243,6 +244,7 @@ class Layer(Strict):
     end_f: int = Field(gt=0, description="Exclusive")
     z: int = 0
     source: Source
+    enabled: bool = Field(True, description="Draw and mix this layer; a disabled layer keeps its timing")
     transform: Transform = Field(default_factory=Transform)
     keyframes: list[Keyframe] = Field(default_factory=list)
     enter: Motion | None = None
@@ -250,12 +252,16 @@ class Layer(Strict):
     idle: Idle | None = None
     effects: list[Effect] = Field(default_factory=list)
     blend: Literal["normal", "add", "screen", "multiply"] = "normal"
+    volume_points: list[VolumePoint] = Field(
+        default_factory=list, description="Gain automation of the layer's sound, frames relative to start_f"
+    )
 
     @model_validator(mode="after")
     def _order(self) -> Layer:
         if self.end_f <= self.start_f:
             raise ValueError(f"layer {self.id}: end_f must be greater than start_f")
         self.keyframes.sort(key=lambda k: k.f)
+        validate_points(self.volume_points)
         return self
 
 

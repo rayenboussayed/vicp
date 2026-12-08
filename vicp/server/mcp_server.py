@@ -880,11 +880,10 @@ def build_server(svc: Service) -> MCPServer:
 
     @tool
     async def stock_search_live(query: str, limit: int = 10) -> dict[str, Any]:
-        """Search NASA and Wikimedia Commons for free media (no API key)."""
-        from ..core.stock_fetch import nasa_search, wikimedia_search
+        """Search NASA, Wikimedia Commons, Openverse and Internet Archive for free media (no API key)."""
+        from ..core.stock_fetch import search_all
 
-        hits = await asyncio.to_thread(nasa_search, query, limit)
-        hits += await asyncio.to_thread(wikimedia_search, query, limit)
+        hits = await asyncio.to_thread(search_all, query, limit)
         return _jsonable(  # type: ignore[no-any-return]
             {
                 "hits": [

@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -122,3 +123,26 @@ def test_mix_places_tracks_ducks_music_and_reads_video_sound(media: dict[str, Pa
     no_duck = tl.model_copy(update={"ducking": tl.ducking.model_copy(update={"enabled": False})})
     louder = audio.mix(no_duck, lambda r: paths[r], FF, FP)
     assert np.abs(louder).sum() > np.abs(out).sum()  # ducking lowered the music under the voice
+
+
+def test_mix_skips_disabled_layers_and_applies_volume_points(media: dict[str, Path]) -> None:
+    def build(enabled: bool = True, points: list[dict[str, float]] | None = None) -> Timeline:
+        layer: dict[str, Any] = {
+            "id": "a",
+            "start_f": 0,
+            "end_f": 30,
+            "source": {"kind": "audio", "asset": "tone"},
+            "enabled": enabled,
+        }
+        if points is not None:
+            layer["volume_points"] = points
+        return Timeline.model_validate({"fps": 30, "width": 64, "height": 36, "duration_f": 30, "layers": [layer]})
+
+    resolve = lambda r: media["tone"]  # one-liner asset resolver
+    full = audio.mix(build(), resolve, FF, FP)
+    assert np.abs(full).max() > 0
+    assert not audio.mix(build(enabled=False), resolve, FF, FP).any()
+    ramped = audio.mix(build(points=[{"at_f": 0, "gain": 0.0}, {"at_f": 15, "gain": 1.0}]), resolve, FF, FP)
+    half = len(ramped) // 2
+    assert not ramped[0].any()  # gain 0 at the first frame
+    assert np.abs(ramped[:half]).max() < np.abs(ramped[half:]).max()  # the curve rises with the frames

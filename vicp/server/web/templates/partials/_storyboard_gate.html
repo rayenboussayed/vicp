@@ -1,0 +1,19 @@
+{# Storyboard approval gate panel for the Screening page (driven by storyboard_gate.js). #}
+<section
+  id="storyboard-gates"
+  class="rounded border border-base-300 p-3"
+  aria-labelledby="storyboard-gates-title"
+  data-api-base="/api/editors"
+>
+  <div class="flex items-center justify-between mb-2">
+    <h2 id="storyboard-gates-title" class="text-xs uppercase opacity-60">Storyboard approval gate</h2>
+    <button id="gates-refresh" type="button" class="btn btn-xs" aria-label="Refresh storyboard gates">Refresh</button>
+  </div>
+  <p class="text-xs opacity-60 mb-2">
+    Each scene is held until its gate is approved: contact sheet, takes, prompts, cost and quality scores.
+  </p>
+  <ul id="gates-list" class="space-y-2" aria-live="polite" aria-label="Storyboard gates"></ul>
+  <p id="gates-empty" class="text-xs opacity-60" hidden>No gates yet.</p>
+  <p id="gates-status" role="status" aria-live="polite" class="text-xs text-warning min-h-4"></p>
+</section>
+<script src="/static/storyboard_gate.js" defer></script>

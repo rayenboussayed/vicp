@@ -714,7 +714,7 @@ class Compositor:
         """Frame ``f`` as an RGB array; ``boxes`` collects each drawn layer's id and canvas box."""
         canvas = Image.new("RGBA", (self.w, self.h), rgba(self.tl.background))
         for layer in self.layers:
-            if layer.start_f <= f < layer.end_f:
+            if layer.enabled and layer.start_f <= f < layer.end_f:
                 box = self.draw_layer(canvas, layer, f)
                 if boxes is not None and box is not None:
                     boxes[layer.id] = box

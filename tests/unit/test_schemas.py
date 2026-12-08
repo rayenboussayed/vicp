@@ -6,6 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from vicp import catalog
+from vicp.core.volume import VolumePoint, gain_at
 from vicp.schemas import Timeline
 
 LAYER = {"id": "a", "start_f": 0, "end_f": 5, "source": {"kind": "color", "color": "#000000"}}
@@ -32,6 +33,44 @@ def test_keyframes_are_sorted_and_duration() -> None:
         {"duration_f": 60, "fps": 30, "layers": [{**LAYER, "keyframes": [{"f": 4, "x": 1}, {"f": 1, "x": 0}]}]}
     )
     assert [k.f for k in tl.layers[0].keyframes] == [1, 4] and tl.duration_s == 2.0
+
+
+def test_layer_enabled_and_volume_points() -> None:
+    tl = Timeline.model_validate(
+        {
+            "duration_f": 10,
+            "layers": [{**LAYER, "volume_points": [{"at_f": 0, "gain": 0.5}, {"at_f": 5, "gain": 1.5}]}],
+        }
+    )
+    assert tl.layers[0].enabled is True
+    assert [p.gain for p in tl.layers[0].volume_points] == [0.5, 1.5]
+    assert tl.layers[0].volume_points[0].at_f == 0
+    off = Timeline.model_validate({"duration_f": 10, "layers": [{**LAYER, "enabled": False}]})
+    assert off.layers[0].enabled is False
+
+
+@pytest.mark.parametrize(
+    ("points", "message"),
+    [
+        ([{"at_f": 5, "gain": 1}, {"at_f": 0, "gain": 1}], "sorted"),
+        ([{"at_f": 0, "gain": 1}, {"at_f": 0, "gain": 2}], "sorted"),
+        ([{"at_f": 0, "gain": -1}], "greater than or equal to 0"),
+        ([{"at_f": -1, "gain": 1}], "greater than or equal to 0"),
+    ],
+)
+def test_invalid_volume_points_are_rejected(points: list[dict[str, float]], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        Timeline.model_validate({"duration_f": 10, "layers": [{**LAYER, "volume_points": points}]})
+
+
+def test_gain_at_interpolates_clamps_and_defaults() -> None:
+    assert gain_at([], 3) == 1.0
+    points = [VolumePoint(at_f=10, gain=0.5), VolumePoint(at_f=20, gain=1.5)]
+    assert gain_at(points, 0) == 0.5  # held before the first point
+    assert gain_at(points, 15) == 1.0
+    assert gain_at(points, 20) == 1.5
+    assert gain_at(points, 99) == 1.5  # held after the last point
+    assert gain_at([VolumePoint(at_f=4, gain=0.25)], 9) == 0.25
 
 
 def test_catalog_sections_and_checks() -> None:

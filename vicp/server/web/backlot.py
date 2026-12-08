@@ -1,25 +1,72 @@
 """Backlot living storyboard: a board derived from project files (OpenMontage-style).
 
 Minimal, dependency-light: scans a project directory for film.html / storyboard
-artifacts and returns a structured board the dashboard can render live.
+artifacts and returns a structured board the dashboard can render live. The
+board is served both by polling (``/state``) and as server-sent events
+(``/events``), so the page can push updates instead of asking every two seconds.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
+import time
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from ...core.backlot_board import derive_state, to_dict
 
 router = APIRouter(prefix="/api/backlot", tags=["backlot"])
 
+BOARD_FILE = "board.json"
+EVENTS_FILE = "events.json"
+STREAM_POLL_S = 0.5
+STREAM_HEARTBEAT_S = 15.0
+STREAM_MAX_S = 120.0
+
 
 class ProjectBody(BaseModel):
     root: str
+
+
+def _board_payload(path: Path) -> dict[str, Any]:
+    """Board JSON for a project folder, tolerant of a missing or malformed board.json."""
+    stages: list[dict[str, Any]] = []
+    board = path / BOARD_FILE
+    if board.is_file():
+        try:
+            raw = json.loads(board.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+            raw = []
+        if isinstance(raw, dict):
+            raw = raw.get("stages", [])
+        if isinstance(raw, list):
+            stages = [item for item in raw if isinstance(item, dict)]
+    return to_dict(derive_state(path.name, stages))
+
+
+def _board_signature(path: Path) -> tuple[int, int, int]:
+    """(board mtime_ns, board bytes, event-log bytes): a change means new data to push."""
+    board = path / BOARD_FILE
+    try:
+        stat = board.stat()
+        signature = (stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        signature = (0, 0)
+    try:
+        events_size = (path / EVENTS_FILE).stat().st_size
+    except OSError:
+        events_size = 0
+    return (*signature, events_size)
+
+
+def _sse_event(name: str, payload: dict[str, Any]) -> str:
+    return f"event: {name}\ndata: {json.dumps(payload)}\n\n"
 
 
 @router.post("/board")
@@ -50,16 +97,41 @@ def state_endpoint(root: str) -> dict[str, Any]:
     path = Path(root)
     if not root.strip() or not path.is_dir():
         raise HTTPException(status_code=404, detail="project root not found")
+    return _board_payload(path)
 
-    stages: list[dict[str, Any]] = []
-    board = path / "board.json"
-    if board.is_file():
-        try:
-            raw = json.loads(board.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-            raw = []
-        if isinstance(raw, dict):
-            raw = raw.get("stages", [])
-        if isinstance(raw, list):
-            stages = [item for item in raw if isinstance(item, dict)]
-    return to_dict(derive_state(path.name, stages))
+
+@router.get("/events")
+async def events_endpoint(request: Request, root: str) -> StreamingResponse:
+    """Server-sent events for one project board: an initial ``state`` event with the
+    board JSON, then a ``board`` event whenever ``board.json`` (mtime) or the
+    ``events.json`` event log (length) changes, with a ``: ping`` heartbeat every
+    ~15 s. The stream stops after ~2 minutes or when the client disconnects, and
+    the browser reconnects on its own. A missing project root is a 404.
+    """
+    path = Path(root)
+    if not root.strip() or not path.is_dir():
+        raise HTTPException(status_code=404, detail="project root not found")
+
+    async def stream() -> AsyncIterator[str]:
+        deadline = time.monotonic() + STREAM_MAX_S
+        signature = _board_signature(path)
+        yield _sse_event("state", _board_payload(path))
+        last_beat = time.monotonic()
+        while time.monotonic() < deadline:
+            if await request.is_disconnected():
+                return
+            await asyncio.sleep(STREAM_POLL_S)
+            current = _board_signature(path)
+            if current != signature:
+                signature = current
+                yield _sse_event("board", _board_payload(path))
+                last_beat = time.monotonic()
+            elif time.monotonic() - last_beat >= STREAM_HEARTBEAT_S:
+                yield ": ping\n\n"
+                last_beat = time.monotonic()
+
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache"},
+    )

@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 from scipy import signal
 
 from ..schemas import AudioSource, AudioTrack, Effect, Layer, Strict, Timeline, VideoSource
+from ..volume import gain_curve
 from . import ffmpeg
 from .registry import Registry
 
@@ -643,6 +644,11 @@ def render_timeline_track(
     return track.role, samples, start_n
 
 
+def _layer_gain(layer: Layer, samples: F32, fps: int) -> F32:
+    """Per-sample gain of a layer's volume automation as a column; points are frames from the layer start."""
+    return gain_curve(layer.volume_points, len(samples), fps, SR)[:, None]
+
+
 def render_video_layer_audio(
     tl: Timeline, layer: Layer, resolve: Callable[[str], Path], ff: str, ffprobe: str
 ) -> tuple[F32, int] | None:
@@ -655,7 +661,7 @@ def render_video_layer_audio(
     length = (layer.end_f - layer.start_f) / tl.fps
     if isinstance(src, AudioSource):
         samples = ffmpeg.decode_audio(ff, resolve(src.asset), duration_s=length)
-        return samples * db(src.volume_db), round(layer.start_f / tl.fps * SR)
+        return samples * db(src.volume_db) * _layer_gain(layer, samples, tl.fps), round(layer.start_f / tl.fps * SR)
     if not (isinstance(src, VideoSource) and src.audio and ffmpeg.has_audio(ffprobe, resolve(src.asset))):
         return None
     duration = src.clamped_duration(length * src.speed)
@@ -664,7 +670,7 @@ def render_video_layer_audio(
         samples = samples[::-1].copy()
     if src.speed != 1:
         samples = speed(samples, Speed(factor=src.speed))
-    return samples * db(src.volume_db), round(layer.start_f / tl.fps * SR)
+    return samples * db(src.volume_db) * _layer_gain(layer, samples, tl.fps), round(layer.start_f / tl.fps * SR)
 
 
 def mix(tl: Timeline, resolve: Callable[[str], Path], ff: str, ffprobe: str) -> F32:
@@ -675,6 +681,8 @@ def mix(tl: Timeline, resolve: Callable[[str], Path], ff: str, ffprobe: str) -> 
         role, samples, start_n = render_timeline_track(tl, track, resolve, ff)
         _place(role_buses[role], samples, start_n)
     for layer in tl.layers:
+        if not layer.enabled:  # a disabled layer keeps its timing but contributes no sound
+            continue
         rendered = render_video_layer_audio(tl, layer, resolve, ff, ffprobe)
         if rendered is not None:
             samples, start_n = rendered

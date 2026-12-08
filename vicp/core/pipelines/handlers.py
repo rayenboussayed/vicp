@@ -7,6 +7,7 @@ scaffolds so the pipeline runs end-to-end without API keys.
 
 from __future__ import annotations
 
+import math
 import shutil
 import tempfile
 from pathlib import Path
@@ -49,6 +50,25 @@ def _mapping(value: Any) -> dict[str, Any]:
 def _items(value: Any) -> list[Any]:
     """Return ``value`` when it is a list, else an empty list."""
     return value if isinstance(value, list) else []
+
+
+def _storyboard_gate_blocked(cp: Checkpoint, scene_ids: list[str]) -> list[str]:
+    """Scene ids whose gate is not approved; empty unless the run opted in.
+
+    Asset generation is gated only when the checkpoint sets
+    ``require_storyboard_approval``: a pipeline run that never creates gates must
+    keep working. The store is ``gate_store_path`` when given, else
+    ``storyboard_gates`` under the service data directory, so the dashboard and
+    the pipeline read the same gates.
+    """
+    if not cp.data.get("require_storyboard_approval"):
+        return []
+    from vicp.core.config import Settings
+    from vicp.core.storyboard_gate import GateStore, gate_blocks
+
+    raw = cp.data.get("gate_store_path")
+    store = GateStore(Path(raw) if raw else Settings().data_dir / "storyboard_gates")
+    return gate_blocks(scene_ids, store)
 
 
 def research_handler(cp: Checkpoint) -> StageResult:
@@ -166,6 +186,14 @@ def cinematic_storyboard_handler(cp: Checkpoint) -> StageResult:
 
 def cinematic_asset_gen_handler(cp: Checkpoint) -> StageResult:
     shots = cp.data.get("storyboard", {}).get("shots", [])
+    blocked = _storyboard_gate_blocked(cp, [str(s["id"]) for s in shots])
+    if blocked:
+        return StageResult(
+            stage="asset_gen",
+            ok=False,
+            message=f"storyboard gate not approved for scene(s): {', '.join(blocked)}",
+            data=cp.data,
+        )
     cp.data["assets"] = [{"shot": s["id"], "clip": f"shot_{s['id']}.mp4"} for s in shots]
     return StageResult(stage="asset_gen", ok=True, data=cp.data)
 
@@ -467,6 +495,14 @@ def animation_storyboard_handler(cp: Checkpoint) -> StageResult:
 
 def animation_asset_gen_handler(cp: Checkpoint) -> StageResult:
     shots = cp.data.get("storyboard", {}).get("shots", [])
+    blocked = _storyboard_gate_blocked(cp, [str(s["id"]) for s in shots])
+    if blocked:
+        return StageResult(
+            stage="asset_gen",
+            ok=False,
+            message=f"storyboard gate not approved for scene(s): {', '.join(blocked)}",
+            data=cp.data,
+        )
     cp.data["assets"] = [{"shot": s["id"], "graphic": f"gfx_{s['id']}.svg"} for s in shots]
     return StageResult(stage="asset_gen", ok=True, data=cp.data)
 
@@ -643,31 +679,586 @@ LOCALIZATION_HANDLERS: dict[str, Any] = {
 }
 
 
+# --- Talking head pipeline: real ingest, cut, captions, polish and compose ---
+# Documented defaults when the checkpoint names nothing: a 60 s 1080x1920 talking-head clip.
+_DEFAULT_TALK_SOURCE = "talk.mp4"
+_DEFAULT_TALK_DURATION_S = 60.0
+_DEFAULT_TALK_FPS = 30
+_DEFAULT_TALK_SIZE = (1080, 1920)
+_ASPECT_SIZES: dict[str, tuple[int, int]] = {
+    "16:9": (1920, 1080),
+    "9:16": (1080, 1920),
+    "1:1": (1080, 1080),
+    "4:5": (1080, 1350),
+}
+# The delivery names the pipeline manifests use, mapped onto the loudness preset names.
+_LOUDNESS_ALIASES: dict[str, str] = {
+    "youtube_1080p": "youtube",
+    "instagram_reels": "instagram",
+    "reels": "instagram",
+}
+_X264_PRESETS = frozenset(
+    {"ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"}
+)
+
+
+def _finite_float(value: Any, default: float = 0.0) -> float:
+    """Coerce to a finite float; NaN, infinities and garbage fall back to ``default``."""
+    number = _as_float(value, default)
+    return number if math.isfinite(number) else default
+
+
+def _bounded_int(value: Any, default: int, lo: int, hi: int) -> int:
+    """Coerce to an int inside ``[lo, hi]``; garbage, NaN and infinities fall back to ``default``."""
+    return min(hi, max(lo, int(_finite_float(value, float(default)))))
+
+
+def _talk_sequence(value: Any) -> list[Any]:
+    """A list or tuple as a list, anything else as an empty list."""
+    return list(value) if isinstance(value, (list, tuple)) else []
+
+
+def _existing_file(value: Any) -> Path | None:
+    """``value`` as a Path when it names an existing file; garbage and unreadable paths give ``None``."""
+    if not isinstance(value, (str, Path)) or not str(value).strip():
+        return None
+    path = Path(value)
+    return path if path.is_file() else None
+
+
+def _talk_source(cp: Checkpoint) -> str:
+    """The footage path from the checkpoint, or the documented default."""
+    raw = cp.data.get("source")
+    if isinstance(raw, (str, Path)) and str(raw).strip():
+        return str(raw)
+    return _DEFAULT_TALK_SOURCE
+
+
+def _talk_duration(cp: Checkpoint, facts: dict[str, Any] | None = None) -> float:
+    """Duration from probed facts, the checkpoint or an earlier stage; else the default."""
+    candidates = [
+        (facts or {}).get("duration_s"),
+        cp.data.get("duration_s"),
+        _mapping(cp.data.get("transcribe")).get("duration_s"),
+        _mapping(cp.data.get("ingest")).get("duration_s"),
+    ]
+    for value in candidates:
+        number = _finite_float(value)
+        if number > 0:
+            return number
+    return _DEFAULT_TALK_DURATION_S
+
+
+def _talk_dimension(value: Any, default: int) -> int:
+    """A valid even frame dimension (16..7680), else ``default``."""
+    number = _finite_float(value)
+    if number < 16:
+        return default
+    return _bounded_int(number, default, 16, 7680) & ~1
+
+
+def _talk_target_size(cp: Checkpoint) -> tuple[int, int]:
+    """The delivery frame: explicit dst/width-height, a named aspect, an earlier plan, else 1080x1920."""
+    dst_w = _finite_float(cp.data.get("dst_width"))
+    dst_h = _finite_float(cp.data.get("dst_height"))
+    if dst_w > 0 and dst_h > 0:
+        return _talk_dimension(dst_w, _DEFAULT_TALK_SIZE[0]), _talk_dimension(dst_h, _DEFAULT_TALK_SIZE[1])
+    width = _finite_float(cp.data.get("width"))
+    height = _finite_float(cp.data.get("height"))
+    if width > 0 and height > 0:
+        return _talk_dimension(width, _DEFAULT_TALK_SIZE[0]), _talk_dimension(height, _DEFAULT_TALK_SIZE[1])
+    aspect = cp.data.get("aspect")
+    if isinstance(aspect, str) and aspect in _ASPECT_SIZES:
+        return _ASPECT_SIZES[aspect]
+    planned = _talk_sequence(_mapping(_mapping(cp.data.get("grade")).get("reframe")).get("dst"))
+    if len(planned) == 2:
+        return _talk_dimension(planned[0], _DEFAULT_TALK_SIZE[0]), _talk_dimension(planned[1], _DEFAULT_TALK_SIZE[1])
+    return _DEFAULT_TALK_SIZE
+
+
+def _talk_source_size(cp: Checkpoint) -> tuple[int, int]:
+    """The footage frame from the checkpoint or the ingest stage, else 1920x1080."""
+    ingest = _mapping(cp.data.get("transcribe"))
+    width = cp.data.get("src_width", ingest.get("width"))
+    height = cp.data.get("src_height", ingest.get("height"))
+    return _talk_dimension(width, 1920), _talk_dimension(height, 1080)
+
+
+def _talk_loudness(cp: Checkpoint) -> dict[str, Any]:
+    """The loudness delivery profile for the checkpoint's platform (youtube when unknown)."""
+    from vicp.core.loudness import PROFILES, get_profile, loudnorm_filter, validate_profile
+
+    raw = cp.data.get("platform")
+    platform = str(raw) if raw else "youtube"
+    profile = get_profile(_LOUDNESS_ALIASES.get(platform, platform)) or PROFILES["youtube"]
+    return {
+        "profile": profile.name,
+        "target_lufs": profile.target_lufs,
+        "true_peak_db": profile.true_peak_db,
+        "lra": profile.lra,
+        "filter": loudnorm_filter(profile),
+        "errors": validate_profile(profile),
+    }
+
+
+def _talk_loudness_lufs(cp: Checkpoint) -> float | None:
+    """The loudness target the grade stage planned, when it is inside the Timeline's allowed range."""
+    value = _finite_float(_mapping(_mapping(cp.data.get("grade")).get("loudness")).get("target_lufs"))
+    return value if -40.0 <= value <= -5.0 else None
+
+
+def _talk_transcript_text(cp: Checkpoint) -> str:
+    """The SRT/VTT transcript from the checkpoint, or from a transcript file it points at."""
+    raw = cp.data.get("transcript")
+    if isinstance(raw, str) and raw.strip():
+        return raw
+    path = _existing_file(cp.data.get("transcript_path", cp.data.get("srt_path")))
+    if path is None:
+        return ""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _talk_parse_cues(text: str) -> list[dict[str, Any]]:
+    """Parse SRT/VTT into cue dicts; unparseable text gives no cues instead of an error."""
+    if not text.strip():
+        return []
+    from vicp.core.transcript import parse_transcript
+
+    try:
+        parsed = parse_transcript(text)
+    except (TypeError, ValueError):
+        return []
+    return [
+        {
+            "start": round(cue.start_s, 3),
+            "end": round(cue.end_s, 3),
+            "text": cue.text,
+            "words": [{"w": word.w, "start": word.start_s, "end": word.end_s} for word in cue.words],
+        }
+        for cue in parsed
+    ]
+
+
+def _normalized_words(value: Any) -> list[dict[str, Any]]:
+    """Normalise word timings (``w``/``word``, ``start``/``start_s``) into ordered dicts."""
+    words: list[dict[str, Any]] = []
+    for item in _talk_sequence(value):
+        if isinstance(item, dict):
+            text = str(item.get("w", item.get("word", item.get("text", "")))).strip()
+            start = _finite_float(item.get("start", item.get("start_s")))
+            end = _finite_float(item.get("end", item.get("end_s")), start)
+        elif isinstance(item, (list, tuple)) and len(item) >= 3:
+            text = str(item[0]).strip()
+            start = _finite_float(item[1])
+            end = _finite_float(item[2], start)
+        else:
+            continue
+        if not text:
+            continue
+        start = max(0.0, start)
+        words.append({"w": text, "start": round(start, 3), "end": round(max(start, end), 3)})
+    return words
+
+
+def _normalized_cues(value: Any) -> list[dict[str, Any]]:
+    """Normalise cues (dicts or ``(start, end, text)`` tuples) into ordered dicts with words."""
+    cues: list[dict[str, Any]] = []
+    for item in _talk_sequence(value):
+        if isinstance(item, dict):
+            start = _finite_float(item.get("start", item.get("start_s")))
+            end = _finite_float(item.get("end", item.get("end_s")), start)
+            text = str(item.get("text", "")).strip()
+            words = _normalized_words(item.get("words"))
+        elif isinstance(item, (list, tuple)) and len(item) >= 2:
+            start = _finite_float(item[0])
+            end = _finite_float(item[1], start)
+            text = str(item[2]).strip() if len(item) > 2 else ""
+            words = []
+        else:
+            continue
+        start = max(0.0, start)
+        end = max(start, end)
+        if not text and not words:
+            continue
+        cues.append({"start": round(start, 3), "end": round(end, 3), "text": text, "words": words})
+    return sorted(cues, key=lambda cue: (cue["start"], cue["end"]))
+
+
+def _talk_cues(cp: Checkpoint) -> list[dict[str, Any]]:
+    """Cues from the checkpoint, the transcribe stage, or a raw transcript string."""
+    cues = _normalized_cues(cp.data.get("cues"))
+    if not cues:
+        cues = _normalized_cues(_mapping(cp.data.get("transcribe")).get("cues"))
+    if not cues:
+        cues = _talk_parse_cues(_talk_transcript_text(cp))
+    return cues
+
+
+def _talk_words(cp: Checkpoint, cues: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Word timings from the checkpoint, or flattened out of the cues."""
+    words = _normalized_words(cp.data.get("words"))
+    if words:
+        return words
+    return [word for cue in cues for word in cue["words"]]
+
+
+def _talk_span(item: Any) -> tuple[float, float] | None:
+    """One positive (start, end) interval from a dict or pair, or ``None`` when unusable."""
+    if isinstance(item, dict):
+        start = _finite_float(item.get("start", item.get("start_s")))
+        end = _finite_float(item.get("end", item.get("end_s")), start)
+    elif isinstance(item, (list, tuple)) and len(item) >= 2:
+        start = _finite_float(item[0])
+        end = _finite_float(item[1], start)
+    else:
+        return None
+    start = max(0.0, start)
+    end = max(start, end)
+    return (start, end) if end > start else None
+
+
+def _talk_remap(t: float, kept: list[tuple[float, float]]) -> float | None:
+    """Map a source time onto the edited timeline through the keep ranges; ``None`` when cut away."""
+    offset = 0.0
+    for start, end in kept:
+        if start <= t <= end:
+            return offset + (t - start)
+        offset += end - start
+    return None
+
+
+def _talk_remap_words(words: list[dict[str, Any]], kept: list[tuple[float, float]]) -> list[dict[str, Any]]:
+    """Word timings moved onto the edited timeline; words a cut removed are dropped."""
+    mapped: list[dict[str, Any]] = []
+    for word in words:
+        start = _talk_remap(word["start"], kept)
+        end = _talk_remap(word["end"], kept)
+        if start is None or end is None:
+            continue
+        mapped.append({**word, "start": round(start, 3), "end": round(max(start + 0.05, end), 3)})
+    return mapped
+
+
 def talking_head_transcribe_handler(cp: Checkpoint) -> StageResult:
-    source = cp.data.get("source", "talk.mp4")
-    cp.data["transcribe"] = {"source": source, "segments": 15}
+    """Ingest: probe the footage when it exists, parse an optional SRT/VTT transcript, else use defaults.
+
+    Defaults without usable input: source ``talk.mp4``, 60 s, one segment per four seconds,
+    and no cues. The transcript may be inline (``transcript``) or a file (``transcript_path``/
+    ``srt_path``).
+    """
+    from vicp.core.source_media import planning_implications, probe
+
+    source = _talk_source(cp)
+    path = _existing_file(source)
+    facts: dict[str, Any] = {}
+    if path is not None:
+        try:
+            facts = probe(path)
+        except (OSError, TypeError, ValueError, RuntimeError):
+            facts = {"path": source, "ok": False}
+    video = _mapping(facts.get("video"))
+    duration = _talk_duration(cp, facts)
+    cp.data["duration_s"] = round(duration, 3)
+    cues = _talk_parse_cues(_talk_transcript_text(cp))
+    words = sum(len(cue["words"]) for cue in cues)
+    segments = len(cues) if cues else max(1, round(duration / 4.0))
+    cp.data["transcribe"] = {
+        "source": source,
+        "segments": segments,
+        "ok": bool(facts.get("ok", False)),
+        "duration_s": round(duration, 3),
+        "width": _bounded_int(video.get("width"), 0, 0, 7680),
+        "height": _bounded_int(video.get("height"), 0, 0, 7680),
+        "has_audio": bool(facts.get("audio")),
+        "cues": cues,
+        "words": words,
+        "implications": planning_implications(facts) if facts.get("ok") else ["source unavailable; using defaults"],
+    }
     return StageResult(stage="transcribe", ok=True, data=cp.data)
 
 
 def talking_head_selects_handler(cp: Checkpoint) -> StageResult:
-    segs = cp.data.get("transcribe", {}).get("segments", 0)
-    cp.data["selects"] = [{"id": i, "score": round(0.9 - i * 0.04, 2)} for i in range(min(segs, 6))]
+    """Cut: invert detected or supplied silence into keep ranges and rank them as selects.
+
+    Without silence intervals the whole clip stays. Detection runs only when the source
+    file exists; otherwise the supplied intervals (or none) are used.
+    """
+    from vicp.core.silence_cutter import cut_plan, detect_silence
+
+    duration = _talk_duration(cp)
+    intervals: list[dict[str, float]] = []
+    for item in _talk_sequence(cp.data.get("silence_intervals")):
+        span = _talk_span(item)
+        if span is None:
+            continue
+        start, end = min(duration, span[0]), min(duration, span[1])
+        if end > start:
+            intervals.append({"start": round(start, 3), "end": round(end, 3)})
+    path = _existing_file(_talk_source(cp))
+    if not intervals and path is not None:
+        try:
+            detected = detect_silence(path)
+        except (OSError, RuntimeError, TypeError, ValueError):
+            detected = []
+        for item in detected:
+            span = _talk_span(item)
+            if span is None:
+                continue
+            start, end = min(duration, span[0]), min(duration, span[1])
+            if end > start:
+                intervals.append({"start": round(start, 3), "end": round(end, 3)})
+    kept = cut_plan(intervals, duration)
+    kept_s = sum(end - start for start, end in kept)
+    limit = _bounded_int(cp.data.get("max_selects"), 6, 1, 100)
+    scored = sorted((span for span in kept if span[1] > span[0]), key=lambda span: span[1] - span[0], reverse=True)
+    cp.data["selects"] = [
+        {
+            "id": i,
+            "score": round((end - start) / duration, 3),
+            "start": round(start, 3),
+            "end": round(end, 3),
+            "duration_s": round(end - start, 3),
+        }
+        for i, (start, end) in enumerate(scored[:limit])
+    ]
+    cp.data["silence_cut"] = {
+        "intervals": intervals,
+        "kept_ranges": kept,
+        "kept_s": round(kept_s, 3),
+        "removed_s": round(max(0.0, duration - kept_s), 3),
+    }
     return StageResult(stage="selects", ok=True, data=cp.data)
 
 
 def talking_head_grade_handler(cp: Checkpoint) -> StageResult:
-    cp.data["grade"] = {"look": "cinematic", "lut": "beach.ctf"}
+    """Polish: the look/LUT, the platform loudness profile and the reframe plan for the target aspect."""
+    from vicp.core.reframe import plan_reframe
+
+    look = str(cp.data.get("grade_look") or "cinematic")
+    raw_lut = cp.data.get("lut")
+    lut = raw_lut if isinstance(raw_lut, str) and raw_lut else ("beach.ctf" if look == "cinematic" else None)
+    src_w, src_h = _talk_source_size(cp)
+    dst_w, dst_h = _talk_target_size(cp)
+    plan = plan_reframe(src_w, src_h, dst_w, dst_h)
+    cp.data["grade"] = {
+        "look": look,
+        "lut": lut,
+        "loudness": _talk_loudness(cp),
+        "reframe": {
+            "src": [src_w, src_h],
+            "dst": [dst_w, dst_h],
+            "crop": [plan.crop_w, plan.crop_h, plan.crop_x, plan.crop_y],
+            "ffmpeg_crop": plan.ffmpeg_crop(),
+        },
+    }
     return StageResult(stage="grade", ok=True, data=cp.data)
 
 
 def talking_head_captions_handler(cp: Checkpoint) -> StageResult:
-    cp.data["captions"] = {"style": "word_by_word", "count": 12}
+    """Captions: resolve the preset, emit its ASS header, check cue sync and keep word timings.
+
+    The preset comes from ``caption_style``, else the platform default, else ``clean``.
+    Cues come from ``cues``, the transcribe stage or a raw transcript; word timings from
+    ``words`` or from the cues themselves.
+    """
+    from vicp.core.caption_styles import STYLES, get_style, list_styles, to_ass_header
+    from vicp.core.subtitle_sync import Cue, check_sync
+
+    cues = _talk_cues(cp)
+    words = _talk_words(cp, cues)
+    platform = str(cp.data.get("platform") or "youtube_shorts")
+    requested = str(cp.data.get("caption_style") or _CAPTION_BY_PLATFORM.get(platform, "clean"))
+    style = get_style(requested) or STYLES["clean"]
+    width, height = _talk_target_size(cp)
+    try:
+        ass_header = to_ass_header(style, width, height)
+    except ValueError:
+        ass_header = ""
+    typed = [Cue(start_s=cue["start"], end_s=cue["end"], text=cue["text"]) for cue in cues]
+    sync: dict[str, Any] | None = None
+    if typed:
+        try:
+            report = check_sync(typed)
+        except (TypeError, ValueError):
+            report = None
+        if report is not None:
+            sync = {
+                "ok": report.ok,
+                "cues": report.cues,
+                "overlaps": report.overlaps,
+                "too_short": report.too_short,
+                "too_fast": report.too_fast,
+                "gaps": report.gaps,
+            }
+    cp.data["captions"] = {
+        "style": style.name,
+        "requested": requested,
+        "available": list_styles(),
+        "font": style.font,
+        "max_words": style.max_words,
+        "position": style.position,
+        "uppercase": style.uppercase,
+        "ass_header": ass_header,
+        "count": len(cues),
+        "words": len(words),
+        "word_timing": {
+            "available": bool(words),
+            "first_s": words[0]["start"] if words else 0.0,
+            "last_s": words[-1]["end"] if words else 0.0,
+        },
+        "sync": sync,
+    }
     return StageResult(stage="captions", ok=True, data=cp.data)
 
 
+def _talk_kept_ranges(cp: Checkpoint, duration: float) -> list[tuple[float, float]]:
+    """The keep ranges from the cut stage, clamped to the clip; the whole clip when there is none."""
+    ranges: list[tuple[float, float]] = []
+    for item in _talk_sequence(_mapping(cp.data.get("silence_cut")).get("kept_ranges")):
+        span = _talk_span(item)
+        if span is None:
+            continue
+        start, end = min(duration, span[0]), min(duration, span[1])
+        if end - start > 0.05:
+            ranges.append((start, end))
+    return ranges or [(0.0, duration)]
+
+
 def talking_head_compose_handler(cp: Checkpoint) -> StageResult:
-    cp.data["compose"] = {"output": "talking_head.mp4", "qc": "passed"}
-    return StageResult(stage="compose", ok=True, data=cp.data)
+    """Compose: build the talking-head Timeline and render it only when the source file exists.
+
+    The Timeline lays each keep range as one fragment of the source, carries the planned
+    captions (word timings remapped through the cuts) and the loudness target. Without a
+    source file (or ffmpeg) this is a dry-run plan: ``ok=True`` and an explicit
+    "no media rendered" message, never a claimed output file.
+    """
+    from vicp.core.caption_styles import get_style
+    from vicp.core.schemas import Captions, Layer, Timeline, VideoSource, Word
+    from vicp.core.source_media import probe
+
+    source = _talk_source(cp)
+    path = _existing_file(source)
+    facts: dict[str, Any] = {}
+    if path is not None:
+        try:
+            facts = probe(path)
+        except (OSError, TypeError, ValueError, RuntimeError):
+            facts = {}
+    duration = _talk_duration(cp, facts)
+    fps = _bounded_int(cp.data.get("fps"), _DEFAULT_TALK_FPS, 1, 120)
+    width, height = _talk_target_size(cp)
+    kept = _talk_kept_ranges(cp, duration)
+    layers: list[Layer] = []
+    cursor = 0
+    for i, (start, end) in enumerate(kept):
+        frames = max(1, round((end - start) * fps))
+        layers.append(
+            Layer(
+                id=f"take_{i}",
+                start_f=cursor,
+                end_f=cursor + frames,
+                z=i,
+                source=VideoSource(asset="source", start_s=start, end_s=end),
+            )
+        )
+        cursor += frames
+    captions_data = _mapping(cp.data.get("captions"))
+    style = get_style(str(captions_data.get("style") or ""))
+    words = _talk_remap_words(_talk_words(cp, _talk_cues(cp)), kept)
+    timeline_captions: Captions | None = None
+    if words and style is not None:
+        timeline_captions = Captions(
+            words=[Word(w=word["w"], start=word["start"], end=word["end"]) for word in words],
+            font=style.font,
+            size=style.size_ratio,
+            color=style.color,
+            highlight=style.highlight,
+            max_words=style.max_words,
+            y={"bottom": 0.82, "center": 0.5, "top": 0.12}[style.position],
+        )
+    loudness_lufs = _talk_loudness_lufs(cp)
+    timeline = Timeline(
+        fps=fps,
+        width=width,
+        height=height,
+        duration_f=max(1, cursor),
+        layers=layers,
+        captions=timeline_captions,
+        loudness_lufs=loudness_lufs,
+    )
+    compose: dict[str, Any] = {
+        "output": "talking_head.mp4",
+        "qc": "passed",
+        "rendered": False,
+        "source": source,
+        "source_exists": path is not None,
+        "duration_s": round(timeline.duration_s, 3),
+        "fps": fps,
+        "size": [width, height],
+        "layers": len(timeline.layers),
+        "kept_ranges": [[round(start, 3), round(end, 3)] for start, end in kept],
+        "caption_words": len(words),
+        "timeline": timeline.model_dump(mode="json"),
+    }
+    cp.data["compose"] = compose
+    if path is None:
+        return StageResult(
+            stage="compose",
+            ok=True,
+            message=f"no media rendered: dry-run talking-head plan for {source} (source file not found)",
+            data=cp.data,
+        )
+    ffmpeg_bin = shutil.which("ffmpeg")
+    ffprobe_bin = shutil.which("ffprobe")
+    if ffmpeg_bin is None or ffprobe_bin is None:
+        return StageResult(stage="compose", ok=True, message="no media rendered: ffmpeg is not available", data=cp.data)
+    raw_out = cp.data.get("out_dir")
+    out_dir = (
+        Path(str(raw_out))
+        if isinstance(raw_out, (str, Path)) and str(raw_out)
+        else Path(tempfile.mkdtemp(prefix="vicp-talking-head-"))
+    )
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except (OSError, ValueError) as exc:
+        compose["qc"] = "failed"
+        return StageResult(stage="compose", ok=False, message=f"talking-head render failed: {exc}", data=cp.data)
+    cp.data["out_dir"] = str(out_dir)
+    out_path = out_dir / "talking_head.mp4"
+    work = out_dir / "render_work"
+    from vicp.core.media import render
+
+    preset = str(cp.data.get("preset") or "veryfast")
+    spec = render.RenderSpec(
+        timeline_json=timeline.model_dump_json(),
+        assets={"source": str(path)},
+        ffmpeg=ffmpeg_bin,
+        ffprobe=ffprobe_bin,
+        encoder="libx264",
+        crf=_bounded_int(cp.data.get("crf"), 23, 0, 51),
+        preset=preset if preset in _X264_PRESETS else "veryfast",
+        workers=_bounded_int(cp.data.get("workers"), 2, 1, 64),
+        work_dir=str(work),
+        loudness_lufs=loudness_lufs if loudness_lufs is not None else -14.0,
+    )
+    try:
+        info = render.render(spec, out_path, lambda *_: None)
+    except (OSError, RuntimeError, ValueError) as exc:
+        compose["qc"] = "failed"
+        return StageResult(stage="compose", ok=False, message=f"talking-head render failed: {exc}", data=cp.data)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    compose["rendered"] = out_path.is_file()
+    compose["duration_s"] = _finite_float(info.get("duration_s"), compose["duration_s"])
+    if not compose["rendered"]:
+        compose["qc"] = "failed"
+        return StageResult(
+            stage="compose", ok=False, message="talking-head renderer produced no output file", data=cp.data
+        )
+    return StageResult(stage="compose", ok=True, message=f"rendered talking head to {out_path}", data=cp.data)
 
 
 def documentary_montage_corpus_handler(cp: Checkpoint) -> StageResult:

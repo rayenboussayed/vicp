@@ -1,7 +1,9 @@
-"""Frame inspection: strip/onion planning, probe, frame pull, contact sheet and ebur128 parsing."""
+"""Frame inspection: strip/onion planning, probe, frame pull, contact sheet, ebur128 parsing, gaps, SVG."""
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 import shutil
 import subprocess
@@ -10,16 +12,23 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from vicp.core import frame_inspect
+from vicp.core import fonts, frame_inspect
 from vicp.core.frame_inspect import (
     FrameSpec,
+    InspectIssue,
     audio_analyze,
     contact_sheet,
+    exit_code,
     extract_frame,
+    frame_to_svg,
+    inspect_frame_gaps,
+    onion_blend,
     onion_times,
+    pops,
     probe,
     strip_times,
 )
+from vicp.core.svg_scene import render, validate
 
 
 def _completed(cmd: object, code: int = 0, stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess[str]:
@@ -342,3 +351,244 @@ def test_real_ffmpeg_round_trip(tmp_path: Path) -> None:
     analysis = audio_analyze(str(clip))
     assert set(analysis) == {"integrated_lufs", "true_peak_dbtp", "lra"}
     assert -70 < analysis["integrated_lufs"] < 0
+
+
+# ------------------------------------------------------------------------------------------ inspect gaps
+def _frame(**overrides: object) -> dict[str, object]:
+    frame: dict[str, object] = {"size": (100, 50), "elements": [_element()], "fonts": [], "media": []}
+    frame.update(overrides)
+    return frame
+
+
+def _element(**values: object) -> dict[str, object]:
+    element: dict[str, object] = {"tag": "text", "attrs": {}, "text": "hi", "x": 10, "y": 10, "w": 20, "h": 10}
+    element.update(values)
+    return element
+
+
+def _kinds(issues: list[InspectIssue]) -> list[str]:
+    return [issue.kind for issue in issues]
+
+
+def test_inspect_frame_gaps_clean_frame_has_no_issues() -> None:
+    assert inspect_frame_gaps(_frame()) == []
+
+
+def test_inspect_frame_gaps_empty_frame_is_fatal() -> None:
+    issues = inspect_frame_gaps(_frame(elements=[]))
+    assert _kinds(issues) == ["empty_frame"]
+    assert issues[0].fatal is True
+    assert exit_code(issues) == 1
+
+
+def test_inspect_frame_gaps_missing_elements_key_is_empty() -> None:
+    frame: dict[str, object] = {"size": (100, 50)}
+    assert _kinds(inspect_frame_gaps(frame)) == ["empty_frame"]
+
+
+def test_inspect_frame_gaps_non_mapping_frame_is_empty() -> None:
+    issues = inspect_frame_gaps("not a frame")
+    assert _kinds(issues) == ["empty_frame"]
+    assert issues[0].fatal is True
+    assert "str" in issues[0].message
+
+
+def test_inspect_frame_gaps_reports_missing_media(tmp_path: Path) -> None:
+    present = tmp_path / "clip.mp4"
+    present.write_bytes(b"x")
+    gone = tmp_path / "gone.png"
+    issues = inspect_frame_gaps(_frame(media=[str(present), str(gone)]))
+    assert _kinds(issues) == ["missing_media"]
+    assert str(gone) in issues[0].message
+    assert issues[0].fatal is False
+    assert exit_code(issues) == 0
+
+
+def test_inspect_frame_gaps_media_dicts_and_urls(tmp_path: Path) -> None:
+    gone = tmp_path / "gone.png"
+    media = [{"path": str(gone)}, {"src": "https://example.com/a.png"}, {"file": "data:image/png;base64,AA"}, {}]
+    issues = inspect_frame_gaps(_frame(media=media))
+    assert _kinds(issues) == ["missing_media"]
+    assert str(gone) in issues[0].message
+
+
+def test_inspect_frame_gaps_media_must_be_a_list() -> None:
+    assert inspect_frame_gaps(_frame(media="clip.mp4")) == []
+
+
+def test_inspect_frame_gaps_reports_missing_fonts(tmp_path: Path) -> None:
+    installed = tmp_path / "Mine.ttf"
+    installed.write_bytes(b"x")
+    gone = tmp_path / "Ghost.otf"
+    issues = inspect_frame_gaps(_frame(fonts=[str(installed), str(gone)]))
+    assert _kinds(issues) == ["missing_font"]
+    assert str(gone) in issues[0].message
+    assert issues[0].fatal is False
+
+
+def test_inspect_frame_gaps_resolves_font_family_names(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    known = tmp_path / "Inter.ttf"
+    known.write_bytes(b"x")
+    monkeypatch.setattr(fonts, "font_index", lambda: {"inter": known})
+    issues = inspect_frame_gaps(_frame(fonts=["Inter", "Nope Sans"]))
+    assert _kinds(issues) == ["missing_font"]
+    assert "Nope Sans" in issues[0].message
+
+
+def test_inspect_frame_gaps_reports_glyphs_outside_canvas() -> None:
+    inside = _element(x=10, y=10, w=20, h=10)
+    past_right = _element(x=95, y=10, w=20, h=10)
+    past_top = _element(x=10, y=-5, w=5, h=5)
+    issues = inspect_frame_gaps(_frame(elements=[inside, past_right, past_top]))
+    assert _kinds(issues) == ["glyph_outside_canvas", "glyph_outside_canvas"]
+    assert "element 1" in issues[0].message
+    assert "100x50 canvas" in issues[0].message
+
+
+def test_inspect_frame_gaps_glyph_box_from_attrs() -> None:
+    element = {"tag": "text", "attrs": {"x": "98", "y": "2", "width": "10", "height": "5"}, "text": "wide"}
+    issues = inspect_frame_gaps(_frame(elements=[element]))
+    assert _kinds(issues) == ["glyph_outside_canvas"]
+
+
+def test_inspect_frame_gaps_ignores_non_text_and_unboxed_elements() -> None:
+    no_text = _element(text=None, x=-50)
+    no_box = {"tag": "text", "attrs": {"x": "left", "y": "2"}, "text": "hi"}
+    bad_size = _element(x=95, y=10, w=20, h=10)
+    assert inspect_frame_gaps(_frame(elements=[no_text, no_box, bad_size], size="big")) == []
+    assert inspect_frame_gaps(_frame(elements=[{"tag": "rect", "x": -10, "y": -10, "w": 5, "h": 5}])) == []
+
+
+def test_inspect_frame_gaps_non_numeric_geometry_is_not_boxed() -> None:
+    boolean_x = _element(x=True)
+    none_x = {"tag": "text", "attrs": {"x": None, "y": 2}, "text": "hi"}
+    half_size = _element(x=95, y=10, w=20, h=10)
+    assert inspect_frame_gaps(_frame(elements=[boolean_x, none_x])) == []
+    assert inspect_frame_gaps(_frame(elements=[half_size], size=(100, "tall"))) == []
+
+
+def test_inspect_frame_gaps_negative_size_is_outside() -> None:
+    issues = inspect_frame_gaps(_frame(elements=[_element(w=-20)]))
+    assert _kinds(issues) == ["glyph_outside_canvas"]
+
+
+def test_inspect_frame_gaps_reports_non_finite_transforms() -> None:
+    nan_transform = _element(attrs={"transform": "translate(nan 2)"})
+    inf_attr = _element(attrs={"x": "inf"})
+    good = _element(attrs={"transform": "translate(4 2)", "fill": "banana"})
+    issues = inspect_frame_gaps(_frame(elements=[nan_transform, inf_attr, good]))
+    assert _kinds(issues) == ["non_finite_transform", "non_finite_transform"]
+    assert all(issue.fatal for issue in issues)
+    assert "attrs['transform']" in issues[0].message
+    assert "attrs['x']" in issues[1].message
+    assert exit_code(issues) == 1
+
+
+def test_inspect_frame_gaps_reports_non_finite_geometry() -> None:
+    issues = inspect_frame_gaps(_frame(elements=[_element(x=float("nan"))]))
+    assert _kinds(issues) == ["non_finite_transform"]
+    assert issues[0].fatal is True
+    issues = inspect_frame_gaps(_frame(elements=[_element(y=float("inf"), h="Infinity")]))
+    assert _kinds(issues) == ["non_finite_transform"]
+    assert "y" in issues[0].message and "h" in issues[0].message
+
+
+def test_inspect_frame_gaps_non_finite_tolerates_other_values() -> None:
+    element = _element(attrs={"x": None, "transform": True})
+    assert inspect_frame_gaps(_frame(elements=[element])) == []
+    assert inspect_frame_gaps(_frame(elements=["not an element"])) == []
+
+
+def test_exit_code_contract() -> None:
+    warning = InspectIssue("missing_font", "no font", False)
+    fatal = InspectIssue("empty_frame", "nothing", True)
+    assert exit_code([]) == 0
+    assert exit_code([warning]) == 0
+    assert exit_code([warning, fatal]) == 1
+    assert exit_code([fatal, warning]) == 1
+
+
+def test_pops_counts_non_fatal_issues() -> None:
+    issues = [InspectIssue("a", "", False), InspectIssue("b", "", True), InspectIssue("c", "", False)]
+    assert pops(issues) == 2
+    assert pops([InspectIssue("b", "", True)]) == 0
+    assert pops([]) == 0
+
+
+# ------------------------------------------------------------------------------------------ onion blend
+def _solid(tmp_path: Path, name: str, value: int, size: tuple[int, int] = (4, 4)) -> str:
+    path = tmp_path / name
+    Image.new("RGB", size, (value, value, value)).save(path)
+    return str(path)
+
+
+def test_onion_blend_equal_weights_average(tmp_path: Path) -> None:
+    paths = [_solid(tmp_path, "a.png", 0), _solid(tmp_path, "b.png", 90), _solid(tmp_path, "c.png", 180)]
+    blended = onion_blend(paths)
+    assert blended.mode == "RGBA"
+    assert blended.size == (4, 4)
+    assert blended.getpixel((0, 0)) == (90, 90, 90, 255)
+
+
+def test_onion_blend_single_frame_is_itself(tmp_path: Path) -> None:
+    blended = onion_blend([_solid(tmp_path, "a.png", 180)])
+    assert blended.getpixel((0, 0)) == (180, 180, 180, 255)
+
+
+def test_onion_blend_uses_weights(tmp_path: Path) -> None:
+    paths = [_solid(tmp_path, "a.png", 0), _solid(tmp_path, "b.png", 100)]
+    assert onion_blend(paths, weights=[3.0, 1.0]).getpixel((0, 0)) == (25, 25, 25, 255)
+    assert onion_blend(paths, weights=[0.0, 1.0]).getpixel((0, 0)) == (100, 100, 100, 255)
+    assert onion_blend(paths, weights=[1.0, 0.0]).getpixel((0, 0)) == (0, 0, 0, 255)
+
+
+def test_onion_blend_resizes_to_first_frame(tmp_path: Path) -> None:
+    paths = [_solid(tmp_path, "a.png", 0, size=(4, 4)), _solid(tmp_path, "b.png", 80, size=(2, 2))]
+    blended = onion_blend(paths)
+    assert blended.size == (4, 4)
+    assert blended.getpixel((0, 0)) == (40, 40, 40, 255)
+
+
+def test_onion_blend_rejects_bad_input(tmp_path: Path) -> None:
+    path = _solid(tmp_path, "a.png", 0)
+    with pytest.raises(ValueError, match="at least one"):
+        onion_blend([])
+    with pytest.raises(ValueError, match="weights"):
+        onion_blend([path], weights=[1.0, 2.0])
+    with pytest.raises(ValueError, match="non-negative"):
+        onion_blend([path, path], weights=[1.0, -1.0])
+    with pytest.raises(ValueError, match="positive"):
+        onion_blend([path, path], weights=[0.0, 0.0])
+
+
+# ------------------------------------------------------------------------------------------ frame to SVG
+def test_frame_to_svg_embeds_png_data_uri() -> None:
+    image = Image.new("RGB", (8, 4), (255, 0, 0))
+    node = frame_to_svg(image)
+    assert node.tag == "svg"
+    assert node.attrs["width"] == "8"
+    assert node.attrs["height"] == "4"
+    assert node.attrs["viewBox"] == "0 0 8 4"
+    (child,) = node.children
+    assert child.tag == "image"
+    assert child.attrs["width"] == "8"
+    assert child.attrs["height"] == "4"
+    prefix = "data:image/png;base64,"
+    assert child.attrs["href"].startswith(prefix)
+    payload = base64.b64decode(child.attrs["href"][len(prefix) :])
+    with Image.open(io.BytesIO(payload)) as decoded:
+        assert decoded.format == "PNG"
+        assert decoded.size == (8, 4)
+        assert decoded.getpixel((0, 0)) == (255, 0, 0)
+
+
+def test_frame_to_svg_renders_valid_markup() -> None:
+    node = frame_to_svg(Image.new("RGBA", (3, 2), (1, 2, 3, 4)))
+    markup = render(node)
+    assert markup.startswith('<svg xmlns="http://www.w3.org/2000/svg" width="3" height="2" viewBox="0 0 3 2">')
+    assert "<image " in markup
+    assert validate(node) == []
+    payload = markup.split("base64,", 1)[1].split('"', 1)[0]
+    with Image.open(io.BytesIO(base64.b64decode(payload))) as decoded:
+        assert decoded.mode == "RGBA"
+        assert decoded.getpixel((0, 0)) == (1, 2, 3, 4)

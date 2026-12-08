@@ -193,3 +193,13 @@ def test_layer_outside_its_frames_is_not_drawn() -> None:
         is None
     )
     assert math.isclose(c.base_scale(t.layers[0], 32, 18)[0], 1.0)
+
+
+def test_disabled_layer_is_skipped_for_picture() -> None:
+    t = tl([square(id="off", enabled=False)])
+    c = Compositor(t, no_assets)
+    boxes: dict[str, tuple[int, int, int, int]] = {}
+    assert not c.frame(0, boxes).any() and boxes == {}
+    assert t.layers[0].enabled is False
+    # The flag defaults to True, so a plain layer still draws.
+    assert Compositor(tl([square()]), no_assets).frame(0).any()

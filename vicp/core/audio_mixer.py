@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ from numpy.typing import NDArray
 from scipy import signal
 
 from .ducking import DuckConfig, ffmpeg_sidechain_filter
+from .volume import VolumePoint, gain_curve, validate_points
 
 F32 = NDArray[np.float32]
 
@@ -32,7 +34,8 @@ class Track:
     plans written before ids existed keep working). ``pan`` is a stereo balance (-1 left, 0 centre,
     1 right: the opposite channel is attenuated), ``width`` scales the mid/side side signal
     (0 mono, 1 unchanged, 2 wide), ``offset_s`` delays the track and ``rate`` changes its speed
-    while keeping the pitch (atempo in ffmpeg).
+    while keeping the pitch (atempo in ffmpeg). ``volume_points`` automate the gain per frame of
+    the plan's ``fps`` (linear gain, applied after fades and ``gain_db``).
     """
 
     path: str
@@ -47,6 +50,7 @@ class Track:
     width: float = 1.0
     offset_s: float = 0.0
     rate: float = 1.0
+    volume_points: list[VolumePoint] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         _check_range("pan", self.pan, -1.0, 1.0)
@@ -57,14 +61,15 @@ class Track:
             raise ValueError("duck_under must name a track")
         if self.duck_under is not None and self.duck_under == self.id:
             raise ValueError(f"track {self.id!r} cannot duck under itself")
+        validate_points(self.volume_points)
 
-    def render_numpy(self, x: F32, sample_rate: int = 48000) -> F32:
+    def render_numpy(self, x: F32, sample_rate: int = 48000, fps: int = 30) -> F32:
         """Apply this track's chain to one decoded stereo signal, in the ffmpeg plan's order.
 
         ``rate`` rescales the length by ``1/rate`` with a plain polyphase resample (the pitch
         follows, unlike atempo - use the ffmpeg plan when pitch must be preserved), ``pan`` and
-        ``width`` use the same matrix as the ``pan`` filter, then fades, gain and ``offset_s``
-        silence at ``sample_rate``.
+        ``width`` use the same matrix as the ``pan`` filter, then fades, gain, the ``volume_points``
+        curve (frames at ``fps``) and ``offset_s`` silence at ``sample_rate``.
         """
         y = np.asarray(x, np.float32)
         if y.ndim == 1:
@@ -89,6 +94,8 @@ class Track:
             y[:fade_out_n] *= np.linspace(1, 0, fade_out_n, dtype=np.float32)[:, None]
         if self.gain_db != 0.0:
             y = y * np.float32(10 ** (self.gain_db / 20))
+        if self.volume_points:
+            y = y * gain_curve(self.volume_points, len(y), fps, sample_rate)[:, None]
         if self.offset_s > 0:
             y = np.concatenate([np.zeros((round(self.offset_s * sample_rate), 2), np.float32), y])
         return y
@@ -100,6 +107,10 @@ class MixPlan:
     output: str = "mix.wav"
     sample_rate: int = 48000
     channels: int = 2
+    fps: int = 30  # time base of Track.volume_points for both the ffmpeg expression and numpy
+
+    def __post_init__(self) -> None:
+        _check_range("fps", self.fps, 1, 240)
 
     def ffmpeg_filter(self) -> str:
         """Build an ffmpeg filter_complex string for the mix.
@@ -107,7 +118,9 @@ class MixPlan:
         Per track, in order: ``atempo`` for ``rate`` (chained the way playback does), ``pan`` for
         ``width`` and ``pan`` (one filter carrying the mid/side width matrix then the balance
         gains), the fades, ``volume`` and ``adelay`` for ``offset_s`` last so the fades shape the
-        clip rather than the leading silence. ``pan`` is used instead of ``stereotools`` because
+        clip rather than the leading silence. ``volume_points`` become one ``volume`` filter with an
+        ``if`` expression per segment and ``eval=frame``, so ffmpeg evaluates the curve every frame
+        (see :func:`_volume_expression`). ``pan`` is used instead of ``stereotools`` because
         stereotools' side level bottoms out at 0.015625 (width 0 could not be exact), and
         ``aformat`` first so a mono source upmixes instead of failing on a missing ``c1``.
 
@@ -158,6 +171,8 @@ class MixPlan:
                 filters.append(f"afade=t=out:st=0:d={t.fade_out_s}")
             if t.gain_db != 0:
                 filters.append(f"volume={t.gain_db}dB")
+            if t.volume_points:
+                filters.append(f"volume=eval=frame:volume='{_volume_expression(t.volume_points, self.fps)}'")
             if t.offset_s > 0:
                 filters.append(f"adelay={_num(t.offset_s * 1000)}:all=1")
             if not filters and (i in duck_key or i in key_uses):
@@ -199,7 +214,7 @@ class MixPlan:
         """
         if len(sources) != len(self.tracks):
             raise ValueError(f"expected {len(self.tracks)} sources, got {len(sources)}")
-        rendered = [t.render_numpy(s, self.sample_rate) for t, s in zip(self.tracks, sources, strict=True)]
+        rendered = [t.render_numpy(s, self.sample_rate, self.fps) for t, s in zip(self.tracks, sources, strict=True)]
         if not rendered:
             return np.zeros((0, 2), np.float32)
         out = np.zeros((max(len(x) for x in rendered), 2), np.float32)
@@ -209,11 +224,30 @@ class MixPlan:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "tracks": [t.__dict__ for t in self.tracks],
+            "tracks": [asdict(t) for t in self.tracks],
             "output": self.output,
             "sample_rate": self.sample_rate,
             "channels": self.channels,
+            "fps": self.fps,
         }
+
+
+def _volume_expression(points: Sequence[VolumePoint], fps: int) -> str:
+    """ffmpeg ``volume`` expression for ``points``: linear per segment, held at both ends.
+
+    ``t`` is the filter input's timestamp in seconds (``at_f / fps``). One nested ``if`` per segment
+    covers the interpolation, a leading ``if`` holds the first gain before its frame and the final
+    gain is the fallback after the last, so the curve is clamped at both ends like :func:`gain_at`.
+    Pair it with ``eval=frame`` so ffmpeg evaluates the expression every frame instead of once.
+    """
+    if len(points) == 1:
+        return _num(points[0].gain)
+    expr = _num(points[-1].gain)
+    for prev, nxt in reversed(list(itertools.pairwise(points))):
+        t0, t1 = prev.at_f / fps, nxt.at_f / fps
+        slope = (nxt.gain - prev.gain) / (t1 - t0)
+        expr = f"if(lt(t,{_num(t1)}),{_num(prev.gain)}+(t-{_num(t0)})*{_num(slope)},{expr})"
+    return f"if(lt(t,{_num(points[0].at_f / fps)}),{_num(points[0].gain)},{expr})"
 
 
 def _num(value: float) -> str:

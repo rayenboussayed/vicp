@@ -71,6 +71,7 @@ layer does not.
 | `VICP_GRAPHICS_BACKEND` | `config.py`, `media/compositor.py` | `pillow` (default) or `skia` |
 | `VICP_LOG_FILE` | `server/__main__.py` | Opt-in file logging |
 | `VICP_ENHANCE_AUTO_DOWNLOAD` | `core/enhance/onnx_runner.py` | `1` allows downloading enhance models |
+| `VICP_STOCK_LIVE` | `core/stock_fetch.py` | `1/true/yes/on` allows real stock-archive HTTP (search and download); off by default |
 | `VIDEO_GEN_LOCAL_ENABLED` | `core/local_gpu.py` | `1/true/yes/on` enables local GPU generation |
 | `VICP_GPU_DEVICE` | `core/local_gpu.py` | GPU device name for the local-generation gate |
 | `VICP_GPU_VRAM_GB` | `core/local_gpu.py` | VRAM in GB; unknown or too low blocks generation |
@@ -344,12 +345,19 @@ All 17 are keyless (`requires_key=False`). Three layers use them:
 
 - **Search planning** (`stock_search.plan_search`) builds canonical search URLs per
   source with no network and no keys - deterministic and testable.
-- **Live search** (`stock_fetch.nasa_search`, `stock_fetch.wikimedia_search`) calls
-  public APIs with the standard library and returns `StockHit`s (title, URL, thumb,
-  license). Failures return an empty list, never raise.
+- **Live search** (`stock_fetch.nasa_search`, `wikimedia_search`, `openverse_search`,
+  `archive_org_search`, aggregated by `search_all`) calls public APIs over httpx with a
+  User-Agent and timeout and returns `StockHit`s (title, URL, thumb, license). Openverse
+  covers images and audio (its API has no video); Internet Archive searches
+  `advancedsearch.php` and resolves real files through the metadata API
+  (`archive_org_files`, `archive_org_fetch`). Failures return an empty list, never raise.
 - **Download** (`stock_fetch.download`) streams an `http(s)` URL to disk with a hard size
   cap (default 200 MiB). Non-http(s) schemes and size overruns are rejected and a partial
   file is removed.
+
+Network access is opt-in: set `VICP_STOCK_LIVE=1`. With it unset, searches return an
+empty list and downloads return a structured error, so tests and offline runs never
+touch the network.
 
 MCP tools: `stock_search_plan`, `stock_search_live`, `stock_download`.
 
