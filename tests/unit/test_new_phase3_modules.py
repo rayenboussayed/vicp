@@ -18,6 +18,19 @@ from vicp.core.cost_tracker import CostTracker
 from vicp.core.decision_log import Decision, DecisionLog
 from vicp.core.delivery_promise import classify_promise, validate_promise
 from vicp.core.enhance import available_tools, remove_background, restore_face, upscale
+from vicp.core.face_enhance import (
+    FaceEnhancePlan,
+    ffmpeg_filter,
+)
+from vicp.core.face_enhance import (
+    plan as plan_face,
+)
+from vicp.core.face_enhance import (
+    to_dict as to_dict_face,
+)
+from vicp.core.face_enhance import (
+    validate as validate_face,
+)
 from vicp.core.frame_sampler import SamplePlan, clamp_positions, contact_sheet_grid, plan_samples
 from vicp.core.layouts import LAYOUTS, Box, Layout, get_layout, list_layouts, to_pixels, validate_layout
 from vicp.core.localize import (
@@ -42,6 +55,25 @@ from vicp.core.palettes import (
 from vicp.core.playback import ClipTransform
 from vicp.core.publish_log import PublishEntry, PublishLog
 from vicp.core.reframe import plan_reframe
+from vicp.core.screen_capture import (
+    METHODS,
+    CaptureMethod,
+    list_methods,
+    select_method,
+    validate_method,
+)
+from vicp.core.screen_recorder import (
+    ffmpeg_command,
+)
+from vicp.core.screen_recorder import (
+    plan as plan_screen,
+)
+from vicp.core.screen_recorder import (
+    to_dict as to_dict_screen,
+)
+from vicp.core.screen_recorder import (
+    validate as validate_screen,
+)
 from vicp.core.selectors import FALLBACKS, FallbackChain, find_fallback, list_capabilities, register, select
 from vicp.core.shot_list import Shot, parse_shot_list, to_markdown, total_duration
 from vicp.core.shot_validator import ShotValidation, fix_shot, validate_shot, validate_shot_list
@@ -2774,3 +2806,276 @@ def test_env_keys() -> None:
 
     assert mask_value("abcdefghij") == "abcd**ghij"
     assert mask_value("short") == "*****"
+
+
+def test_screen_capture() -> None:
+    assert len(METHODS) >= 4
+    names = {m.name for m in METHODS}
+    assert "ffmpeg_x11grab" in names
+    assert "ffmpeg_avfoundation" in names
+    assert "ffmpeg_gdigrab" in names
+    assert "playwright" in names
+
+    # validate_method
+    assert validate_method("playwright") is True
+    assert validate_method("nope") is False
+
+    # list_methods without filter
+    assert len(list_methods()) == len(METHODS)
+
+    # filter by platform includes cross-platform
+    linux_methods = list_methods("linux")
+    assert any(m.name == "ffmpeg_x11grab" for m in linux_methods)
+    assert any(m.name == "playwright" for m in linux_methods)
+    assert all(m.platform in ("linux", "all") for m in linux_methods)
+
+    mac_methods = list_methods("macos")
+    assert any(m.name == "ffmpeg_avfoundation" for m in mac_methods)
+
+    win_methods = list_methods("windows")
+    assert any(m.name == "ffmpeg_gdigrab" for m in win_methods)
+
+    # select_method picks highest priority available
+    m = select_method("linux")
+    assert m is not None
+    assert m.name == "ffmpeg_x11grab"
+
+    # available allow-list
+    m2 = select_method("linux", available=["playwright"])
+    assert m2 is not None
+    assert m2.name == "playwright"
+
+    # no available
+    assert select_method("linux", available=[]) is None
+
+    # unknown platform
+    assert select_method("bogus") is None
+
+    # dataclass fields
+    cm = CaptureMethod(name="x", platform="linux", available=True, priority=1)
+    assert cm.name == "x"
+
+
+def test_character_design() -> None:
+    from vicp.core.character_design import (
+        CharacterDesign,
+        from_dict,
+        to_dict,
+        validate,
+    )
+
+    bad = CharacterDesign(id="", name="", palette=[], proportions={"head": 0.0})
+    errors = validate(bad)
+    assert errors
+    assert any("id" in e for e in errors)
+    assert any("name" in e for e in errors)
+    assert any("palette" in e for e in errors)
+    assert any("proportion" in e for e in errors)
+
+    good = CharacterDesign(
+        id="hero",
+        name="Hero",
+        palette=["#ffffff", "#000000"],
+        style="toon",
+        silhouette="tall",
+        proportions={"head": 1.0, "body": 2.0},
+        notes="ok",
+    )
+    assert validate(good) == []
+
+    invalid_prop = CharacterDesign(id="x", name="y", palette=["#000"], proportions={"leg": -1.0})
+    assert validate(invalid_prop)
+
+    roundtrip = from_dict(to_dict(good))
+    assert roundtrip == good
+
+
+def test_pose_library() -> None:
+    from vicp.core.pose_library import (
+        Pose,
+        PoseLibrary,
+        from_dict,
+        get_pose,
+        to_dict,
+        validate,
+    )
+
+    lib = PoseLibrary(
+        character_id="c1",
+        poses=[Pose(name="idle", joints={"head": (0.0, 1.0)}, expression="neutral", transition_hint="snap")],
+    )
+    assert validate(lib) == []
+    assert get_pose(lib, "idle") is not None
+    assert get_pose(lib, "missing") is None
+
+    # empty character_id
+    bad = PoseLibrary(character_id="", poses=[Pose(name="idle", joints={"head": (0.0, 1.0)})])
+    assert validate(bad)
+
+    # duplicate pose names
+    dup = PoseLibrary(
+        character_id="c1",
+        poses=[
+            Pose(name="idle", joints={"head": (0.0, 1.0)}),
+            Pose(name="idle", joints={"head": (0.0, 1.0)}),
+        ],
+    )
+    assert any("duplicate" in e for e in validate(dup))
+
+    # empty joints
+    empty = PoseLibrary(character_id="c1", poses=[Pose(name="idle", joints={})])
+    assert any("empty" in e for e in validate(empty))
+
+    # roundtrip
+    data = to_dict(lib)
+    assert from_dict(data) == lib
+
+
+def test_character_qa() -> None:
+    from vicp.core.character_qa import CharacterQA, build_qa, from_dict, to_dict
+
+    # pass
+    qa = build_qa("c1", True, True, True, ["none"])
+    assert isinstance(qa, CharacterQA)
+    assert qa.verdict == "pass"
+    assert qa.issues == ["none"]
+
+    # fail
+    qa2 = build_qa("c2", True, False, True)
+    assert qa2.verdict == "fail"
+    assert qa2.issues == []
+
+    # roundtrip
+    d = to_dict(qa)
+    assert d["character_id"] == "c1"
+    assert d["verdict"] == "pass"
+    qa3 = from_dict(d)
+    assert qa3 == qa
+    assert to_dict(qa3) == d
+
+
+def test_action_timeline() -> None:
+    from vicp.core.action_timeline import (
+        Action,
+        ActionTimeline,
+        from_dict,
+        to_dict,
+        total_duration_f,
+        validate,
+    )
+
+    tl = ActionTimeline(character_id="c1", actions=[Action("idle", 0, 30), Action("wave", 30, 60)])
+    assert validate(tl) == []
+    assert total_duration_f(tl) == 60
+
+    bad = ActionTimeline(character_id="", actions=[Action("x", 10, 10), Action("y", 5, 15, "nope")])
+    errors = validate(bad)
+    assert errors
+    assert any("character_id" in e for e in errors)
+    assert any("non-positive" in e for e in errors)
+    assert any("overlap" in e for e in errors)
+    assert any("unknown easing" in e for e in errors)
+
+    d = to_dict(tl)
+    assert d["character_id"] == "c1"
+    assert d["fps"] == 30
+    assert len(d["actions"]) == 2
+    rt = from_dict(d)
+    assert rt == tl
+    assert to_dict(rt) == d
+
+
+def test_rig_plan() -> None:
+    from vicp.core.rig_plan import RigPart, RigPlan, from_dict, to_dict, validate
+
+    bad = RigPlan(
+        character_id="",
+        parts=[
+            RigPart(name="a", pivot=(0.0, 0.0), parent="missing"),
+            RigPart(name="a", pivot=(1.0, 1.0)),
+        ],
+        views=[],
+    )
+    errors = validate(bad)
+    assert errors
+    assert any("character_id" in e for e in errors)
+    assert any("duplicate" in e for e in errors)
+    assert any("unknown parent" in e for e in errors)
+    assert any("views" in e for e in errors)
+
+    good = RigPlan(
+        character_id="hero",
+        parts=[
+            RigPart(name="root", pivot=(0.0, 0.0), constraints=["root"]),
+            RigPart(name="arm", pivot=(1.0, 2.0), parent="root", constraints=["ik"]),
+        ],
+        views=["front", "side"],
+    )
+    assert validate(good) == []
+
+    roundtrip = from_dict(to_dict(good))
+    assert roundtrip == good
+
+
+def test_screen_capture_unavailable(monkeypatch) -> None:
+    from vicp.core import screen_capture as sc
+
+    monkeypatch.setattr(
+        sc,
+        "METHODS",
+        [CaptureMethod(name="ghost", platform="linux", available=False, priority=10)],
+    )
+    assert sc.select_method("linux") is None
+    assert len(sc.list_methods("linux")) == 1
+    monkeypatch.undo()
+
+
+def test_face_enhance() -> None:
+    p = plan_face()
+    assert p.model == "gfpgan"
+    assert p.strength == 0.5
+    assert validate_face(p) == []
+    f = ffmpeg_filter(p)
+    assert "unsharp" in f
+    assert "hqdn3d" in f
+    assert to_dict_face(p)["model"] == "gfpgan"
+
+    bad = FaceEnhancePlan(strength=2.0)
+    assert validate_face(bad)
+    assert any("strength" in e for e in validate_face(bad))
+
+
+def test_screen_recorder() -> None:
+    p = plan_screen()
+    assert p.method == "ffmpeg_x11grab"
+    assert p.region is None
+    assert p.fps == 30
+    assert p.cursor is True
+    assert p.audio is False
+    assert validate_screen(p) == []
+
+    bad = plan_screen(method="ffmpeg_x11grab", fps=1)
+    # force invalid for validate
+    bad.method = "nope"
+    bad.fps = 0
+    bad.region = (1, 2, 0, 4)
+    bad.cursor = "yes"  # type: ignore[assignment]
+    bad.audio = "no"  # type: ignore[assignment]
+    errors = validate_screen(bad)
+    assert errors
+
+    region_plan = plan_screen(region=(10, 20, 320, 240), fps=15, cursor=False, audio=True)
+    assert region_plan.region == (10, 20, 320, 240)
+    cmd = ffmpeg_command(region_plan, "out.mp4")
+    assert cmd[0] == "ffmpeg"
+    assert "out.mp4" in cmd
+    assert "-video_size" in cmd
+    assert "320x240" in cmd
+    assert True
+
+    pw = plan_screen(method="playwright")
+    assert ffmpeg_command(pw, "out.mp4") == []
+
+    d = to_dict_screen(plan_screen())
+    assert d["method"] == "ffmpeg_x11grab"
+    assert isinstance(d, dict)
