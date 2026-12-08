@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from vicp.core.atlas_gateway import Gateway, Route, atlas_gateway, cheapest, find_route, routes_for, validate_gateway
 from vicp.core.audio_enhance import enhance
 from vicp.core.audio_mixer import MixPlan, Track
 from vicp.core.budget_modes import BudgetDecision, BudgetMode, decide, is_over_budget, mode_from_str
@@ -3639,3 +3640,409 @@ def test_agent_skills() -> None:
         "description": "video helper v2",
         "path": "/skills/video/v2.md",
     }
+
+
+def test_video_tags() -> None:
+    from vicp.core.video_tags import FrameTags, build_scene, scene_label, tags_from_frame, to_dict
+
+    # A black frame: no brightness, no contrast, black flag set, nothing to compare against.
+    black = tags_from_frame([(0, 0, 0)] * 4, 0.0)
+    assert black.is_black
+    assert not black.is_static
+    assert black.brightness == 0.0
+    assert (black.contrast, black.dominant_color) == (0.0, (0, 0, 0))
+
+    # Dominant colour is the most common colour; a minority colour does not flip it.
+    red = tags_from_frame([(255, 0, 0)] * 8, 1.0)
+    assert red.dominant_color == (255, 0, 0)
+    assert not red.is_black
+    assert red.brightness == pytest.approx(0.2126 * 255)
+    odd = tags_from_frame([(255, 0, 0)] * 7 + [(0, 0, 255)], 1.0)
+    assert odd.dominant_color == (255, 0, 0)
+    assert odd.brightness == pytest.approx((7 * 0.2126 * 255 + 0.0722 * 255) / 8)
+
+    # Contrast is the luma standard deviation: half black, half white is 127.5.
+    half = tags_from_frame([(0, 0, 0), (255, 255, 255)], 2.0)
+    assert half.contrast == pytest.approx(127.5)
+
+    # Static: same dominant colour and a small contrast change from the previous frame.
+    same = tags_from_frame([(255, 0, 0)] * 8, 1.1, prev=red)
+    assert same.is_static
+    moved = tags_from_frame([(0, 255, 0)] * 8, 1.2, prev=red)
+    assert not moved.is_static
+
+    # Scene labels summarise the frames.
+    assert scene_label([]) == "mixed"
+    assert scene_label([black]) == "black"
+    assert scene_label([red, same, same]) == "static"
+    busy = [
+        FrameTags(
+            timestamp_s=0.0,
+            brightness=128.0,
+            contrast=90.0,
+            dominant_color=(10, 10, 10),
+            is_black=False,
+            is_static=False,
+        ),
+        FrameTags(
+            timestamp_s=0.5,
+            brightness=130.0,
+            contrast=80.0,
+            dominant_color=(200, 200, 200),
+            is_black=False,
+            is_static=False,
+        ),
+    ]
+    assert scene_label(busy) == "fast-motion"
+    calm = [FrameTags(0.0, 128.0, 5.0, (10, 10, 10), False, False)]
+    assert scene_label(calm) == "mixed"
+
+    # build_scene keeps the span, copies the frames and derives the label.
+    frames = [red, same]
+    scene = build_scene(0.0, 2.0, frames)
+    assert (scene.start_s, scene.end_s) == (0.0, 2.0)
+    assert scene.frames == frames
+    assert scene.frames is not frames
+    assert scene.label == "static"
+
+    # to_dict is plain and JSON-friendly (colours as lists, no dataclasses left).
+    payload = to_dict(scene)
+    assert payload["start_s"] == 0.0
+    assert payload["end_s"] == 2.0
+    assert payload["label"] == "static"
+    assert payload["frames"][0] == {
+        "timestamp_s": red.timestamp_s,
+        "brightness": red.brightness,
+        "contrast": red.contrast,
+        "dominant_color": [255, 0, 0],
+        "is_black": False,
+        "is_static": False,
+    }
+
+
+def test_svg_scene() -> None:
+    from vicp.core.svg_scene import SvgNode, circle, group, path, rect, render, svg, text, validate
+
+    r = rect(1, 2, 30, 40, fill="#fff", stroke="#000", stroke_width=2, rx=4)
+    assert r.tag == "rect"
+    assert r.attrs == {
+        "x": "1",
+        "y": "2",
+        "width": "30",
+        "height": "40",
+        "fill": "#fff",
+        "stroke": "#000",
+        "stroke-width": "2",
+        "rx": "4",
+    }
+    assert rect(0, 0, 1, 1).attrs["fill"] == "none"
+    assert "stroke" not in rect(0, 0, 1, 1).attrs
+
+    c = circle(5, 6, 7, stroke="red", stroke_width=1.5)
+    assert c.tag == "circle"
+    assert c.attrs == {"cx": "5", "cy": "6", "r": "7", "fill": "none", "stroke": "red", "stroke-width": "1.5"}
+
+    t = text(10, 20, "a < b & c", size=24, anchor="middle")
+    assert t.tag == "text"
+    assert t.text == "a < b & c"
+    assert t.attrs == {"x": "10", "y": "20", "font-size": "24", "fill": "#000", "text-anchor": "middle"}
+    assert text(0, 0, "hi").attrs["fill"] == "#000"
+
+    g = group([r, t], transform="translate(1 2)", opacity=0.5)
+    assert g.tag == "g"
+    assert g.children == [r, t]
+    assert g.attrs == {"transform": "translate(1 2)", "opacity": "0.5"}
+    assert group([]).attrs == {}
+
+    p = path("M 0 0 L 10 10")
+    assert p.tag == "path"
+    assert p.attrs == {"d": "M 0 0 L 10 10", "fill": "none", "stroke": "#000", "stroke-width": "1"}
+
+    root = svg(100, 50, [g, c, p])
+    assert root.tag == "svg"
+    assert root.attrs["width"] == "100"
+    assert root.attrs["height"] == "50"
+    assert root.attrs["viewBox"] == "0 0 100 50"
+    assert root.attrs["xmlns"] == "http://www.w3.org/2000/svg"
+    assert root.children == [g, c, p]
+
+    out = render(root)
+    assert out.startswith('<svg xmlns="http://www.w3.org/2000/svg"')
+    assert out.endswith("</svg>")
+    for fragment in ("<g ", "<rect ", "<circle ", "<path ", '<text x="10" y="20"'):
+        assert fragment in out
+    assert "a &lt; b &amp; c" in out
+    assert render(rect(0, 0, 1, 1)) == '<rect x="0" y="0" width="1" height="1" fill="none"/>'
+
+    # attribute values are escaped too
+    quoted = render(rect(0, 0, 1, 1, fill='a"b'))
+    assert "fill='a\"b'" in quoted
+
+    assert validate(root) == []
+    assert validate(SvgNode("rect", {"width": "10"})) == []
+
+    bad = SvgNode("", {"width": "wide"})
+    errors = validate(bad)
+    assert any("empty tag" in e for e in errors)
+    assert any("width" in e for e in errors)
+    nested = svg(1, 1, [SvgNode("circle", {"r": "nope"})])
+    assert any("'r'" in e for e in validate(nested))
+
+
+def test_ink_theater() -> None:
+    from vicp.core.ink_theater import InkStroke, plan_mocap, plan_scene, to_dict, wobble
+
+    points = [(10.0, 20.0), (30.0, 40.0)]
+
+    # wobble is deterministic: same seed, same result; no global random state
+    first = wobble(points, seed=7, amplitude=2.0)
+    assert first == wobble(points, seed=7, amplitude=2.0)
+    assert len(first) == len(points)
+    assert all(abs(x - px) <= 2.0 and abs(y - py) <= 2.0 for (x, y), (px, py) in zip(first, points, strict=True))
+    assert wobble(points, seed=8, amplitude=2.0) != first
+    # zero amplitude keeps the line exactly; empty input is empty output
+    assert wobble(points, seed=7, amplitude=0.0) == points
+    assert wobble([], seed=7) == []
+    # the default amplitude is applied when unspecified
+    assert wobble(points) != points
+
+    # plan_scene validates the duration and keeps the strokes/puppet
+    stroke = InkStroke([(0.0, 0.0), (5.0, 5.0)], width=3.0, jitter=1.0)
+    scene = plan_scene([stroke], 2.5, puppet="hero")
+    assert scene.strokes == [stroke]
+    assert scene.duration_s == 2.5
+    assert scene.puppet == "hero"
+    assert plan_scene([], 1.0).puppet is None
+    with pytest.raises(ValueError, match="duration_s"):
+        plan_scene([stroke], 0)
+    with pytest.raises(ValueError, match="duration_s"):
+        plan_scene([stroke], -1.0)
+
+    # plan_mocap maps each joint onto a same-named bone, collapsing duplicates
+    mocap = plan_mocap("hero", ["head", "hand_l", "head"])
+    assert mocap.puppet == "hero"
+    assert mocap.joint_map == {"head": "head", "hand_l": "hand_l"}
+    assert list(mocap.joint_map) == ["head", "hand_l"]
+    assert mocap.fps == 30
+    assert plan_mocap("hero", [], fps=24).fps == 24
+    with pytest.raises(ValueError, match="puppet"):
+        plan_mocap("  ", ["head"])
+    with pytest.raises(ValueError, match="fps"):
+        plan_mocap("hero", ["head"], fps=0)
+
+    # to_dict is a plain, JSON-friendly copy
+    d = to_dict(scene)
+    assert d == {
+        "strokes": [{"points": [[0.0, 0.0], [5.0, 5.0]], "width": 3.0, "jitter": 1.0}],
+        "duration_s": 2.5,
+        "puppet": "hero",
+    }
+    assert d["strokes"] is not scene.strokes
+
+
+def test_atlas_gateway() -> None:
+    gateway = atlas_gateway()
+    assert gateway.name == "atlas-cloud"
+    assert len(gateway.routes) >= 8
+    assert {route.family for route in gateway.routes} >= {"seedance", "minimax", "hunyuan", "kling"}
+    assert {route.capability for route in gateway.routes} >= {"video", "image", "tts"}
+    assert validate_gateway(gateway) == []
+
+    route = find_route(gateway, "kling-2.6")
+    assert route is not None
+    assert (route.family, route.capability, route.endpoint) == ("kling", "video", "/v1/video/kling-2.6")
+    assert find_route(gateway, "no-such-model") is None
+
+    video_routes = routes_for(gateway, "video")
+    assert video_routes
+    assert all(r.capability == "video" for r in video_routes)
+    assert routes_for(gateway, "music") == []
+
+    cheapest_video = cheapest(gateway, "video")
+    assert cheapest_video is not None
+    assert cheapest_video.cost_per_unit == min(r.cost_per_unit for r in video_routes)
+    assert cheapest(gateway, "music") is None
+
+    broken = Gateway(
+        name="broken",
+        routes=[
+            Route("dup", "", "video", "/v1/video/dup", -1.0),
+            Route("dup", "kling", "video", "/v1/video/dup", 0.5),
+        ],
+    )
+    errors = validate_gateway(broken)
+    assert any("duplicate model: dup" in error for error in errors)
+    assert any("negative cost for dup" in error for error in errors)
+    assert any("empty family for dup" in error for error in errors)
+
+
+def test_local_gpu() -> None:
+    from vicp.core.local_gpu import GpuGate, describe, evaluate, from_env, to_dict
+
+    # allowed: flag on, device present, enough VRAM
+    gate = evaluate(True, "cuda:0", 24.0)
+    assert isinstance(gate, GpuGate)
+    assert gate.enabled is True
+    assert gate.device == "cuda:0"
+    assert gate.reason == ""
+    assert gate.vram_gb == 24.0
+
+    # blocked: flag off
+    off = evaluate(False, "cuda:0", 24.0)
+    assert off.enabled is False
+    assert "disabled" in off.reason
+
+    # blocked: no device
+    no_device = evaluate(True, None, 24.0)
+    assert no_device.enabled is False
+    assert no_device.device is None
+    assert "device" in no_device.reason
+    assert evaluate(True, "  ", 24.0).enabled is False
+
+    # blocked: unknown VRAM, and insufficient VRAM (default minimum is 12 GB)
+    assert evaluate(True, "cuda:0", None).enabled is False
+    low = evaluate(True, "cuda:0", 8.0)
+    assert low.enabled is False
+    assert "VRAM" in low.reason
+    # exactly the minimum is enough; a custom minimum is honoured
+    assert evaluate(True, "cuda:0", 12.0).enabled is True
+    assert evaluate(True, "cuda:0", 8.0, min_vram_gb=6.0).enabled is True
+
+    # from_env reads an explicit dict (os.environ is never touched)
+    env_gate = from_env({"VIDEO_GEN_LOCAL_ENABLED": "true", "VICP_GPU_DEVICE": "cuda:1", "VICP_GPU_VRAM_GB": "16"})
+    assert (env_gate.enabled, env_gate.device, env_gate.vram_gb) == (True, "cuda:1", 16.0)
+    assert from_env({"VIDEO_GEN_LOCAL_ENABLED": "1", "VICP_GPU_DEVICE": "mps", "VICP_GPU_VRAM_GB": "20"}).enabled
+    assert from_env({}).enabled is False
+    flagged_off = from_env({"VIDEO_GEN_LOCAL_ENABLED": "0", "VICP_GPU_DEVICE": "cuda:0", "VICP_GPU_VRAM_GB": "24"})
+    assert flagged_off.enabled is False
+    # missing or unparsable VRAM blocks generation
+    unparsed = from_env({"VIDEO_GEN_LOCAL_ENABLED": "yes", "VICP_GPU_DEVICE": "cuda:0", "VICP_GPU_VRAM_GB": "lots"})
+    assert unparsed.enabled is False
+    assert unparsed.vram_gb is None
+    assert from_env({"VIDEO_GEN_LOCAL_ENABLED": "on", "VICP_GPU_DEVICE": "cuda:0"}).enabled is False
+
+    # describe is human-readable for both states
+    assert "allowed" in describe(gate) and "cuda:0" in describe(gate)
+    assert "blocked" in describe(low) and low.reason in describe(low)
+    assert "blocked" in describe(GpuGate(False, None, "no GPU device configured", None))
+
+    # to_dict is JSON-friendly and copies the fields
+    assert to_dict(gate) == {"enabled": True, "device": "cuda:0", "reason": "", "vram_gb": 24.0}
+    assert to_dict(low) == {"enabled": False, "device": "cuda:0", "reason": low.reason, "vram_gb": 8.0}
+    assert to_dict(gate) is not to_dict(gate)
+
+
+def test_editor_state() -> None:
+    from vicp.core.editor_state import (
+        EditorState,
+        Inspector,
+        Selection,
+        TransportState,
+        from_dict,
+        new_state,
+        pause,
+        play,
+        push_undo,
+        redo,
+        seek,
+        select,
+        set_rate,
+        to_dict,
+        undo,
+    )
+
+    state = new_state(100)
+    assert isinstance(state, EditorState)
+    assert state.transport == TransportState(playing=False, position_f=0, duration_f=100, rate=1.0, loop=False)
+    assert state.selection == Selection()
+    assert state.inspector == Inspector()
+    assert state.undo_stack == [] and state.redo_stack == []
+    assert new_state(-5).transport.duration_f == 0
+
+    # transport transitions return new states and leave the original untouched
+    playing = play(state)
+    assert playing.transport.playing is True
+    assert state.transport.playing is False
+    assert playing is not state and playing.transport is not state.transport
+    assert pause(playing).transport.playing is False
+
+    # seek clamps into the timeline
+    assert seek(state, -5).transport.position_f == 0
+    assert seek(state, 42).transport.position_f == 42
+    assert seek(state, 500).transport.position_f == 100
+    assert seek(new_state(0), 10).transport.position_f == 0
+
+    # rate must be a positive finite number
+    assert set_rate(state, 2.5).transport.rate == 2.5
+    for bad in (0.0, -1.0, float("inf"), float("nan")):
+        with pytest.raises(ValueError):
+            set_rate(state, bad)
+
+    # selection replaces only what is given
+    selected = select(state, layer_ids=["l1"])
+    assert selected.selection.layer_ids == ["l1"]
+    assert selected.selection.clip_ids == []
+    more = select(selected, clip_ids=["c1"], scene_id="s1")
+    assert more.selection.layer_ids == ["l1"]
+    assert more.selection.clip_ids == ["c1"]
+    assert more.selection.scene_id == "s1"
+    assert select(more, scene_id="").selection.scene_id is None
+    cleared = select(more, layer_ids=[], clip_ids=[])
+    assert cleared.selection.layer_ids == [] and cleared.selection.clip_ids == []
+    # caller lists are copied, not aliased
+    source = ["x"]
+    aliased = select(state, layer_ids=source)
+    source.append("y")
+    assert aliased.selection.layer_ids == ["x"]
+
+    # undo / redo round-trip
+    pushed = push_undo(push_undo(state, "a"), "b")
+    assert pushed.undo_stack == ["a", "b"]
+    undone, undone_label = undo(pushed)
+    assert undone_label == "b"
+    assert undone.undo_stack == ["a"] and undone.redo_stack == ["b"]
+    redone, redone_label = redo(undone)
+    assert redone_label == "b"
+    assert redone.undo_stack == ["a", "b"] and redone.redo_stack == []
+    empty_undo, no_label = undo(state)
+    assert no_label is None
+    assert empty_undo == state and empty_undo is not state
+    assert redo(state)[1] is None
+    # a new action drops the stale redo stack
+    assert push_undo(undone, "c").redo_stack == []
+
+    # to_dict / from_dict round-trip, including the stacks
+    rich = EditorState(
+        transport=TransportState(playing=True, position_f=30, duration_f=100, rate=0.5, loop=True),
+        selection=Selection(layer_ids=["l1"], clip_ids=["c1"], scene_id="s1"),
+        inspector=Inspector(target_id="clip:c1", fields={"opacity": "0.5"}),
+        undo_stack=["a", "b"],
+        redo_stack=["c"],
+    )
+    assert from_dict(to_dict(rich)) == rich
+    # serialization copies its containers
+    serialized = to_dict(rich)
+    assert serialized["selection"]["layer_ids"] is not rich.selection.layer_ids
+    assert serialized["inspector"]["fields"] is not rich.inspector.fields
+
+    # missing or malformed data falls back to safe defaults
+    empty = from_dict({})
+    assert empty.transport == TransportState()
+    assert empty.selection == Selection() and empty.inspector == Inspector()
+    loaded = from_dict(
+        {
+            "transport": {"position_f": 999, "duration_f": 10, "rate": -2.0, "playing": "yes"},
+            "selection": {"layer_ids": "nope", "clip_ids": ["c1", 5], "scene_id": 7},
+            "inspector": {"target_id": None, "fields": {"a": 1, "b": "x"}},
+            "undo_stack": ["u", 1],
+        }
+    )
+    assert loaded.transport.position_f == 10
+    assert loaded.transport.rate == 1.0
+    assert loaded.transport.playing is False
+    assert loaded.selection.layer_ids == []
+    assert loaded.selection.clip_ids == ["c1"]
+    assert loaded.selection.scene_id is None
+    assert loaded.inspector.target_id is None
+    assert loaded.inspector.fields == {"a": "1", "b": "x"}
+    assert loaded.undo_stack == ["u"] and loaded.redo_stack == []
