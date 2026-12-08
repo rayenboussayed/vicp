@@ -11,16 +11,17 @@ import contextlib
 import importlib.util
 import io
 import json
+import math
 import shutil
 import subprocess
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterable
 from pathlib import Path
 from typing import Any, Literal
 
 import psutil
 from fontTools.ttLib import TTFont
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from . import __version__, fonts, sandbox
 from .assets import KINDS, AssetStore, check_name
@@ -35,8 +36,8 @@ from .jobs import JobContext, JobManager, ModelCache
 from .log import traced
 from .media import audio, captions, ffmpeg, qc, render
 from .media.compositor import Compositor
-from .media.text import RAQM
-from .schemas import Effect, TextSource, Timeline
+from .media.text import RAQM, find_font, load_font
+from .schemas import Effect, Layer, TextSource, Timeline
 from .uploads import UploadStore
 from .voices import Voice, check_consent, check_duration, check_extension, sample_duration, voice_dest
 
@@ -64,6 +65,66 @@ def png_bytes(img: Image.Image) -> bytes:
     buf = io.BytesIO()
     img.save(buf, "PNG")
     return buf.getvalue()
+
+
+def _frame_view(
+    img: Image.Image, crop: tuple[int, int, int, int] | None, zoom: float
+) -> tuple[Image.Image, tuple[int, int]]:
+    """Crop then centre-zoom one inspection frame; returns the view and its top-left in ``img``.
+
+    ``crop`` is ``(x, y, w, h)`` in pixels, clamped to the frame; ``zoom`` (>= 1) then keeps
+    the centre ``1/zoom`` of it at native pixels, so detail is inspected sharp, not scaled.
+
+    Raises:
+        ValueError: when ``zoom`` is not a finite factor >= 1, or the crop has no area.
+    """
+    if not math.isfinite(zoom) or zoom < 1.0:
+        raise ValueError(f"zoom must be a finite factor >= 1.0, got {zoom!r}")
+    left = top = 0
+    if crop is not None:
+        x, y, w, h = crop
+        if w <= 0 or h <= 0:
+            raise ValueError(f"crop width and height must be positive, got {crop!r}")
+        left, top = min(max(x, 0), img.width - 1), min(max(y, 0), img.height - 1)
+        img = img.crop((left, top, min(max(x + w, left + 1), img.width), min(max(y + h, top + 1), img.height)))
+    if zoom > 1.0:
+        w, h = max(1, round(img.width / zoom)), max(1, round(img.height / zoom))
+        dx, dy = (img.width - w) // 2, (img.height - h) // 2
+        img = img.crop((dx, dy, dx + w, dy + h))
+        left, top = left + dx, top + dy
+    return img, (left, top)
+
+
+def _label_layers(
+    img: Image.Image,
+    boxes: Iterable[tuple[str, tuple[int, int, int, int]]],
+    origin: tuple[int, int],
+) -> Image.Image:
+    """Outline each layer box (moved by ``origin``) and write its id in the corner: which shape is which."""
+    out = img.convert("RGBA").copy()
+    draw = ImageDraw.Draw(out)
+    size = max(10, min(48, min(out.width, out.height) // 8))
+    font = load_font(find_font("id"), size)
+    ox, oy = origin
+    for layer_id, (bx0, by0, bx1, by1) in boxes:
+        x0, y0, x1, y1 = max(0, bx0 - ox), max(0, by0 - oy), min(out.width, bx1 - ox), min(out.height, by1 - oy)
+        if x1 <= x0 or y1 <= y0:
+            continue
+        draw.rectangle((x0, y0, x1 - 1, y1 - 1), outline=(255, 64, 64, 255), width=2)
+        label_w = draw.textlength(layer_id, font=font)
+        draw.rectangle((x0, y0, x0 + label_w + 6, y0 + size + 4), fill=(255, 64, 64, 235))
+        draw.text((x0 + 3, y0 + 1), layer_id, font=font, fill=(255, 255, 255, 255))
+    return out
+
+
+def _transform_box(tl: Timeline, layer: Layer) -> tuple[int, int, int, int]:
+    """A layer's canvas box from its static transform (anchor, x/y, scale, width/height)."""
+    tr = layer.transform
+    w = (tr.width if tr.width is not None else 1.0) * tl.width * tr.scale
+    h = (tr.height if tr.height is not None else 1.0) * tl.height * tr.scale
+    cx, cy = tr.x * tl.width, tr.y * tl.height
+    ax, ay = tr.anchor
+    return round(cx - w * ax), round(cy - h * ay), round(cx + w * (1 - ax)), round(cy + h * (1 - ay))
 
 
 def _output_ext_for_function(kind: str, src: Path | None) -> str:
@@ -371,11 +432,20 @@ class Service:
         return Timeline.model_validate(self.store.get_timeline(session_id, name))
 
     def render_frame(self, session_id: str, name: str, frame: int) -> Image.Image:
+        return self._compose_frame(session_id, name, frame)
+
+    def _compose_frame(
+        self,
+        session_id: str,
+        name: str,
+        frame: int,
+        boxes: dict[str, tuple[int, int, int, int]] | None = None,
+    ) -> Image.Image:
         tl = self.get_timeline(session_id, name)
         mapping = self.asset_map(session_id, tl)
         comp = Compositor(tl, lambda ref: Path(mapping[ref]), self.settings.ffmpeg)
         try:
-            return Image.fromarray(comp.frame(min(max(frame, 0), tl.duration_f - 1)))
+            return Image.fromarray(comp.frame(min(max(frame, 0), tl.duration_f - 1), boxes))
         finally:
             comp.close()
 
@@ -385,8 +455,24 @@ class Service:
             img.thumbnail((width, width * img.height // img.width))
         return png_bytes(img)
 
-    def save_still(self, session_id: str, name: str, frame: int, output: str) -> SessionAsset:
-        blob = self.assets.ingest_bytes(png_bytes(self.render_frame(session_id, name, frame)), "png")
+    def save_still(
+        self,
+        session_id: str,
+        name: str,
+        frame: int,
+        output: str,
+        *,
+        crop: tuple[int, int, int, int] | None = None,
+        zoom: float = 1.0,
+        ids: bool = False,
+    ) -> SessionAsset:
+        """Save one frame as a PNG asset; ``crop``/``zoom`` inspect a region and ``ids`` labels the layers."""
+        boxes: dict[str, tuple[int, int, int, int]] = {}
+        img = self._compose_frame(session_id, name, frame, boxes if ids else None)
+        img, origin = _frame_view(img, crop, zoom)
+        if ids:
+            img = _label_layers(img, boxes.items(), origin)
+        blob = self.assets.ingest_bytes(png_bytes(img), "png")
         return self.store.link_asset(
             session_id,
             self.output_name(output, "png"),
@@ -421,7 +507,15 @@ class Service:
         return self.jobs.submit(pool, kind, {**params, "output": output}, work, session_id)
 
     @traced("render")
-    def render(self, session_id: str, timeline: str, output: str, start_f: int = 0, end_f: int | None = None) -> Job:
+    def render(
+        self,
+        session_id: str,
+        timeline: str,
+        output: str,
+        start_f: int = 0,
+        end_f: int | None = None,
+        draft: bool = False,
+    ) -> Job:
         # Local snapshots: the timeline object plus the runtime/settings in force at submit time.
         timeline_obj, runtime, settings = self.get_timeline(session_id, timeline), self.runtime, self.settings
         mapping, out_name = self.asset_map(session_id, timeline_obj), self.output_name(output, "mp4")
@@ -442,6 +536,7 @@ class Service:
                     loudness_lufs=runtime.loudness_lufs,
                     start_f=start_f,
                     end_f=end_f,
+                    draft=draft,
                 )
                 return render.render(spec, out, ctx.progress)
             finally:
@@ -452,7 +547,7 @@ class Service:
             "render",
             session_id,
             out_name,
-            {"timeline": timeline, "start_f": start_f, "end_f": end_f},
+            {"timeline": timeline, "start_f": start_f, "end_f": end_f, "draft": draft},
             make,
         )
 
@@ -750,16 +845,63 @@ class Service:
         name = self.output_name(output or f"{Path(words_asset).stem}.{fmt}", fmt)
         return self.store.link_asset(session_id, name, blob.sha256, {"source": "captions", "words": words_asset})
 
-    def inspect_frame(self, session_id: str, asset: str, t: float, width: int | None) -> bytes:
+    def _timeline_boxes(
+        self, session_id: str, t: float
+    ) -> tuple[int, int, list[tuple[str, tuple[int, int, int, int]]]]:
+        """Layer boxes of the session's first timeline at time ``t``, in timeline pixels."""
+        names = self.store.list_timelines(session_id)
+        if not names:
+            raise ValueError("ids=True needs a saved timeline in the session to label")
+        tl = self.get_timeline(session_id, names[0])
+        f = min(max(round(t * tl.fps), 0), tl.duration_f - 1)
+        return (
+            tl.width,
+            tl.height,
+            [(layer.id, _transform_box(tl, layer)) for layer in tl.layers if layer.start_f <= f < layer.end_f],
+        )
+
+    def inspect_frame(
+        self,
+        session_id: str,
+        asset: str,
+        t: float,
+        width: int | None = None,
+        *,
+        crop: tuple[int, int, int, int] | None = None,
+        zoom: float = 1.0,
+        ids: bool = False,
+    ) -> bytes:
+        """PNG of one frame of ``asset`` at ``t``; ``crop``/``zoom`` inspect a region and ``ids`` labels layers.
+
+        ``crop`` is ``(x, y, w, h)`` in pixels of the frame after the optional ``width`` scaling;
+        ``zoom`` keeps its centre at native pixels. ``ids`` labels the layers of the session's
+        first timeline at ``t`` (an asset alone carries no layer ids).
+        """
         info = self.store.get_asset(session_id, asset) if not asset.startswith("sha256:") else None
         path = self.resolve(session_id, asset)
         kind = info.kind if info is not None else "video"
+        data: bytes | None = None
         if kind == "image":
             img = Image.open(path).convert("RGBA")
             if width and width < img.width:
                 img.thumbnail((width, width * img.height // img.width))
-            return png_bytes(img)
-        return ffmpeg.frame_png(self.settings.ffmpeg, path, t, width)
+        else:
+            data = ffmpeg.frame_png(self.settings.ffmpeg, path, t, width)
+            img = Image.open(io.BytesIO(data)).convert("RGBA")
+        if crop is None and zoom == 1.0 and not ids:
+            return data if data is not None else png_bytes(img)
+        labels: list[tuple[str, tuple[int, int, int, int]]] = []
+        if ids:
+            tl_w, tl_h, boxes = self._timeline_boxes(session_id, t)
+            sx, sy = img.width / tl_w, img.height / tl_h
+            labels = [
+                (layer_id, (round(x0 * sx), round(y0 * sy), round(x1 * sx), round(y1 * sy)))
+                for layer_id, (x0, y0, x1, y1) in boxes
+            ]
+        img, origin = _frame_view(img, crop, zoom)
+        if ids:
+            img = _label_layers(img, labels, origin)
+        return png_bytes(img)
 
     def contact_sheet(self, session_id: str, asset: str) -> bytes:
         return qc.contact_sheet(self.settings.ffmpeg, self.settings.ffprobe, self.resolve(session_id, asset))

@@ -90,6 +90,44 @@ def test_options_reject_values_below_one(tmp_path: Path) -> None:
         spec(tmp_path, supersample=0)
 
 
+def test_draft_off_keeps_the_spec_unchanged(tmp_path: Path) -> None:
+    s = spec(tmp_path, preset="veryfast", crf=18)
+    assert render.effective_spec(s) is s
+
+
+def test_draft_halves_dimensions_to_even_values(tmp_path: Path) -> None:
+    odd_half = TL.model_copy(update={"width": 94, "height": 54})
+    s = spec(tmp_path, timeline_json=odd_half.model_dump_json(), draft=True)
+    tl = Timeline.model_validate_json(render.effective_spec(s).timeline_json)
+    assert (tl.width, tl.height) == (46, 26)  # 94 // 2 = 47 and 54 // 2 = 27, both rounded down to even
+    small = TL.model_copy(update={"width": 32, "height": 36})
+    s = spec(tmp_path, timeline_json=small.model_dump_json(), draft=True)
+    tl = Timeline.model_validate_json(render.effective_spec(s).timeline_json)
+    assert (tl.width, tl.height) == (16, 18)
+    assert render._halve(3) == 2  # never below 2 pixels
+
+
+def test_draft_uses_the_fastest_encoder_settings(tmp_path: Path) -> None:
+    s = render.effective_spec(spec(tmp_path, preset="veryfast", crf=18, draft=True))
+    assert (s.preset, s.crf) == ("ultrafast", 28)
+    assert ffmpeg.encoder_args("libx264", s.crf, s.preset) == ["-preset", "ultrafast", "-crf", "28"]
+
+
+def test_draft_render_is_half_size_and_skips_loudness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_loudness(*_args: object) -> None:
+        pytest.fail("draft renders must not run the loudness pass")
+
+    monkeypatch.setattr(ffmpeg, "measure_loudness", no_loudness)
+    tl = TL.model_copy(update={"width": 64, "height": 48})
+    out = tmp_path / "draft.mp4"
+    report = render.render(
+        spec(tmp_path, timeline_json=tl.model_dump_json(), draft=True, workers=1), out, lambda *_: None
+    )
+    stream = ffmpeg.probe(FP, out)["streams"][0]
+    assert (stream["width"], stream["height"]) == (32, 24)
+    assert report["size"] == [32, 24]
+
+
 def test_resume_skips_complete_segments(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     s = spec(tmp_path, resume=True)
     work = tmp_path / "w"

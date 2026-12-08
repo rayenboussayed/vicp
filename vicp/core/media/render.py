@@ -58,12 +58,31 @@ class RenderSpec:
     motion_blur_samples: int = 1  # sub-frame samples averaged per output frame; 1 = off
     supersample: int = 1  # render scale before the LANCZOS downscale; 1 = off
     resume: bool = False  # reuse finished segment files of an interrupted render of the same range
+    draft: bool = False  # half resolution, ultrafast x264 preset, crf 28, no loudness pass - for quick previews only
 
     def __post_init__(self) -> None:
         if self.motion_blur_samples < 1:
             raise ValueError("motion_blur_samples must be >= 1")
         if self.supersample < 1:
             raise ValueError("supersample must be >= 1")
+
+
+def _halve(n: int) -> int:
+    """Half of ``n``, rounded down to an even number and never below 2 (yuv420p needs even sizes)."""
+    return max(2, (n // 2) - (n // 2) % 2)
+
+
+def effective_spec(spec: RenderSpec) -> RenderSpec:
+    """The spec as it will actually render: a draft is half size at crf 28 with the ultrafast preset.
+
+    Draft mode only trades quality for speed, for quick previews; the default spec is returned unchanged,
+    so a normal render keeps its exact output.
+    """
+    if not spec.draft:
+        return spec
+    tl = Timeline.model_validate_json(spec.timeline_json)
+    small = tl.model_copy(update={"width": _halve(tl.width), "height": _halve(tl.height)})
+    return dataclasses.replace(spec, timeline_json=small.model_dump_json(), preset="ultrafast", crf=28)
 
 
 def _resolver(assets: dict[str, str]) -> Callable[[str], Path]:
@@ -248,6 +267,7 @@ def render_video(spec: RenderSpec, start: int, end: int, work: Path, progress: P
 
 
 def render(spec: RenderSpec, out: Path, progress: Progress) -> dict[str, Any]:
+    spec = effective_spec(spec)  # a draft renders half size at the fastest settings
     tl = Timeline.model_validate_json(spec.timeline_json)
     start, end = spec.start_f, min(spec.end_f or tl.duration_f, tl.duration_f)
     if end <= start:
@@ -264,7 +284,7 @@ def render(spec: RenderSpec, out: Path, progress: Progress) -> dict[str, Any]:
     ffmpeg.write_wav(spec.ffmpeg, wav, full[round(start / tl.fps * audio.SR) :])
     progress(0.95, "loudness and mux")
     target = spec.loudness_lufs if tl.loudness_lufs is None else tl.loudness_lufs
-    ffmpeg.mux(spec.ffmpeg, video, wav, out, duration, target)
+    ffmpeg.mux(spec.ffmpeg, video, wav, out, duration, target, normalize=not spec.draft)
     return {
         "frames": total,
         "duration_s": round(duration, 3),

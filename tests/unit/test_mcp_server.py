@@ -155,6 +155,13 @@ async def test_tools_end_to_end(svc: Service, media: dict[str, Path]) -> None:
         assert fx["result"]["asset"] == "processed.wav"
         frame = await call(c, "inspect_frame", session_id=sid, asset="render.mp4", t=0.1)
         assert frame[0].mime_type == "image/png"
+        detail = await call(
+            c, "inspect_frame", session_id=sid, asset="render.mp4", t=0.1, crop=[0, 0, 16, 16], zoom=2.0, ids=True
+        )
+        assert detail[0].mime_type == "image/png"
+        assert (await call(c, "still_save", session_id=sid, timeline="main", frame=1, output="marked.png", ids=True))[
+            "name"
+        ] == "marked.png"
         assert (await call(c, "contact_sheet", session_id=sid, asset="render.mp4"))[0].type == "image"
         assert "gates" in await call(c, "quality_check", session_id=sid, asset="render.mp4")
         info = await call(c, "session_info", session_id=sid)

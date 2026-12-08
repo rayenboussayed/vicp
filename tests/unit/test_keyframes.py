@@ -11,7 +11,9 @@ from vicp.core.keyframes import (
     EASINGS,
     Keyframe,
     KeyframeTrack,
+    TimelineBuilder,
     animate,
+    animate_loop,
     cubic_bezier,
     interpolate,
     settle_time,
@@ -314,3 +316,117 @@ def test_interpolate_with_spring_and_cubic_bezier() -> None:
     assert validate(kf_track) == []
     assert interpolate(kf_track, 0.5) == pytest.approx(10.0 * EASINGS["cubic_bezier"](0.5))
     assert interpolate(kf_track, 1.5) == pytest.approx(10.0 + 10.0 * EASINGS["spring"](0.5))
+
+
+def test_animate_loop_wraps_time() -> None:
+    kf_track = track("x", [Keyframe(0.0, 0.0), Keyframe(1.0, 10.0), Keyframe(2.0, 0.0)])
+    for t in (0.0, 0.25, 0.9, 1.5):
+        assert animate_loop(kf_track, t) == pytest.approx(animate_loop(kf_track, t + 2.0))
+        assert animate_loop(kf_track, t) == pytest.approx(animate_loop(kf_track, t - 2.0))
+
+
+def test_animate_loop_matching_ends_is_seamless() -> None:
+    kf_track = track("x", [Keyframe(0.0, 0.0), Keyframe(1.0, 10.0), Keyframe(2.0, 0.0)])
+    # Matching end values need no crossfade: it is interpolate() on the wrapped time.
+    assert animate_loop(kf_track, 0.5) == pytest.approx(interpolate(kf_track, 0.5))
+    assert animate_loop(kf_track, 2.0) == pytest.approx(0.0)
+    assert animate_loop(kf_track, 2.0 - 1e-6) == pytest.approx(0.0, abs=1e-4)
+
+
+def test_animate_loop_non_matching_ends_crossfade() -> None:
+    kf_track = track("x", [Keyframe(0.0, 0.0), Keyframe(1.0, 10.0)])
+    # The last segment is the whole track, so it crossfades back to the first value.
+    assert animate_loop(kf_track, 0.5) == pytest.approx(5.0 + (0.0 - 5.0) * 0.5)
+    assert animate_loop(kf_track, 0.75) == pytest.approx(7.5 + (0.0 - 7.5) * 0.75)
+    # Both sides of the wrap meet at the first value.
+    assert animate_loop(kf_track, 1.0) == pytest.approx(0.0)
+    assert animate_loop(kf_track, 1.0 - 1e-9) == pytest.approx(0.0, abs=1e-6)
+
+
+def test_animate_loop_crossfade_uses_last_segment_easing() -> None:
+    kf_track = track("x", [Keyframe(0.0, 0.0), Keyframe(1.0, 10.0, "ease_in"), Keyframe(2.0, 20.0)])
+    # Before the last segment nothing is blended.
+    assert animate_loop(kf_track, 0.5) == pytest.approx(5.0)
+    u = 0.5
+    base = 10.0 + 10.0 * EASINGS["ease_in"](u)
+    weight = EASINGS["ease_in"](u)
+    assert animate_loop(kf_track, 1.5) == pytest.approx(base + (0.0 - base) * weight)
+
+
+def test_animate_loop_single_keyframe_is_constant() -> None:
+    kf_track = track("x", [Keyframe(1.0, 42.0)])
+    assert animate_loop(kf_track, 0.0) == pytest.approx(42.0)
+    assert animate_loop(kf_track, 7.5) == pytest.approx(42.0)
+
+
+def test_animate_loop_wraps_within_track_span() -> None:
+    kf_track = track("x", [Keyframe(1.0, 0.0), Keyframe(3.0, 10.0)])
+    assert animate_loop(kf_track, 1.0) == pytest.approx(animate_loop(kf_track, 3.0))
+    assert animate_loop(kf_track, 0.0) == pytest.approx(animate_loop(kf_track, 2.0))
+
+
+def test_animate_loop_empty_raises() -> None:
+    with pytest.raises(ValueError, match="no keyframes"):
+        animate_loop(track("x", []), 0.0)
+
+
+def test_timeline_builder_chains_properties() -> None:
+    tracks = (
+        TimelineBuilder()
+        .at(0.0, duration=1.0)
+        .animate("x", 0.0, 10.0, easing="ease_in")
+        .animate("opacity", 1.0, 0.0)
+        .at(1.0)
+        .animate("x", 10.0, 0.0)
+        .at(2.0)
+        .build()
+    )
+    assert set(tracks) == {"x", "opacity"}
+    assert [(k.t, k.value, k.easing) for k in tracks["x"].keyframes] == [
+        (0.0, 0.0, "ease_in"),
+        (1.0, 10.0, "linear"),
+        (2.0, 0.0, "linear"),
+    ]
+    assert [(k.t, k.value) for k in tracks["opacity"].keyframes] == [(0.0, 1.0), (1.0, 0.0)]
+    assert interpolate(tracks["x"], 0.5) == pytest.approx(10.0 * EASINGS["ease_in"](0.5))
+
+
+def test_timeline_builder_next_at_ends_segment() -> None:
+    tracks = TimelineBuilder().at(0.5).animate("y", 0.0, 4.0).at(2.5).build()
+    assert [(k.t, k.value) for k in tracks["y"].keyframes] == [(0.5, 0.0), (2.5, 4.0)]
+
+
+def test_timeline_builder_loop_repeats_values() -> None:
+    tracks = TimelineBuilder().at(1.0).loop("pulse", [0.0, 1.0], period=2.0).build()
+    kf_track = tracks["pulse"]
+    assert [(k.t, k.value) for k in kf_track.keyframes] == [(1.0, 0.0), (2.0, 1.0), (3.0, 0.0)]
+    assert kf_track.keyframes[-1].t - kf_track.keyframes[0].t == pytest.approx(2.0)
+    assert animate_loop(kf_track, 1.0) == pytest.approx(animate_loop(kf_track, 3.0))
+
+
+def test_timeline_builder_validation() -> None:
+    builder = TimelineBuilder()
+    with pytest.raises(ValueError, match="start"):
+        builder.at(-0.1)
+    with pytest.raises(ValueError, match="duration"):
+        builder.at(0.0, duration=-1.0)
+    with pytest.raises(ValueError, match="unknown easing"):
+        builder.at(0.0).animate("x", 0.0, 1.0, easing="bogus")
+    with pytest.raises(ValueError, match="period"):
+        builder.loop("x", [0.0, 1.0], period=0.0)
+    with pytest.raises(ValueError, match="value"):
+        builder.loop("x", [], period=1.0)
+
+
+def test_timeline_builder_unclosed_segment_raises() -> None:
+    with pytest.raises(ValueError, match="no duration"):
+        TimelineBuilder().at(0.0).animate("x", 0.0, 1.0).build()
+
+
+def test_timeline_builder_build_output_types() -> None:
+    tracks = TimelineBuilder().at(0.0, duration=1.0).animate("x", 0.0, 1.0).build()
+    assert isinstance(tracks, dict)
+    assert all(isinstance(name, str) and isinstance(t, KeyframeTrack) for name, t in tracks.items())
+    assert all(isinstance(k, Keyframe) for t in tracks.values() for k in t.keyframes)
+    assert all(validate(t) == [] for t in tracks.values())
+    assert TimelineBuilder().build() == {}

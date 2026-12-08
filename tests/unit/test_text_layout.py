@@ -7,8 +7,20 @@ from pathlib import Path
 import pytest
 from PIL import ImageFont
 
+from vicp.core import text_layout
 from vicp.core.fonts import font_index
-from vicp.core.text_layout import FontQuery, align, break_lines, ellipsis, fit, measure
+from vicp.core.text_layout import (
+    FontQuery,
+    TextAlign,
+    TextOverflow,
+    align,
+    break_lines,
+    ellipsis,
+    fit,
+    layout_block,
+    measure,
+    overflow,
+)
 
 SANS = FontQuery(family="Sans", size=20)
 
@@ -156,3 +168,150 @@ def test_align_pads_left_center_right() -> None:
 def test_align_rejects_unknown_mode() -> None:
     with pytest.raises(ValueError):
         align("x", 3, "justify")
+
+
+# --- overflow modes -------------------------------------------------------------------------
+
+
+def test_overflow_leaves_fitting_text_alone_in_every_mode() -> None:
+    for mode in TextOverflow:
+        assert overflow("short", 100, SANS, mode) == "short"
+
+
+def test_overflow_ellipsis_is_ellipsis() -> None:
+    font = FontQuery("Sans", 10)  # 5.5 px per character
+    assert overflow("abcdefghij", 35, font) == ellipsis("abcdefghij", 35, font) == "abcde…"
+    assert overflow("abcdefghij", 35, font, TextOverflow.ELLIPSIS) == "abcde…"
+
+
+def test_overflow_clip_keeps_the_longest_fitting_prefix_without_a_marker() -> None:
+    font = FontQuery("Sans", 10)
+    assert overflow("abcdefghij", 35, font, TextOverflow.CLIP) == "abcdef"
+    assert overflow("abcdefghij", 33, font, TextOverflow.CLIP) == "abcdef"  # exactly 6 characters
+    assert overflow("abcdefghij", 32, font, TextOverflow.CLIP) == "abcde"
+    assert overflow("abc", 3, font, TextOverflow.CLIP) == ""  # not even one character fits
+
+
+def test_overflow_marker_appends_the_default_and_a_custom_marker() -> None:
+    font = FontQuery("Sans", 10)
+    assert overflow("abcdefghij", 35, font, TextOverflow.MARKER) == "abcde…"
+    assert overflow("abcdefghij", 35, font, TextOverflow.MARKER, marker="▶") == "abcde▶"
+
+
+def test_overflow_marker_gives_up_when_the_marker_cannot_fit() -> None:
+    font = FontQuery("Sans", 10)
+    assert overflow("abcdef", 3, font, TextOverflow.MARKER) == ""  # the marker alone is wider
+    assert overflow("abcdefghij", 35, font, TextOverflow.MARKER, marker="") == ""
+    assert overflow("ab", 6, font, TextOverflow.MARKER) == ""  # marker fits, no prefix plus marker does
+
+
+def test_overflow_rejects_invalid_arguments() -> None:
+    with pytest.raises(ValueError):
+        overflow("x", 0, SANS)
+    with pytest.raises(ValueError):
+        overflow("x", -5, SANS)
+    with pytest.raises(ValueError):
+        overflow("x", 10, SANS, "bogus")  # type: ignore[arg-type]
+
+
+def test_overflow_and_layout_block_reject_a_non_positive_font_size() -> None:
+    font = FontQuery("Sans", 10)
+    font.size = 0  # bypasses FontQuery.__post_init__ to exercise the explicit check
+    with pytest.raises(ValueError):
+        overflow("x", 10, font)
+    with pytest.raises(ValueError):
+        layout_block("x", 10, font)
+
+
+# --- layout_block: wrapping, alignment and metrics -------------------------------------------
+
+
+def test_layout_block_wraps_and_reports_metrics() -> None:
+    font = FontQuery("Sans", 10)
+    block = layout_block("aa bb cc", 33, font)
+    assert block.lines == ["aa bb", "cc"]
+    assert block.line_count == 2
+    assert block.height == pytest.approx(2 * font.size * 1.2)
+    assert block.width == pytest.approx(5 * font.size * 0.55)
+
+
+def test_layout_block_empty_and_blank_lines() -> None:
+    assert layout_block("", 100, SANS) == measure("", SANS)
+    block = layout_block("a\n\nb", 100, SANS)
+    assert block.lines == ["a", "", "b"]
+    assert block.line_count == 3
+
+
+def test_layout_block_aligns_left_by_default() -> None:
+    block = layout_block("aa bb cc", 33, FontQuery("Sans", 10))
+    assert block.lines == ["aa bb", "cc"]
+
+
+def test_layout_block_aligns_right_and_center_in_pixels() -> None:
+    font = FontQuery("Sans", 10)  # 5.5 px per character, so 55 px fits 10 characters
+    right = layout_block("ab\ncd", 55, font, align=TextAlign.RIGHT)
+    assert right.lines == ["        ab", "        cd"]
+    center = layout_block("ab", 55, font, align=TextAlign.CENTER)
+    assert center.lines == ["    ab    "]
+    assert all(measure(line, font).width <= 55 for line in right.lines + center.lines)
+
+
+def test_layout_block_justify_stretches_all_but_the_last_line_of_a_paragraph() -> None:
+    font = FontQuery("Sans", 10)
+    block = layout_block("aa bb cc", 33, font, align=TextAlign.JUSTIFY)
+    assert block.lines == ["aa  bb", "cc"]  # the last line is never stretched
+    multi = layout_block("aa bb\ncc dd ee", 33, font, align=TextAlign.JUSTIFY)
+    assert multi.lines == ["aa bb", "cc  dd", "ee"]  # one last line per paragraph
+
+
+def test_layout_block_justify_cannot_stretch_a_single_word() -> None:
+    font = FontQuery("Sans", 10)
+    assert layout_block("aaaa bb", 33, font, align=TextAlign.JUSTIFY).lines == ["aaaa", "bb"]
+
+
+def test_layout_block_applies_overflow_when_a_single_character_cannot_fit() -> None:
+    font = FontQuery("Sans", 10)  # every character is 5.5 px wide
+    assert layout_block("ab", 4, font).lines == ["", ""]
+    assert layout_block("ab", 4, font, overflow_mode=TextOverflow.CLIP).lines == ["", ""]
+    assert layout_block("ab", 4, font, overflow_mode=TextOverflow.MARKER).lines == ["", ""]
+
+
+@pytest.mark.parametrize("mode", list(TextOverflow))
+@pytest.mark.parametrize("alignment", list(TextAlign))
+@pytest.mark.parametrize("max_width", [7, 20, 33, 60, 120])
+def test_layout_block_never_exceeds_max_width(mode: TextOverflow, alignment: TextAlign, max_width: float) -> None:
+    font = FontQuery("Sans", 10)
+    text = "the quick brown fox 漢字 jumps over a verylongwordwithoutspaces and stops"
+    block = layout_block(text, max_width, font, align=alignment, overflow_mode=mode)
+    assert block.line_count == len(block.lines)
+    assert block.width <= max_width
+    assert all(measure(line, font).width <= max_width for line in block.lines)
+
+
+def test_layout_block_never_exceeds_max_width_with_a_real_font(real_font: FontQuery) -> None:
+    text = "The quick brown fox 漢字 jumps over the lazy dog"
+    for max_width in (30, 80, 200):
+        block = layout_block(text, max_width, real_font, align=TextAlign.JUSTIFY)
+        assert all(measure(line, real_font).width <= max_width for line in block.lines)
+
+
+def test_layout_block_rejects_invalid_arguments() -> None:
+    with pytest.raises(ValueError):
+        layout_block("x", 0, SANS)
+    with pytest.raises(ValueError):
+        layout_block("x", -1, SANS)
+    with pytest.raises(ValueError):
+        layout_block("x", 10, SANS, align="middle")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        layout_block("x", 10, SANS, overflow_mode="bogus")  # type: ignore[arg-type]
+
+
+def test_alignment_is_a_no_op_when_spaces_have_no_width(monkeypatch: pytest.MonkeyPatch) -> None:
+    real_width = text_layout._line_width
+
+    def zero_for_spaces(line: str, font: FontQuery) -> float:
+        return 0.0 if not line.strip() else real_width(line, font)
+
+    monkeypatch.setattr(text_layout, "_line_width", zero_for_spaces)
+    assert layout_block("ab\ncd", 55, SANS, align=TextAlign.RIGHT).lines == ["ab", "cd"]
+    assert layout_block("aa bb cc", 60, SANS, align=TextAlign.JUSTIFY).lines == ["aa bb", "cc"]

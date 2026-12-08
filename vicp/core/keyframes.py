@@ -3,8 +3,9 @@
 An element of a page clip can be overridden with a keyframed property: a
 :class:`KeyframeTrack` holds the :class:`Keyframe` values of one property over
 the clip's own time. The module is a small, framework-free data model with
-piecewise interpolation, frame sampling, validation and serialisation helpers,
-so tracks can be stored as JSON artifacts and played back deterministically.
+piecewise interpolation, seamless looping, a declarative timeline builder,
+frame sampling, validation and serialisation helpers, so tracks can be stored
+as JSON artifacts and played back deterministically.
 """
 
 from __future__ import annotations
@@ -279,6 +280,37 @@ def interpolate(track: KeyframeTrack, t: float) -> float:
     raise ValueError(f"track {track.property_name!r} is not sorted by time")
 
 
+def animate_loop(track: KeyframeTrack, t: float) -> float:
+    """Looping value of ``track`` at time ``t`` seconds.
+
+    ``t`` is wrapped into the track's span (``t % span``, in the track's own
+    time range), so the animation repeats forever in both directions. When the
+    first and last keyframes hold different values the wrap would jump; the
+    last segment then crossfades towards the first value, weighted by its own
+    easing (the segment's left keyframe easing, as in :func:`interpolate`), so
+    the end of the loop lands exactly on its start. Tracks whose end values
+    match are already seamless and are sampled as a plain
+    :func:`interpolate` of the wrapped time.
+
+    Raises:
+        ValueError: The track is empty, unsorted or names an unknown easing.
+    """
+    kfs = track.keyframes
+    if not kfs:
+        raise ValueError(f"track {track.property_name!r} has no keyframes")
+    span = kfs[-1].t - kfs[0].t
+    if span <= 0.0:
+        return interpolate(track, t)
+    wrapped = kfs[0].t + (t - kfs[0].t) % span
+    value = interpolate(track, wrapped)
+    head, tail = kfs[-2], kfs[-1]
+    if kfs[0].value == tail.value or wrapped < head.t or tail.t <= head.t:
+        return value
+    u = (wrapped - head.t) / (tail.t - head.t)
+    weight = _ease(head.easing)(u)
+    return value + (kfs[0].value - value) * weight
+
+
 def animate(track: KeyframeTrack, duration_s: float, fps: int = 30) -> list[tuple[int, float]]:
     """Sample ``track`` once per displayed frame of a ``duration_s`` long clip.
 
@@ -322,3 +354,142 @@ def to_dict(track: KeyframeTrack) -> dict[str, Any]:
         "property_name": track.property_name,
         "keyframes": [{"t": kf.t, "value": kf.value, "easing": kf.easing} for kf in track.keyframes],
     }
+
+
+@dataclass
+class _Segment:
+    """One animation segment queued by :class:`TimelineBuilder`."""
+
+    property_name: str
+    start: float
+    end: float | None
+    frm: float
+    to: float
+    easing: str
+
+
+class TimelineBuilder:
+    """Declarative builder of keyframe tracks, the Python form of fframes' ``timeline!``.
+
+    ``at`` moves the cursor (and may fix the length of the segments that
+    follow), ``animate`` appends one segment for a property, ``loop`` appends a
+    full cycle of values, and ``build`` resolves everything into one
+    :class:`KeyframeTrack` per property.
+
+    A segment without an explicit duration ends at the next ``at``, so it must
+    be closed before ``build``. Chained segments of one property must meet at
+    the same value: a jump at one timestamp cannot be represented by a track.
+
+    Example:
+        >>> tracks = (
+        ...     TimelineBuilder()
+        ...     .at(0.0, duration=1.0)
+        ...     .animate("x", 0.0, 100.0, easing="ease_out")
+        ...     .at(1.0)
+        ...     .animate("x", 100.0, 0.0)
+        ...     .at(2.0)
+        ...     .build()
+        ... )
+        >>> [k.value for k in tracks["x"].keyframes]
+        [0.0, 100.0, 0.0]
+    """
+
+    def __init__(self) -> None:
+        self._start = 0.0
+        self._duration: float | None = None
+        self._segments: list[_Segment] = []
+
+    def at(self, start: float, *, duration: float | None = None) -> TimelineBuilder:
+        """Move the cursor to ``start`` seconds.
+
+        Closes every segment still waiting for its end at ``start`` and, when
+        ``duration`` is given, makes the following ``animate`` calls span that
+        many seconds instead of waiting for the next ``at``.
+
+        Raises:
+            ValueError: ``start`` or ``duration`` is negative.
+        """
+        if start < 0.0:
+            raise ValueError(f"start must be non-negative, got {start}")
+        if duration is not None and duration < 0.0:
+            raise ValueError(f"duration must be non-negative, got {duration}")
+        for segment in self._segments:
+            if segment.end is None:
+                segment.end = start
+        self._start = start
+        self._duration = duration
+        return self
+
+    def animate(self, property_name: str, frm: float, to: float, *, easing: str = "linear") -> TimelineBuilder:
+        """Append a segment of ``property_name`` from ``frm`` to ``to``.
+
+        The segment starts at the cursor and ends after the cursor's duration,
+        or at the next ``at`` when none was given.
+
+        Raises:
+            ValueError: ``easing`` is not in :data:`EASINGS`.
+        """
+        _ease(easing)
+        end = None if self._duration is None else self._start + self._duration
+        self._segments.append(_Segment(property_name, self._start, end, frm, to, easing))
+        return self
+
+    def loop(self, property_name: str, values: list[float], *, period: float) -> TimelineBuilder:
+        """Append one seamless cycle of ``values`` over ``period`` seconds.
+
+        Each value holds ``period / len(values)`` seconds, in order, and the
+        cycle closes back on ``values[0]`` at the end of the period, so the
+        resulting track can be played with :func:`animate_loop` without a
+        crossfade.
+
+        Raises:
+            ValueError: ``values`` is empty or ``period`` is not positive.
+        """
+        if not values:
+            raise ValueError("loop needs at least one value")
+        if period <= 0.0:
+            raise ValueError(f"period must be positive, got {period}")
+        step = period / len(values)
+        for i, value in enumerate(values):
+            start = self._start + i * step
+            self._segments.append(
+                _Segment(property_name, start, start + step, value, values[(i + 1) % len(values)], "linear")
+            )
+        return self
+
+    def build(self) -> dict[str, KeyframeTrack]:
+        """Resolve the queued segments into one track per property.
+
+        Raises:
+            ValueError: A segment was never closed, has no duration, overlaps
+                another segment of its property, or jumps to a different value
+                at a shared timestamp.
+        """
+        grouped: dict[str, list[tuple[float, float, float, float, str]]] = {}
+        for segment in self._segments:
+            end = segment.end
+            if end is None:
+                raise ValueError(
+                    f"segment of {segment.property_name!r} at t={segment.start} has no duration and no following at()"
+                )
+            if end <= segment.start:
+                raise ValueError(f"segment of {segment.property_name!r} at t={segment.start} has no duration")
+            grouped.setdefault(segment.property_name, []).append(
+                (segment.start, end, segment.frm, segment.to, segment.easing)
+            )
+        tracks: dict[str, KeyframeTrack] = {}
+        for name, entries in grouped.items():
+            keyframes: list[Keyframe] = []
+            for start, end, frm, to, easing in sorted(entries, key=lambda entry: entry[0]):
+                if keyframes:
+                    last = keyframes[-1]
+                    if start < last.t:
+                        raise ValueError(f"segments of {name!r} overlap at t={start}")
+                    if start == last.t:
+                        if last.value != frm:
+                            raise ValueError(f"{name!r} jumps from {last.value} to {frm} at t={start}")
+                        keyframes.pop()
+                keyframes.append(Keyframe(start, frm, easing))
+                keyframes.append(Keyframe(end, to))
+            tracks[name] = track(name, keyframes)
+        return tracks

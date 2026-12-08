@@ -215,6 +215,13 @@ class SkiaCanvas:
         paint.setMaskFilter(skia.MaskFilter.MakeBlur(skia.kNormal_BlurStyle, sigma))
         self._canvas.drawRoundRect(skia.RRect.MakeRectXY(skia.Rect(x, y, x + w, y + h), 4, 4), paint)
 
+    def draw_svg(self, markup: str, width: int | None = None, height: int | None = None) -> None:  # pragma: no cover
+        """Draw an SVG document onto this canvas through Skia's ``SVGDOM``."""
+        stream = skia.SkMemoryStream(markup.encode("utf-8"))
+        dom = skia.SVGDOM(stream)
+        dom.setContainerSize(skia.Size(width or self.width, height or self.height))
+        dom.render(self._canvas)
+
     def save_png(self, path: str) -> None:
         img = self._surface.makeImageSnapshot()
         img.save(path, skia.kPNG)

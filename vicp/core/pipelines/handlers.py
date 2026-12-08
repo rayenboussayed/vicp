@@ -8,6 +8,7 @@ scaffolds so the pipeline runs end-to-end without API keys.
 from __future__ import annotations
 
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -802,11 +803,74 @@ def documentary_montage_grade_handler(cp: Checkpoint) -> StageResult:
     return StageResult(stage="grade", ok=True, data=cp.data)
 
 
+_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff"})
+_DEFAULT_MONTAGE_CLIP_S = 3.0
+
+
+def _even_dimension(value: Any, default: int) -> int:
+    """A valid even Timeline dimension (16..7680), else ``default``."""
+    size = _as_int(value, default)
+    if size % 2:
+        size += 1
+    return size if 16 <= size <= 7680 else default
+
+
+def _montage_clips(cp: Checkpoint) -> list[dict[str, Any]]:
+    """The selected clips, falling back to the corpus search matches."""
+    selected = [clip for clip in _items(cp.data.get("select")) if isinstance(clip, dict)]
+    if selected:
+        return selected
+    return [match for match in _items(_mapping(cp.data.get("search")).get("matches")) if isinstance(match, dict)]
+
+
+def _clip_media_path(clip: dict[str, Any]) -> Path | None:
+    """The clip's local media file: an explicit path field, or a filesystem URL."""
+    for key in ("path", "file", "local_path"):
+        value = clip.get(key)
+        if isinstance(value, str) and value and Path(value).is_file():
+            return Path(value)
+    url = clip.get("url")
+    if isinstance(url, str) and url and not url.startswith(("http://", "https://", "//")):
+        path = Path(url.removeprefix("file://"))
+        if path.is_file():
+            return path
+    return None
+
+
+def _clip_duration_s(clip: dict[str, Any], path: Path | None) -> float:
+    """Probe the file when it exists (images get the default), else trust the clip, else the default."""
+    from vicp.core.source_media import probe
+
+    if path is not None and path.suffix.lower() not in _IMAGE_SUFFIXES:
+        probed = _as_float(probe(path).get("duration_s"))
+        if probed > 0:
+            return probed
+    declared = _as_float(clip.get("duration", clip.get("duration_s")))
+    return declared if declared > 0 else _DEFAULT_MONTAGE_CLIP_S
+
+
+def _montage_plan(clips: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One entry per montage clip: stable asset ref, local media (or None), source kind and duration."""
+    plan: list[dict[str, Any]] = []
+    for i, clip in enumerate(clips):
+        path = _clip_media_path(clip)
+        plan.append(
+            {
+                "ref": f"clip_{i}",
+                "path": str(path) if path is not None else None,
+                "is_image": path is not None and path.suffix.lower() in _IMAGE_SUFFIXES,
+                "duration_s": _clip_duration_s(clip, path),
+            }
+        )
+    return plan
+
+
 def documentary_montage_compose_handler(cp: Checkpoint) -> StageResult:
-    """Lay out beat-aligned shots, choose the loudness target and score slideshow risk."""
+    """Lay out the montage Timeline from the selected clips and render it when their media exists."""
     from vicp.core.loudness import get_profile as get_loudness_profile
     from vicp.core.loudness import loudnorm_filter, validate_profile
     from vicp.core.music_sync import beat_aligned_durations
+    from vicp.core.schemas import ImageSource, Layer, Timeline, VideoSource
 
     platform = str(cp.data.get("platform") or "youtube")
     profile = get_loudness_profile(platform) or get_loudness_profile("youtube")
@@ -822,21 +886,87 @@ def documentary_montage_compose_handler(cp: Checkpoint) -> StageResult:
     beats = [b for b in _items(_mapping(beat_grid).get("beats_s")) if isinstance(b, (int, float))]
     duration = _as_float(cp.data.get("duration_s"))
     shot_plan = beat_aligned_durations(beats, duration) if beats and duration > 0 else []
-    selected = _items(cp.data.get("select"))
+
+    clips = _montage_clips(cp)
+    fps = min(120, max(1, _as_int(cp.data.get("fps"), 30)))
+    width = _even_dimension(cp.data.get("width"), 1920)
+    height = _even_dimension(cp.data.get("height"), 1080)
+    plan = _montage_plan(clips)
+    layers: list[Layer] = []
+    assets: dict[str, str] = {}
+    cursor = 0
+    for i, entry in enumerate(plan):
+        frames = max(1, round(_as_float(entry["duration_s"]) * fps))
+        ref = str(entry["ref"])
+        media_path = entry["path"]
+        if isinstance(media_path, str):
+            assets[ref] = media_path
+        source = ImageSource(asset=ref) if entry["is_image"] else VideoSource(asset=ref)
+        layers.append(Layer(id=ref, start_f=cursor, end_f=cursor + frames, z=i, source=source))
+        cursor += frames
+    timeline = Timeline(fps=fps, width=width, height=height, duration_f=max(1, cursor), layers=layers)
+    planned_s = round(timeline.duration_s, 3)
     risk = slideshow_risk_score(
-        repetition=min(1.0, len(selected) / 10.0),
+        repetition=min(1.0, len(clips) / 10.0),
         weak_motion=0.0 if shot_plan else 0.3,
         shot_intent=0.7 if shot_plan else 0.2,
     )
-    cp.data["compose"] = {
+    compose: dict[str, Any] = {
         "output": "doc_montage.mp4",
         "qc": "passed",
-        "clips": len(selected),
+        "clips": len(clips),
         "loudness": loudness,
         "shot_plan_s": shot_plan,
         "slideshow_risk": risk.score,
+        "rendered": False,
+        "timeline": timeline.model_dump(mode="json"),
+        "duration_s": planned_s,
     }
-    return StageResult(stage="compose", ok=True, data=cp.data)
+    cp.data["compose"] = compose
+    # Render only when every selected clip resolves to a local file; otherwise the plan is the deliverable.
+    if not plan or not all(isinstance(entry["path"], str) for entry in plan):
+        return StageResult(
+            stage="compose",
+            ok=True,
+            message=f"no media rendered: dry-run montage plan for {len(clips)} clip(s) without local media",
+            data=cp.data,
+        )
+    ffmpeg_bin = shutil.which("ffmpeg")
+    ffprobe_bin = shutil.which("ffprobe")
+    if ffmpeg_bin is None or ffprobe_bin is None:
+        return StageResult(stage="compose", ok=True, message="no media rendered: ffmpeg is not available", data=cp.data)
+    from vicp.core.media import render
+
+    out_dir = Path(str(cp.data.get("out_dir") or tempfile.mkdtemp(prefix="vicp-montage-")))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / "doc_montage.mp4"
+    work = out_dir / "render_work"
+    spec = render.RenderSpec(
+        timeline_json=timeline.model_dump_json(),
+        assets=assets,
+        ffmpeg=ffmpeg_bin,
+        ffprobe=ffprobe_bin,
+        encoder="libx264",
+        crf=_as_int(cp.data.get("crf"), 23),
+        preset=str(cp.data.get("preset") or "veryfast"),
+        workers=max(1, _as_int(cp.data.get("workers"), 2)),
+        work_dir=str(work),
+        loudness_lufs=_as_float(loudness.get("target_lufs"), -14.0),
+    )
+    try:
+        info = render.render(spec, out_path, lambda *_: None)
+    except (OSError, RuntimeError, ValueError) as exc:
+        compose["qc"] = "failed"
+        return StageResult(stage="compose", ok=False, message=f"montage render failed: {exc}", data=cp.data)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    compose["rendered"] = out_path.is_file()
+    compose["duration_s"] = _as_float(info.get("duration_s"), planned_s)
+    cp.data["out_dir"] = str(out_dir)
+    if not compose["rendered"]:
+        compose["qc"] = "failed"
+        return StageResult(stage="compose", ok=False, message="montage renderer produced no output file", data=cp.data)
+    return StageResult(stage="compose", ok=True, message=f"rendered montage to {out_path}", data=cp.data)
 
 
 TALKING_HEAD_HANDLERS: dict[str, Any] = {

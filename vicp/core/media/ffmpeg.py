@@ -186,9 +186,14 @@ def measure_loudness(ffmpeg: str, wav: Path, target: float) -> dict[str, str] | 
     return None if "inf" in stats["input_i"] else stats
 
 
-def mux(ffmpeg: str, video: Path, wav: Path, out: Path, duration_s: float, target_lufs: float) -> None:
-    """Join picture and sound: second loudnorm pass, AAC at 48 kHz, cut to the exact video length, faststart."""
-    m = measure_loudness(ffmpeg, wav, target_lufs)
+def mux(
+    ffmpeg: str, video: Path, wav: Path, out: Path, duration_s: float, target_lufs: float, normalize: bool = True
+) -> None:
+    """Join picture and sound: second loudnorm pass, AAC at 48 kHz, cut to the exact video length, faststart.
+
+    ``normalize`` False skips the loudness pass, keeping the mixed levels as they are (draft previews).
+    """
+    m = measure_loudness(ffmpeg, wav, target_lufs) if normalize else None
     af = (
         [
             f"loudnorm=I={target_lufs}:TP=-1.5:LRA=11:measured_I={m['input_i']}:measured_TP={m['input_tp']}:"

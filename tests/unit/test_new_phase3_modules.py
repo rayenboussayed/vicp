@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from vicp.core.atlas_gateway import Gateway, Route, atlas_gateway, cheapest, find_route, routes_for, validate_gateway
@@ -17,7 +19,7 @@ from vicp.core.color_grade import apply_lut
 from vicp.core.compatible_playbooks import PLAYBOOKS, Playbook, compatible, get_playbook, validate_playbook
 from vicp.core.compatible_playbooks import to_dict as playbook_to_dict
 from vicp.core.cost_log import CostEntry, CostLog
-from vicp.core.cost_tracker import CostTracker
+from vicp.core.cost_tracker import CostTracker, ToolStatus
 from vicp.core.creative_gates import CreativeGate, answer, hold, is_waiting, pending_gates, to_dict
 from vicp.core.decision_log import Decision, DecisionLog
 from vicp.core.delivery_promise import classify_promise, validate_promise
@@ -196,6 +198,133 @@ def test_audio_mixer_filter() -> None:
     assert plan.to_dict()["tracks"]
 
 
+def test_audio_mixer_defaults_keep_the_existing_filter_string() -> None:
+    plan = MixPlan(tracks=[Track(path="a.wav", gain_db=2.0, fade_in_s=0.5), Track(path="b.wav")])
+    assert plan.ffmpeg_filter() == (
+        "[0:a]afade=t=in:st=0:d=0.5,volume=2.0dB[a0];[1:a][a1];"
+        "[a0][a1]amix=inputs=2:duration=longest:dropout_transition=2[mix]"
+    )
+    assert MixPlan().ffmpeg_filter() == ""
+
+
+def test_audio_mixer_applies_offset_rate_pan_and_width() -> None:
+    track = Track(path="a.wav", offset_s=0.25, rate=1.5, pan=0.5, width=0.5, fade_out_s=0.2)
+    f = MixPlan(tracks=[track]).ffmpeg_filter()
+    assert "atempo=1.5" in f
+    assert "aformat=channel_layouts=stereo" in f
+    # width 0.5: mid kept, side halved; pan 0.5 cuts the left channel by half.
+    assert "pan=stereo|c0=0.375*c0+0.125*c1|c1=0.25*c0+0.75*c1" in f
+    assert "afade=t=out:st=0:d=0.2" in f
+    assert "adelay=250:all=1" in f
+    assert f.index("atempo") < f.index("pan=") < f.index("adelay")
+
+
+def test_audio_mixer_duck_under_adds_sidechaincompress() -> None:
+    plan = MixPlan(
+        tracks=[
+            Track(id="vo", path="vo.wav"),
+            Track(id="music", path="music.wav", duck_under="vo", duck_amount_db=-18.0),
+        ]
+    )
+    assert plan.ffmpeg_filter() == (
+        "[0:a]anull[a0];[1:a]anull[a1];[a0]asplit=2[a0m][key0_0];"
+        "[a1][key0_0]sidechaincompress=threshold=0.0316:ratio=4:attack=50:release=350[d1];"
+        "[a0m][d1]amix=inputs=2:duration=longest:dropout_transition=2[mix]"
+    )
+    # A path stem resolves too, so plans written before ids existed keep ducking.
+    legacy = MixPlan(tracks=[Track(path="vo.wav"), Track(path="music.wav", duck_under="vo")])
+    assert "sidechaincompress=" in legacy.ffmpeg_filter()
+
+
+def test_audio_mixer_duck_under_unknown_track() -> None:
+    plan = MixPlan(tracks=[Track(path="a.wav"), Track(path="b.wav", duck_under="nope")])
+    with pytest.raises(ValueError, match="duck_under names unknown track"):
+        plan.ffmpeg_filter()
+
+
+def test_audio_mixer_validates_audio_map_ranges() -> None:
+    with pytest.raises(ValueError, match="pan"):
+        Track(path="a.wav", pan=-1.5)
+    with pytest.raises(ValueError, match="pan"):
+        Track(path="a.wav", pan=float("nan"))
+    with pytest.raises(ValueError, match="width"):
+        Track(path="a.wav", width=2.5)
+    with pytest.raises(ValueError, match="offset_s"):
+        Track(path="a.wav", offset_s=-0.1)
+    with pytest.raises(ValueError, match="rate"):
+        Track(path="a.wav", rate=0.25)
+    with pytest.raises(ValueError, match="rate"):
+        Track(path="a.wav", rate=2.5)
+    with pytest.raises(ValueError, match="itself"):
+        Track(id="vo", path="vo.wav", duck_under="vo")
+    with pytest.raises(ValueError, match="must name a track"):
+        Track(path="a.wav", duck_under="")
+
+
+def test_audio_mixer_numpy_defaults_are_a_plain_sum() -> None:
+    tone = np.full((100, 2), 0.25, np.float32)
+    assert np.array_equal(MixPlan(tracks=[Track(path="a.wav")]).mix_numpy([tone]), tone)
+    both = MixPlan(tracks=[Track(path="a.wav"), Track(path="b.wav")]).mix_numpy([tone, tone])
+    assert np.array_equal(both, tone * 2)
+
+
+def test_audio_mixer_numpy_offset_pads_and_rate_rescales() -> None:
+    tone = np.ones((100, 2), np.float32)
+    delayed = MixPlan(sample_rate=1000, tracks=[Track(path="a.wav", offset_s=0.25)]).mix_numpy([tone])
+    assert delayed.shape == (350, 2)
+    assert not delayed[:250].any()
+    assert np.array_equal(delayed[250:], tone)
+    assert len(MixPlan(tracks=[Track(path="a.wav", rate=2.0)]).mix_numpy([tone])) == 50
+    assert len(MixPlan(tracks=[Track(path="a.wav", rate=0.5)]).mix_numpy([tone])) == 200
+
+
+def test_audio_mixer_numpy_pan_and_width() -> None:
+    left = np.tile(np.array([1.0, 0.0], np.float32), (50, 1))
+    panned = MixPlan(tracks=[Track(path="a.wav", pan=-1.0)]).mix_numpy([left])
+    assert np.array_equal(panned[:, 0], left[:, 0]) and not panned[:, 1].any()
+    centred = np.tile(np.array([1.0, 1.0], np.float32), (50, 1))
+    mono = MixPlan(tracks=[Track(path="a.wav", width=0.0)]).mix_numpy([centred])
+    assert np.array_equal(mono[:, 0], mono[:, 1])
+
+
+def test_audio_mixer_numpy_ignores_ducking() -> None:
+    tone = np.ones((100, 2), np.float32)
+    plain = MixPlan(tracks=[Track(path="vo.wav"), Track(path="music.wav")])
+    ducked = MixPlan(tracks=[Track(path="vo.wav"), Track(path="music.wav", duck_under="vo")])
+    assert np.array_equal(plain.mix_numpy([tone, tone]), ducked.mix_numpy([tone, tone]))
+    with pytest.raises(ValueError, match="expected 2 sources"):
+        plain.mix_numpy([tone])
+
+
+def test_audio_mixer_numpy_mono_gain_and_fades() -> None:
+    mono = np.ones(10, np.float32)
+    assert MixPlan(tracks=[Track(path="a.wav")]).mix_numpy([mono]).shape == (10, 2)
+    plan = MixPlan(sample_rate=100, tracks=[Track(path="a.wav", gain_db=6.0, fade_in_s=0.1)])
+    faded = plan.mix_numpy([np.ones((100, 2), np.float32)])
+    assert faded[0, 0] == 0 and faded[-1, 0] == pytest.approx(10 ** (6 / 20))
+    out_faded = MixPlan(sample_rate=100, tracks=[Track(path="a.wav", fade_out_s=0.1)]).mix_numpy(
+        [np.ones((100, 2), np.float32)]
+    )
+    assert out_faded[9, 0] == 0 and out_faded[10, 0] == 1
+
+
+def test_audio_mixer_rejects_ambiguous_duck_targets() -> None:
+    duplicates = MixPlan(tracks=[Track(id="x", path="a.wav"), Track(id="x", path="b.wav")])
+    with pytest.raises(ValueError, match="duplicate track id"):
+        duplicates.ffmpeg_filter()
+    self_duck = MixPlan(tracks=[Track(path="vo.wav", duck_under="vo")])
+    with pytest.raises(ValueError, match="cannot duck under itself"):
+        self_duck.ffmpeg_filter()
+    assert MixPlan().mix_numpy([]).shape == (0, 2)
+
+
+def test_audio_mixer_atempo_chain_for_extremes() -> None:
+    from vicp.core.audio_mixer import _atempo_chain
+
+    assert _atempo_chain(4.0) == ["atempo=2.0", "atempo=2"]
+    assert _atempo_chain(0.25) == ["atempo=0.5", "atempo=0.5"]
+
+
 def test_color_grade_missing_lut() -> None:
     r = apply_lut("/a.mp4", "/nope.cube", "/out.mp4")
     assert r["ok"] is False
@@ -235,6 +364,125 @@ def test_cost_tracker() -> None:
     ct.reconcile(e, 0.25)
     assert ct.total_spent() == 0.25
     assert ct.over_cap() is False
+
+
+def test_cost_tracker_holdback() -> None:
+    ct = CostTracker(cap_usd=10.0)
+    assert ct.reserve_ratio == pytest.approx(0.10)
+    assert ct.reserve_holdback_usd() == pytest.approx(1.0)
+    assert ct.effective_budget_usd() == pytest.approx(9.0)
+    assert ct.available_usd() == pytest.approx(9.0)
+
+    e = ct.estimate("gen", 8.5)
+    assert ct.reserve(e, 8.5) is True
+    assert ct.available_usd() == pytest.approx(0.5)
+    blocked = ct.estimate("gen", 1.0)
+    assert ct.reserve(blocked, 1.0) is False
+
+    no_holdback = CostTracker(cap_usd=2.0, reserve_ratio=0.0)
+    assert no_holdback.reserve_holdback_usd() == 0.0
+    assert no_holdback.available_usd() == pytest.approx(2.0)
+
+    with pytest.raises(ValueError):
+        CostTracker(cap_usd=1.0, reserve_ratio=1.5)
+
+
+def test_cost_tracker_available_usd() -> None:
+    ct = CostTracker(cap_usd=2.0)
+    e = ct.estimate("gen", 1.0)
+    assert ct.reserve(e, 1.0) is True
+    assert ct.available_usd() == pytest.approx(0.8)
+    ct.reconcile(e, 0.6)
+    assert ct.available_usd() == pytest.approx(1.2)
+
+
+def test_cost_tracker_reconcile_releases_difference() -> None:
+    ct = CostTracker(cap_usd=5.0)
+    e = ct.estimate("gen", 1.0)
+    assert ct.reserve(e, 1.0) is True
+    before = ct.available_usd()
+    ct.reconcile(e, 0.7)
+    assert ct.budget.reserved_usd == pytest.approx(0.0)
+    assert ct.total_spent() == pytest.approx(0.7)
+    assert ct.available_usd() == pytest.approx(before + 0.3)
+    assert e.actual == pytest.approx(0.7)
+
+    e2 = ct.estimate("gen", 0.5)
+    assert ct.reserve(e2, 0.5) is True
+    ct.reconcile(0.5, 0.4)
+    assert ct.budget.reserved_usd == pytest.approx(0.0)
+    assert ct.total_spent() == pytest.approx(1.1)
+
+
+def test_cost_tracker_tool_approval_flow() -> None:
+    ct = CostTracker(cap_usd=10.0)
+    pending = ct.request_tool("kling", 0.8)
+    assert pending.status is ToolStatus.PENDING
+    assert pending.reason
+    assert ct.tools()["kling"].status is ToolStatus.PENDING
+
+    approved = ct.request_tool("kling", 0.8, approved=True)
+    assert approved.status is ToolStatus.APPROVED
+    assert ct.tools()["kling"].status is ToolStatus.APPROVED
+
+    denied = ct.request_tool("kling", 0.8, approved=False)
+    assert denied.status is ToolStatus.DENIED
+    assert ct.tools()["kling"].status is ToolStatus.DENIED
+
+    fresh_denied = ct.request_tool("sora", 0.9, approved=False)
+    assert fresh_denied.status is ToolStatus.DENIED
+
+
+def test_cost_tracker_tool_threshold_boundary() -> None:
+    ct = CostTracker(cap_usd=10.0, approval_threshold=0.5)
+    assert ct.request_tool("at-threshold", 0.5).status is ToolStatus.APPROVED
+    assert ct.request_tool("above-threshold", 0.51).status is ToolStatus.PENDING
+
+
+def test_cost_tracker_known_tool_auto_allowed() -> None:
+    ct = CostTracker(cap_usd=10.0)
+    assert ct.request_tool("kling", 0.8, approved=True).status is ToolStatus.APPROVED
+    again = ct.request_tool("kling", 1.5)
+    assert again.status is ToolStatus.APPROVED
+    assert again.cost_usd == pytest.approx(1.5)
+
+    assert ct.request_tool("edge-tts", 0.1).status is ToolStatus.APPROVED
+    assert ct.request_tool("edge-tts", 0.9).status is ToolStatus.APPROVED
+
+
+def test_cost_tracker_tool_persistence(tmp_path: Path) -> None:
+    log = tmp_path / "cost.json"
+    ct = CostTracker(cap_usd=10.0, log_path=log)
+    ct.request_tool("kling", 0.8, approved=True)
+    data = json.loads(log.read_text(encoding="utf-8"))
+    assert data["tools"]["kling"]["status"] == "approved"
+
+    restored = CostTracker(cap_usd=10.0, log_path=log)
+    restored.load()
+    assert restored.tools()["kling"].status is ToolStatus.APPROVED
+
+
+def test_cost_tracker_load_legacy_and_bad_log(tmp_path: Path) -> None:
+    legacy = tmp_path / "legacy.json"
+    legacy.write_text('[{"action": "gen", "estimated": 0.2, "reserved": 0.1}]', encoding="utf-8")
+    ct = CostTracker(cap_usd=1.0, log_path=legacy)
+    ct.load()
+    assert ct.entries[0].action == "gen"
+
+    bad = tmp_path / "bad.json"
+    bad.write_text("not json", encoding="utf-8")
+    CostTracker(cap_usd=1.0, log_path=bad).load()
+
+    odd = tmp_path / "odd.json"
+    odd.write_text('{"entries": 5, "tools": []}', encoding="utf-8")
+    CostTracker(cap_usd=1.0, log_path=odd).load()
+
+    nothing = tmp_path / "nothing.json"
+    nothing.write_text("null", encoding="utf-8")
+    CostTracker(cap_usd=1.0, log_path=nothing).load()
+
+    CostTracker(cap_usd=1.0).load()
+    CostTracker(cap_usd=1.0, log_path=tmp_path / "missing.json").load()
 
 
 def test_tool_registry() -> None:
@@ -3248,6 +3496,97 @@ def test_checkpoint() -> None:
     )
     assert can_complete(approved, human_gate=True) is True
     assert can_complete(gated, human_gate=False) is True
+
+
+def test_checkpoint_policies_and_archive(tmp_path: Path) -> None:
+    from vicp.core.checkpoint import (
+        CheckpointPolicy,
+        CheckpointStatus,
+        CheckpointStore,
+        can_complete,
+        stage_policy,
+    )
+
+    cases = [
+        (CheckpointPolicy.MANUAL_ALL, True, CheckpointStatus.AWAITING_HUMAN),
+        (CheckpointPolicy.MANUAL_ALL, False, CheckpointStatus.AWAITING_HUMAN),
+        (CheckpointPolicy.GUIDED, True, CheckpointStatus.AWAITING_HUMAN),
+        (CheckpointPolicy.GUIDED, False, CheckpointStatus.IN_PROGRESS),
+        (CheckpointPolicy.AUTO_NONCREATIVE, True, CheckpointStatus.AWAITING_HUMAN),
+        (CheckpointPolicy.AUTO_NONCREATIVE, False, CheckpointStatus.IN_PROGRESS),
+    ]
+    for policy, creative, expected in cases:
+        assert stage_policy("script", policy, creative=creative) == expected
+    with pytest.raises(ValueError, match="stage"):
+        stage_policy("", CheckpointPolicy.GUIDED, creative=False)
+
+    store = CheckpointStore(tmp_path / "policies.json")
+    first = store.advance("script", CheckpointPolicy.MANUAL_ALL, creative=True, data={"take": 1})
+    assert first.status == CheckpointStatus.AWAITING_HUMAN
+    assert first.approved is False
+    second = store.advance("script", CheckpointPolicy.AUTO_NONCREATIVE, creative=False, data={"take": 2})
+    assert second.status == CheckpointStatus.IN_PROGRESS
+    assert second.approved is True
+    assert store.load("script") == second
+    # re-advancing archives the previous checkpoint instead of dropping it
+    assert store.superseded("script") == [first]
+    third = store.advance("script", CheckpointPolicy.GUIDED, creative=False, data={"take": 3})
+    assert third.status == CheckpointStatus.IN_PROGRESS and third.approved is False
+    assert store.superseded("script") == [first, second]
+    store.save(third)
+
+    # guided holds a non-creative stage whose data asks for review
+    guided = store.advance("render", CheckpointPolicy.GUIDED, creative=False, data={"requires_review": True})
+    assert guided.status == CheckpointStatus.AWAITING_HUMAN
+    plain = store.advance("render", CheckpointPolicy.GUIDED, creative=False, data={"requires_review": False})
+    assert plain.status == CheckpointStatus.IN_PROGRESS
+    assert store.superseded("render") == [guided]
+
+    # a completed human-gated stage is still rejected until it is approved
+    guided.status = CheckpointStatus.COMPLETED
+    assert can_complete(guided, human_gate=True) is False
+    guided.approved = True
+    assert can_complete(guided, human_gate=True) is True
+
+    assert store.delete("script") is True
+    assert store.superseded("script") == []
+
+
+def test_checkpoint_store_reads_legacy_and_corrupt_files(tmp_path: Path) -> None:
+    from vicp.core.checkpoint import CheckpointStore
+
+    directory = CheckpointStore(tmp_path)
+    assert directory.path == tmp_path / "checkpoints.json"
+    nested = CheckpointStore(tmp_path / "nested")
+    assert nested.path == tmp_path / "nested" / "checkpoints.json"
+
+    legacy = tmp_path / "legacy.json"
+    legacy.write_text(json.dumps({"script": {"stage": "script", "status": "completed"}}), encoding="utf-8")
+    legacy_store = CheckpointStore(legacy)
+    loaded = legacy_store.load("script")
+    assert loaded is not None and loaded.status == "completed"
+    assert legacy_store.load("missing") is None
+
+    mixed = tmp_path / "mixed.json"
+    mixed.write_text(
+        json.dumps({"checkpoints": [{"stage": "a", "status": "bogus", "data": []}], "history": "nope"}),
+        encoding="utf-8",
+    )
+    items = CheckpointStore(mixed).list()
+    assert len(items) == 1 and items[0].status == "pending" and items[0].data == {}
+
+    corrupt = tmp_path / "corrupt.json"
+    corrupt.write_text("{not json", encoding="utf-8")
+    assert CheckpointStore(corrupt).list() == []
+
+    scalar = tmp_path / "scalar.json"
+    scalar.write_text('"x"', encoding="utf-8")
+    assert CheckpointStore(scalar).list() == []
+
+    missing = tmp_path / "missing.json"
+    store = CheckpointStore(missing)
+    missing.unlink()
+    assert store.list() == []
 
 
 def test_backlot_board() -> None:

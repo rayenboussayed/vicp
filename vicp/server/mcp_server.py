@@ -221,10 +221,20 @@ def build_server(svc: Service) -> MCPServer:
 
     @tool
     async def still_save(
-        session_id: SessionId, timeline: str, frame: Annotated[int, Field(ge=0)], output: str = "still.png"
+        session_id: SessionId,
+        timeline: str,
+        frame: Annotated[int, Field(ge=0)],
+        output: str = "still.png",
+        crop: Annotated[
+            tuple[int, int, int, int] | None, Field(description="x, y, width, height in pixels, clamped to the frame")
+        ] = None,
+        zoom: Annotated[float, Field(ge=1.0, description="Centre zoom factor applied after crop")] = 1.0,
+        ids: Annotated[bool, Field(description="Draw the layer ids over the frame")] = False,
     ) -> SessionAsset:
         """Save one full-resolution frame as a PNG asset (thumbnails, plates, title cards)."""
-        return await asyncio.to_thread(svc.save_still, session_id, timeline, frame, output)
+        return await asyncio.to_thread(
+            svc.save_still, session_id, timeline, frame, output, crop=crop, zoom=zoom, ids=ids
+        )
 
     @tool
     async def render(
@@ -234,11 +244,14 @@ def build_server(svc: Service) -> MCPServer:
         output: str = "render.mp4",
         start_f: Annotated[int, Field(ge=0)] = 0,
         end_f: Annotated[int | None, Field(gt=0)] = None,
+        draft: Annotated[
+            bool, Field(description="Half size, fastest preset, no loudness pass - a quick preview")
+        ] = False,
         wait_s: WaitS = 30,
     ) -> Job:
         """Render a stored timeline to H.264/AAC MP4 (parallel segments, GPU encoder when available, -14 LUFS).
-        Use start_f/end_f to render a section."""
-        return await follow(svc.render(session_id, timeline, output, start_f, end_f), wait_s, ctx)
+        Use start_f/end_f to render a section, draft for a quick half-size preview."""
+        return await follow(svc.render(session_id, timeline, output, start_f, end_f, draft), wait_s, ctx)
 
     # ---------------------------------------------------------------------------------------------- jobs
     @tool
@@ -361,9 +374,17 @@ def build_server(svc: Service) -> MCPServer:
         asset: AssetName,
         t: Annotated[float, Field(ge=0)] = 0.0,
         width: Annotated[int | None, Field(ge=64, le=3840)] = 960,
+        crop: Annotated[
+            tuple[int, int, int, int] | None, Field(description="x, y, width, height in pixels, clamped to the frame")
+        ] = None,
+        zoom: Annotated[float, Field(ge=1.0, description="Centre zoom factor applied after crop")] = 1.0,
+        ids: Annotated[bool, Field(description="Draw the session timeline's layer ids over the frame")] = False,
     ) -> Image:
-        """Look at a video asset at time t (seconds), or at an image asset."""
-        return Image(data=await asyncio.to_thread(svc.inspect_frame, session_id, asset, t, width), format="png")
+        """Look at a video asset at time t (seconds), or an image; crop/zoom for detail, ids to label layers."""
+        return Image(
+            data=await asyncio.to_thread(svc.inspect_frame, session_id, asset, t, width, crop=crop, zoom=zoom, ids=ids),
+            format="png",
+        )
 
     @tool
     async def contact_sheet(session_id: SessionId, asset: AssetName) -> Image:

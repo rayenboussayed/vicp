@@ -36,11 +36,14 @@ from ..schemas import (
     Timeline,
     VideoSource,
 )
+from ..svg_scene import SubtreeCache, SvgNode
+from ..svg_scene import render as render_svg
 from . import ffmpeg, transitions
 from .captions import CaptionTrack, load_words
 from .colors import rgba
 from .easing import ease
 from .fx import EFFECTS, FxTime
+from .svg_raster import rasterize_svg
 from .text import find_font, load_font, render_text, text_direction
 
 DEFAULT_EASE = {"pop": "outBack", "drop": "outBounce"}
@@ -247,7 +250,23 @@ def _particle_geometry(
 
 
 class Compositor:
-    def __init__(self, tl: Timeline, resolve: Resolver, ffmpeg_bin: str = "ffmpeg") -> None:
+    def __init__(
+        self,
+        tl: Timeline,
+        resolve: Resolver,
+        ffmpeg_bin: str = "ffmpeg",
+        *,
+        svg_cache: bool = True,
+    ) -> None:
+        """Compositor for one timeline.
+
+        Args:
+            tl: The timeline to draw frames from.
+            resolve: Maps asset references to paths.
+            ffmpeg_bin: ffmpeg executable used for audio decoding.
+            svg_cache: Share one static-subtree cache across SVG renders
+                (:meth:`svg_image`); pass ``False`` to serialise every tree afresh.
+        """
         self.tl, self.resolve, self.ffmpeg = tl, resolve, ffmpeg_bin
         # Graphics backend: skia when available and requested, else Pillow (default).
         self.backend = (
@@ -256,6 +275,9 @@ class Compositor:
             else "pillow"
         )
         self._skia: Any = None  # lazy SkiaCanvas, created on first skia frame
+        # SVG scene trees serialise through their own static-subtree cache; the frame
+        # caches below are untouched, so non-SVG layers render exactly as before.
+        self.svg_cache: SubtreeCache | None = SubtreeCache() if svg_cache else None
         self.w, self.h = tl.width, tl.height
         self.layers = sorted(tl.layers, key=lambda layer: layer.z)
         self.fx = {layer.id: [EFFECTS.parse(e.name, e.params) for e in layer.effects] for layer in tl.layers}
@@ -294,6 +316,55 @@ class Compositor:
                 self.backend = "pillow"
                 self._skia = None
         return self._skia
+
+    # ---------------------------------------------------------------------------------------- svg
+    def svg_markup(self, node: SvgNode) -> str:
+        """Serialise an SVG scene tree, reusing static subtrees when the cache is enabled.
+
+        Args:
+            node: Root of the scene tree (usually an :func:`~vicp.core.svg_scene.svg` node).
+
+        Returns:
+            The SVG document as markup, identical to :func:`vicp.core.svg_scene.render`.
+        """
+        if self.svg_cache is None:
+            return render_svg(node)
+        return self.svg_cache.render(node)
+
+    def svg_image(self, node: SvgNode) -> Image.Image:
+        """Rasterise an SVG scene tree into a frame-sized RGBA image.
+
+        Markup comes from :meth:`svg_markup`, so unchanged static subtrees are
+        serialised once. When the skia graphics backend is active the document is
+        drawn through Skia's ``SVGDOM``; on every other host (the default) it is
+        drawn by :func:`vicp.core.media.svg_raster.rasterize_svg` with Pillow.
+
+        Args:
+            node: Root of the scene tree, in the frame's coordinate space.
+
+        Returns:
+            An RGBA image exactly ``(self.w, self.h)``, ready to composite.
+        """
+        markup = self.svg_markup(node)
+        canvas = self.skia_canvas
+        if canvas is not None:  # pragma: no cover - skia backend only
+            try:
+                canvas.clear((0, 0, 0, 0))
+                canvas.draw_svg(markup, self.w, self.h)
+                return Image.fromarray(np.ascontiguousarray(canvas.to_numpy()))
+            except Exception:
+                self.backend = "pillow"
+                self._skia = None
+        return rasterize_svg(markup, (self.w, self.h))
+
+    def draw_svg(self, canvas: Image.Image, node: SvgNode) -> None:
+        """Rasterise ``node`` and alpha-composite it onto a frame ``canvas``.
+
+        Args:
+            canvas: Frame-sized RGBA canvas, modified in place.
+            node: Root of the scene tree to draw over it.
+        """
+        canvas.alpha_composite(self.svg_image(node))
 
     # ---------------------------------------------------------------------------------------- sources
     def font_for(self, spec: str | None, text: str) -> str:
@@ -564,7 +635,8 @@ class Compositor:
         blend_layer_onto(canvas, out, (x0, y0, x1, y1), layer.blend)
         return x0, y0, x1, y1
 
-    def draw_layer(self, canvas: Image.Image, layer: Layer, f: int) -> None:
+    def draw_layer(self, canvas: Image.Image, layer: Layer, f: int) -> tuple[int, int, int, int] | None:
+        """Draw one layer; returns the canvas box it touched (for id labels), or None when off-screen."""
         img = self.source(layer, f)
         w0, h0 = img.size
         if self.fx[layer.id]:
@@ -576,7 +648,7 @@ class Compositor:
             img = Image.fromarray(np.ascontiguousarray(arr))
         pad = ((img.width - w0) / 2, (img.height - h0) / 2)  # padding effects grow the layer evenly
         anchor_x, anchor_y = layer.transform.anchor
-        self.place(
+        return self.place(
             canvas,
             img,
             layer,
@@ -619,11 +691,14 @@ class Compositor:
             cursor_x += widths[word_idx] + gap
         return img
 
-    def frame(self, f: int) -> NDArray[np.uint8]:
+    def frame(self, f: int, boxes: dict[str, tuple[int, int, int, int]] | None = None) -> NDArray[np.uint8]:
+        """Frame ``f`` as an RGB array; ``boxes`` collects each drawn layer's id and canvas box."""
         canvas = Image.new("RGBA", (self.w, self.h), rgba(self.tl.background))
         for layer in self.layers:
             if layer.start_f <= f < layer.end_f:
-                self.draw_layer(canvas, layer, f)
+                box = self.draw_layer(canvas, layer, f)
+                if boxes is not None and box is not None:
+                    boxes[layer.id] = box
         if self.captions and self.tl.captions:
             active = self.captions.active(f / self.tl.fps)
             if active:
