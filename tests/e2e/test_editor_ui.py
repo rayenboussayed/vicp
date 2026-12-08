@@ -1191,3 +1191,91 @@ def test_plugin_runtime_reports_a_broken_plugin_without_failing(client: TestClie
     assert unloaded.status_code == 200
     assert unloaded.json()["removed"] is True
     assert unloaded.json()["plugins"] == []
+
+
+# ---------------------------------------------------------------------------
+# The Color page before/after split view and the LUT library panel.
+# ---------------------------------------------------------------------------
+
+
+def test_color_page_renders_compare_split_and_lut_panel(client: TestClient) -> None:
+    r = client.get("/ui/color")
+    assert r.status_code == 200
+    html = r.text
+    for element_id in (
+        "compare-stage",
+        "compare-before",
+        "compare-after",
+        "compare-divider",
+        "compare-split",
+        "compare-before-file",
+        "compare-after-file",
+        "compare-status",
+    ):
+        assert f'id="{element_id}"' in html, element_id
+    # The split is a labelled range input: keyboard operable by construction.
+    assert 'type="range"' in html
+    assert 'for="compare-split"' in html
+    assert "Split position" in html
+    assert 'src="/static/color_compare.js"' in html
+    # The LUT library panel with its live status.
+    for element_id in ("lut-list", "lut-status", "lut-empty", "lut-refresh"):
+        assert f'id="{element_id}"' in html, element_id
+    assert 'aria-label="Available LUTs"' in html
+    assert 'role="status"' in html
+    assert 'aria-live="polite"' in html
+
+
+def test_color_compare_script_has_split_and_lut_hooks(client: TestClient) -> None:
+    r = client.get("/static/color_compare.js")
+    assert r.status_code == 200
+    assert "javascript" in r.headers["content-type"].lower()
+    js = r.text
+    for marker in (
+        "setSplit",
+        "compare-split",
+        "clipPath",
+        "pointerdown",
+        "setPointerCapture",
+        "/api/editors/color/luts",
+        "/api/editors/lut/load",
+    ):
+        assert marker in js, marker
+    # Rows are built with safe DOM APIs, never by injecting server strings as HTML.
+    assert "innerHTML" not in js
+    assert "textContent" in js
+
+
+def test_color_luts_endpoint_missing_and_configured_directory(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vicp.server.web import editors
+
+    monkeypatch.setattr(editors, "_luts_dir", lambda: tmp_path / "missing")
+    r = client.get("/api/editors/color/luts")
+    assert r.status_code == 200
+    assert r.json() == []
+
+    luts = tmp_path / "luts"
+    luts.mkdir()
+    cube = luts / "warm.cube"
+    cube.write_text(
+        "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n",
+        encoding="utf-8",
+    )
+    (luts / "cool.cube").write_text("LUT_1D_SIZE 2\n0 0 0\n1 1 1\n", encoding="utf-8")
+    (luts / "notes.txt").write_text("not a lut", encoding="utf-8")  # ignored
+
+    monkeypatch.setattr(editors, "_luts_dir", lambda: luts)
+    data = client.get("/api/editors/color/luts").json()
+    assert [entry["name"] for entry in data] == ["cool.cube", "warm.cube"]
+    assert data[1]["path"] == str(cube)
+    assert data[1]["size_bytes"] == cube.stat().st_size
+
+
+def test_color_lut_apply_endpoint_loads_a_cube(client: TestClient, tmp_path: Path) -> None:
+    lut = tmp_path / "warm.cube"
+    lut.write_text("LUT_3D_SIZE 2\n" + "0 0 0\n" * 8, encoding="utf-8")
+    r = client.post("/api/editors/lut/load", json={"path": str(lut)})
+    assert r.status_code == 200
+    assert r.json() == {"size": 2}

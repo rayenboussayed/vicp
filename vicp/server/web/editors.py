@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import io
+import os
 import tempfile
 import time
 from dataclasses import asdict
@@ -21,7 +22,7 @@ from pydantic import BaseModel
 from ...core.config import Settings
 from ...core.film.parser import parse_film
 from ...core.film.vtt import parse_vtt
-from ...core.media.lut import load_cube
+from ...core.media.lut import LUT_EXTENSIONS, load_cube
 from ...core.plugin_runtime import registry_state, shared_registry
 from ...core.profiles import PROFILES, get_profile
 from ...core.qc import inspect_media, slideshow_risk_score
@@ -115,6 +116,38 @@ def lut_load_endpoint(body: LUTBody) -> dict[str, Any]:
     if lut is None:
         raise HTTPException(status_code=404, detail="invalid or missing .cube")
     return {"size": lut["size"]}
+
+
+def _luts_dir() -> Path:
+    """The LUT library folder: ``VICP_LUTS_DIR`` when set, else the repo's ``assets/luts``."""
+    override = os.environ.get("VICP_LUTS_DIR", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return Path(__file__).resolve().parents[3] / "assets" / "luts"
+
+
+@router.get("/color/luts")
+def color_luts_endpoint() -> list[dict[str, Any]]:
+    """Every LUT file (.cube/.ctf/.clf) in the library folder, sorted by name.
+
+    A missing folder is an empty library, not an error. Each entry carries the
+    display ``name``, the absolute ``path`` the grading endpoints take, and the
+    file's ``size_bytes``.
+    """
+    directory = _luts_dir()
+    if not directory.is_dir():
+        return []
+    entries: list[dict[str, Any]] = []
+    for path in sorted(directory.iterdir(), key=lambda p: p.name):
+        suffix = path.suffix.lower()
+        if suffix not in LUT_EXTENSIONS or not path.is_file():
+            continue
+        try:
+            size_bytes = path.stat().st_size
+        except OSError:  # the file vanished between listing and stat
+            continue
+        entries.append({"name": path.name, "path": str(path), "size_bytes": size_bytes})
+    return entries
 
 
 class PrecomposeBody(BaseModel):

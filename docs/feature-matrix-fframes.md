@@ -9,7 +9,9 @@ Source: GitHub upstream https://github.com/dmtrKovalenko/fframes (crates.io `ffr
 - **Deps**: upstream/runtime dependencies.
 - **Python-only note**: fframes is originally Rust, but vicp replicates its contract in pure Python + Skia (`skia-python`) so no Rust toolchain is required. GPU acceleration comes from Skia's GL backend (optional `graphics` extra).
 
-## Status update (v0.4.99)
+## Status update (v0.5.0)
+
+v0.5.0 added the provider engine (`generate` / `engine_status`), the plugin runtime host surface (`plugin_runtime_*` MCP tools), real compose renders across pipelines and the edit import UI.
 
 v0.4.98-0.4.99 added the expanded CLI surface, a lookahead limiter and sinc resampler, the prepared-scene buffer and more examples.
 

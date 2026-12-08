@@ -17,7 +17,7 @@ plus content-addressed blobs.
 ```
                        ┌───────────────────────────────┐
    AI agent ──MCP─────▶│ vicp/server/mcp_server.py     │─┐
-                       │ 148 MCP tools + 1 prompt      │ │
+                       │ 151 MCP tools + 1 prompt      │ │
                        └───────────────────────────────┘ │
                                                          │
                        ┌───────────────────────────────┐ │
@@ -73,6 +73,7 @@ vicp/
 │   ├── routing.py         per-capability provider chains
 │   ├── scoring.py         7-dimension provider scoring
 │   ├── selectors.py       fallback-chain selection
+│   ├── provider_engine.py generation path: route, dispatch, normalise into a GenerationResult
 │   ├── checkpoint.py      generic JSON checkpoint store
 │   ├── decision_log.py    append-only decision audit trail
 │   ├── audit/             decision records (kind, chosen, alternatives)
@@ -106,7 +107,7 @@ vicp/
 │   ├── editor_commands.py command palette registry for the editor panels
 │   ├── plugin_manifest.py plugin.json manifest parsing, validation and discovery
 │   ├── plugin_runtime.py  plugin runtime registry: workbenches, services, connectors
-│   └── ...                171 top-level modules in total (film, qc, render, profiles,
+│   └── ...                172 top-level modules in total (film, qc, render, profiles,
 │                          plugins, corpus, reference, enhance, rig, character, ...)
 ├── server/                framework-bound: FastAPI, MCP SDK, uvicorn
 │   ├── __main__.py        `vicp serve` / `stdio` / `token` CLI
@@ -181,7 +182,7 @@ Key mechanics:
 
 ## 5. MCP server
 
-`vicp/server/mcp_server.py` builds an `MCPServer("vicp", ...)` and declares **148
+`vicp/server/mcp_server.py` builds an `MCPServer("vicp", ...)` and declares **151
 tools** plus **one prompt** (`explainer_video`). Every tool is wrapped by one adapter that:
 
 1. refreshes the runtime config and refuses to run when the dashboard switch

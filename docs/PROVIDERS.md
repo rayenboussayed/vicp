@@ -415,11 +415,17 @@ All 17 are keyless (`requires_key=False`). Three layers use them:
 - **Search planning** (`stock_search.plan_search`) builds canonical search URLs per
   source with no network and no keys - deterministic and testable.
 - **Live search** (`stock_fetch.nasa_search`, `wikimedia_search`, `openverse_search`,
-  `archive_org_search`, aggregated by `search_all`) calls public APIs over httpx with a
-  User-Agent and timeout and returns `StockHit`s (title, URL, thumb, license). Openverse
-  covers images and audio (its API has no video); Internet Archive searches
-  `advancedsearch.php` and resolves real files through the metadata API
-  (`archive_org_files`, `archive_org_fetch`). Failures return an empty list, never raise.
+  `archive_org_search`, `loc_search`, `met_search`, aggregated by `search_all`) calls public
+  APIs over httpx with a User-Agent and timeout and returns `StockHit`s (title, URL, thumb,
+  license). Openverse covers images and audio (its API has no video); Internet Archive
+  searches `advancedsearch.php` and resolves real files through the metadata API
+  (`archive_org_files`, `archive_org_fetch`). The Library of Congress uses its JSON API
+  (`fo=json`): `/photos/` for images and `/film-and-videos/` for video, `/search/` for other
+  media types, and item files resolve through `loc_item_files` / `loc_fetch`. The Met Museum's
+  open-access API is searched by `met_search` (the v1.1 search endpoint returns object ids, so
+  each hit costs one object lookup) and its images download through `met_fetch`; the Met is an
+  extra live client beyond the 17-source plan catalog. Failures return an empty list, never
+  raise.
 - **Download** (`stock_fetch.download`) streams an `http(s)` URL to disk with a hard size
   cap (default 200 MiB). Non-http(s) schemes and size overruns are rejected and a partial
   file is removed.

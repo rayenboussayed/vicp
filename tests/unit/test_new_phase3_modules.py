@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import tempfile
 from pathlib import Path
@@ -37,6 +38,7 @@ from vicp.core.face_enhance import (
 from vicp.core.face_enhance import (
     validate as validate_face,
 )
+from vicp.core.face_tracking import Box as FaceBox
 from vicp.core.frame_sampler import SamplePlan, clamp_positions, contact_sheet_grid, plan_samples
 from vicp.core.layouts import LAYOUTS, Box, Layout, get_layout, list_layouts, to_pixels, validate_layout
 from vicp.core.localize import (
@@ -60,7 +62,7 @@ from vicp.core.palettes import (
 )
 from vicp.core.playback import ClipTransform
 from vicp.core.publish_log import PublishEntry, PublishLog
-from vicp.core.reframe import plan_reframe
+from vicp.core.reframe import crop_path, face_centered_plan, plan_reframe
 from vicp.core.screen_capture import (
     METHODS,
     CaptureMethod,
@@ -568,6 +570,83 @@ def test_silence_cut_plan() -> None:
 def test_reframe_plan() -> None:
     p = plan_reframe(1920, 1080, 1080, 1920)
     assert "crop=" in p.ffmpeg_crop()
+
+
+def test_reframe_face_centered_plan_follows_moving_face() -> None:
+    detections = [[FaceBox(100 + 80 * i, 400, 200, 200)] for i in range(10)]
+    plan = face_centered_plan(detections, 1920, 1080, 1080, 1920)
+    assert plan["crop_w"] == 607
+    assert plan["crop_h"] == 1080
+    assert plan["track_id"] == 0
+    assert len(plan["frames"]) == len(detections)
+    for frame, boxes in zip(plan["frames"], detections, strict=True):
+        face = boxes[0]
+        assert frame["x"] <= face.x + face.w / 2 <= frame["x"] + frame["w"]
+        assert frame["y"] <= face.y + face.h / 2 <= frame["y"] + frame["h"]
+    # the crop actually moves with the face
+    assert plan["frames"][0]["x"] < plan["frames"][-1]["x"]
+
+
+def test_reframe_face_centered_plan_clamps_at_edges() -> None:
+    left = face_centered_plan([[FaceBox(0, 0, 200, 200)]], 1920, 1080, 1080, 1920)
+    assert left["frames"][0]["x"] == 0
+    # a portrait source to a landscape target moves the crop in y
+    bottom = face_centered_plan([[FaceBox(400, 1720, 200, 200)]], 1080, 1920, 1920, 1080)
+    assert bottom["crop_h"] == 607
+    assert bottom["frames"][0]["x"] == 0
+    assert bottom["frames"][0]["y"] == 1920 - 607
+    top = face_centered_plan([[FaceBox(400, 0, 200, 200)]], 1080, 1920, 1920, 1080)
+    assert top["frames"][0]["y"] == 0
+
+
+def test_reframe_face_centered_plan_empty_detections_is_static_centre() -> None:
+    plan = face_centered_plan([[], [], []], 1920, 1080, 1080, 1920)
+    assert plan["track_id"] is None
+    expected = {"x": (1920 - 607) // 2, "y": 0, "w": 607, "h": 1080}
+    assert plan["frames"] == [expected, expected, expected]
+    assert face_centered_plan([], 1920, 1080, 1080, 1920)["frames"] == []
+
+
+def test_reframe_face_centered_plan_smoothing_reduces_jitter() -> None:
+    detections = [[FaceBox(600 if i % 2 else 660, 400, 200, 200)] for i in range(8)]
+    raw = [f["x"] for f in face_centered_plan(detections, 1920, 1080, 1080, 1920, smoothing=0.0)["frames"]]
+    smooth = [f["x"] for f in face_centered_plan(detections, 1920, 1080, 1080, 1920, smoothing=0.8)["frames"]]
+    raw_tv = sum(abs(b - a) for a, b in itertools.pairwise(raw))
+    smooth_tv = sum(abs(b - a) for a, b in itertools.pairwise(smooth))
+    assert smooth_tv < raw_tv
+    assert raw[0] == smooth[0]
+
+
+def test_reframe_crop_path_constant_plan() -> None:
+    assert crop_path([(10, 20, 100, 200), (10, 20, 100, 200)]) == "crop=100:200:x='10':y='20'"
+
+
+def test_reframe_crop_path_deterministic() -> None:
+    plan = [(0, 0, 100, 200), (10, 5, 100, 200), (10, 15, 100, 200), (30, 15, 100, 200)]
+    first = crop_path(plan)
+    assert first == crop_path(plan)
+    assert first.startswith("crop=100:200:x='if(")
+    assert "y='if(" in first
+
+
+def test_reframe_crop_path_rejects_invalid_plans() -> None:
+    with pytest.raises(ValueError):
+        crop_path([])
+    with pytest.raises(ValueError):
+        crop_path([(0, 0, 100, 200), (0, 0, 90, 200)])
+
+
+def test_reframe_plan_with_faces_keeps_size_and_moves() -> None:
+    detections = [[FaceBox(100 + 100 * i, 400, 200, 200)] for i in range(5)]
+    static = plan_reframe(1920, 1080, 1080, 1920)
+    tracked = plan_reframe(1920, 1080, 1080, 1920, face_detections=detections)
+    assert (tracked.crop_w, tracked.crop_h) == (static.crop_w, static.crop_h)
+    assert tracked.crop_x != static.crop_x
+    assert tracked.frames is not None
+    assert len(tracked.frames) == len(detections)
+    assert "if(" in tracked.ffmpeg_crop()
+    assert "if(" not in static.ffmpeg_crop()
+    assert tracked.ffmpeg_crop().endswith(",scale=1080:1920")
 
 
 def test_playback_transform() -> None:
@@ -1955,6 +2034,204 @@ def test_stock_archive_org_fetch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     down = httpx.MockTransport(lambda request: httpx.Response(503, text="unavailable"))
     unavailable = archive_org_fetch("item1", tmp_path / "down.bin", transport=down)
     assert unavailable == {"ok": False, "error": "no downloadable media file"}
+
+
+def test_stock_loc_met_live_toggle(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import httpx
+
+    from vicp.core.stock_fetch import LIVE_ENV, loc_fetch, loc_search, met_fetch, met_search
+
+    monkeypatch.delenv(LIVE_ENV, raising=False)
+    calls: list[httpx.Request] = []
+    transport = httpx.MockTransport(lambda request: calls.append(request) or httpx.Response(200, json={}))
+    assert loc_search("ocean", 2, transport=transport) == []
+    assert met_search("ocean", 2, transport=transport) == []
+    assert loc_fetch("123", tmp_path / "a.jpg", transport=transport)["ok"] is False
+    assert met_fetch(1, tmp_path / "b.jpg", transport=transport)["ok"] is False
+    assert calls == []
+
+
+def test_stock_loc_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from vicp.core.stock_fetch import LIVE_ENV, loc_search
+
+    monkeypatch.setenv(LIVE_ENV, "1")
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["ua"] = request.headers.get("user-agent", "")
+        return httpx.Response(
+            200,
+            json={
+                "pagination": {"of": 4},
+                "results": [
+                    {
+                        "title": "Brooklyn Bridge",
+                        "url": "https://www.loc.gov/item/123/",
+                        "image_url": ["//cdn.loc.gov/bridge.jpg", "https://tile.loc.gov/bridge.gif"],
+                        "original_format": ["photo, print, drawing"],
+                    },
+                    {"title": "No image", "url": "https://www.loc.gov/item/456/", "image_url": []},
+                    {"title": "Single", "id": "https://www.loc.gov/item/789/", "image_url": "//cdn.loc.gov/one.jpg"},
+                    "junk",
+                    {
+                        "title": "Blank",
+                        "url": "https://www.loc.gov/item/000/",
+                        "image_url": ["", "//cdn.loc.gov/two.jpg"],
+                    },
+                ],
+            },
+        )
+
+    hits = loc_search("brooklyn bridge", 5, transport=httpx.MockTransport(handler))
+    assert "/photos/?" in seen["url"]
+    assert "q=brooklyn+bridge" in seen["url"]
+    assert "fo=json" in seen["url"]
+    assert "c=5" in seen["url"]
+    assert seen["ua"].startswith("vicp/")
+    assert [h.title for h in hits] == ["Brooklyn Bridge", "No image", "Single", "Blank"]
+    assert hits[0].source == "loc"
+    assert hits[0].url == "https://cdn.loc.gov/bridge.jpg"
+    assert hits[0].thumb == "https://cdn.loc.gov/bridge.jpg"
+    assert hits[0].license == "Public Domain"
+    assert hits[0].extra["item_url"] == "https://www.loc.gov/item/123/"
+    assert hits[0].extra["original_format"] == ["photo, print, drawing"]
+    assert hits[1].url == "https://www.loc.gov/item/456/"
+    assert hits[1].thumb is None
+    assert hits[2].url == "https://cdn.loc.gov/one.jpg"
+    assert hits[2].extra["item_url"] == "https://www.loc.gov/item/789/"
+    assert hits[3].url == "https://cdn.loc.gov/two.jpg"
+    assert hits[3].thumb == "https://cdn.loc.gov/two.jpg"
+    loc_search("trains", 1, "video", transport=httpx.MockTransport(handler))
+    assert "/film-and-videos/?" in seen["url"]
+    loc_search("jazz", 1, "audio", transport=httpx.MockTransport(handler))
+    assert "/search/?" in seen["url"]
+
+
+def test_stock_met_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from vicp.core.stock_fetch import LIVE_ENV, met_search
+
+    monkeypatch.setenv(LIVE_ENV, "1")
+    seen: list[str] = []
+    objects = {
+        1: {
+            "objectID": 1,
+            "title": "Sunflowers",
+            "primaryImage": "https://img.met/1.jpg",
+            "primaryImageSmall": "https://img.met/1-small.jpg",
+            "isPublicDomain": True,
+            "objectURL": "https://www.met/search/1",
+            "artistDisplayName": "Van Gogh",
+            "objectDate": "1887",
+        },
+        2: {
+            "objectID": 2,
+            "title": "Mask",
+            "primaryImage": "",
+            "primaryImageSmall": "",
+            "isPublicDomain": False,
+            "objectURL": "https://www.met/search/2",
+        },
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        seen.append(url)
+        if "/search?" in url:
+            return httpx.Response(200, json={"total": 3, "objectIDs": [1, 2, 999]})
+        return httpx.Response(200, json=objects.get(int(url.rsplit("/", 1)[-1]), {}))
+
+    hits = met_search("sunflowers", 3, transport=httpx.MockTransport(handler))
+    assert "/public/collection/v1.1/search?" in seen[0]
+    assert "q=sunflowers" in seen[0]
+    assert "hasImages=true" in seen[0]
+    assert "limit=3" in seen[0]
+    assert [h.title for h in hits] == ["Sunflowers", "Mask"]
+    assert hits[0].source == "met"
+    assert hits[0].url == "https://img.met/1.jpg"
+    assert hits[0].thumb == "https://img.met/1-small.jpg"
+    assert hits[0].license == "Public Domain"
+    assert hits[0].extra["artist"] == "Van Gogh"
+    assert hits[1].url == "https://www.met/search/2"
+    assert hits[1].thumb is None
+    assert hits[1].license == "Met Open Access (check rights)"
+    assert met_search("sunflowers", 3, "video", transport=httpx.MockTransport(handler)) == []
+
+
+def test_stock_loc_met_empty_and_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from vicp.core.stock_fetch import LIVE_ENV, loc_search, met_search
+
+    monkeypatch.setenv(LIVE_ENV, "1")
+    empty = httpx.MockTransport(lambda request: httpx.Response(200, json={}))
+    assert loc_search("x", transport=empty) == []
+    assert met_search("x", transport=empty) == []
+    failing = httpx.MockTransport(lambda request: httpx.Response(503, text="unavailable"))
+    assert loc_search("x", transport=failing) == []
+    assert met_search("x", transport=failing) == []
+
+
+def test_stock_loc_met_fetch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import httpx
+
+    from vicp.core.stock_fetch import LIVE_ENV, loc_fetch, loc_item_files, met_fetch
+
+    monkeypatch.setenv(LIVE_ENV, "1")
+    files = [
+        "junk",
+        {"url": "https://cdn.loc.gov/notes.txt", "size": "10"},
+        {"url": "https://cdn.loc.gov/photo.jpg", "size": "4"},
+        {"url": "https://cdn.loc.gov/clip.mp4", "size": "8"},
+    ]
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        seen.append(url)
+        if "/item/123/?" in url:
+            return httpx.Response(
+                200,
+                json={"resources": ["junk", {"files": [files, {"url": "https://cdn.loc.gov/single.png"}]}]},
+            )
+        if "/objects/7" in url:
+            return httpx.Response(200, json={"objectID": 7, "primaryImage": "https://img.met/7.jpg"})
+        return httpx.Response(200, content=b"data")
+
+    transport = httpx.MockTransport(handler)
+    listed = loc_item_files("https://www.loc.gov/item/123/", transport=transport)
+    assert [f["url"] for f in listed] == [
+        "https://cdn.loc.gov/notes.txt",
+        "https://cdn.loc.gov/photo.jpg",
+        "https://cdn.loc.gov/clip.mp4",
+        "https://cdn.loc.gov/single.png",
+    ]
+    result = loc_fetch("123", tmp_path / "clip.mp4", transport=transport)
+    assert result["ok"] is True
+    assert result["bytes"] == 4
+    assert seen[-1] == "https://cdn.loc.gov/clip.mp4"
+
+    capped = loc_fetch("123", tmp_path / "big.mp4", max_bytes=5, transport=transport)
+    assert capped == {"ok": False, "error": "size cap exceeded"}
+
+    met = met_fetch(7, tmp_path / "7.jpg", transport=transport)
+    assert met["ok"] is True
+    assert met["bytes"] == 4
+    met_capped = met_fetch(7, tmp_path / "7b.jpg", max_bytes=2, transport=transport)
+    assert met_capped == {"ok": False, "error": "size cap exceeded"}
+    assert not (tmp_path / "7b.jpg").exists()
+
+    no_files = httpx.MockTransport(lambda request: httpx.Response(200, json={"resources": []}))
+    assert loc_fetch("123", tmp_path / "none.bin", transport=no_files) == {
+        "ok": False,
+        "error": "no downloadable media file",
+    }
+    no_image = httpx.MockTransport(lambda request: httpx.Response(200, json={"objectID": 8}))
+    assert met_fetch(8, tmp_path / "none.jpg", transport=no_image) == {"ok": False, "error": "no downloadable image"}
 
 
 def test_provider_adapters_expanded() -> None:

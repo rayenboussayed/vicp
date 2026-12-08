@@ -20,7 +20,9 @@ from typing import Any, Final, Protocol, runtime_checkable
 from .lottie import LottieAnimation, duration_s, parse_lottie, render_frame
 from .palettes import validate_hex
 from .scene_graph import Scene, ScenePlan
+from .subtitle_sync import Cue, parse_vtt, subtitle_phrase
 from .svg_scene import render as render_svg
+from .transcript import parse_transcript
 
 __all__ = [
     "FrameContext",
@@ -95,6 +97,32 @@ class FrameContext:
     def get_subtitles(self, name: str) -> str | None:
         """Absolute path of subtitles ``name`` (``.srt``/``.vtt``), or ``None``."""
         return self._resolve(name, _SUBTITLE_EXTS)
+
+    def get_subtitle_phrase(self, name: str, frame: int | None = None, lookahead_s: float = 1.5) -> str | None:
+        """Text of the subtitle cues around ``frame`` in subtitles ``name``, or ``None``.
+
+        Resolves exactly like :meth:`get_subtitles` and parses the file by
+        extension: ``.vtt`` with :func:`vicp.core.subtitle_sync.parse_vtt`,
+        ``.srt`` with :func:`vicp.core.transcript.parse_transcript`. The time is
+        ``frame / fps`` (``frame`` defaults to this context's index), and the
+        phrase is every cue overlapping ``[t, t + lookahead_s]`` joined in start
+        order. A negative ``lookahead_s`` is clamped to 0 rather than raising.
+        A file that is missing, unreadable, malformed or empty - or a time with
+        no cue around it - reads as ``None``.
+        """
+        path = self.get_subtitles(name)
+        if path is None:
+            return None
+        try:
+            text = Path(path).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return None
+        cues = _parse_subtitle_cues(Path(path).suffix, text)
+        if not cues:
+            return None
+        index = self.index if frame is None else frame
+        phrase = subtitle_phrase(cues, _frame_seconds(self.spec, index), max(0.0, lookahead_s))
+        return phrase or None
 
     def get_video(self, name: str) -> str | None:
         """Absolute path of video ``name`` (``.mp4``/``.mov``/``.webm``), or ``None``."""
@@ -302,6 +330,13 @@ def validate_video(v: Video) -> list[str]:
 def _frame_seconds(spec: VideoSpec, frame: int) -> float:
     """Seconds of ``frame`` at the spec's fps; 0.0 when the fps is unusable."""
     return frame / spec.fps if math.isfinite(spec.fps) and spec.fps > 0 else 0.0
+
+
+def _parse_subtitle_cues(suffix: str, text: str) -> list[Cue]:
+    """Cue list of a subtitle body: WebVTT through the VTT parser, anything else as SRT."""
+    if suffix.lower() == ".vtt":
+        return parse_vtt(text)
+    return [Cue(start_s=cue.start_s, end_s=cue.end_s, text=cue.text) for cue in parse_transcript(text)]
 
 
 def _clamp_lottie_frame(anim: LottieAnimation, frame: int) -> int:

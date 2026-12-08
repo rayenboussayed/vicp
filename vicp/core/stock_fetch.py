@@ -1,4 +1,4 @@
-"""Keyless stock fetching (OpenMontage #47/#49): NASA, Wikimedia Commons, Openverse and Internet Archive.
+"""Keyless stock fetching (OpenMontage #47/#49): NASA, Wikimedia Commons, Openverse, Internet Archive, LOC and the Met.
 
 HTTP goes through httpx with a short timeout, a User-Agent and a hard size cap on
 downloads. Real network access is opt-in via ``VICP_STOCK_LIVE=1`` so tests and
@@ -32,6 +32,15 @@ _ARCHIVE_METADATA = "https://archive.org/metadata"
 _ARCHIVE_DOWNLOAD = "https://archive.org/download"
 _ARCHIVE_MEDIA_TYPES = {"video": "movies", "image": "image", "audio": "audio"}
 _ARCHIVE_MEDIA_SUFFIXES = (".mp4", ".webm", ".mov", ".mkv", ".mp3", ".ogg", ".flac", ".wav", ".jpg", ".jpeg", ".png")
+_LOC_SEARCH = "https://www.loc.gov"
+_LOC_ITEM = "https://www.loc.gov/item"
+# The documented format endpoints: /photos/ for still images, /film-and-videos/ for moving ones.
+_LOC_FORMATS = {"image": "photos", "video": "film-and-videos"}
+_LOC_MEDIA_SUFFIXES = (".mp4", ".webm", ".mov", ".mp3", ".wav", ".jpg", ".jpeg", ".png", ".tif", ".tiff")
+_MET_API = "https://collectionapi.metmuseum.org/public/collection/v1"
+# v1/search was retired on 2026-10-01 in favour of the paginated v1.1 endpoint; object records stay on v1.
+_MET_SEARCH = "https://collectionapi.metmuseum.org/public/collection/v1.1/search"
+_MET_OBJECT = f"{_MET_API}/objects"
 
 
 def live_enabled(env: Mapping[str, str] | None = None) -> bool:
@@ -283,10 +292,183 @@ def download(
     return {"ok": True, "path": str(target), "bytes": written}
 
 
+def _absolute(url: Any) -> str:
+    """LOC image URLs can be protocol-relative (``//cdn.loc.gov/...``); make them https."""
+    text = str(url or "")
+    return "https:" + text if text.startswith("//") else text
+
+
+def _loc_images(item: Mapping[str, Any]) -> list[str]:
+    """The item's image URLs, in the order LOC lists them (largest first), as absolute URLs."""
+    raw = item.get("image_url") or []
+    if isinstance(raw, str):
+        raw = [raw]
+    return [url for url in (_absolute(value) for value in raw) if url]
+
+
+def loc_search(
+    query: str,
+    limit: int = 10,
+    media_type: str = "image",
+    *,
+    transport: httpx.BaseTransport | None = None,
+) -> list[StockHit]:
+    """Search the Library of Congress JSON API (no key).
+
+    ``media_type`` picks the documented format endpoint: ``image`` -> ``/photos/`` and
+    ``video`` -> ``/film-and-videos/``; other types fall back to ``/search/``. Each hit's
+    ``url`` is LOC's first image derivative (or the item page when there is none) and
+    ``extra["item_url"]`` is always the item page.
+    """
+    fmt = _LOC_FORMATS.get(media_type, "search")
+    params = {"q": query, "fo": "json", "c": str(max(1, min(limit, 100)))}
+    data = _get_json(f"{_LOC_SEARCH}/{fmt}/?{urllib.parse.urlencode(params)}", transport)
+    if not isinstance(data, dict):
+        return []
+    hits: list[StockHit] = []
+    for item in (data.get("results") or [])[:limit]:
+        if not isinstance(item, dict):
+            continue
+        images = _loc_images(item)
+        page = str(item.get("url") or item.get("id") or "")
+        hits.append(
+            StockHit(
+                source="loc",
+                title=str(item.get("title") or ""),
+                url=images[0] if images else page,
+                thumb=images[0] if images else None,
+                license="Public Domain",
+                extra={
+                    "item_url": page,
+                    "original_format": item.get("original_format"),
+                    "date": item.get("date"),
+                },
+            )
+        )
+    return hits
+
+
+def _loc_item_id(item_id: str) -> str:
+    """Accept ``2014717546`` or an item URL and return the bare id."""
+    path = urllib.parse.urlparse(item_id).path.rstrip("/")
+    return path.rsplit("/", 1)[-1] if path else item_id.strip("/")
+
+
+def loc_item_files(item_id: str, *, transport: httpx.BaseTransport | None = None) -> list[dict[str, Any]]:
+    """List an LOC item's downloadable files from its JSON record (no key)."""
+    data = _get_json(f"{_LOC_ITEM}/{urllib.parse.quote(_loc_item_id(item_id), safe='')}/?fo=json", transport)
+    if not isinstance(data, dict):
+        return []
+    files: list[dict[str, Any]] = []
+    for resource in data.get("resources") or []:
+        if not isinstance(resource, dict):
+            continue
+        for group in resource.get("files") or []:
+            for file in group if isinstance(group, list) else [group]:
+                if isinstance(file, dict) and file.get("url"):
+                    files.append(file)
+    return files
+
+
+def _loc_rank(file: Mapping[str, Any]) -> int:
+    """Preference order of an LOC file: video first, then audio, then images."""
+    url = str(file.get("url") or "").lower()
+    for rank, suffix in enumerate(_LOC_MEDIA_SUFFIXES):
+        if url.endswith(suffix):
+            return rank
+    return len(_LOC_MEDIA_SUFFIXES)
+
+
+def loc_fetch(
+    item_id: str,
+    dest: str | Path,
+    max_bytes: int = 200 * 1024 * 1024,
+    *,
+    transport: httpx.BaseTransport | None = None,
+) -> dict[str, Any]:
+    """Download an LOC item's best media file (video, audio or image) to ``dest``."""
+    files = [
+        file for file in loc_item_files(item_id, transport=transport) if _loc_rank(file) < len(_LOC_MEDIA_SUFFIXES)
+    ]
+    if not files:
+        return {"ok": False, "error": "no downloadable media file"}
+    picked = min(files, key=_loc_rank)
+    raw_size = picked.get("size")
+    if isinstance(raw_size, int | str) and str(raw_size).isdigit() and int(raw_size) > max_bytes:
+        return {"ok": False, "error": "size cap exceeded"}
+    return download(str(picked["url"]), dest, max_bytes, transport=transport)
+
+
+def _met_object(object_id: int | str, transport: httpx.BaseTransport | None = None) -> dict[str, Any]:
+    """One Met object record by id; ``{}`` when live access is off or the request fails."""
+    data = _get_json(f"{_MET_OBJECT}/{urllib.parse.quote(str(object_id), safe='')}", transport)
+    return data if isinstance(data, dict) else {}
+
+
+def met_search(
+    query: str,
+    limit: int = 10,
+    media_type: str = "image",
+    *,
+    transport: httpx.BaseTransport | None = None,
+) -> list[StockHit]:
+    """Search the Met Museum's open-access collection (no key).
+
+    The search endpoint returns object ids only, so each hit costs one object lookup.
+    Only ``media_type="image"`` has records in this API; other types return nothing.
+    """
+    if media_type != "image":
+        return []
+    params = {"q": query, "hasImages": "true", "limit": str(max(1, min(limit, 100))), "offset": "0"}
+    data = _get_json(f"{_MET_SEARCH}?{urllib.parse.urlencode(params)}", transport)
+    if not isinstance(data, dict):
+        return []
+    hits: list[StockHit] = []
+    for object_id in (data.get("objectIDs") or [])[:limit]:
+        obj = _met_object(object_id, transport)
+        if not obj:
+            continue
+        image = str(obj.get("primaryImage") or "")
+        thumb = str(obj.get("primaryImageSmall") or "")
+        hits.append(
+            StockHit(
+                source="met",
+                title=str(obj.get("title") or ""),
+                url=image or str(obj.get("objectURL") or ""),
+                thumb=thumb or None,
+                license="Public Domain" if obj.get("isPublicDomain") else "Met Open Access (check rights)",
+                extra={
+                    "object_id": obj.get("objectID"),
+                    "artist": obj.get("artistDisplayName"),
+                    "date": obj.get("objectDate"),
+                    "object_url": obj.get("objectURL"),
+                },
+            )
+        )
+    return hits
+
+
+def met_fetch(
+    object_id: int | str,
+    dest: str | Path,
+    max_bytes: int = 200 * 1024 * 1024,
+    *,
+    transport: httpx.BaseTransport | None = None,
+) -> dict[str, Any]:
+    """Download an object's primary image (the Met API exposes direct file URLs)."""
+    obj = _met_object(object_id, transport)
+    url = str(obj.get("primaryImage") or obj.get("primaryImageSmall") or "")
+    if not url:
+        return {"ok": False, "error": "no downloadable image"}
+    return download(url, dest, max_bytes, transport=transport)
+
+
 def search_all(query: str, limit: int = 10) -> list[StockHit]:
     """Search every archive with a real client, in source order (live access only)."""
     hits = nasa_search(query, limit)
     hits += wikimedia_search(query, limit)
     hits += openverse_search(query, limit)
     hits += archive_org_search(query, limit)
+    hits += loc_search(query, limit)
+    hits += met_search(query, limit)
     return hits

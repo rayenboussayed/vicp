@@ -40,6 +40,40 @@
       </div>
     </div>
   </div>
+  <div class="grid grid-cols-1 xl:grid-cols-2 gap-4">
+    <section class="rounded border border-base-300 p-2 space-y-2" aria-labelledby="compare-title">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 id="compare-title" class="text-xs uppercase opacity-60">Before / after</h2>
+        <div class="flex flex-wrap items-center gap-2">
+          <label class="btn btn-xs" for="compare-before-file">Load original</label>
+          <input id="compare-before-file" type="file" accept="image/*" class="sr-only" />
+          <label class="btn btn-xs" for="compare-after-file">Load graded</label>
+          <input id="compare-after-file" type="file" accept="image/*" class="sr-only" />
+        </div>
+      </div>
+      <div id="compare-stage" class="relative aspect-video overflow-hidden rounded border border-base-300 bg-base-200 select-none touch-none">
+        <img id="compare-after" class="absolute inset-0 h-full w-full object-contain" alt="Graded frame" draggable="false" hidden />
+        <img id="compare-before" class="absolute inset-0 h-full w-full object-contain" alt="Original frame" draggable="false" hidden />
+        <div id="compare-divider" class="absolute inset-y-0 left-1/2 w-0.5 -translate-x-1/2 bg-primary" aria-hidden="true">
+          <span data-split-badge class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary px-2 py-0.5 text-[10px] font-semibold text-primary-content">50%</span>
+        </div>
+      </div>
+      <label class="label" for="compare-split">Split position</label>
+      <input id="compare-split" type="range" min="0" max="100" step="1" value="50" class="range range-sm w-full"
+        aria-valuetext="50 percent" />
+      <p id="compare-status" class="min-h-4 text-xs" role="status" aria-live="polite">Load the original and the graded export to compare them.</p>
+    </section>
+
+    <section class="rounded border border-base-300 p-2 space-y-2" aria-labelledby="lut-title">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 id="lut-title" class="text-xs uppercase opacity-60">LUT library</h2>
+        <button type="button" id="lut-refresh" class="btn btn-xs">Refresh</button>
+      </div>
+      <p id="lut-status" class="min-h-4 text-xs" role="status" aria-live="polite">Scanning the LUT folder…</p>
+      <ul id="lut-list" class="flex flex-col gap-1" aria-label="Available LUTs"></ul>
+      <p id="lut-empty" class="text-sm opacity-60" hidden>No LUT files found.</p>
+    </section>
+  </div>
   <pre id="out" class="text-xs bg-base-200 p-2 rounded mt-2"></pre>
 </section>
 <script>
@@ -107,4 +141,5 @@ async function applyCurve() {
 }
 async function loadImage() { await runScopes(); }
 </script>
+<script src="/static/color_compare.js" defer></script>
 {% endblock %}

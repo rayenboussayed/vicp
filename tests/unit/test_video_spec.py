@@ -73,6 +73,10 @@ def _write(path: Path, data: bytes = b"x") -> Path:
     return path
 
 
+def _write_text(path: Path, text: str) -> Path:
+    return _write(path, text.encode("utf-8"))
+
+
 def _write_lottie(path: Path, data: dict[str, Any] | None = None) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(TINY_LOTTIE if data is None else data), encoding="utf-8")
@@ -299,6 +303,107 @@ def test_get_lottie_returns_none_for_unusable_json(tmp_path: Path) -> None:
 def test_lottie_duration_is_the_animation_length_in_seconds() -> None:
     anim = parse_lottie({**TINY_LOTTIE, "fr": 25, "ip": 10, "op": 60})
     assert lottie_duration(anim) == 2.0
+
+
+# ------------------------------------------------------------------------------- subtitle phrase
+
+SUBS_SRT = """\
+1
+00:00:00,000 --> 00:00:02,000
+First line
+
+2
+00:00:02,500 --> 00:00:04,000
+Second line
+"""
+
+SUBS_VTT = """\
+WEBVTT
+
+00:00:00.000 --> 00:00:02.000
+First line
+
+00:00:02.500 --> 00:00:04.000
+Second line
+"""
+
+LONG_BASE = replace(BASE, duration_s=5.0)  # a context long enough to reach the second cue
+
+
+def test_get_subtitle_phrase_at_a_cue(tmp_path: Path) -> None:
+    media = tmp_path / "media"
+    _write_text(media / "subs.srt", SUBS_SRT)
+    _write_text(media / "subs.vtt", SUBS_VTT)
+    ctx = frame_context(LONG_BASE, 15, media_dir=str(media))  # 0.5 s
+    assert ctx.get_subtitle_phrase("subs.srt") == "First line"
+    assert ctx.get_subtitle_phrase("subs.vtt") == "First line"
+    assert ctx.get_subtitle_phrase("subs", frame=75) == "Second line"  # 2.5 s
+
+
+def test_get_subtitle_phrase_between_cues_uses_the_lookahead(tmp_path: Path) -> None:
+    media = tmp_path / "media"
+    _write_text(media / "subs.srt", SUBS_SRT)
+    ctx = frame_context(LONG_BASE, 66, media_dir=str(media))  # 2.2 s: in the gap between the cues
+    assert ctx.get_subtitle_phrase("subs") == "Second line"  # the default 1.5 s reaches 2.5 s
+    assert ctx.get_subtitle_phrase("subs", lookahead_s=0.1) is None  # stops at 2.3 s
+
+
+def test_get_subtitle_phrase_without_lookahead_between_cues_is_none(tmp_path: Path) -> None:
+    media = tmp_path / "media"
+    _write_text(media / "subs.srt", SUBS_SRT)
+    ctx = frame_context(LONG_BASE, 66, media_dir=str(media))
+    assert ctx.get_subtitle_phrase("subs", lookahead_s=0) is None
+    assert ctx.get_subtitle_phrase("subs", lookahead_s=-5) is None  # negatives clamp to 0
+
+
+def test_get_subtitle_phrase_joins_the_cues_in_the_window(tmp_path: Path) -> None:
+    media = tmp_path / "media"
+    _write_text(
+        media / "split.vtt",
+        "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHello\n\n00:00:01.200 --> 00:00:02.000\nworld\n",
+    )
+    ctx = frame_context(BASE, 15, media_dir=str(media))  # 0.5 s
+    assert ctx.get_subtitle_phrase("split") == "Hello world"
+
+
+def test_get_subtitle_phrase_defaults_to_the_context_frame(tmp_path: Path) -> None:
+    media = tmp_path / "media"
+    _write_text(media / "subs.srt", SUBS_SRT)
+    ctx = frame_context(LONG_BASE, 15, media_dir=str(media))  # 0.5 s
+    assert ctx.get_subtitle_phrase("subs") == ctx.get_subtitle_phrase("subs", 15)
+    assert ctx.get_subtitle_phrase("subs") == "First line"
+    assert ctx.get_subtitle_phrase("subs", frame=75) == "Second line"
+
+
+def test_get_subtitle_phrase_returns_none_when_missing_or_without_media_dir(tmp_path: Path) -> None:
+    media = tmp_path / "media"
+    _write_text(media / "subs.srt", SUBS_SRT)
+    ctx = frame_context(BASE, 0, media_dir=str(media))
+    assert ctx.get_subtitle_phrase("missing") is None
+    assert frame_context(BASE, 0).get_subtitle_phrase("subs") is None
+
+
+def test_get_subtitle_phrase_rejects_traversal_and_absolute(tmp_path: Path) -> None:
+    media = tmp_path / "media"
+    media.mkdir()
+    secret = _write_text(tmp_path / "secret.srt", SUBS_SRT)
+    ctx = frame_context(BASE, 0, media_dir=str(media))
+    assert ctx.get_subtitle_phrase("../secret.srt") is None
+    assert ctx.get_subtitle_phrase("sub/../secret.srt") is None
+    assert ctx.get_subtitle_phrase("..") is None
+    assert ctx.get_subtitle_phrase(str(secret)) is None  # posix absolute
+    assert ctx.get_subtitle_phrase("C:\\secret.srt") is None  # windows absolute
+
+
+def test_get_subtitle_phrase_returns_none_for_unusable_files(tmp_path: Path) -> None:
+    media = tmp_path / "media"
+    _write(media / "binary.srt", b"\xff\xfe\x00not utf-8")
+    _write_text(media / "empty.srt", "")
+    _write_text(media / "plain.srt", "no timings here\n")
+    ctx = frame_context(BASE, 0, media_dir=str(media))
+    assert ctx.get_subtitle_phrase("binary") is None
+    assert ctx.get_subtitle_phrase("empty") is None
+    assert ctx.get_subtitle_phrase("plain") is None
 
 
 def test_text_context_includes_frame_metadata() -> None:
