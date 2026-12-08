@@ -262,3 +262,81 @@ def test_library_v2_endpoints() -> None:
     assert routes_endpoint()["routes"]
     d = ducking_plan_endpoint(DuckingBody(voice_segments=[(1.0, 2.0)], total_s=5.0))
     assert d["points"] and "sidechaincompress" in d["filter"]
+
+
+def test_editor_state_endpoints() -> None:
+    from vicp.server.web.editors import (
+        EditorSelectionBody,
+        EditorStateBody,
+        editor_state_select,
+        editor_state_transport,
+    )
+
+    playing = editor_state_transport(EditorStateBody(duration_f=120), action="play")
+    assert playing["transport"]["playing"] is True
+    assert playing["transport"]["duration_f"] == 120
+
+    paused = editor_state_transport(EditorStateBody(duration_f=120), action="pause")
+    assert paused["transport"]["playing"] is False
+
+    sought = editor_state_transport(EditorStateBody(duration_f=120, frame=999), action="seek")
+    assert sought["transport"]["position_f"] == 120  # clamped
+
+    rated = editor_state_transport(EditorStateBody(duration_f=120, rate=1.5), action="rate")
+    assert rated["transport"]["rate"] == 1.5
+
+    selected = editor_state_select(EditorSelectionBody(clip_ids=["c1", "c2"], scene_id="s1"))
+    assert selected["selection"]["clip_ids"] == ["c1", "c2"]
+    assert selected["selection"]["scene_id"] == "s1"
+
+
+def test_media_tools_endpoints(tmp_path: Path) -> None:
+    from vicp.server.web.editors import (
+        BeautyBody,
+        ChromaKeyBody,
+        FaceTrackBody,
+        MulticamBody,
+        PluginBody,
+        ProxyBody,
+        beauty_endpoint,
+        chroma_key_endpoint,
+        commands_search_endpoint,
+        face_track_endpoint,
+        multicam_endpoint,
+        plugin_discover_endpoint,
+        proxy_endpoint,
+    )
+
+    keyed = chroma_key_endpoint(ChromaKeyBody())
+    assert "chromakey" in keyed["filter"] and "despill" in keyed["filter"]
+
+    assert "smartblur" in beauty_endpoint(BeautyBody())["filter"]
+
+    proxy = proxy_endpoint(ProxyBody(source_width=3840, source_height=2160, preset="half"))
+    assert proxy["height"] == 720 and proxy["width"] % 2 == 0
+
+    cam = multicam_endpoint(
+        MulticamBody(
+            angles=[{"name": "a", "duration_s": 20.0}, {"name": "b", "duration_s": 20.0}],
+            duration_s=20.0,
+            switch_every_s=5.0,
+        )
+    )
+    assert cam["switches"] and cam["errors"] == []
+
+    tracked = face_track_endpoint(
+        FaceTrackBody(detections=[[{"x": 10, "y": 10, "w": 20, "h": 20}], [{"x": 11, "y": 10, "w": 20, "h": 20}]])
+    )
+
+    assert len(tracked["tracks"]) == 1
+
+    plugin_dir = tmp_path / "plug" / "demo"
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / "plugin.json").write_text(
+        '{"name": "demo", "version": "1.0.0", "kind": "effect", "entry": "index.js", "capabilities": ["fx"]}',
+        encoding="utf-8",
+    )
+    found = plugin_discover_endpoint(PluginBody(directory=str(tmp_path / "plug")))
+    assert [p["name"] for p in found["plugins"]] == ["demo"]
+
+    assert commands_search_endpoint("undo")["commands"]

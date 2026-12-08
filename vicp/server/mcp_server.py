@@ -1188,6 +1188,126 @@ def build_server(svc: Service) -> MCPServer:
         missing = await asyncio.to_thread(validate_required, env, required or [])
         return _jsonable({"env": env, "missing": missing})  # type: ignore[no-any-return]
 
+    @tool
+    async def editor_state(
+        duration_f: int = 300, action: str = "play", frame: int = 0, rate: float = 1.0
+    ) -> dict[str, Any]:
+        """Transport/selection state of an editor session (play, pause, seek, rate, select, undo, redo)."""
+        from ..core.editor_state import (
+            new_state,
+            pause,
+            play,
+            redo,
+            seek,
+            select,
+            set_rate,
+            to_dict,
+            undo,
+        )
+
+        state = new_state(duration_f)
+        label: str | None = None
+        match action:
+            case "play":
+                state = play(state)
+            case "pause":
+                state = pause(state)
+            case "seek":
+                state = seek(state, frame)
+            case "rate":
+                state = set_rate(state, rate)
+            case "select":
+                state = select(state, layer_ids=[f"layer_{frame}"])
+            case "undo":
+                state, label = undo(state)
+            case "redo":
+                state, label = redo(state)
+        return _jsonable({**to_dict(state), "undo_label": label})  # type: ignore[no-any-return]
+
+    @tool
+    async def chroma_key_filter(
+        color: tuple[int, int, int] = (0, 255, 0), similarity: float = 0.1, blend: float = 0.1, despill: float = 0.5
+    ) -> dict[str, Any]:
+        """Build the ffmpeg chroma-key + despill filter for green/blue screen footage."""
+        from ..core.chroma_key import ffmpeg_filter, plan, to_dict
+
+        p = await asyncio.to_thread(plan, color, similarity, blend, despill)
+        return _jsonable({"filter": ffmpeg_filter(p), "plan": to_dict(p)})  # type: ignore[no-any-return]
+
+    @tool
+    async def beauty_filter(
+        smoothing: float = 0.4, sharpen: float = 0.2, brightness: float = 0.0, warmth: float = 0.0
+    ) -> dict[str, Any]:
+        """Build a beauty/skin-smoothing ffmpeg filter chain."""
+        from ..core.beauty import ffmpeg_filter, plan
+
+        p = await asyncio.to_thread(plan, smoothing, sharpen, brightness, warmth)
+        return _jsonable({"filter": ffmpeg_filter(p)})  # type: ignore[no-any-return]
+
+    @tool
+    async def proxy_plan(source_width: int, source_height: int, preset: str = "half") -> dict[str, Any]:
+        """Plan a proxy render (resolution, codec) for an editor source."""
+        from ..core.proxy_media import plan as proxy_plan_spec
+        from ..core.proxy_media import to_dict
+
+        spec = await asyncio.to_thread(proxy_plan_spec, source_width, source_height, preset)
+        return _jsonable(to_dict(spec))  # type: ignore[no-any-return]
+
+    @tool
+    async def multicam_plan(
+        angles: list[dict[str, Any]], duration_s: float, switch_every_s: float = 8.0
+    ) -> dict[str, Any]:
+        """Plan a multicam angle switch timeline."""
+        from ..core.multicam import Angle, plan_switches, to_dict, validate
+
+        parsed = [
+            Angle(
+                name=str(a.get("name", "")),
+                offset_s=float(a.get("offset_s", 0.0)),
+                duration_s=float(a.get("duration_s", duration_s)),
+            )
+            for a in angles
+        ]
+        plan = await asyncio.to_thread(plan_switches, parsed, duration_s, switch_every_s)
+        return _jsonable({**to_dict(plan), "errors": validate(plan)})  # type: ignore[no-any-return]
+
+    @tool
+    async def face_tracks(detections: list[list[dict[str, float]]]) -> dict[str, Any]:
+        """Track face boxes across frames with greedy IoU association."""
+        from ..core.face_tracking import Box, to_dict, track_faces
+
+        boxes = [
+            [
+                Box(
+                    x=d.get("x", 0.0),
+                    y=d.get("y", 0.0),
+                    w=d.get("w", 0.0),
+                    h=d.get("h", 0.0),
+                    score=d.get("score", 1.0),
+                )
+                for d in frame
+            ]
+            for frame in detections
+        ]
+        tracks = await asyncio.to_thread(track_faces, boxes)
+        return _jsonable({"tracks": to_dict(tracks)})  # type: ignore[no-any-return]
+
+    @tool
+    async def plugin_discover(directory: str) -> dict[str, Any]:
+        """Discover plugin manifests (plugin.json) under a directory."""
+        from ..core.plugin_manifest import discover, to_dict
+
+        found = await asyncio.to_thread(discover, directory)
+        return _jsonable({"plugins": [to_dict(m) for m in found]})  # type: ignore[no-any-return]
+
+    @tool
+    async def editor_commands(query: str = "") -> dict[str, Any]:
+        """List or search the editor command palette registry."""
+        from ..core.editor_commands import COMMANDS, search, to_dict
+
+        hits = await asyncio.to_thread(search, query) if query else COMMANDS
+        return _jsonable({"commands": [to_dict(c) for c in hits]})  # type: ignore[no-any-return]
+
     # ---------------------------------------------------------------------------------------------- server
     @tool
     async def server_status() -> dict[str, Any]:

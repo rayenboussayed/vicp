@@ -1007,3 +1007,144 @@ def env_parse_endpoint(body: EnvKeysBody) -> dict[str, Any]:
 
     env = parse_env(body.text)
     return {"env": env, "missing": (validate_required(env, body.required) if body.required else [])}
+
+
+class EditorStateBody(BaseModel):
+    duration_f: int = 300
+    frame: int | None = None
+    rate: float | None = None
+
+
+@router.post("/state/transport")
+def editor_state_transport(body: EditorStateBody, action: str = "play") -> dict[str, Any]:
+    from ...core.editor_state import new_state, pause, play, seek, set_rate, to_dict
+
+    state = new_state(body.duration_f)
+    match action:
+        case "play":
+            state = play(state)
+        case "pause":
+            state = pause(state)
+        case "seek":
+            state = seek(state, body.frame or 0)
+        case "rate":
+            state = set_rate(state, body.rate or 1.0)
+    return to_dict(state)
+
+
+class EditorSelectionBody(BaseModel):
+    layer_ids: list[str] | None = None
+    clip_ids: list[str] | None = None
+    scene_id: str | None = None
+    duration_f: int = 300
+
+
+@router.post("/state/select")
+def editor_state_select(body: EditorSelectionBody) -> dict[str, Any]:
+    from ...core.editor_state import new_state, select, to_dict
+
+    state = select(new_state(body.duration_f), layer_ids=body.layer_ids, clip_ids=body.clip_ids, scene_id=body.scene_id)
+    return to_dict(state)
+
+
+class ChromaKeyBody(BaseModel):
+    color: tuple[int, int, int] = (0, 255, 0)
+    similarity: float = 0.1
+    blend: float = 0.1
+    despill: float = 0.5
+
+
+@router.post("/key/chroma")
+def chroma_key_endpoint(body: ChromaKeyBody) -> dict[str, Any]:
+    from ...core.chroma_key import ffmpeg_filter, plan, to_dict
+
+    p = plan(color=body.color, similarity=body.similarity, blend=body.blend, despill=body.despill)
+    return {"filter": ffmpeg_filter(p), "plan": to_dict(p)}
+
+
+class BeautyBody(BaseModel):
+    smoothing: float = 0.4
+    sharpen: float = 0.2
+    brightness: float = 0.0
+    warmth: float = 0.0
+
+
+@router.post("/beauty/filter")
+def beauty_endpoint(body: BeautyBody) -> dict[str, Any]:
+    from ...core.beauty import ffmpeg_filter, plan
+
+    p = plan(smoothing=body.smoothing, sharpen=body.sharpen, brightness=body.brightness, warmth=body.warmth)
+    return {"filter": ffmpeg_filter(p)}
+
+
+class ProxyBody(BaseModel):
+    source_width: int
+    source_height: int
+    preset: str = "half"
+
+
+@router.post("/proxy/plan")
+def proxy_endpoint(body: ProxyBody) -> dict[str, Any]:
+    from ...core.proxy_media import plan as proxy_plan
+    from ...core.proxy_media import to_dict
+
+    return to_dict(proxy_plan(body.source_width, body.source_height, body.preset))
+
+
+class MulticamBody(BaseModel):
+    angles: list[dict[str, Any]]
+    duration_s: float
+    switch_every_s: float = 8.0
+
+
+@router.post("/multicam/plan")
+def multicam_endpoint(body: MulticamBody) -> dict[str, Any]:
+    from ...core.multicam import Angle, plan_switches, to_dict, validate
+
+    angles = [
+        Angle(
+            name=str(a.get("name", "")),
+            offset_s=float(a.get("offset_s", 0.0)),
+            duration_s=float(a.get("duration_s", body.duration_s)),
+        )
+        for a in body.angles
+    ]
+    plan = plan_switches(angles, body.duration_s, body.switch_every_s)
+    return {**to_dict(plan), "errors": validate(plan)}
+
+
+class FaceTrackBody(BaseModel):
+    detections: list[list[dict[str, float]]]
+
+
+@router.post("/faces/track")
+def face_track_endpoint(body: FaceTrackBody) -> dict[str, Any]:
+    from ...core.face_tracking import Box, to_dict, track_faces
+
+    detections = [
+        [
+            Box(x=d.get("x", 0.0), y=d.get("y", 0.0), w=d.get("w", 0.0), h=d.get("h", 0.0), score=d.get("score", 1.0))
+            for d in frame
+        ]
+        for frame in body.detections
+    ]
+    return {"tracks": to_dict(track_faces(detections))}
+
+
+class PluginBody(BaseModel):
+    directory: str
+
+
+@router.post("/plugins/discover")
+def plugin_discover_endpoint(body: PluginBody) -> dict[str, Any]:
+    from ...core.plugin_manifest import discover, to_dict
+
+    return {"plugins": [to_dict(m) for m in discover(body.directory)]}
+
+
+@router.get("/commands/search")
+def commands_search_endpoint(q: str = "") -> dict[str, Any]:
+    from ...core.editor_commands import COMMANDS, search, to_dict
+
+    hits = search(q) if q else COMMANDS
+    return {"commands": [to_dict(c) for c in hits]}
