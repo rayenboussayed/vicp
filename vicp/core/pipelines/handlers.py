@@ -273,8 +273,19 @@ def hybrid_source_ingest_handler(cp: Checkpoint) -> StageResult:
 
 
 def hybrid_support_visuals_handler(cp: Checkpoint) -> StageResult:
+    from vicp.core.stock_search import plan_search
+
     scenes = cp.data.get("source_ingest", {}).get("scenes", 0)
-    cp.data["support_visuals"] = [{"scene": i, "graphic": f"overlay_{i}.png"} for i in range(min(scenes, 4))]
+    topic = cp.data.get("topic", "topic")
+    queries = plan_search(topic, "video")
+    cp.data["support_visuals"] = [
+        {
+            "scene": i,
+            "graphic": f"overlay_{i}.png",
+            "source": (queries[i % len(queries)].source if queries else "local"),
+        }
+        for i in range(min(scenes, 4))
+    ]
     return StageResult(stage="support_visuals", ok=True, data=cp.data)
 
 
@@ -371,14 +382,29 @@ CLIP_FACTORY_HANDLERS: dict[str, Any] = {
 
 
 def localization_transcribe_handler(cp: Checkpoint) -> StageResult:
+    from vicp.core.localize import validate_locale
+
     source = cp.data.get("source", "source.mp4")
-    cp.data["transcribe"] = {"source": source, "language": "en", "segments": 12}
+    src_lang = cp.data.get("source_language", "en")
+    if not validate_locale(src_lang):
+        return StageResult(stage="transcribe", ok=False, message=f"unknown source language {src_lang}")
+    cp.data["transcribe"] = {"source": source, "language": src_lang, "segments": 12}
     return StageResult(stage="transcribe", ok=True, data=cp.data)
 
 
 def localization_translate_handler(cp: Checkpoint) -> StageResult:
+    from vicp.core.localize import plan_localization, validate_locale
+
+    source_lang = cp.data.get("transcribe", {}).get("language", "en")
     target = cp.data.get("target_language", "es")
-    cp.data["translate"] = {"target": target, "segments": cp.data.get("transcribe", {}).get("segments", 0)}
+    if not validate_locale(target):
+        return StageResult(stage="translate", ok=False, message=f"unknown target language {target}")
+    plan = plan_localization(source_lang, [target], dub=cp.data.get("dub", True))
+    cp.data["translate"] = {
+        "plan": plan.__dict__,
+        "target": target,
+        "segments": cp.data.get("transcribe", {}).get("segments", 0),
+    }
     return StageResult(stage="translate", ok=True, data=cp.data)
 
 

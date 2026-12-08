@@ -868,3 +868,142 @@ def film_html_overrides_endpoint(body: FilmHtmlBody) -> dict[str, Any]:
     from ...core.film_html import extract_overrides
 
     return extract_overrides(body.html)
+
+
+class ScoringBody(BaseModel):
+    provider: str
+    dims: dict[str, float]
+    weights: dict[str, float] | None = None
+
+
+@router.post("/scoring/score")
+def scoring_endpoint(body: ScoringBody) -> dict[str, Any]:
+    from ...core.scoring import ScoreWeights, explain, score_provider
+
+    w = ScoreWeights(**body.weights) if body.weights else None
+    s = score_provider(body.provider, body.dims, w)
+    return {"provider": s.provider, "total": s.total, "explanation": explain(s), "score": s.__dict__}
+
+
+class SelectorsBody(BaseModel):
+    capability: str
+    available: list[str]
+    user_pref: str | None = None
+
+
+@router.post("/selectors/select")
+def selectors_select_endpoint(body: SelectorsBody) -> dict[str, Any]:
+    from ...core.selectors import select
+
+    return {"selected": select(body.capability, body.available, user_pref=body.user_pref)}
+
+
+@router.get("/selectors/capabilities")
+def selectors_capabilities_endpoint() -> dict[str, Any]:
+    from ...core.selectors import list_capabilities
+
+    return {"capabilities": list_capabilities()}
+
+
+class BudgetModesBody(BaseModel):
+    mode: str
+    spent_usd: float
+    budget_usd: float
+    action_cost_usd: float
+
+
+@router.post("/budget/modes/decide")
+def budget_modes_endpoint(body: BudgetModesBody) -> dict[str, Any]:
+    from ...core.budget_modes import decide, mode_from_str
+
+    d = decide(mode_from_str(body.mode), body.spent_usd, body.budget_usd, body.action_cost_usd)
+    return d.__dict__
+
+
+class SlideshowRiskBody(BaseModel):
+    dims: dict[str, float]
+
+
+@router.post("/risk/slideshow")
+def slideshow_risk_score_endpoint(body: SlideshowRiskBody) -> dict[str, Any]:
+    from ...core.slideshow_risk import score, to_dict
+
+    return to_dict(score(body.dims))
+
+
+class CostLogBody(BaseModel):
+    provider: str
+    capability: str
+    amount_usd: float
+    note: str = ""
+
+
+@router.post("/cost/log")
+def cost_log_endpoint(body: CostLogBody) -> dict[str, Any]:
+    from pathlib import Path
+
+    from ...core.cost_log import CostEntry, CostLog
+
+    log = CostLog(Path("/tmp/vicp-costlog.json"))  # noqa: S108
+    entry = CostEntry(provider=body.provider, capability=body.capability, amount_usd=body.amount_usd, note=body.note)
+    log.append(entry)
+    return {"total_usd": log.total_usd(), "by_provider": log.by_provider(), "by_capability": log.by_capability()}
+
+
+class RuntimeLockBody(BaseModel):
+    runtime: str
+    locked_by: str = "system"
+
+
+@router.post("/runtime/lock")
+def runtime_lock_endpoint(body: RuntimeLockBody) -> dict[str, Any]:
+    from pathlib import Path
+
+    from ...core.runtime_lock import RuntimeLockStore
+
+    store = RuntimeLockStore(Path("/tmp/vicp-runtime.json"))  # noqa: S108
+    lock = store.lock(body.runtime, body.locked_by)
+    return lock.__dict__
+
+
+@router.get("/runtime/lock")
+def runtime_lock_get_endpoint() -> dict[str, Any]:
+    from pathlib import Path
+
+    from ...core.runtime_lock import RuntimeLockStore
+
+    store = RuntimeLockStore(Path("/tmp/vicp-runtime.json"))  # noqa: S108
+    lock = store.get()
+    return {"locked": store.is_locked(), "lock": (lock.__dict__ if lock else None)}
+
+
+class ProfileListQuery(BaseModel):
+    name: str
+
+
+@router.get("/profiles/list")
+def profiles_list_endpoint() -> dict[str, Any]:
+    from ...core.profile_list import list_profiles
+
+    return {"profiles": list_profiles()}
+
+
+@router.post("/profiles/get")
+def profiles_get_endpoint(body: ProfileListQuery) -> dict[str, Any]:
+    from ...core.profile_list import get_profile
+
+    p = get_profile(body.name)
+    return {"profile": (p.__dict__ if p else None)}
+
+
+class EnvKeysBody(BaseModel):
+    text: str
+    required: list[str] | None = None
+
+
+@router.post("/env/parse")
+def env_parse_endpoint(body: EnvKeysBody) -> dict[str, Any]:
+    from ...core.env_keys import parse_env, validate_required
+
+    env = parse_env(body.text)
+    return {"env": env, "missing": (validate_required(env, body.required) if body.required else [])}

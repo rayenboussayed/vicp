@@ -9,9 +9,11 @@ import pytest
 
 from vicp.core.audio_enhance import enhance
 from vicp.core.audio_mixer import MixPlan, Track
+from vicp.core.budget_modes import BudgetDecision, BudgetMode, decide, is_over_budget, mode_from_str
 from vicp.core.caption_styles import STYLES, CaptionStyle, get_style, list_styles, resolve_size, to_ass_header
 from vicp.core.chapters import Chapter, build_chapters, format_timestamp, validate_chapters, youtube_timestamps
 from vicp.core.color_grade import apply_lut
+from vicp.core.cost_log import CostEntry, CostLog
 from vicp.core.cost_tracker import CostTracker
 from vicp.core.decision_log import Decision, DecisionLog
 from vicp.core.delivery_promise import classify_promise, validate_promise
@@ -40,6 +42,7 @@ from vicp.core.palettes import (
 from vicp.core.playback import ClipTransform
 from vicp.core.publish_log import PublishEntry, PublishLog
 from vicp.core.reframe import plan_reframe
+from vicp.core.selectors import FALLBACKS, FallbackChain, find_fallback, list_capabilities, register, select
 from vicp.core.shot_list import Shot, parse_shot_list, to_markdown, total_duration
 from vicp.core.shot_validator import ShotValidation, fix_shot, validate_shot, validate_shot_list
 from vicp.core.silence_cutter import cut_plan
@@ -78,6 +81,49 @@ def test_media_profiles() -> None:
     assert prof.width == 1080
     args = prof.ffmpeg_output_args()
     assert "-c:v" in args
+
+
+def test_profile_list() -> None:
+    from vicp.core.profile_list import (
+        PROFILES,
+        Profile,
+        ffmpeg_output_args,
+        get_profile,
+        list_profiles,
+        validate_profile,
+    )
+
+    expected = {
+        "youtube_1080p",
+        "youtube_4k",
+        "youtube_shorts",
+        "instagram_reels",
+        "instagram_feed",
+        "tiktok",
+        "linkedin",
+        "cinematic_21_9",
+    }
+    assert len(PROFILES) >= 8
+    assert set(expected) <= set(PROFILES)
+    assert list_profiles() == sorted(PROFILES)
+    assert set(list_profiles()) == set(expected)
+    for name in expected:
+        profile = PROFILES[name]
+        assert isinstance(profile, Profile)
+        assert profile.name == name
+        assert validate_profile(profile) == []
+    assert get_profile("tiktok") is PROFILES["tiktok"]
+    assert get_profile("missing") is None
+    args = ffmpeg_output_args(PROFILES["youtube_1080p"])
+    assert isinstance(args, list)
+    assert "-c:v" in args
+    assert PROFILES["youtube_1080p"].codec in args
+    bad = Profile("", 0, 0, 0, "", "", -1, -1.0, -1.0, "")
+    errors = validate_profile(bad)
+    assert errors
+    assert any("name" in e for e in errors)
+    assert any("width" in e for e in errors)
+    assert any("codec" in e for e in errors)
 
 
 def test_decision_log() -> None:
@@ -2134,6 +2180,24 @@ def test_publish_log() -> None:
         assert log.count() == 0
 
 
+def test_cost_log() -> None:
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as d:
+        log = CostLog(Path(d) / "cost.json")
+        log.append(CostEntry(provider="openai", capability="tts", amount_usd=0.1))
+        log.append(CostEntry(provider="openai", capability="image", amount_usd=0.2))
+        log.append(CostEntry(provider="replicate", capability="tts", amount_usd=0.05))
+        assert len(log.read()) == 3
+        assert log.total_usd() == pytest.approx(0.35)
+        assert log.by_provider() == {"openai": pytest.approx(0.3), "replicate": pytest.approx(0.05)}
+        assert log.by_capability() == {"tts": pytest.approx(0.15), "image": pytest.approx(0.2)}
+        log.clear()
+        assert log.read() == []
+        assert log.total_usd() == 0.0
+
+
 def test_version_diff() -> None:
     from vicp.core.version_diff import VersionDiff, diff_content, diff_versions, summarize
 
@@ -2455,3 +2519,258 @@ def test_film_html_roundtrip() -> None:
     ov = extract_overrides(html)
     assert ov.get("version") == 1
     assert extract_overrides("<html></html>") == {}
+
+
+def test_budget_modes() -> None:
+    # observe: always allowed even when over
+    d = decide(BudgetMode.OBSERVE, 10.0, 5.0, 1.0)
+    assert isinstance(d, BudgetDecision)
+    assert d.allowed is True
+    assert d.mode == BudgetMode.OBSERVE
+
+    # warn: allowed, reason set when over
+    d2 = decide(BudgetMode.WARN, 4.0, 5.0, 2.0)
+    assert d2.allowed is True
+    assert d2.reason != ""
+    d3 = decide(BudgetMode.WARN, 1.0, 5.0, 1.0)
+    assert d3.allowed is True
+    assert d3.reason == ""
+
+    # cap: blocked when over
+    d4 = decide(BudgetMode.CAP, 4.0, 5.0, 2.0)
+    assert d4.allowed is False
+    d5 = decide(BudgetMode.CAP, 1.0, 5.0, 1.0)
+    assert d5.allowed is True
+
+    # mode_from_str
+    assert mode_from_str("observe") == BudgetMode.OBSERVE
+    assert mode_from_str("WARN") == BudgetMode.WARN
+    try:
+        mode_from_str("nope")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("expected ValueError")
+
+    # is_over_budget
+    assert is_over_budget(6.0, 5.0) is True
+    assert is_over_budget(4.0, 5.0) is False
+
+
+def test_slideshow_risk() -> None:
+    from vicp.core.slideshow_risk import DIMS, SlideshowRisk, score, to_dict, verdict_for
+
+    assert len(DIMS) == 6
+    dims = dict.fromkeys(DIMS, 0.1)
+    r = score(dims)
+    assert isinstance(r, SlideshowRisk)
+    assert r.total == pytest.approx(0.1)
+    assert r.verdict == "strong"
+    # verdict boundaries
+    assert verdict_for(0.0) == "strong"
+    assert verdict_for(0.24) == "strong"
+    assert verdict_for(0.25) == "acceptable"
+    assert verdict_for(0.49) == "acceptable"
+    assert verdict_for(0.5) == "revise"
+    assert verdict_for(0.74) == "revise"
+    assert verdict_for(0.75) == "fail"
+    assert verdict_for(1.0) == "fail"
+    # to_dict
+    d = to_dict(r)
+    assert set(d.keys()) == {"dims", "total", "verdict"}
+    assert d["dims"] == dims
+    # validation: unknown dim
+    try:
+        score({"foo": 0.1})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("unknown dim should raise")
+    # out of range
+    for bad in (-0.1, 1.1):
+        try:
+            score({"repetition": bad})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("out of range should raise")
+    # empty
+    try:
+        score({})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("empty should raise")
+
+
+def test_scoring() -> None:
+    from vicp.core.scoring import ProviderScore, ScoreWeights, explain, rank_providers, score_provider
+
+    dims = {
+        "task_fit": 1.0,
+        "output_quality": 0.8,
+        "control": 0.6,
+        "reliability": 0.9,
+        "cost_efficiency": 0.7,
+        "latency": 0.5,
+        "continuity": 0.4,
+    }
+    score = score_provider("p1", dims)
+    assert isinstance(score, ProviderScore)
+    assert score.provider == "p1"
+    assert 0.0 <= score.total <= 1.0
+    expected = 1.0 * 0.30 + 0.8 * 0.20 + 0.6 * 0.15 + 0.9 * 0.15 + 0.7 * 0.10 + 0.5 * 0.05 + 0.4 * 0.05
+    assert abs(score.total - expected) < 1e-9
+    assert score.explanation == explain(score)
+
+    # custom weights
+    w = ScoreWeights(
+        task_fit=1.0, output_quality=0.0, control=0.0, reliability=0.0, cost_efficiency=0.0, latency=0.0, continuity=0.0
+    )
+    s2 = score_provider("p2", {"task_fit": 0.25}, weights=w)
+    assert abs(s2.total - 0.25) < 1e-9
+
+    # rank
+    a = score_provider("alpha", dims)
+    b = score_provider("beta", dict.fromkeys(dims, 0.0))
+    ranked = rank_providers([b, a])
+    assert [s.provider for s in ranked] == ["alpha", "beta"]
+
+    # tie-break by provider name
+    t1 = score_provider("zebra", dict.fromkeys(dims, 0.5))
+    t2 = score_provider("alpha", dict.fromkeys(dims, 0.5))
+    ranked2 = rank_providers([t1, t2])
+    assert [s.provider for s in ranked2] == ["alpha", "zebra"]
+
+    # explain
+    text = explain(score)
+    assert "Provider: p1" in text
+    assert "Total:" in text
+    assert "task_fit" in text
+
+    # validation errors
+    import pytest
+
+    with pytest.raises(ValueError):
+        score_provider("bad", {"task_fit": 1.5})
+    with pytest.raises(ValueError):
+        score_provider("bad", {"nope": 0.5})
+    with pytest.raises(ValueError):
+        score_provider("bad", {"task_fit": -0.1})
+
+
+def test_runtime_lock() -> None:
+    import tempfile
+    from pathlib import Path
+
+    from vicp.core.runtime_lock import RuntimeLock, RuntimeLockStore
+
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "lock.json"
+        store = RuntimeLockStore(path)
+        assert store.get() is None
+        assert store.is_locked() is False
+        lock = store.lock("local", by="alice")
+        assert isinstance(lock, RuntimeLock)
+        assert lock.runtime == "local"
+        assert lock.locked_by == "alice"
+        assert isinstance(lock.locked_at, float)
+        assert store.is_locked() is True
+        assert store.get() is not None
+        assert store.get().runtime == "local"  # type: ignore[union-attr]
+
+        # persistence
+        store2 = RuntimeLockStore(path)
+        assert store2.get() is not None
+        assert store2.get().runtime == "local"  # type: ignore[union-attr]
+
+        # swap rejected when different
+        allowed, reason = store.swap_attempted("cloud")
+        assert allowed is False
+        assert "local" in reason
+
+        # swap allowed when same
+        allowed2, _ = store.swap_attempted("local")
+        assert allowed2 is True
+
+        # swap allowed when unlocked
+        store.unlock()
+        assert store.is_locked() is False
+        assert store.get() is None
+        allowed3, _ = store.swap_attempted("cloud")
+        assert allowed3 is True
+
+
+def test_selectors() -> None:
+    caps = list_capabilities()
+    assert "tts" in caps
+    assert "image" in caps
+    assert "video" in caps
+    assert "music" in caps
+    assert "stock" in caps
+
+    chain = FALLBACKS["tts"]
+    assert isinstance(chain, FallbackChain)
+    assert chain.capability == "tts"
+    assert chain.providers
+
+    # user preference wins when available
+    assert select("tts", ["piper", "coqui"], user_pref="piper") == "piper"
+    # user preference ignored when unavailable -> fallback
+    assert select("tts", [chain.providers[1]], user_pref="nope") == chain.providers[1]
+    # first available in chain
+    assert select("tts", [chain.providers[1]]) == chain.providers[1]
+    # none available
+    assert select("tts", ["definitely-not-a-provider"]) is None
+    assert select("no-such-capability", ["coqui"]) is None
+
+    # find_fallback returns next available
+    assert find_fallback("tts", chain.providers[0], [chain.providers[1]]) == chain.providers[1]
+    # none when nothing after / available
+    assert find_fallback("tts", chain.providers[-1], []) is None
+    assert find_fallback("no-such-capability", "x", ["y"]) is None
+    assert find_fallback("tts", "not-a-provider", [chain.providers[0]]) is None
+
+    # register adds/updates
+    register("test_selector_cap", ["alpha", "beta"])
+    assert "test_selector_cap" in list_capabilities()
+    assert select("test_selector_cap", ["beta"]) == "beta"
+    assert find_fallback("test_selector_cap", "alpha", ["beta"]) == "beta"
+    assert find_fallback("test_selector_cap", "alpha", []) is None
+
+    fc = FallbackChain(capability="custom", providers=["x", "y"])
+    assert fc.capability == "custom"
+    assert fc.providers == ["x", "y"]
+
+
+def test_env_keys() -> None:
+    from vicp.core.env_keys import (
+        dump_env,
+        get_key,
+        mask_value,
+        parse_env,
+        set_key,
+        validate_required,
+    )
+
+    text = '# comment\n\nFOO=bar\nBAZ="qux"\n'
+    env = parse_env(text)
+    assert env == {"FOO": "bar", "BAZ": "qux"}
+
+    out = dump_env(env)
+    assert out == "FOO=bar\nBAZ=qux\n"
+    assert parse_env(out) == env
+
+    assert get_key(env, "FOO") == "bar"
+    assert get_key(env, "MISSING") is None
+    assert get_key(env, "MISSING", "d") == "d"
+
+    updated = set_key(env, "NEW", "v")
+    assert updated == {"FOO": "bar", "BAZ": "qux", "NEW": "v"}
+    assert env == {"FOO": "bar", "BAZ": "qux"}  # original unchanged
+
+    assert validate_required(env, ["FOO", "NOPE"]) == ["NOPE"]
+    assert validate_required({"FOO": "", "BAR": "x"}, ["FOO", "BAR"]) == ["FOO"]
+
+    assert mask_value("abcdefghij") == "abcd**ghij"
+    assert mask_value("short") == "*****"

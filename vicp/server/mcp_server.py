@@ -1105,6 +1105,89 @@ def build_server(svc: Service) -> MCPServer:
 
         return _jsonable(await asyncio.to_thread(extract_overrides, html))  # type: ignore[no-any-return]
 
+    @tool
+    async def score_provider(
+        provider: str, dims: dict[str, float], weights: dict[str, float] | None = None
+    ) -> dict[str, Any]:
+        """Score a provider on 7 dimensions."""
+        from ..core.scoring import ScoreWeights, explain
+        from ..core.scoring import score_provider as _score
+
+        w = ScoreWeights(**weights) if weights else None
+        sc = await asyncio.to_thread(_score, provider, dims, w)
+        return _jsonable({"provider": sc.provider, "total": sc.total, "explanation": explain(sc)})  # type: ignore[no-any-return]
+
+    @tool
+    async def select_provider(capability: str, available: list[str], user_pref: str | None = None) -> dict[str, Any]:
+        """Select best provider for a capability with fallback chains."""
+        from ..core.selectors import select
+
+        return _jsonable({"selected": await asyncio.to_thread(select, capability, available, user_pref=user_pref)})  # type: ignore[no-any-return]
+
+    @tool
+    async def budget_mode_decide(
+        mode: str, spent_usd: float, budget_usd: float, action_cost_usd: float
+    ) -> dict[str, Any]:
+        """Decide whether an action is allowed under a budget mode (observe/warn/cap)."""
+        from ..core.budget_modes import decide, mode_from_str
+
+        d = await asyncio.to_thread(decide, mode_from_str(mode), spent_usd, budget_usd, action_cost_usd)
+        return _jsonable(d.__dict__)  # type: ignore[no-any-return]
+
+    @tool
+    async def slideshow_risk(dims: dict[str, float]) -> dict[str, Any]:
+        """Score slideshow risk across 6 dimensions and return verdict."""
+        from ..core.slideshow_risk import score, to_dict
+
+        return _jsonable(await asyncio.to_thread(lambda: to_dict(score(dims))))  # type: ignore[no-any-return]
+
+    @tool
+    async def cost_log_entry(provider: str, capability: str, amount_usd: float, note: str = "") -> dict[str, Any]:
+        """Append a cost entry to the cost log."""
+        from pathlib import Path
+
+        from ..core.cost_log import CostEntry, CostLog
+
+        log = CostLog(Path("/tmp/vicp-costlog.json"))  # noqa: S108
+        entry = CostEntry(provider=provider, capability=capability, amount_usd=amount_usd, note=note)
+        await asyncio.to_thread(log.append, entry)
+        return _jsonable({"total_usd": log.total_usd(), "by_provider": log.by_provider()})  # type: ignore[no-any-return]
+
+    @tool
+    async def runtime_lock(runtime: str, locked_by: str = "system") -> dict[str, Any]:
+        """Lock a render runtime choice (swaps are rejected once locked)."""
+        from pathlib import Path
+
+        from ..core.runtime_lock import RuntimeLockStore
+
+        store = RuntimeLockStore(Path("/tmp/vicp-runtime.json"))  # noqa: S108
+        lock = await asyncio.to_thread(store.lock, runtime, locked_by)
+        return _jsonable(lock.__dict__)  # type: ignore[no-any-return]
+
+    @tool
+    async def platform_profile_list() -> dict[str, Any]:
+        """List available platform render profiles (OpenMontage #38)."""
+        from ..core.profile_list import list_profiles
+
+        return _jsonable({"profiles": await asyncio.to_thread(list_profiles)})  # type: ignore[no-any-return]
+
+    @tool
+    async def profile_get(name: str) -> dict[str, Any]:
+        """Get a platform render profile by name."""
+        from ..core.profile_list import get_profile
+
+        p = await asyncio.to_thread(get_profile, name)
+        return _jsonable({"profile": (p.__dict__ if p else None)})  # type: ignore[no-any-return]
+
+    @tool
+    async def env_parse(text: str, required: list[str] | None = None) -> dict[str, Any]:
+        """Parse .env text and validate required keys."""
+        from ..core.env_keys import parse_env, validate_required
+
+        env = await asyncio.to_thread(parse_env, text)
+        missing = await asyncio.to_thread(validate_required, env, required or [])
+        return _jsonable({"env": env, "missing": missing})  # type: ignore[no-any-return]
+
     # ---------------------------------------------------------------------------------------------- server
     @tool
     async def server_status() -> dict[str, Any]:
