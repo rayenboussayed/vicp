@@ -11,6 +11,7 @@ only - no cloud provider SDK is imported by this tree - so a "provider" here nev
 a network call already exists.
 
 - Registry: `vicp/core/providers/adapters.py`
+- HTTP client: `vicp/core/provider_client.py`
 - Contracts and pricing: `vicp/core/provider_contracts.py`
 - Routing chains: `vicp/core/routing.py`
 - Scoring and selection: `vicp/core/providers/selector.py`, `vicp/core/scoring.py`,
@@ -181,6 +182,46 @@ that are declared but not routed (avatar, lipsync, translate, sfx).
 | `lipsync` | kling |
 | `translate` | heygen |
 | `sfx` | elevenlabs, stable_audio |
+
+### 2.7 HTTP client support
+
+`vicp/core/provider_client.py` is the transport behind the catalog. For one
+provider/capability pair it builds a JSON POST (base URL + endpoint path + auth
+header), sends it, and normalises the response to
+`{asset_url | audio_url | text, meta}`. An unknown provider raises `ValueError`, and so
+does a capability the provider has no endpoint for. Keys travel only in headers and are
+redacted from error bodies.
+
+| Provider | Base URL | Auth header | Client capabilities |
+| --- | --- | --- | --- |
+| `fal` | `https://fal.run` | `Authorization: Key <key>` | video_gen, image_gen |
+| `elevenlabs` | `https://api.elevenlabs.io` | `xi-api-key: <key>` | tts, music, sfx |
+| `openai` | `https://api.openai.com` | `Authorization: Bearer <key>` | tts, image_gen |
+| `kling` | `https://api.klingai.com` | `Authorization: Bearer <jwt>` | video_gen, image_gen |
+| `seedance` | `https://ark.cn-beijing.volces.com` | `Authorization: Bearer <key>` | video_gen, image_gen |
+| `runway` | `https://api.dev.runwayml.com` | `Authorization: Bearer <key>` (+ `X-Runway-Version: 2024-11-06`) | video_gen |
+| `veo` | `https://generativelanguage.googleapis.com` | `x-goog-api-key: <key>` | video_gen |
+| `grok` | `https://api.x.ai` | `Authorization: Bearer <key>` | image_gen |
+| `heygen` | `https://api.heygen.com` | `X-Api-Key: <key>` | video_gen, tts |
+| `mureka` | `https://api.mureka.ai` | `Authorization: Bearer <key>` | music |
+
+The base URLs are exported as `FAL_BASE_URL`, `ELEVENLABS_BASE_URL`,
+`OPENAI_BASE_URL`, `KLING_BASE_URL`, `ARK_BASE_URL` (Seedance), `RUNWAY_BASE_URL`,
+`GEMINI_BASE_URL` (Veo), `XAI_BASE_URL` (Grok), `HEYGEN_BASE_URL` and
+`MUREKA_BASE_URL`; `ProviderClient(base_urls=...)` overrides them per run. The
+endpoint pairs live in `PROVIDER_ENDPOINTS` and the key environment variables in
+`routing.PROVIDER_ENV_KEYS` (`FAL_KEY`, `ELEVENLABS_API_KEY`, `OPENAI_API_KEY`,
+`KLING_API_KEY`, `ARK_API_KEY`, `RUNWAY_API_KEY`, `GEMINI_API_KEY`, `XAI_API_KEY`,
+`HEYGEN_API_KEY`, `MUREKA_API_KEY`).
+
+The client covers the pairs in the table above, which can be fewer than an adapter
+declares: a provider that returns inline audio bytes rather than a URL (for example
+Cartesia, PlayHT, Stable Audio or Lyria) cannot be normalised into the URL shape, so
+those capabilities raise `ValueError` until a fitting endpoint exists. Responses are
+parsed with explicit per-provider paths first (Kling's `data.task_result.videos[].url`,
+Ark's `content.video_url`, Runway's `output[]`, Veo's
+`response.generatedVideos[].video.uri`, and so on) and then with generic
+`video`/`audio`/`url` keys, so a missing field yields `{meta}` instead of an error.
 
 ## 3. Provider contracts (models and pricing)
 

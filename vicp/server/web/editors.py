@@ -1548,6 +1548,91 @@ def canvas_validate_endpoint(body: CanvasBoardBody) -> dict[str, Any]:
     return {"ok": result.ok, "issues": issues, "node_count": len(body.nodes), "wire_count": len(body.wires)}
 
 
+class CanvasNodeVersionBody(BaseModel):
+    node_id: str
+    nodes: list[dict[str, Any]] = []
+
+
+class CanvasGenerateBody(BaseModel):
+    node_id: str
+    kind: str = "image"
+
+
+class CanvasGroupBody(BaseModel):
+    name: str
+    node_ids: list[str] = []
+
+
+# Process-local canvas stores (like the Screening scenes above): the canvas has no project
+# store yet, so node versions and groups live for the life of this server process.
+_NODE_VERSIONS: dict[str, list[dict[str, Any]]] = {}
+_GROUPS: dict[str, list[str]] = {}
+
+
+@router.post("/canvas/nodes/version")
+def canvas_node_version_save_endpoint(body: CanvasNodeVersionBody) -> dict[str, Any]:
+    """Snapshot *body.nodes* as the next saved version of *body.node_id*."""
+    node_id = body.node_id.strip()
+    if not node_id:
+        raise HTTPException(status_code=400, detail="node_id is required")
+    versions = _NODE_VERSIONS.setdefault(node_id, [])
+    snapshot = {"version": len(versions) + 1, "nodes": body.nodes, "saved_at": time.time()}
+    versions.append(snapshot)
+    return {"node_id": node_id, "count": len(versions), **snapshot}
+
+
+@router.get("/canvas/nodes/versions")
+def canvas_node_versions_endpoint(node_id: str = "") -> dict[str, Any]:
+    """Every saved version of *node_id*, oldest first; an empty list when it has none."""
+    node_id = node_id.strip()
+    if not node_id:
+        raise HTTPException(status_code=400, detail="node_id is required")
+    versions = _NODE_VERSIONS.get(node_id, [])
+    return {"node_id": node_id, "versions": versions, "count": len(versions)}
+
+
+@router.post("/canvas/groups")
+def canvas_group_save_endpoint(body: CanvasGroupBody) -> dict[str, Any]:
+    """Create a group, or replace the members of the group with the same name."""
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="group name is required")
+    node_ids = list(dict.fromkeys(node_id.strip() for node_id in body.node_ids if node_id.strip()))
+    if not node_ids:
+        raise HTTPException(status_code=400, detail="node_ids must name at least one node")
+    _GROUPS[name] = node_ids
+    return {"name": name, "node_ids": node_ids}
+
+
+@router.get("/canvas/groups")
+def canvas_groups_endpoint() -> dict[str, Any]:
+    """Every canvas group, in creation order."""
+    groups = [{"name": name, "node_ids": node_ids} for name, node_ids in _GROUPS.items()]
+    return {"groups": groups, "count": len(groups)}
+
+
+@router.post("/canvas/generate")
+def canvas_generate_endpoint(body: CanvasGenerateBody) -> dict[str, Any]:
+    """Deterministic placeholder generation for one canvas node.
+
+    No image/video engine is connected to the canvas yet, so instead of rendering this
+    names the asset a real engine would produce - ``<node_id>_v<version>.png`` from the
+    node's latest saved version (1 when it has none) - and returns ``dry_run: true``.
+    Same node and version in, same answer out.
+    """
+    node_id = body.node_id.strip()
+    if not node_id:
+        raise HTTPException(status_code=400, detail="node_id is required")
+    version = len(_NODE_VERSIONS.get(node_id, [])) or 1
+    return {
+        "node_id": node_id,
+        "kind": body.kind,
+        "version": version,
+        "asset": f"{node_id}_v{version}.png",
+        "dry_run": True,
+    }
+
+
 class DurationBody(BaseModel):
     kind: str = "seconds"
     value: float = 0.0

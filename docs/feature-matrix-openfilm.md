@@ -8,7 +8,9 @@ Source: https://github.com/openfilm/openfilm (cloned at `/tmp/opencode/refs/open
 - **vicp mapping**: existing vicp capability or gap.
 - **Deps**: upstream/runtime dependencies.
 
-## Status update (v0.4.80)
+## Status update (v0.4.95)
+
+Latest releases added the plugins UI and version-history UI, project scaffolding, artifact schema validation, provider routing and a provider HTTP client, and more examples.
 
 The per-row notes below are historical (written at analysis time). Current mapping of the OpenFilm feature set onto vicp:
 

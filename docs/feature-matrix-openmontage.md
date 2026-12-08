@@ -9,7 +9,9 @@ Source: https://github.com/OpenMontageInc/OpenMontage (shallow clone attempted; 
 - **Deps**: upstream/runtime dependencies.
 - **License note**: AGPL-3.0 features documented as ideas; no code copied.
 
-## Status update (v0.4.79)
+## Status update (v0.4.95)
+
+Latest releases added the plugins UI and version-history UI, project scaffolding, artifact schema validation, provider routing and a provider HTTP client, and more examples.
 
 The per-row "vicp mapping" notes below were written at the start of the port and are historical. Many rows originally marked *gap* are now implemented. Current summary, grouped:
 

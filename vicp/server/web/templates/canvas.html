@@ -8,11 +8,15 @@
   </div>
   <p class="text-sm opacity-70">Planning board: notes, images, clips and voices side by side. Drag a node to arrange the story, click an output port then an input port to connect them, and click a wire to delete it.</p>
 
-  <div class="flex gap-2 flex-wrap" role="toolbar" aria-label="Canvas tools">
+  <div class="flex gap-2 flex-wrap items-center" role="toolbar" aria-label="Canvas tools">
     <button type="button" class="btn btn-sm" data-add-node="note">+ Note</button>
     <button type="button" class="btn btn-sm" data-add-node="image">+ Image</button>
     <button type="button" class="btn btn-sm" data-add-node="clip">+ Clip</button>
     <button type="button" class="btn btn-sm" data-add-node="voice">+ Voice</button>
+    <label class="flex items-center gap-1 text-xs">Group
+      <input id="group-name" type="text" class="input input-xs input-bordered" placeholder="Group name" autocomplete="off">
+    </label>
+    <button type="button" class="btn btn-sm" id="board-group">Group selected</button>
     <span class="grow"></span>
     <button type="button" class="btn btn-sm btn-primary" id="board-validate">Validate</button>
     <button type="button" class="btn btn-sm" id="board-clear">Clear</button>
@@ -32,8 +36,42 @@
     role="group"
     aria-label="Storyboard node board"
   >
+    <div id="groups" class="pointer-events-none absolute inset-0"></div>
     <svg id="wires" class="pointer-events-none absolute inset-0 h-full w-full" role="group" aria-label="Connections between nodes"></svg>
   </div>
+
+  <aside id="node-details" class="rounded-lg border border-base-300 bg-base-100 p-3" aria-labelledby="node-details-title">
+    <h2 id="node-details-title" class="text-sm font-bold">Node details</h2>
+    <p id="node-details-empty" class="text-xs opacity-70">Save a version or generate an asset on a node to see it here.</p>
+    <dl id="node-details-body" class="mt-1 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs" hidden>
+      <dt class="opacity-60">Node</dt>
+      <dd id="node-details-id">–</dd>
+      <dt class="opacity-60">Kind</dt>
+      <dd id="node-details-kind">–</dd>
+      <dt class="opacity-60">Versions</dt>
+      <dd id="node-details-versions">0</dd>
+      <dt class="opacity-60">Asset</dt>
+      <dd id="node-details-asset" aria-live="polite">–</dd>
+    </dl>
+    <p id="node-details-status" class="mt-1 min-h-4 text-xs" role="status" aria-live="polite"></p>
+  </aside>
+
+  <dialog
+    id="versions-drawer"
+    class="m-auto w-[min(90vw,28rem)] rounded-lg border border-base-300 bg-base-100 p-0 text-base-content backdrop:bg-black/50"
+    aria-labelledby="versions-title"
+  >
+    <section class="space-y-3 p-4">
+      <div class="flex items-center justify-between gap-2">
+        <h2 id="versions-title" class="text-base font-bold">Node versions</h2>
+        <button type="button" id="versions-close" class="btn btn-sm btn-ghost px-2" aria-label="Close versions drawer">×</button>
+      </div>
+      <p id="versions-node" class="text-xs opacity-70">No node selected.</p>
+      <p id="versions-status" class="min-h-4 text-xs" role="status" aria-live="polite"></p>
+      <ol id="versions-list" class="max-h-80 space-y-1 overflow-auto text-xs" aria-label="Saved versions of this node"></ol>
+      <p id="versions-empty" class="text-xs opacity-70">No versions saved for this node yet.</p>
+    </section>
+  </dialog>
 
   <pre id="out" class="max-h-40 overflow-auto rounded bg-base-200 p-2 text-xs" aria-live="polite"></pre>
 </section>
@@ -49,6 +87,9 @@
   .canvas-node .port-out { right: -8px; }
   .canvas-node .port:hover, .canvas-node .port:focus-visible { background: var(--color-secondary); }
   .canvas-node .port.port-pending { border-color: var(--color-primary); background: var(--color-primary); box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-primary) 35%, transparent); }
+  .canvas-node .node-version-badge { font-variant-numeric: tabular-nums; }
+  .group-box { position: absolute; border: 1px dashed var(--color-secondary); border-radius: 0.5rem; background: color-mix(in oklab, var(--color-secondary) 8%, transparent); pointer-events: none; }
+  .group-label { position: absolute; top: -0.85rem; left: 0.5rem; padding: 0 0.35rem; border-radius: 0.25rem; background: var(--color-base-100); color: var(--color-secondary); font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; }
   .node-issues .issue-error { color: var(--color-error); }
   .node-issues .issue-warning { color: var(--color-warning); }
   #wires .wire-hit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer; }

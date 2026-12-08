@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from vicp import catalog
 from vicp.core.volume import VolumePoint, gain_at
-from vicp.schemas import Timeline, VideoSource
+from vicp.schemas import Timeline, Transform, VideoSource
 
 LAYER = {"id": "a", "start_f": 0, "end_f": 5, "source": {"kind": "color", "color": "#000000"}}
 
@@ -109,6 +109,20 @@ def test_video_source_speed_bounds(speed: float, valid: bool) -> None:
     else:
         with pytest.raises(ValidationError, match="speed"):
             VideoSource(asset="a.mp4", speed=speed)
+
+
+def test_transform_3d_fields_default_to_flat() -> None:
+    tr = Transform()
+    assert (tr.rotation_x, tr.rotation_y, tr.z) == (0.0, 0.0, 0.0)
+    tilted = Transform(rotation_x=12.5, rotation_y=-30.0, z=120.0)
+    assert (tilted.rotation_x, tilted.rotation_y, tilted.z) == (12.5, -30.0, 120.0)
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("name", ["rotation_x", "rotation_y", "z"])
+def test_transform_3d_fields_must_be_finite(name: str, value: float) -> None:
+    with pytest.raises(ValidationError):
+        Transform(**{name: value})
 
 
 def test_catalog_sections_and_checks() -> None:

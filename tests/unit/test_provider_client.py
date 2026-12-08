@@ -296,3 +296,195 @@ def test_custom_base_url_overrides_default() -> None:
     client.post(build_request("openai", "tts", {"input": "hi"}))
 
     assert str(sent[0].url) == "https://proxy.example/v1/audio/speech"
+
+
+# New providers: provider, capability, endpoint path, auth header, auth prefix, static headers.
+_HTTP_CASES: list[tuple[str, str, str, str, str, dict[str, str]]] = [
+    ("kling", "video_gen", "/v1/videos/text2video", "Authorization", "Bearer ", {}),
+    ("kling", "image_gen", "/v1/images/generations", "Authorization", "Bearer ", {}),
+    ("seedance", "video_gen", "/api/v3/contents/generations/tasks", "Authorization", "Bearer ", {}),
+    ("seedance", "image_gen", "/api/v3/images/generations", "Authorization", "Bearer ", {}),
+    ("runway", "video_gen", "/v1/image_to_video", "Authorization", "Bearer ", {"X-Runway-Version": "2024-11-06"}),
+    (
+        "veo",
+        "video_gen",
+        "/v1beta/models/veo-3.1-generate-preview:predictLongRunning",
+        "x-goog-api-key",
+        "",
+        {},
+    ),
+    ("grok", "image_gen", "/v1/images/generations", "Authorization", "Bearer ", {}),
+    ("heygen", "video_gen", "/v2/video/generate", "X-Api-Key", "", {}),
+    ("heygen", "tts", "/v3/models/audio/tts", "X-Api-Key", "", {}),
+    ("mureka", "music", "/v1/song/generate", "Authorization", "Bearer ", {}),
+]
+
+
+@pytest.mark.parametrize(("provider", "capability", "path", "header", "scheme", "extra_headers"), _HTTP_CASES)
+def test_new_provider_request_building(
+    provider: str,
+    capability: str,
+    path: str,
+    header: str,
+    scheme: str,
+    extra_headers: dict[str, str],
+) -> None:
+    """Each new provider gets one JSON POST: base URL + path, its auth header and the payload."""
+    sent: list[httpx.Request] = []
+    client = ProviderClient(transport=_recording_transport(sent))
+    payload = {"prompt": "a cat", "n": 1}
+
+    client.post(build_request(provider, capability, payload, api_key="sk-test"))
+
+    request = sent[0]
+    assert request.method == "POST"
+    assert str(request.url) == PROVIDER_BASE_URLS[provider] + path
+    assert request.headers[header] == f"{scheme}sk-test"
+    assert request.headers["content-type"] == "application/json"
+    for name, value in extra_headers.items():
+        assert request.headers[name] == value
+    assert json.loads(request.content) == payload
+
+
+# New providers: provider, capability, a typical provider response, the expected key, its value.
+_PARSE_CASES: list[tuple[str, str, dict[str, object], str, str]] = [
+    (
+        "kling",
+        "video_gen",
+        {"data": {"task_id": "t-1", "task_result": {"videos": [{"id": "v-1", "url": "https://cdn.example/k.mp4"}]}}},
+        "asset_url",
+        "https://cdn.example/k.mp4",
+    ),
+    (
+        "kling",
+        "image_gen",
+        {"data": {"task_result": {"images": [{"index": 0, "url": "https://cdn.example/k.png"}]}}},
+        "asset_url",
+        "https://cdn.example/k.png",
+    ),
+    (
+        "seedance",
+        "video_gen",
+        {"id": "cgt-1", "status": "succeeded", "content": {"video_url": "https://cdn.example/s.mp4"}},
+        "asset_url",
+        "https://cdn.example/s.mp4",
+    ),
+    (
+        "seedance",
+        "image_gen",
+        {"data": [{"url": "https://cdn.example/s.png"}]},
+        "asset_url",
+        "https://cdn.example/s.png",
+    ),
+    (
+        "runway",
+        "video_gen",
+        {"id": "task-1", "status": "SUCCEEDED", "output": ["https://cdn.example/r.mp4"]},
+        "asset_url",
+        "https://cdn.example/r.mp4",
+    ),
+    (
+        "veo",
+        "video_gen",
+        {
+            "name": "operations/abc",
+            "done": True,
+            "response": {"generatedVideos": [{"video": {"uri": "https://cdn.example/v.mp4"}}]},
+        },
+        "asset_url",
+        "https://cdn.example/v.mp4",
+    ),
+    (
+        "grok",
+        "image_gen",
+        {"data": [{"url": "https://cdn.example/g.jpg", "revised_prompt": "a cat"}]},
+        "asset_url",
+        "https://cdn.example/g.jpg",
+    ),
+    (
+        "heygen",
+        "video_gen",
+        {"data": {"video_id": "vid-1", "status": "completed", "video_url": "https://cdn.example/h.mp4"}},
+        "asset_url",
+        "https://cdn.example/h.mp4",
+    ),
+    (
+        "heygen",
+        "tts",
+        {"data": {"audio_url": "https://cdn.example/h.wav", "duration": 2.5}},
+        "audio_url",
+        "https://cdn.example/h.wav",
+    ),
+    (
+        "mureka",
+        "music",
+        {"id": "song-1", "status": "succeeded", "choices": [{"url": "https://cdn.example/m.mp3"}]},
+        "audio_url",
+        "https://cdn.example/m.mp3",
+    ),
+]
+
+
+@pytest.mark.parametrize(("provider", "capability", "data", "primary", "expected"), _PARSE_CASES)
+def test_new_provider_response_parsing(
+    provider: str, capability: str, data: dict[str, object], primary: str, expected: str
+) -> None:
+    out = parse_response(provider, capability, data)
+
+    assert out[primary] == expected
+    assert out["meta"]["provider"] == provider
+    assert out["meta"]["capability"] == capability
+
+
+def test_new_provider_unsupported_capability_raises() -> None:
+    with pytest.raises(ValueError, match="does not support"):
+        build_request("runway", "tts", {})
+    with pytest.raises(ValueError, match="does not support"):
+        parse_response("runway", "tts", {})
+
+
+def test_provider_static_header_without_a_key() -> None:
+    sent: list[httpx.Request] = []
+    client = ProviderClient(transport=_recording_transport(sent))
+
+    client.post(build_request("runway", "video_gen", {"promptText": "x"}))
+
+    assert sent[0].headers["X-Runway-Version"] == "2024-11-06"
+    assert "authorization" not in {name.lower() for name in sent[0].headers}
+
+
+@pytest.mark.parametrize(
+    ("provider", "capability", "data"),
+    [
+        ("veo", "video_gen", {"response": {}}),
+        ("kling", "video_gen", {"data": {"task_result": {"videos": []}}}),
+        ("mureka", "music", {"choices": [{}]}),
+    ],
+)
+def test_new_provider_parse_tolerates_missing_keys(provider: str, capability: str, data: dict[str, object]) -> None:
+    out = parse_response(provider, capability, data)
+
+    assert "asset_url" not in out
+    assert "audio_url" not in out
+    assert out["meta"]["provider"] == provider
+
+
+def test_parse_response_reads_task_ids_from_envelopes() -> None:
+    kling = parse_response("kling", "video_gen", {"data": {"task_id": "t-1", "task_result": {}}})
+    heygen = parse_response("heygen", "video_gen", {"data": {"video_id": "v-1"}})
+
+    assert kling["meta"]["task_id"] == "t-1"
+    assert heygen["meta"]["video_id"] == "v-1"
+
+
+def test_error_message_redacts_google_api_key() -> None:
+    key = "AIza-super-secret"
+    transport = httpx.MockTransport(lambda request: httpx.Response(400, text=f"key {key} rejected"))
+
+    with pytest.raises(RuntimeError) as excinfo:
+        ProviderClient(transport=transport).post(build_request("veo", "video_gen", {}, api_key=key))
+
+    message = str(excinfo.value)
+    assert "400" in message
+    assert key not in message
+    assert "[redacted]" in message

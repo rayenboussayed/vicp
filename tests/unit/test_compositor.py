@@ -9,7 +9,7 @@ from typing import Any, get_args
 
 import numpy as np
 import pytest
-from vicp.media.compositor import Compositor, State, apply_idle, apply_motion, interpolate
+from vicp.media.compositor import Compositor, State, apply_idle, apply_motion, depth_scale, interpolate
 
 from vicp.media import compositor as comp_mod
 from vicp.schemas import IdleType, MotionType, Timeline
@@ -194,6 +194,83 @@ def test_layer_outside_its_frames_is_not_drawn() -> None:
         is None
     )
     assert math.isclose(c.base_scale(t.layers[0], 32, 18)[0], 1.0)
+
+
+# --------------------------------------------------------------------------------- 3D tilt and depth
+
+
+def test_depth_scale_matches_the_css_camera() -> None:
+    assert depth_scale(0.0) == 1.0
+    assert depth_scale(1000.0) == 2.0
+    assert depth_scale(-500.0) == 0.5
+    assert depth_scale(-950.0) == 0.1  # clamped from 0.05
+    assert depth_scale(20_000.0) == 10.0  # clamped from 21
+
+
+def test_zero_tilt_is_byte_identical_to_the_default_transform() -> None:
+    plain = tl([square()])
+    explicit = tl([square(transform={"rotation_x": 0.0, "rotation_y": 0.0, "z": 0.0})])
+    for f in (0, 7, 29):
+        assert np.array_equal(Compositor(plain, no_assets).frame(f), Compositor(explicit, no_assets).frame(f))
+
+
+def test_zero_tilt_never_takes_the_perspective_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("zero tilt must keep the affine path")
+
+    monkeypatch.setattr(comp_mod, "layer_perspective_transfer", boom)
+    assert Compositor(tl([square()]), no_assets).frame(0).any()
+
+
+def test_tilt_warps_the_layer() -> None:
+    flat_boxes: dict[str, tuple[int, int, int, int]] = {}
+    tilted_boxes: dict[str, tuple[int, int, int, int]] = {}
+    flat = Compositor(tl([square()]), no_assets).frame(0, flat_boxes)
+    tilted = Compositor(tl([square(transform={"rotation_x": 55.0, "rotation_y": -20.0, "z": 200.0})]), no_assets).frame(
+        0, tilted_boxes
+    )
+    assert not np.array_equal(flat, tilted)
+    assert tilted_boxes["sq"] != flat_boxes["sq"]
+    # A steep tilt foreshortens the card, so it covers less of it.
+    assert centroid(tilted)[2] < centroid(flat)[2] * 0.9
+
+
+def test_edge_on_tilt_draws_nothing() -> None:
+    boxes: dict[str, tuple[int, int, int, int]] = {}
+    assert not Compositor(tl([square(transform={"rotation_x": 90.0})]), no_assets).frame(0, boxes).any()
+    # At an angle the quad keeps a bounding box but collapses to a line: no coefficients exist.
+    edge_on = tl([square(transform={"rotation_x": 90.0, "rotation_y": 45.0, "rotation": 45.0})])
+    assert not Compositor(edge_on, no_assets).frame(0, boxes).any()
+    assert boxes == {}
+
+
+def test_depth_z_scales_the_rendered_layer() -> None:
+    near: dict[str, tuple[int, int, int, int]] = {}
+    Compositor(tl([square(transform={"z": 1000.0})]), no_assets).frame(0, near)
+    x0, y0, x1, y1 = near["sq"]
+    assert (x1 - x0, y1 - y0) == (64, 36)  # 2x the 32x18 source
+    far: dict[str, tuple[int, int, int, int]] = {}
+    Compositor(tl([square(transform={"z": -2000.0})]), no_assets).frame(0, far)
+    assert far["sq"][2] - far["sq"][0] < x1 - x0
+
+
+def test_perspective_coeffs_invert_the_quad_map() -> None:
+    source = [(0.0, 0.0), (32.0, 0.0), (32.0, 18.0), (0.0, 18.0)]
+    screen = [(1.0, 2.0), (30.0, 4.0), (28.0, 20.0), (2.0, 16.0)]
+    coeffs = comp_mod.perspective_coeffs(source, screen)
+    assert coeffs is not None and len(coeffs) == 8
+    a, b, c, d, e, f, g, h = coeffs
+    for (u, v), (x, y) in zip(source, screen, strict=True):
+        den = g * x + h * y + 1
+        assert math.isclose((a * x + b * y + c) / den, u, abs_tol=1e-9)
+        assert math.isclose((d * x + e * y + f) / den, v, abs_tol=1e-9)
+
+
+def test_perspective_coeffs_reject_degenerate_quads() -> None:
+    source = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+    assert comp_mod.perspective_coeffs(source, [(0.0, 0.0)] * 4) is None  # no area
+    # Area but no homography: two source corners land on the same screen point.
+    assert comp_mod.perspective_coeffs(source, [(0.0, 0.0), (10.0, 0.0), (10.0, 0.0), (0.0, 10.0)]) is None
 
 
 def test_disabled_layer_is_skipped_for_picture() -> None:

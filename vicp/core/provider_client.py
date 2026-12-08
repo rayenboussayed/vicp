@@ -13,6 +13,9 @@ Nothing here touches the network on import, and :class:`ProviderClient` takes an
 
 API keys live only in request headers: they are never logged, and error messages
 redact them from response bodies.
+
+Each provider declares its base URL, auth header and the explicit response paths its
+task envelopes use; ``docs/PROVIDERS.md`` (section 2.7) documents the table.
 """
 
 from __future__ import annotations
@@ -26,11 +29,27 @@ import httpx
 FAL_BASE_URL = "https://fal.run"
 ELEVENLABS_BASE_URL = "https://api.elevenlabs.io"
 OPENAI_BASE_URL = "https://api.openai.com"
+KLING_BASE_URL = "https://api.klingai.com"
+# Volcengine Ark serves the Seedance video models.
+ARK_BASE_URL = "https://ark.cn-beijing.volces.com"
+RUNWAY_BASE_URL = "https://api.dev.runwayml.com"
+# Gemini API platform, which serves Veo video generation.
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com"
+XAI_BASE_URL = "https://api.x.ai"
+HEYGEN_BASE_URL = "https://api.heygen.com"
+MUREKA_BASE_URL = "https://api.mureka.ai"
 
 PROVIDER_BASE_URLS: dict[str, str] = {
     "fal": FAL_BASE_URL,
     "elevenlabs": ELEVENLABS_BASE_URL,
     "openai": OPENAI_BASE_URL,
+    "kling": KLING_BASE_URL,
+    "seedance": ARK_BASE_URL,
+    "runway": RUNWAY_BASE_URL,
+    "veo": GEMINI_BASE_URL,
+    "grok": XAI_BASE_URL,
+    "heygen": HEYGEN_BASE_URL,
+    "mureka": MUREKA_BASE_URL,
 }
 
 # Endpoint path per (provider, capability); the same pairs the adapters declare.
@@ -42,6 +61,16 @@ PROVIDER_ENDPOINTS: dict[tuple[str, str], str] = {
     ("elevenlabs", "sfx"): "/v1/sound-generation",
     ("openai", "tts"): "/v1/audio/speech",
     ("openai", "image_gen"): "/v1/images/generations",
+    ("kling", "video_gen"): "/v1/videos/text2video",
+    ("kling", "image_gen"): "/v1/images/generations",
+    ("seedance", "video_gen"): "/api/v3/contents/generations/tasks",
+    ("seedance", "image_gen"): "/api/v3/images/generations",
+    ("runway", "video_gen"): "/v1/image_to_video",
+    ("veo", "video_gen"): "/v1beta/models/veo-3.1-generate-preview:predictLongRunning",
+    ("grok", "image_gen"): "/v1/images/generations",
+    ("heygen", "video_gen"): "/v2/video/generate",
+    ("heygen", "tts"): "/v3/models/audio/tts",
+    ("mureka", "music"): "/v1/song/generate",
 }
 
 # Header name and value prefix carrying the key, per provider.
@@ -49,11 +78,25 @@ _AUTH_HEADERS: dict[str, tuple[str, str]] = {
     "fal": ("Authorization", "Key "),
     "elevenlabs": ("xi-api-key", ""),
     "openai": ("Authorization", "Bearer "),
+    # Kling signs a short-lived JWT from an access-key/secret-key pair and sends it as Bearer.
+    "kling": ("Authorization", "Bearer "),
+    "seedance": ("Authorization", "Bearer "),
+    "runway": ("Authorization", "Bearer "),
+    "veo": ("x-goog-api-key", ""),
+    "grok": ("Authorization", "Bearer "),
+    "heygen": ("X-Api-Key", ""),
+    "mureka": ("Authorization", "Bearer "),
 }
-_SECRET_HEADER_NAMES = frozenset({"authorization", "xi-api-key"})
+
+# Non-secret headers every request to a provider carries (API version pins).
+_PROVIDER_HEADERS: dict[str, dict[str, str]] = {
+    "runway": {"X-Runway-Version": "2024-11-06"},
+}
+
+_SECRET_HEADER_NAMES = frozenset({"authorization", "xi-api-key", "x-api-key", "x-goog-api-key"})
 _AUDIO_CAPABILITIES = frozenset({"tts", "music", "sfx"})
 
-# Where a provider's asset reference hides, best key first, per capability.
+# Where a provider's asset reference hides, best key first, per capability (generic fallback).
 _URL_KEYS: dict[str, tuple[str, ...]] = {
     "video_gen": ("video", "video_url", "url", "output"),
     "image_gen": ("images", "image", "image_url", "data", "url", "output"),
@@ -61,8 +104,45 @@ _URL_KEYS: dict[str, tuple[str, ...]] = {
     "music": ("audio_url", "audio", "url", "output"),
     "sfx": ("audio_url", "audio", "url", "output"),
 }
+
+# Explicit response paths per (provider, capability), tried before the generic keys: each step
+# is a dict key, or "*" for every item of a list. Task envelopes are nested (Kling under
+# data.task_result, Veo under response...), so they are spelled out instead of guessed.
+_WILDCARD = "*"
+_RESPONSE_PATHS: dict[tuple[str, str], tuple[tuple[str, ...], ...]] = {
+    ("kling", "video_gen"): (
+        ("data", "task_result", "videos", _WILDCARD, "url"),
+        ("data", "task_result", "videos", _WILDCARD, "video_url"),
+    ),
+    ("kling", "image_gen"): (("data", "task_result", "images", _WILDCARD, "url"),),
+    ("seedance", "video_gen"): (("content", "video_url"), ("content", "url")),
+    ("runway", "video_gen"): (("output",), ("output", _WILDCARD)),
+    ("veo", "video_gen"): (
+        ("response", "generatedVideos", _WILDCARD, "video", "uri"),
+        ("response", "generateVideoResponse", "generatedSamples", _WILDCARD, "video", "uri"),
+    ),
+    ("heygen", "video_gen"): (("data", "video_url"), ("data", "url")),
+    ("heygen", "tts"): (("data", "audio_url"), ("audio_url",)),
+    ("mureka", "music"): (("choices", _WILDCARD, "url"), ("choices", _WILDCARD, "audio_url")),
+}
+
 # Scalar response fields copied into meta when present (booleans are skipped).
-_META_KEYS = ("request_id", "id", "model", "content_type", "duration", "output_format", "seed", "created")
+_META_KEYS = (
+    "request_id",
+    "id",
+    "model",
+    "content_type",
+    "duration",
+    "output_format",
+    "seed",
+    "created",
+    "status",
+    "task_id",
+    "video_id",
+    "file_id",
+)
+# Envelope mappings whose direct scalar fields also feed meta (task ids, statuses).
+_META_CONTAINERS = ("data", "file")
 _MAX_ERROR_BODY = 2000
 
 
@@ -101,7 +181,7 @@ def build_request(
     ``payload`` is copied. Unknown providers (or unsupported capabilities) raise ``ValueError``.
     """
     _endpoint(provider, capability)
-    headers: dict[str, str] = {}
+    headers: dict[str, str] = dict(_PROVIDER_HEADERS.get(provider, {}))
     if api_key:
         name, prefix = _AUTH_HEADERS[provider]
         headers[name] = f"{prefix}{api_key}"
@@ -126,7 +206,28 @@ def _nested_url(value: Any) -> str | None:
     return None
 
 
-def _find_url(data: dict[str, Any], capability: str) -> str | None:
+def _walk(value: Any, path: tuple[str, ...]) -> str | None:
+    """First non-empty string at ``path``; a ``"*"`` step visits every item of a list."""
+    if not path:
+        return value if isinstance(value, str) and value else None
+    head, rest = path[0], path[1:]
+    if head == _WILDCARD:
+        if isinstance(value, list):
+            for item in value:
+                found = _walk(item, rest)
+                if found:
+                    return found
+        return None
+    if isinstance(value, dict):
+        return _walk(value.get(head), rest)
+    return None
+
+
+def _find_url(provider: str, capability: str, data: dict[str, Any]) -> str | None:
+    for path in _RESPONSE_PATHS.get((provider, capability), ()):
+        url = _walk(data, path)
+        if url:
+            return url
     for key in _URL_KEYS[capability]:
         if key in data:
             url = _nested_url(data[key])
@@ -137,10 +238,16 @@ def _find_url(data: dict[str, Any], capability: str) -> str | None:
 
 def _meta(provider: str, capability: str, data: dict[str, Any]) -> dict[str, Any]:
     meta: dict[str, Any] = {"provider": provider, "capability": capability}
-    for key in _META_KEYS:
-        value = data.get(key)
-        if isinstance(value, str | int | float) and not isinstance(value, bool):
-            meta[key] = value
+    sources: list[dict[str, Any]] = [data]
+    for name in _META_CONTAINERS:
+        nested = data.get(name)
+        if isinstance(nested, dict):
+            sources.append(nested)
+    for source in sources:
+        for key in _META_KEYS:
+            value = source.get(key)
+            if key not in meta and isinstance(value, str | int | float) and not isinstance(value, bool):
+                meta[key] = value
     return meta
 
 
@@ -153,7 +260,7 @@ def parse_response(provider: str, capability: str, data: dict[str, Any]) -> dict
     """
     _endpoint(provider, capability)
     result: dict[str, Any] = {"meta": _meta(provider, capability, data)}
-    url = _find_url(data, capability)
+    url = _find_url(provider, capability, data)
     if url:
         result["audio_url" if capability in _AUDIO_CAPABILITIES else "asset_url"] = url
     text = data.get("text")

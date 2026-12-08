@@ -119,7 +119,9 @@ def from_layer(layer: Layer, frame_w: int, frame_h: int) -> CssPlacement:
 
     ``width``/``height`` default to the whole frame when the transform leaves them unset.
     ``anchor`` and ``scale`` are applied by the renderer (CSS ``transform-origin``), so they are
-    not baked into the placement.
+    not baked into the placement. The depth is the layer's stacking ``z`` plus the transform's
+    own 3D ``z``; ``rotation_x``/``rotation_y`` become the ``rotateX``/``rotateY`` of the same
+    perspective transform.
     """
     tr = layer.transform
     return placement(
@@ -130,7 +132,9 @@ def from_layer(layer: Layer, frame_w: int, frame_h: int) -> CssPlacement:
         frame_w=frame_w,
         frame_h=frame_h,
         rotate=tr.rotation,
-        z=float(layer.z),
+        z=float(layer.z) + tr.z,
+        rx=tr.rotation_x,
+        ry=tr.rotation_y,
         opacity=tr.opacity,
     )
 

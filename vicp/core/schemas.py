@@ -98,6 +98,17 @@ class Transform(Strict):
     fit: Literal["contain", "cover", "stretch"] = "contain"
     scale: float = Field(1.0, ge=0)
     rotation: float = Field(0.0, description="Degrees, counter-clockwise")
+    rotation_x: float = Field(
+        0.0, allow_inf_nan=False, description="3D tilt around the horizontal axis, degrees (CSS rotateX)"
+    )
+    rotation_y: float = Field(
+        0.0, allow_inf_nan=False, description="3D turn around the vertical axis, degrees (CSS rotateY)"
+    )
+    z: float = Field(
+        0.0,
+        allow_inf_nan=False,
+        description="Depth towards the viewer, pixels; scales the layer by 1 + z/1000 (CSS translateZ)",
+    )
     opacity: float = Field(1.0, ge=0, le=1)
 
 

@@ -18,6 +18,10 @@ EXPECTED: dict[str, list[str]] = {
     "spectrum": ["spectrum.svg"],
     "film_roundtrip": ["film.html"],
     "waveform": ["waveform.png"],
+    "scene_plan": ["scene_plan.json", "scene_contact_sheet.png"],
+    "audio_map": ["ffmpeg_filter.txt", "mix.wav"],
+    "lottie_frame": [f"lottie_{frame:02d}.svg" for frame in range(8)],
+    "preview_frames": ["preview_strip.png"],
 }
 
 

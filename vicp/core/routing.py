@@ -162,6 +162,13 @@ PROVIDER_ENV_KEYS: dict[str, str] = {
     "fal": "FAL_KEY",
     "elevenlabs": "ELEVENLABS_API_KEY",
     "openai": "OPENAI_API_KEY",
+    "kling": "KLING_API_KEY",
+    "seedance": "ARK_API_KEY",
+    "runway": "RUNWAY_API_KEY",
+    "veo": "GEMINI_API_KEY",
+    "grok": "XAI_API_KEY",
+    "heygen": "HEYGEN_API_KEY",
+    "mureka": "MUREKA_API_KEY",
 }
 
 # Small default JSON bodies per capability, used when a caller has no payload yet. They are

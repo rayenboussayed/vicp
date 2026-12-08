@@ -60,9 +60,19 @@ def test_from_layer_uses_the_transform() -> None:
     assert p.opacity == 0.5
 
 
+def test_from_layer_reads_the_3d_transform() -> None:
+    layer = Layer.model_validate({**LAYER, "z": 3, "transform": {"rotation_x": 10.0, "rotation_y": -5.0, "z": 40.0}})
+    p = from_layer(layer, 1000, 800)
+    assert (p.rx, p.ry, p.z) == (10.0, -5.0, 43.0)  # stacking z + transform z
+    style = to_style(p)
+    assert "transform: translateZ(43px) rotateX(10deg) rotateY(-5deg) rotate(0deg)" in style
+    assert "transform-style: preserve-3d" in style and "perspective: 1000px" in style
+
+
 def test_from_layer_defaults_to_the_full_frame() -> None:
     p = from_layer(Layer.model_validate(LAYER), 640, 360)
     assert (p.left, p.top, p.width, p.height) == ("320px", "180px", "640px", "360px")
+    assert (p.rx, p.ry, p.z) == (0.0, 0.0, 0.0)
 
 
 def test_validate_accepts_a_generated_placement() -> None:

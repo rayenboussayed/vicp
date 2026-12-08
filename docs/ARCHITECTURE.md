@@ -99,7 +99,7 @@ vicp/
 │   ├── frame_protocol.py  deterministic frame(t) page protocol (host side)
 │   ├── editor_commands.py command palette registry for the editor panels
 │   ├── plugin_manifest.py plugin.json manifest parsing, validation and discovery
-│   └── ...                158 top-level modules in total (film, qc, render, profiles,
+│   └── ...                200 top-level modules in total (film, qc, render, profiles,
 │                          plugins, corpus, reference, enhance, rig, character, ...)
 ├── server/                framework-bound: FastAPI, MCP SDK, uvicorn
 │   ├── __main__.py        `vicp serve` / `stdio` / `token` CLI
@@ -110,7 +110,7 @@ vicp/
 │       ├── screening_editor.py, edit_editor.py, canvas_editor.py,
 │       │   color_editor.py, corpus_editor.py, finish_editor.py,
 │       │   backlot.py, pipeline_editor.py
-│       └── templates/     Jinja templates (dashboard + 6 editor pages)
+│       └── templates/     Jinja templates (dashboard + 6 editor pages + plugins page)
 ├── media/ engines/ web/    backward-compat shims (remove in v0.5.0)
 └── *.py                   backward-compat shims (remove in v0.5.0)
 ```
@@ -174,7 +174,7 @@ Key mechanics:
 
 ## 5. MCP server
 
-`vicp/server/mcp_server.py` builds an `MCPServer("vicp", ...)` and declares **134
+`vicp/server/mcp_server.py` builds an `MCPServer("vicp", ...)` and declares **142
 tools** plus **one prompt** (`explainer_video`). Every tool is wrapped by one adapter that:
 
 1. refreshes the runtime config and refuses to run when the dashboard switch
@@ -373,7 +373,7 @@ results = runner.run(HANDLERS, stop_on_gate=True)
 
 Four cooperating pieces (all pure data/arithmetic):
 
-1. **Adapters** (`core/providers/adapters.py`) - 40 `ProviderSpec`s in 5 families
+1. **Adapters** (`core/providers/adapters.py`) - 54 `ProviderSpec`s in 5 families
    (video, image, TTS, music, stock).
 2. **Routing** (`core/routing.py`) - best-first fallback chains per capability, with
    `require_key` and `budget_per_unit`. `next_available` and `chain_for` resolve a chain

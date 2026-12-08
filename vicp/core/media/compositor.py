@@ -27,6 +27,7 @@ from numpy.typing import NDArray
 from PIL import Image, ImageDraw, ImageFilter
 
 from ..config import skia_available
+from ..css_transform import PERSPECTIVE_PX
 from ..schemas import (
     AudioSource,
     ColorSource,
@@ -225,6 +226,91 @@ def layer_affine_transfer(
     inv = np.linalg.inv(m)
     off = inv @ (np.array([x0, y0]) - p) + a
     return x0, y0, x1, y1, (inv[0, 0], inv[0, 1], off[0], inv[1, 0], inv[1, 1], off[1])
+
+
+def depth_scale(z: float) -> float:
+    """Scale factor of a 3D depth ``z`` in pixels: ``1 + z/1000`` clamped to ``[0.1, 10]``.
+
+    Uses the same camera distance as the CSS side (:data:`~vicp.core.css_transform.PERSPECTIVE_PX`),
+    so +1000 px brings a layer twice as close and -900 px or less shrinks it to a tenth.
+    """
+    return min(10.0, max(0.1, 1.0 + z / 1000.0))
+
+
+def perspective_coeffs(
+    source: list[tuple[float, float]], screen: list[tuple[float, float]]
+) -> tuple[float, ...] | None:
+    """PERSPECTIVE coefficients sampling ``source`` from ``screen`` (the inverse of the quad map).
+
+    ``screen`` holds the on-screen position of each source corner, in output-box pixels. The
+    coefficients follow ``Image.transform(PERSPECTIVE)``: output ``(x, y)`` samples source
+    ``((a x + b y + c) / (g x + h y + 1), (d x + e y + f) / (g x + h y + 1))``.
+    Returns ``None`` when the quad is degenerate - sub-pixel area (an edge-on plane) or corners
+    no homography can map (coincident points).
+    """
+    area = abs(sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(screen, screen[1:] + screen[:1], strict=True))) / 2
+    if area < 1.0:
+        return None
+    rows: list[list[float]] = []
+    rhs: list[float] = []
+    for (u, v), (x, y) in zip(source, screen, strict=True):
+        rows.append([x, y, 1.0, 0.0, 0.0, 0.0, -u * x, -u * y])
+        rows.append([0.0, 0.0, 0.0, x, y, 1.0, -v * x, -v * y])
+        rhs += [u, v]
+    try:
+        h = np.linalg.solve(np.array(rows, dtype=np.float64), np.array(rhs, dtype=np.float64))
+    except np.linalg.LinAlgError:
+        return None
+    return tuple(float(value) for value in h)
+
+
+def layer_perspective_transfer(
+    img_w: int,
+    img_h: int,
+    state: State,
+    sx: float,
+    sy: float,
+    anchor: tuple[float, float],
+    pos: tuple[float, float],
+    canvas_w: int,
+    canvas_h: int,
+    rotation_x: float,
+    rotation_y: float,
+) -> tuple[int, int, int, int, tuple[float, ...]] | None:
+    """Forward-map a tilted layer to the canvas box plus inverse PERSPECTIVE coefficients.
+
+    The layer's corners are scaled, turned in-plane by the state rotation, tilted about the
+    vertical (``rotation_y``) then horizontal (``rotation_x``) axes, projected with the CSS
+    camera and moved to the anchor position - the CSS order ``rotateX(rx) rotateY(ry) rotate(t)``,
+    where the rightmost transform applies first. Returns ``(x0, y0, x1, y1, coeffs)`` or ``None``
+    when the layer lands fully off-screen or the tilt is edge-on. Pure geometry: no image
+    allocation here.
+    """
+    theta = math.radians(state.rotation)
+    cos_t, sin_t = math.cos(theta), math.sin(theta)
+    tilt, turn = math.radians(rotation_x), math.radians(rotation_y)
+    cos_x, sin_x, cos_y, sin_y = math.cos(tilt), math.sin(tilt), math.cos(turn), math.sin(turn)
+    ax, ay = anchor
+    px, py = pos
+    screen: list[tuple[float, float]] = []
+    for cx, cy in ((0.0, 0.0), (float(img_w), 0.0), (float(img_w), float(img_h)), (0.0, float(img_h))):
+        vx, vy = (cx - ax) * sx, (cy - ay) * sy
+        vx, vy = vx * cos_t + vy * sin_t, -vx * sin_t + vy * cos_t
+        vx, vz = vx * cos_y, -vx * sin_y
+        vy, vz = vy * cos_x - vz * sin_x, vy * sin_x + vz * cos_x
+        k = PERSPECTIVE_PX / max(1.0, PERSPECTIVE_PX - vz)  # perspective divide, clamped in front of the camera
+        screen.append((vx * k + px, vy * k + py))
+    x0 = max(0, math.floor(min(p[0] for p in screen)))
+    y0 = max(0, math.floor(min(p[1] for p in screen)))
+    x1 = min(canvas_w, math.ceil(max(p[0] for p in screen)))
+    y1 = min(canvas_h, math.ceil(max(p[1] for p in screen)))
+    if x1 <= x0 or y1 <= y0:
+        return None
+    corners = [(0.0, 0.0), (float(img_w), 0.0), (float(img_w), float(img_h)), (0.0, float(img_h))]
+    coeffs = perspective_coeffs(corners, [(x - x0, y - y0) for x, y in screen])
+    if coeffs is None:
+        return None
+    return x0, y0, x1, y1, coeffs
 
 
 def blend_layer_onto(canvas: Image.Image, out: Image.Image, box: tuple[int, int, int, int], mode: str) -> None:
@@ -770,21 +856,38 @@ class Compositor:
         anchor: tuple[float, float],
     ) -> tuple[int, int, int, int] | None:
         """Composite ``img`` onto ``canvas``; returns the touched box (x0, y0, x1, y1) or None when off-screen."""
-        sx, sy = base[0] * layer_state.scale, base[1] * layer_state.scale
+        depth = depth_scale(layer.transform.z)
+        sx, sy = base[0] * layer_state.scale * depth, base[1] * layer_state.scale * depth
         if layer_state.opacity <= 0 or sx * img.width < 0.5 or sy * img.height < 0.5:
             return None
         img = apply_layer_style(img, layer_state)
-        transfer = layer_affine_transfer(
-            img.width, img.height, layer_state, sx, sy, anchor, (layer_state.x, layer_state.y), self.w, self.h
-        )
-        if transfer is None:
-            return None
-        x0, y0, x1, y1, coeffs = transfer
-        out = (
-            img.convert("RGBa")
-            .transform((x1 - x0, y1 - y0), Image.Transform.AFFINE, coeffs, Image.Resampling.BICUBIC)
-            .convert("RGBA")
-        )
+        if layer.transform.rotation_x or layer.transform.rotation_y:
+            projected = layer_perspective_transfer(
+                img.width,
+                img.height,
+                layer_state,
+                sx,
+                sy,
+                anchor,
+                (layer_state.x, layer_state.y),
+                self.w,
+                self.h,
+                layer.transform.rotation_x,
+                layer.transform.rotation_y,
+            )
+            if projected is None:
+                return None
+            x0, y0, x1, y1, coeffs = projected
+            mode = Image.Transform.PERSPECTIVE
+        else:
+            transfer = layer_affine_transfer(
+                img.width, img.height, layer_state, sx, sy, anchor, (layer_state.x, layer_state.y), self.w, self.h
+            )
+            if transfer is None:
+                return None
+            x0, y0, x1, y1, coeffs = transfer
+            mode = Image.Transform.AFFINE
+        out = img.convert("RGBa").transform((x1 - x0, y1 - y0), mode, coeffs, Image.Resampling.BICUBIC).convert("RGBA")
         blend_layer_onto(canvas, out, (x0, y0, x1, y1), layer.blend)
         return x0, y0, x1, y1
 

@@ -794,3 +794,162 @@ def test_timeline_gain_speed_and_fade_reject_bad_input(client: TestClient) -> No
     r = client.post("/api/edit/timeline/gain", json={"timeline": {"fps": 30}, "layer_id": "a", "gain": 1})
     assert r.status_code == 422
     assert "duration_f" in r.json()["detail"]
+
+
+# ---------------------------------------------------------------------------
+# Canvas node versions, groups and dry-run generation (OpenFilm audit rows #44/#45).
+# ---------------------------------------------------------------------------
+
+
+def test_canvas_page_renders_version_group_and_generate_controls(client: TestClient) -> None:
+    r = client.get("/ui/canvas")
+    assert r.status_code == 200
+    html = r.text
+    for element_id in (
+        "groups",
+        "group-name",
+        "board-group",
+        "node-details",
+        "node-details-kind",
+        "node-details-versions",
+        "node-details-asset",
+        "versions-drawer",
+        "versions-close",
+        "versions-node",
+        "versions-list",
+        "versions-empty",
+        "versions-status",
+    ):
+        assert f'id="{element_id}"' in html, element_id
+    # The drawer is a real dialog with a labelled title and live status, not a div soup.
+    assert "<dialog" in html
+    assert 'aria-labelledby="versions-title"' in html
+    assert 'id="versions-status" class="min-h-4 text-xs" role="status" aria-live="polite"' in html
+    # Group boxes are drawn on their own layer behind the wires.
+    assert html.index('id="groups"') < html.index('id="wires"')
+
+
+def test_canvas_board_script_has_version_group_and_generate_hooks(client: TestClient) -> None:
+    r = client.get("/static/canvas_board.js")
+    assert r.status_code == 200
+    js = r.text
+    for endpoint in (
+        "/canvas/nodes/version",
+        "/canvas/nodes/versions?node_id=",
+        "/canvas/groups",
+        "/canvas/generate",
+    ):
+        assert endpoint in js, endpoint
+    for hook in (
+        "saveVersion",
+        "openVersions",
+        "restoreVersion",
+        "generateNode",
+        "drawGroups",
+        "refreshGroups",
+        "showModal",
+    ):
+        assert hook in js, hook
+    # The drawer and its rows are built with safe DOM APIs.
+    assert "textContent" in js
+    assert "aria-haspopup" in js
+    assert "Saved versions of" in js
+
+
+def test_canvas_node_versions_round_trip_and_empty_state(client: TestClient) -> None:
+    node_id = "n-e2e-versions"
+    empty = client.get("/api/editors/canvas/nodes/versions", params={"node_id": node_id})
+    assert empty.status_code == 200
+    assert empty.json() == {"node_id": node_id, "versions": [], "count": 0}
+
+    first = client.post(
+        "/api/editors/canvas/nodes/version",
+        json={"node_id": node_id, "nodes": [{"id": node_id, "kind": "note", "text": "hello"}]},
+    )
+    assert first.status_code == 200
+    payload = first.json()
+    assert payload["node_id"] == node_id
+    assert payload["version"] == 1
+    assert payload["count"] == 1
+    assert payload["nodes"] == [{"id": node_id, "kind": "note", "text": "hello"}]
+    assert payload["saved_at"] > 0
+
+    second = client.post(
+        "/api/editors/canvas/nodes/version",
+        json={"node_id": node_id, "nodes": [{"id": node_id, "kind": "note", "text": "hello v2"}]},
+    )
+    assert second.status_code == 200
+    assert second.json()["version"] == 2
+
+    listed = client.get("/api/editors/canvas/nodes/versions", params={"node_id": node_id})
+    assert listed.status_code == 200
+    data = listed.json()
+    assert data["count"] == 2
+    assert [version["version"] for version in data["versions"]] == [1, 2]
+    assert data["versions"][0]["nodes"][0]["text"] == "hello"
+    assert data["versions"][1]["nodes"][0]["text"] == "hello v2"
+    for version in data["versions"]:
+        assert {"version", "nodes", "saved_at"} <= set(version)
+
+
+def test_canvas_node_versions_reject_an_empty_node_id(client: TestClient) -> None:
+    for params in ({}, {"node_id": ""}, {"node_id": "   "}):
+        assert client.get("/api/editors/canvas/nodes/versions", params=params).status_code == 400
+    assert client.post("/api/editors/canvas/nodes/version", json={"node_id": "", "nodes": []}).status_code == 400
+
+
+def test_canvas_groups_round_trip_and_empty_state(client: TestClient) -> None:
+    # First group test: the process-local store starts empty (tests run in file order).
+    assert client.get("/api/editors/canvas/groups").json() == {"groups": [], "count": 0}
+
+    created = client.post("/api/editors/canvas/groups", json={"name": "Intro", "node_ids": ["n1", "n2"]})
+    assert created.status_code == 200
+    assert created.json() == {"name": "Intro", "node_ids": ["n1", "n2"]}
+
+    updated = client.post("/api/editors/canvas/groups", json={"name": "Intro", "node_ids": ["n2", "n2", "n3"]})
+    assert updated.status_code == 200
+    assert updated.json()["node_ids"] == ["n2", "n3"]  # de-duplicated
+
+    data = client.get("/api/editors/canvas/groups").json()
+    assert data["count"] == 1  # the same name updates instead of duplicating
+    assert data["groups"] == [{"name": "Intro", "node_ids": ["n2", "n3"]}]
+
+
+def test_canvas_groups_reject_bad_input(client: TestClient) -> None:
+    assert client.post("/api/editors/canvas/groups", json={"name": "", "node_ids": ["n1"]}).status_code == 400
+    assert client.post("/api/editors/canvas/groups", json={"name": "  ", "node_ids": ["n1"]}).status_code == 400
+    assert client.post("/api/editors/canvas/groups", json={"name": "Empty", "node_ids": []}).status_code == 400
+    assert client.post("/api/editors/canvas/groups", json={"name": "Blank", "node_ids": ["  "]}).status_code == 400
+
+
+def test_canvas_generate_returns_a_deterministic_placeholder(client: TestClient) -> None:
+    node_id = "n-e2e-generate"
+    first = client.post("/api/editors/canvas/generate", json={"node_id": node_id, "kind": "image"})
+    assert first.status_code == 200
+    assert first.json() == {
+        "node_id": node_id,
+        "kind": "image",
+        "version": 1,
+        "asset": f"{node_id}_v1.png",
+        "dry_run": True,
+    }
+    same = client.post("/api/editors/canvas/generate", json={"node_id": node_id, "kind": "image"})
+    assert same.json() == first.json()
+
+    for text in ("v1", "v2"):
+        saved = client.post(
+            "/api/editors/canvas/nodes/version",
+            json={"node_id": node_id, "nodes": [{"id": node_id, "text": text}]},
+        )
+        assert saved.status_code == 200
+    latest = client.post("/api/editors/canvas/generate", json={"node_id": node_id}).json()
+    assert latest["version"] == 2
+    assert latest["asset"] == f"{node_id}_v2.png"
+    assert latest["kind"] == "image"  # kind defaults to image
+    assert latest["dry_run"] is True
+
+
+def test_canvas_generate_rejects_an_empty_node_id(client: TestClient) -> None:
+    assert client.post("/api/editors/canvas/generate", json={"node_id": ""}).status_code == 400
+    assert client.post("/api/editors/canvas/generate", json={"node_id": "   "}).status_code == 400
+    assert client.post("/api/editors/canvas/generate", json={}).status_code == 422

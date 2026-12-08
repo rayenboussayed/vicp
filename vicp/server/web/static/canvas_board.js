@@ -1,10 +1,12 @@
-/* Canvas planning board: draggable nodes, port-to-port wires, a node palette and
-   composition validation. Vanilla JS, no build step.
+/* Canvas planning board: draggable nodes, port-to-port wires, a node palette,
+   composition validation, per-node version snapshots, groups and a dry-run
+   generate action. Vanilla JS, no build step.
 
    The board lives in localStorage (positions, wires, text, in/out frames) and the
    Save button also writes a snapshot through the editors autosave endpoint.
    Validate posts the board to POST /api/editors/canvas/validate and shows every
-   issue inline on the node it belongs to. */
+   issue inline on the node it belongs to. Versions, groups and generation call the
+   canvas endpoints in vicp/server/web/editors.py; that store is process-local. */
 (() => {
   "use strict";
 
@@ -25,9 +27,29 @@
   const validateBtn = document.getElementById("board-validate");
   const clearBtn = document.getElementById("board-clear");
   const saveBtn = document.getElementById("board-save");
+  const groupsLayer = document.getElementById("groups");
+  const groupNameInput = document.getElementById("group-name");
+  const groupBtn = document.getElementById("board-group");
+  const detailsEmpty = document.getElementById("node-details-empty");
+  const detailsBody = document.getElementById("node-details-body");
+  const detailsId = document.getElementById("node-details-id");
+  const detailsKind = document.getElementById("node-details-kind");
+  const detailsVersions = document.getElementById("node-details-versions");
+  const detailsAsset = document.getElementById("node-details-asset");
+  const detailsStatus = document.getElementById("node-details-status");
+  const versionsDrawer = document.getElementById("versions-drawer");
+  const versionsClose = document.getElementById("versions-close");
+  const versionsNodeEl = document.getElementById("versions-node");
+  const versionsList = document.getElementById("versions-list");
+  const versionsEmpty = document.getElementById("versions-empty");
+  const versionsStatus = document.getElementById("versions-status");
 
   const nodes = [];
   const wires = [];
+  const versionCounts = new Map(); // node id -> versions the server has saved
+  let groups = []; // [{ name, node_ids }] from /canvas/groups
+  let drawerNode = null; // the node whose versions the drawer lists
+  let detailsNodeId = null; // the node the details panel is showing
   let nodeSeq = 1;
   let wireSeq = 1;
   let pending = null; // the output port waiting for an input: { node }
@@ -72,6 +94,7 @@
     node.el.style.left = `${node.x}px`;
     node.el.style.top = `${node.y}px`;
     drawWires();
+    drawGroups();
     schedulePersist();
   }
 
@@ -79,7 +102,15 @@
 
   function addNode(kind, options = {}) {
     const safeKind = KINDS.includes(kind) ? kind : "note";
-    const id = `n${nodeSeq++}`;
+    let id;
+    if (options.id) {
+      id = String(options.id);
+      const match = /^n(\d+)$/.exec(id);
+      if (match) nodeSeq = Math.max(nodeSeq, Number(match[1]) + 1);
+    } else {
+      id = `n${nodeSeq}`;
+      nodeSeq += 1;
+    }
     const position = options.position || nextPosition();
     const card = document.createElement("div");
     card.className = "canvas-node absolute rounded-lg border border-base-300 bg-base-200 p-2 text-xs select-none";
@@ -95,6 +126,7 @@
     card.innerHTML = `
       <div class="flex items-center justify-between gap-1">
         <b class="uppercase tracking-wide">${safeKind}</b>
+        <span class="node-version-badge badge badge-xs badge-ghost" aria-label="Saved versions of ${safeKind} node ${id}">v0</span>
         <button type="button" class="node-remove btn btn-ghost btn-xs px-1" aria-label="Remove ${safeKind} node ${id}">×</button>
       </div>
       <input type="text" class="node-text input input-xs input-bordered mt-1 w-full" placeholder="${safeKind}…" aria-label="${safeKind} text">
@@ -104,6 +136,15 @@
         </label>
         <label class="flex items-center gap-1">Out
           <input type="number" class="node-end input input-xs input-bordered w-16" value="30" step="1" aria-label="End frame">
+        </label>
+      </div>
+      <div class="mt-1 flex flex-wrap items-center gap-1">
+        <button type="button" class="node-save btn btn-xs" aria-label="Save a version of ${safeKind} node ${id}">Save version</button>
+        <button type="button" class="node-versions btn btn-xs" aria-label="Open versions of ${safeKind} node ${id}" aria-haspopup="dialog">Versions</button>
+        <button type="button" class="node-generate btn btn-xs" aria-label="Generate an asset for ${safeKind} node ${id}">Generate</button>
+        <label class="flex items-center gap-1 text-[10px] uppercase opacity-70">
+          <input type="checkbox" class="node-group-check checkbox checkbox-xs" aria-label="Select ${safeKind} node ${id} for grouping">
+          Group
         </label>
       </div>
       <ul class="node-issues mt-1 space-y-0.5" aria-live="polite"></ul>
@@ -123,9 +164,14 @@
       issuesEl: card.querySelector(".node-issues"),
       inPort: card.querySelector(".port-in"),
       outPort: card.querySelector(".port-out"),
+      versionBadge: card.querySelector(".node-version-badge"),
+      groupCheck: card.querySelector(".node-group-check"),
     };
 
     card.querySelector(".node-remove").addEventListener("click", () => removeNode(node));
+    card.querySelector(".node-save").addEventListener("click", () => void saveVersion(node));
+    card.querySelector(".node-versions").addEventListener("click", () => openVersions(node));
+    card.querySelector(".node-generate").addEventListener("click", () => void generateNode(node));
     node.inPort.addEventListener("click", () => activatePort(node, "in"));
     node.outPort.addEventListener("click", () => activatePort(node, "out"));
     for (const input of [node.textInput, node.startInput, node.endInput]) {
@@ -147,7 +193,9 @@
     const index = nodes.indexOf(node);
     if (index >= 0) nodes.splice(index, 1);
     if (pending && pending.node === node) clearPending();
+    if (drawerNode === node) closeVersions();
     drawWires();
+    drawGroups();
     persist();
   }
 
@@ -334,18 +382,22 @@
 
   // ------------------------------------------------------------- persistence
 
+  function nodeData(node) {
+    return {
+      id: node.id,
+      kind: node.kind,
+      x: node.x,
+      y: node.y,
+      text: node.textInput.value,
+      start: node.startInput.value,
+      end: node.endInput.value,
+    };
+  }
+
   function boardData() {
     return {
       version: 2,
-      nodes: nodes.map((node) => ({
-        id: node.id,
-        kind: node.kind,
-        x: node.x,
-        y: node.y,
-        text: node.textInput.value,
-        start: node.startInput.value,
-        end: node.endInput.value,
-      })),
+      nodes: nodes.map(nodeData),
       wires: wires.map((wire) => ({ id: wire.id, source: wire.source, target: wire.target })),
     };
   }
@@ -370,7 +422,9 @@
     for (const node of nodes.splice(0)) node.el.remove();
     wires.splice(0);
     clearPending();
+    closeVersions();
     drawWires();
+    drawGroups();
   }
 
   function loadData(data) {
@@ -379,6 +433,7 @@
     const idMap = new Map();
     for (const saved of data.nodes) {
       const node = addNode(String(saved.kind || "note"), {
+        id: saved.id,
         position: { x: Number(saved.x) || 0, y: Number(saved.y) || 0 },
       });
       idMap.set(saved.id, node.id);
@@ -392,6 +447,7 @@
       if (source && target) addWire(source, target);
     }
     drawWires();
+    drawGroups();
     return true;
   }
 
@@ -451,6 +507,219 @@
     }
   }
 
+  // -------------------------------------------- versions, groups and generate
+
+  function messageOf(error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+
+  async function requestJSON(url, options) {
+    const response = await fetch(url, options);
+    if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+    return response.json();
+  }
+
+  function showDetails(node, asset, message) {
+    if (detailsEmpty) detailsEmpty.hidden = true;
+    if (detailsBody) detailsBody.hidden = false;
+    if (detailsId) detailsId.textContent = node.id;
+    if (detailsKind) detailsKind.textContent = node.kind;
+    if (detailsVersions) detailsVersions.textContent = String(versionCounts.get(node.id) || 0);
+    if (detailsAsset && (asset || detailsNodeId !== node.id)) detailsAsset.textContent = asset || "–";
+    if (detailsStatus) detailsStatus.textContent = message || "";
+    detailsNodeId = node.id;
+  }
+
+  function setVersionBadge(node, count) {
+    versionCounts.set(node.id, count);
+    if (!node.versionBadge) return;
+    node.versionBadge.textContent = `v${count}`;
+    node.versionBadge.setAttribute("aria-label", `Node ${node.id}: ${count} saved version${count === 1 ? "" : "s"}`);
+  }
+
+  async function saveVersion(node) {
+    try {
+      const saved = await requestJSON(`${API_BASE}/canvas/nodes/version`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ node_id: node.id, nodes: [nodeData(node)] }),
+      });
+      setVersionBadge(node, Number(saved.count) || 1);
+      showDetails(node, undefined, `Saved version v${saved.version}.`);
+      setStatus(`Saved version v${saved.version} of ${node.id}.`, "success");
+    } catch (error) {
+      setStatus(`Saving the version failed: ${messageOf(error)}`, "error");
+    }
+  }
+
+  function openVersions(node) {
+    drawerNode = node;
+    if (versionsNodeEl) versionsNodeEl.textContent = `${node.kind} node ${node.id}`;
+    if (versionsStatus) versionsStatus.textContent = "";
+    if (versionsDrawer && !versionsDrawer.open) {
+      if (typeof versionsDrawer.showModal === "function") versionsDrawer.showModal();
+      else versionsDrawer.setAttribute("open", "");
+    }
+    void loadVersions(node);
+  }
+
+  function closeVersions() {
+    drawerNode = null;
+    if (!versionsDrawer) return;
+    if (typeof versionsDrawer.close === "function") versionsDrawer.close();
+    else versionsDrawer.removeAttribute("open");
+  }
+
+  async function loadVersions(node) {
+    try {
+      const data = await requestJSON(`${API_BASE}/canvas/nodes/versions?node_id=${encodeURIComponent(node.id)}`);
+      const versions = Array.isArray(data.versions) ? data.versions : [];
+      setVersionBadge(node, versions.length);
+      renderVersions(node, versions);
+    } catch (error) {
+      if (versionsStatus) versionsStatus.textContent = `Loading versions failed: ${messageOf(error)}`;
+    }
+  }
+
+  function renderVersions(node, versions) {
+    if (versionsList) versionsList.replaceChildren(...versions.map((version) => versionRow(node, version)));
+    if (versionsEmpty) versionsEmpty.hidden = versions.length > 0;
+  }
+
+  function versionRow(node, version) {
+    const item = document.createElement("li");
+    item.className = "flex items-center justify-between gap-2 rounded border border-base-300 p-2";
+    const saved = Array.isArray(version.nodes) ? version.nodes : [];
+    const label = document.createElement("span");
+    label.textContent = `v${version.version} · ${saved.length} node${saved.length === 1 ? "" : "s"}`;
+    const restore = document.createElement("button");
+    restore.type = "button";
+    restore.className = "btn btn-xs";
+    restore.textContent = "Restore";
+    restore.setAttribute("aria-label", `Restore version ${version.version} of node ${node.id}`);
+    restore.addEventListener("click", () => restoreVersion(node, version));
+    item.append(label, restore);
+    return item;
+  }
+
+  function restoreVersion(node, version) {
+    const saved = Array.isArray(version.nodes) ? version.nodes : [];
+    if (!saved.length) {
+      if (versionsStatus) versionsStatus.textContent = "That version has no node data.";
+      return;
+    }
+    for (const data of saved) {
+      const target = findNode(String(data.id)) || (String(data.id) === node.id ? node : null);
+      if (!target) continue;
+      if (typeof data.text === "string") target.textInput.value = data.text;
+      if (data.start !== undefined && data.start !== null) target.startInput.value = data.start;
+      if (data.end !== undefined && data.end !== null) target.endInput.value = data.end;
+      const x = Number(data.x);
+      const y = Number(data.y);
+      if (Number.isFinite(x) && Number.isFinite(y)) moveNode(target, x, y);
+    }
+    persist();
+    if (versionsStatus) versionsStatus.textContent = `Restored v${version.version}.`;
+    setStatus(`Restored version v${version.version} of ${node.id}.`, "success");
+  }
+
+  async function refreshVersionBadges() {
+    await Promise.all(
+      nodes.map(async (node) => {
+        try {
+          const data = await requestJSON(`${API_BASE}/canvas/nodes/versions?node_id=${encodeURIComponent(node.id)}`);
+          setVersionBadge(node, Array.isArray(data.versions) ? data.versions.length : 0);
+        } catch {
+          /* keep the badge at its last value */
+        }
+      }),
+    );
+  }
+
+  function drawGroups() {
+    if (!groupsLayer) return;
+    const fragment = document.createDocumentFragment();
+    for (const group of groups) {
+      const members = (Array.isArray(group.node_ids) ? group.node_ids : [])
+        .map((id) => findNode(String(id)))
+        .filter(Boolean);
+      if (!members.length) continue;
+      const pad = 12;
+      const top = Math.max(0, Math.min(...members.map((member) => member.y)) - pad - 16);
+      const left = Math.min(...members.map((member) => member.x)) - pad;
+      const right = Math.max(...members.map((member) => member.x + member.el.offsetWidth)) + pad;
+      const bottom = Math.max(...members.map((member) => member.y + member.el.offsetHeight)) + pad;
+      const box = document.createElement("div");
+      box.className = "group-box";
+      box.style.left = `${left}px`;
+      box.style.top = `${top}px`;
+      box.style.width = `${right - left}px`;
+      box.style.height = `${bottom - top}px`;
+      box.setAttribute("role", "note");
+      box.setAttribute("aria-label", `Group ${group.name}: ${members.map((member) => member.id).join(", ")}`);
+      const label = document.createElement("span");
+      label.className = "group-label";
+      label.textContent = group.name;
+      box.append(label);
+      fragment.append(box);
+    }
+    groupsLayer.replaceChildren(fragment);
+  }
+
+  async function refreshGroups() {
+    try {
+      const data = await requestJSON(`${API_BASE}/canvas/groups`);
+      groups = Array.isArray(data.groups) ? data.groups : [];
+    } catch {
+      groups = [];
+    }
+    drawGroups();
+  }
+
+  async function groupSelected() {
+    const name = (groupNameInput ? groupNameInput.value : "").trim();
+    const selected = nodes.filter((node) => node.groupCheck && node.groupCheck.checked).map((node) => node.id);
+    if (!name) {
+      setStatus("Name the group first.", "warning");
+      if (groupNameInput) groupNameInput.focus();
+      return;
+    }
+    if (!selected.length) {
+      setStatus("Tick at least one node to group.", "warning");
+      return;
+    }
+    try {
+      await requestJSON(`${API_BASE}/canvas/groups`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, node_ids: selected }),
+      });
+      if (groupNameInput) groupNameInput.value = "";
+      for (const node of nodes) if (node.groupCheck) node.groupCheck.checked = false;
+      await refreshGroups();
+      setStatus(`Grouped ${selected.length} node${selected.length === 1 ? "" : "s"} as "${name}".`, "success");
+    } catch (error) {
+      setStatus(`Grouping failed: ${messageOf(error)}`, "error");
+    }
+  }
+
+  async function generateNode(node) {
+    try {
+      const result = await requestJSON(`${API_BASE}/canvas/generate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ node_id: node.id, kind: node.kind }),
+      });
+      const note = result.dry_run
+        ? "Dry run: no engine is connected yet, so this names the asset a render would produce."
+        : "";
+      showDetails(node, String(result.asset || ""), note);
+      setStatus(`Generated ${result.asset} for ${node.id}${result.dry_run ? " (dry run)" : ""}.`, "success");
+    } catch (error) {
+      setStatus(`Generation failed: ${messageOf(error)}`, "error");
+    }
+  }
+
   // -------------------------------------------------------------- validation
 
   function numberOrNull(value) {
@@ -488,15 +757,14 @@
     if (validateBtn) validateBtn.disabled = true;
     setStatus("Validating…");
     try {
-      const response = await fetch(`${API_BASE}/canvas/validate`, {
+      const options = {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payloadForValidation()),
-      });
-      if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
-      showIssues(await response.json());
+      };
+      showIssues(await requestJSON(`${API_BASE}/canvas/validate`, options));
     } catch (error) {
-      setStatus(`Validation failed: ${error instanceof Error ? error.message : String(error)}`, "error");
+      setStatus(`Validation failed: ${messageOf(error)}`, "error");
     } finally {
       if (validateBtn) validateBtn.disabled = false;
     }
@@ -546,6 +814,11 @@
     setStatus("Board cleared.");
   });
   saveBtn?.addEventListener("click", saveBoard);
+  groupBtn?.addEventListener("click", () => void groupSelected());
+  versionsClose?.addEventListener("click", closeVersions);
+  versionsDrawer?.addEventListener("close", () => {
+    drawerNode = null;
+  });
 
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && pending) {
@@ -562,9 +835,13 @@
   window.addEventListener("resize", () => {
     for (const node of nodes) moveNode(node, node.x, node.y);
     drawWires();
+    drawGroups();
   });
 
   window.addEventListener("beforeunload", persist);
 
-  loadBoard();
+  loadBoard().then(() => {
+    void refreshGroups();
+    void refreshVersionBadges();
+  });
 })();
