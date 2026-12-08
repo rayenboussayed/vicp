@@ -15,6 +15,7 @@ from vicp.core.chapters import Chapter, build_chapters, format_timestamp, valida
 from vicp.core.color_grade import apply_lut
 from vicp.core.cost_log import CostEntry, CostLog
 from vicp.core.cost_tracker import CostTracker
+from vicp.core.creative_gates import CreativeGate, answer, hold, is_waiting, pending_gates, to_dict
 from vicp.core.decision_log import Decision, DecisionLog
 from vicp.core.delivery_promise import classify_promise, validate_promise
 from vicp.core.enhance import available_tools, remove_background, restore_face, upscale
@@ -3247,3 +3248,192 @@ def test_stage_skills() -> None:
         skills = load_skills(d)
         assert len(skills) == 1
     assert load_skills("/nonexistent") == []
+
+
+def test_creative_gates() -> None:
+    gate = CreativeGate(name="g1", waiting=False, reason="", answer=None)
+    held = hold(gate, "need approval")
+    assert is_waiting(held) is True
+    assert held.waiting is True
+    assert held.reason == "need approval"
+
+    resolved = answer(held, "yes")
+    assert is_waiting(resolved) is False
+    assert resolved.waiting is False
+    assert resolved.answer == "yes"
+
+    g2 = CreativeGate(name="g2", waiting=True, reason="r", answer=None)
+    pending = pending_gates([gate, g2])
+    assert [g.name for g in pending] == ["g2"]
+
+    d = to_dict(resolved)
+    assert d == {"name": "g1", "waiting": False, "reason": "need approval", "answer": "yes"}
+
+
+def test_keeps_changes_cost() -> None:
+    from vicp.core.keeps_changes_cost import (
+        KeepsChangesCost,
+        build,
+        from_dict,
+        to_dict,
+        validate,
+    )
+
+    kcc = build(
+        keeps=["hook", "pacing"],
+        changes=["color grade", "music"],
+        cost_usd=1.25,
+        target_duration_s=30.0,
+        look="warm cinematic",
+    )
+    assert isinstance(kcc, KeepsChangesCost)
+    assert kcc.keeps == ["hook", "pacing"]
+    assert kcc.changes == ["color grade", "music"]
+    assert kcc.cost_usd == 1.25
+    assert kcc.target_duration_s == 30.0
+    assert kcc.look == "warm cinematic"
+    assert validate(kcc) == []
+
+    bad = KeepsChangesCost(keeps=[], changes=[], cost_usd=-1.0, target_duration_s=-2.0, look="")
+    errors = validate(bad)
+    assert errors
+    assert any("keeps" in e for e in errors)
+    assert any("changes" in e for e in errors)
+    assert any("cost" in e for e in errors)
+    assert any("duration" in e for e in errors)
+
+    data = to_dict(kcc)
+    assert data["keeps"] == kcc.keeps
+    restored = from_dict(data)
+    assert restored == kcc
+    assert to_dict(restored) == data
+
+
+def test_library_view(tmp_path) -> None:
+    import json
+
+    from vicp.core.library_view import (
+        LibraryEntry,
+        filter_by_status,
+        scan_library,
+        sort_by_recent,
+        to_dict,
+    )
+
+    # project a: done, recent
+    pa = tmp_path / "alpha"
+    pa.mkdir()
+    (pa / "project.json").write_text(json.dumps({"status": "done", "updated_at": 20.0, "size_bytes": 42}))
+    # project b: pending, older
+    pb = tmp_path / "beta"
+    pb.mkdir()
+    (pb / "project.json").write_text(json.dumps({"status": "pending", "updated_at": 10.0}))
+    # not a project (no marker)
+    (tmp_path / "loose").mkdir()
+
+    entries = scan_library(str(tmp_path))
+    assert len(entries) == 2
+    assert all(isinstance(e, LibraryEntry) for e in entries)
+    by_name = {e.project: e for e in entries}
+    assert by_name["alpha"].status == "done"
+    assert by_name["alpha"].size_bytes == 42
+    assert by_name["beta"].status == "pending"
+
+    # sort_by_recent: most recent first
+    ordered = sort_by_recent(entries)
+    assert [e.project for e in ordered] == ["alpha", "beta"]
+
+    # filter_by_status
+    done = filter_by_status(entries, "done")
+    assert len(done) == 1
+    assert done[0].project == "alpha"
+    assert filter_by_status(entries, "nope") == []
+
+    # to_dict
+    dicts = to_dict(entries)
+    assert isinstance(dicts, list)
+    assert len(dicts) == 2
+    assert set(dicts[0].keys()) == {
+        "project",
+        "path",
+        "status",
+        "updated_at",
+        "size_bytes",
+    }
+    assert any(d["project"] == "alpha" for d in dicts)
+
+    # empty / missing root
+    assert scan_library(str(tmp_path / "does_not_exist")) == []
+
+
+def test_replay_run() -> None:
+    from vicp.core.replay_run import ReplayRun, build_replay, frames_at, nearest_frame, to_dict
+
+    events = [
+        {"timestamp_s": 2.0, "stage": "render", "event": "done", "payload": {"ok": True}},
+        {"timestamp": 1.0, "phase": "script", "name": "start", "data": {"x": 1}},
+        {"ts": 3.0, "stage": "export", "event": "final"},
+    ]
+    run = build_replay("proj", events)
+    assert run.project == "proj"
+    assert len(run.frames) == 3
+    assert [f.timestamp_s for f in run.frames] == [1.0, 2.0, 3.0]
+    assert run.frames[0].stage == "script"
+    assert run.frames[0].event == "start"
+    assert run.frames[0].payload == {"x": 1}
+    assert run.frames[2].payload == {}
+
+    # frames_at
+    early = frames_at(run, 1.5)
+    assert len(early) == 1
+    assert early[0].timestamp_s == 1.0
+    all_frames = frames_at(run, 10.0)
+    assert len(all_frames) == 3
+
+    # nearest_frame
+    nf = nearest_frame(run, 1.6)
+    assert nf is not None
+    assert nf.timestamp_s == 2.0 or nf.timestamp_s == 1.0
+    assert nearest_frame(run, 1.4).timestamp_s == 1.0
+    empty = ReplayRun(project="empty", frames=[])
+    assert nearest_frame(empty, 5.0) is None
+
+    # to_dict
+    d = to_dict(run)
+    assert d["project"] == "proj"
+    assert isinstance(d["frames"], list)
+    assert len(d["frames"]) == 3
+    assert d["frames"][0]["timestamp_s"] == 1.0
+    assert set(d["frames"][0].keys()) == {"timestamp_s", "stage", "event", "payload"}
+
+    # flat event dict payload fallback
+    flat_run = build_replay("p2", [{"t": 0.5, "stage": "a", "event": "b", "foo": "bar"}])
+    assert flat_run.frames[0].payload == {"foo": "bar"}
+
+
+def test_per_action_approval() -> None:
+    from vicp.core.per_action_approval import (
+        ApprovalThreshold,
+        decide,
+        needs_approval,
+        validate_threshold,
+    )
+
+    t = ApprovalThreshold(threshold_usd=5.0, require_approval_above=True)
+    assert needs_approval(6.0, t) is True
+    assert needs_approval(4.0, t) is False
+    assert needs_approval(6.0, ApprovalThreshold(5.0, False)) is False
+
+    # decide
+    allowed, reason = decide(6.0, t)
+    assert allowed is False
+    assert isinstance(reason, str) and reason != ""
+    allowed2, _ = decide(6.0, t, approved=True)
+    assert allowed2 is True
+    allowed3, _ = decide(4.0, t)
+    assert allowed3 is True
+
+    # validate
+    assert validate_threshold(ApprovalThreshold(5.0, True)) == []
+    errs = validate_threshold(ApprovalThreshold(-1.0, True))
+    assert isinstance(errs, list) and len(errs) > 0
