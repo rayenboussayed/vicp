@@ -3079,3 +3079,171 @@ def test_screen_recorder() -> None:
     d = to_dict_screen(plan_screen())
     assert d["method"] == "ffmpeg_x11grab"
     assert isinstance(d, dict)
+
+
+def test_checkpoint() -> None:
+    import tempfile
+    from pathlib import Path
+
+    from vicp.core.checkpoint import (
+        Checkpoint,
+        CheckpointStatus,
+        CheckpointStore,
+        can_complete,
+    )
+
+    with tempfile.TemporaryDirectory() as d:
+        store = CheckpointStore(Path(d) / "cp.json")
+        cp = Checkpoint(
+            stage="script",
+            status=CheckpointStatus.PENDING,
+            data={"x": 1},
+            approved=False,
+            created_at=1.0,
+            updated_at=2.0,
+        )
+        store.save(cp)
+        loaded = store.load("script")
+        assert loaded is not None
+        assert loaded == cp
+        assert loaded.status == CheckpointStatus.PENDING
+        assert len(store.list()) == 1
+
+        assert store.delete("script") is True
+        assert store.load("script") is None
+        assert store.delete("script") is False
+
+        store.save(Checkpoint(stage="a", created_at=1.0, updated_at=2.0))
+        store.save(Checkpoint(stage="b", created_at=1.0, updated_at=2.0))
+        assert len(store.list()) == 2
+        store.clear()
+        assert store.list() == []
+
+    gated = Checkpoint(
+        stage="s",
+        status=CheckpointStatus.COMPLETED,
+        data={},
+        approved=False,
+        created_at=1.0,
+        updated_at=2.0,
+    )
+    assert can_complete(gated, human_gate=True) is False
+
+    approved = Checkpoint(
+        stage="s",
+        status=CheckpointStatus.COMPLETED,
+        data={},
+        approved=True,
+        created_at=1.0,
+        updated_at=2.0,
+    )
+    assert can_complete(approved, human_gate=True) is True
+    assert can_complete(gated, human_gate=False) is True
+
+
+def test_backlot_board() -> None:
+    from vicp.core.backlot_board import derive_state, from_dict, to_dict, update_stage
+
+    stages = [
+        {"name": "research", "status": "completed", "cost_usd": 0.1, "duration_s": 2.0},
+        {"name": "render", "status": "pending"},
+    ]
+    state = derive_state("proj", stages)
+    assert state.project == "proj"
+    assert len(state.stages) == 2
+    assert state.total_cost_usd == 0.1
+    assert state.total_duration_s == 2.0
+
+    state = update_stage(state, "render", "in_progress", cost_usd=0.2, duration_s=3.0)
+    assert state.stages[1].status == "in_progress"
+    assert state.stages[1].cost_usd == 0.2
+    assert state.total_cost_usd == 0.3
+    assert state.total_duration_s == 5.0
+
+    data = to_dict(state)
+    restored = from_dict(data)
+    assert restored == state
+    assert restored.project == "proj"
+
+
+def test_qa_integration() -> None:
+    from vicp.core.qa_integration import (
+        QACheck,
+        QAReport,
+        check_ffmpeg_available,
+        check_ffprobe_available,
+        check_python_version,
+        run_checks,
+        to_dict,
+    )
+
+    checks = [
+        QACheck(name="a", passed=True, message="ok", severity="info"),
+        QACheck(name="b", passed=False, message="boom", severity="error"),
+    ]
+    report = run_checks(checks)
+    assert isinstance(report, QAReport)
+    assert report.passed is False
+    assert report.errors == ["boom"]
+    assert report.warnings == []
+    assert len(report.checks) == 2
+
+    ok_report = run_checks([QACheck(name="c", passed=True, message="fine", severity="info")])
+    assert ok_report.passed is True
+
+    warn_report = run_checks([QACheck(name="d", passed=False, message="careful", severity="warning")])
+    assert warn_report.warnings == ["careful"]
+
+    c1 = check_ffprobe_available()
+    assert isinstance(c1, QACheck)
+    assert isinstance(c1.passed, bool)
+
+    c2 = check_ffmpeg_available()
+    assert isinstance(c2, QACheck)
+    assert isinstance(c2.passed, bool)
+
+    c3 = check_python_version()
+    assert c3.passed is True
+
+    c4 = check_python_version(min_major=99, min_minor=0)
+    assert c4.passed is False
+
+    d = to_dict(ok_report)
+    assert isinstance(d, dict)
+    assert "checks" in d
+    assert "passed" in d
+    assert "errors" in d
+    assert "warnings" in d
+    assert isinstance(d["checks"], list)
+
+
+def test_stage_skills() -> None:
+    import tempfile
+    from pathlib import Path
+
+    from vicp.core.stage_skills import StageSkill, load_skills, parse_skill, render_skill, validate_skill
+
+    text = (
+        "# Research\n\n## Instructions\nDo research.\n\n"
+        "## Tools\n- search\n- fetch\n\n"
+        "## Success Criteria\n- brief written\n"
+    )
+    sk = parse_skill(text)
+    assert sk.title == "Research"
+    assert sk.stage == "research"
+    assert "search" in sk.tools
+    assert "brief written" in sk.success_criteria
+    assert validate_skill(sk) == []
+    rendered = render_skill(sk)
+    assert "Research" in rendered
+    assert "search" in rendered
+
+    bad = StageSkill(stage="", title="", instructions="")
+    assert validate_skill(bad)
+
+    with tempfile.TemporaryDirectory() as d:
+        Path(d, "a.md").write_text(text)
+        Path(d, "b.txt").write_text("not md")
+        skills = load_skills(d)
+        assert len(skills) == 1
+    assert load_skills("/nonexistent") == []
