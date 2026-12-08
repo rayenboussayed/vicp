@@ -1,12 +1,12 @@
 {% extends "base.html" %}
 {% block title %}Edit editor{% endblock %}
-{% block content %}
+{% block body %}
 <section class="p-6 space-y-4">
   <h1 class="text-2xl font-bold">Edit editor</h1>
   <p class="text-sm opacity-70">Timeline, grade, subtitles and VO backed by core media. All local.</p>
 
   <div class="flex gap-2 flex-wrap">
-    <button class="btn btn-sm" onclick="loadTimeline()">Load timeline</button>
+    <button id="tl-load" type="button" class="btn btn-sm">Load timeline</button>
     <button class="btn btn-sm" onclick="validateGrade()">Validate grade</button>
     <button class="btn btn-sm" onclick="parseCaptions()">Parse captions</button>
     <button class="btn btn-sm" onclick="colorRgba()">Color RGBA</button>
@@ -16,18 +16,26 @@
     <div class="lg:col-span-2 space-y-2">
       <div class="rounded border border-base-300 p-3">
         <div class="flex justify-between text-xs uppercase opacity-60"><span>Timeline</span><span id="tlmeta">–</span></div>
-        <div id="strip" class="relative h-24 mt-2 rounded bg-base-100 track-lane"></div>
+        <div id="tl-strip" class="relative h-24 mt-2 rounded bg-base-100 track-lane overflow-hidden"
+          role="group" aria-label="Timeline clips">
+          <div id="tl-clips" class="absolute inset-0"></div>
+          <div id="tl-playhead" class="absolute top-0 bottom-0 w-px bg-primary pointer-events-none" hidden></div>
+        </div>
+        <div id="tl-toolbar" class="flex gap-2 flex-wrap mt-3" role="toolbar" aria-label="Timeline clip actions">
+          <button id="tl-trim-in" type="button" class="btn btn-sm" disabled>Trim in to playhead</button>
+          <button id="tl-trim-out" type="button" class="btn btn-sm" disabled>Trim out to playhead</button>
+          <button id="tl-split" type="button" class="btn btn-sm" disabled>Split at playhead</button>
+          <button id="tl-move-left" type="button" class="btn btn-sm" disabled>Move left</button>
+          <button id="tl-move-right" type="button" class="btn btn-sm" disabled>Move right</button>
+        </div>
+        <p id="tl-status" class="text-xs opacity-70 mt-2" role="status" aria-live="polite">No timeline loaded.</p>
       </div>
       <textarea id="timeline" class="textarea textarea-bordered w-full font-mono text-xs" rows="10"
         placeholder='{"fps":30,"width":1920,"height":1080,"duration_f":300,"layers":[...]}'></textarea>
-      <div class="flex gap-2 flex-wrap">
-        <input id="layer" class="input input-sm input-bordered" placeholder="layer id" />
-        <input id="startf" class="input input-sm input-bordered w-24" type="number" placeholder="start" />
-        <input id="endf" class="input input-sm input-bordered w-24" type="number" placeholder="end" />
-        <button class="btn btn-sm" onclick="trimLayer()">Trim</button>
-        <button class="btn btn-sm" onclick="splitLayer()">Split</button>
-        <button class="btn btn-sm" onclick="reorderLayers()">Reverse order</button>
-      </div>
+      <details id="tl-details" class="rounded border border-base-300 p-3">
+        <summary class="cursor-pointer text-sm">Timeline JSON</summary>
+        <pre id="tl-json" class="text-xs bg-base-200 p-2 rounded max-h-48 overflow-auto mt-2"></pre>
+      </details>
     </div>
     <div class="space-y-2">
       <label class="label">LUT path</label>
@@ -46,53 +54,10 @@
 </section>
 <script>
 const OUT = document.getElementById('out');
-const COLORS = ['#f2b33d','#57b4ad','#7ba7e0','#e5566f','#b07be0'];
-let tl = null;
 function log(x) { OUT.textContent = typeof x === 'string' ? x : JSON.stringify(x, null, 2); }
 async function post(url, body) {
   const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json','HX-Request':'true'}, body: JSON.stringify(body)});
   return r.json();
-}
-function drawStrip(summary) {
-  const strip = document.getElementById('strip'); strip.innerHTML = '';
-  const dur = summary.duration_f || 1;
-  summary.layers.forEach((l, i) => {
-    const el = document.createElement('div');
-    el.className = 'absolute rounded text-[10px] px-1 truncate text-black cursor-pointer';
-    el.style.background = COLORS[i % COLORS.length];
-    el.style.left = (100 * l.start_f / dur) + '%';
-    el.style.width = (100 * (l.end_f - l.start_f) / dur) + '%';
-    el.style.top = ((i % 4) * 22 + 4) + 'px';
-    el.style.height = '18px';
-    el.textContent = l.id + ' · ' + l.kind;
-    el.title = JSON.stringify(l);
-    el.onclick = () => { document.getElementById('layer').value = l.id; document.getElementById('startf').value = l.start_f; document.getElementById('endf').value = l.end_f; };
-    strip.appendChild(el);
-  });
-  document.getElementById('tlmeta').textContent = `${summary.fps} fps · ${summary.size[0]}×${summary.size[1]} · ${dur} frames`;
-}
-async function loadTimeline() {
-  const raw = document.getElementById('timeline').value;
-  if (!raw.trim()) { log('paste a timeline JSON first'); return; }
-  const body = JSON.parse(raw);
-  const s = await post('/api/edit/timeline/summary', {timeline: body});
-  tl = body; drawStrip(s); log(s);
-}
-async function trimLayer() {
-  const body = JSON.parse(document.getElementById('timeline').value);
-  const s = await post('/api/edit/timeline/trim', {timeline: body, layer_id: document.getElementById('layer').value, start_f: parseInt(document.getElementById('startf').value), end_f: parseInt(document.getElementById('endf').value)});
-  drawStrip(s); log(s);
-}
-async function splitLayer() {
-  const body = JSON.parse(document.getElementById('timeline').value);
-  const s = await post('/api/edit/timeline/split', {timeline: body, layer_id: document.getElementById('layer').value, at_f: parseInt(document.getElementById('startf').value)});
-  drawStrip(s); log(s);
-}
-async function reorderLayers() {
-  const body = JSON.parse(document.getElementById('timeline').value);
-  const ids = (body.layers || []).map(l => l.id).reverse();
-  const s = await post('/api/edit/timeline/reorder', {timeline: body, order: ids});
-  drawStrip(s); log(s);
 }
 async function validateGrade() {
   const r = await post('/api/edit/grade/validate', {
@@ -112,4 +77,7 @@ async function colorRgba() {
 }
 </script>
 {% endblock %}
-{% block transport %}{% include "partials/_transport.html" %}{% endblock %}
+{% block transport %}
+{% include "partials/_transport.html" %}
+<script src="/static/edit_timeline.js" defer></script>
+{% endblock %}

@@ -388,3 +388,35 @@ def test_interchange_waveform_keyframes_autosave_endpoints(tmp_path: Path) -> No
     assert saved["count"] >= 1
     restored = autosave_restore_endpoint()
     assert restored["payload"]["cursor"] == 42
+
+
+def test_canvas_validate_endpoint() -> None:
+    from vicp.server.web.editors import (
+        CanvasBoardBody,
+        CanvasNodeBody,
+        CanvasWireBody,
+        canvas_validate_endpoint,
+    )
+
+    board = CanvasBoardBody(
+        nodes=[
+            CanvasNodeBody(id="n1", kind="note", start=0.0, end=30.0),
+            CanvasNodeBody(id="n2", kind="clip", start=10.0, end=5.0),
+            CanvasNodeBody(id="n3", kind="voice"),
+        ],
+        wires=[CanvasWireBody(source="n1", target="n2")],
+    )
+    result = canvas_validate_endpoint(board)
+    assert result["ok"] is False
+    assert result["node_count"] == 3
+    assert result["wire_count"] == 1
+    by_node: dict[str, list[str]] = {}
+    for issue in result["issues"]:
+        by_node.setdefault(issue["node_id"], []).append(issue["severity"])
+    assert by_node["n2"] == ["error"]
+    assert "warning" in by_node["n3"]
+    assert "n1" not in by_node
+
+    clean = canvas_validate_endpoint(CanvasBoardBody(nodes=[CanvasNodeBody(id="a", start=0, end=10)]))
+    assert clean["ok"] is True
+    assert clean["issues"] == []

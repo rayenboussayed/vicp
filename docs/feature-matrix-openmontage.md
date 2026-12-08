@@ -9,6 +9,40 @@ Source: https://github.com/OpenMontageInc/OpenMontage (shallow clone attempted; 
 - **Deps**: upstream/runtime dependencies.
 - **License note**: AGPL-3.0 features documented as ideas; no code copied.
 
+## Status update (v0.4.79)
+
+The per-row "vicp mapping" notes below were written at the start of the port and are historical. Many rows originally marked *gap* are now implemented. Current summary, grouped:
+
+**Implemented (core module + tests, most also with FastAPI endpoints / MCP tools)**
+- Pipelines 1-12: 17 YAML pipelines run by the pipeline runner (`pipeline_defs/`, `vicp/core/pipelines/`) with checkpoint data carried across stages.
+- Orchestration/knowledge 14-20: YAML manifests, stage skills (`stage_skills.py`), canonical artifacts (`schemas.py`, `character.py`), checkpoint store (`checkpoint.py`), tool registry (`tool_registry.py`).
+- Provider selection 21-25: 7-dim scoring (`scoring.py`), selectors + fallback chains (`selectors.py`), loose-context normalization (`loose_context.py`), agent-skill surfacing (`agent_skills.py`).
+- Audit/analysis 26-28: decision log, source-media review (`source_media.py`), video analysis brief (`video_analysis_brief.py`).
+- Budget 29-32: cost tracker, budget modes (`budget_modes.py`), per-action approval (`per_action_approval.py`), cost log (`cost_log.py`).
+- Validation 33-36: pre-compose gate (`precompose.py`), slideshow risk (`slideshow_risk.py`), delivery promise (`delivery_promise.py`), post-render report (`render_report.py`).
+- Platform output 37-38: media profiles (`media_profiles.py`), profile list (`profile_list.py`).
+- Backlot 39-43: board state (`backlot_board.py`), storyboard gate (`storyboard_gate.py`), creative gates (`creative_gates.py`), replay (`replay_run.py`), library view (`library_view.py`).
+- Reference-driven 44-46: paste-a-video (`paste_video.py`), analysis brief, keeps/changes/cost (`keeps_changes_cost.py`).
+- Corpus/stock 47-50: corpus + clip retrieval (`corpus.py`, `clip_retrieval.py`), 17 stock sources (`stock_sources.py`), source media inspection.
+- Providers 51-60: 40 adapters (video/image/TTS/music/stock), provider contracts, Atlas gateway (`atlas_gateway.py`), local GPU gating (`local_gpu.py`).
+- Composition 61-65: vicp's own Python compositor (Pillow/Skia) + compose dispatcher + runtime lock (`runtime_lock.py`). The Remotion/HyperFrames *runtimes* are intentionally not ported (Node-based; vicp is Python-only), the dispatcher and fallback cover the same role.
+- Style 66-68: style playbooks, compatible playbooks (`compatible_playbooks.py`), ink theater plan (`ink_theater.py`).
+- Quality 69-72: approval gates, schema-validated artifacts, composition validator, visual QA.
+- Testing 73-76: contract tests, QA integration (`qa_integration.py`), eval harness (`eval_harness.py`), backlot tests.
+- Backlot extras 77-78: events (`events.py`), simulated run (`backlot_sim.py`).
+- Character 79-83: design, rig, pose library, action timeline, QA artifacts.
+- Enhancement/audio/reframe 84-91: ONNX enhancement with Pillow fallback, LUT grading, audio enhance/mixer, silence cutter, auto reframe.
+- Capture 92-93: screen recorder plan (`screen_recorder.py`), capture selector (`screen_capture.py`).
+- Subtitles 94-95: SRT/VTT/ASS export, word-level timings.
+- Export 96-97: export bundle, platform profiles.
+- Config/docs 98-103: `config.py`, `env_keys.py`, `docs/PROVIDERS.md`, `docs/ARCHITECTURE.md`, `docs/AGENT_GUIDE.md`.
+
+**Remaining (incremental)**
+- More provider adapters and deeper editor panels (Screening/Edit/Canvas beyond Color) - batches add these continuously.
+- e2e/perf/memory coverage for every cloned module - being expanded.
+
+---
+
 ## Pipelines (12 production pipelines)
 
 | # | Feature | Description | vicp mapping | Priority | Deps |

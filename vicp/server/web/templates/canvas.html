@@ -1,98 +1,63 @@
 {% extends "base.html" %}
 {% block title %}Canvas editor{% endblock %}
-{% block content %}
+{% block body %}
 <section class="p-6 space-y-4">
-  <h1 class="text-2xl font-bold">Canvas editor</h1>
-  <p class="text-sm opacity-70">Planning board: notes, images, clips and voices side by side. Drag nodes to arrange the story.</p>
+  <div class="flex flex-wrap items-baseline justify-between gap-2">
+    <h1 class="text-2xl font-bold">Canvas editor</h1>
+    <span class="text-xs uppercase opacity-60">1920 × 1080 · 30 fps</span>
+  </div>
+  <p class="text-sm opacity-70">Planning board: notes, images, clips and voices side by side. Drag a node to arrange the story, click an output port then an input port to connect them, and click a wire to delete it.</p>
 
-  <div class="flex gap-2 flex-wrap">
-    <button class="btn btn-sm" onclick="addNode('note')">+ Note</button>
-    <button class="btn btn-sm" onclick="addNode('image')">+ Image</button>
-    <button class="btn btn-sm" onclick="addNode('clip')">+ Clip</button>
-    <button class="btn btn-sm" onclick="addNode('voice')">+ Voice</button>
-    <button class="btn btn-sm" onclick="clearBoard()">Clear</button>
-    <button class="btn btn-sm" onclick="saveBoard()">Save JSON</button>
+  <div class="flex gap-2 flex-wrap" role="toolbar" aria-label="Canvas tools">
+    <button type="button" class="btn btn-sm" data-add-node="note">+ Note</button>
+    <button type="button" class="btn btn-sm" data-add-node="image">+ Image</button>
+    <button type="button" class="btn btn-sm" data-add-node="clip">+ Clip</button>
+    <button type="button" class="btn btn-sm" data-add-node="voice">+ Voice</button>
+    <span class="grow"></span>
+    <button type="button" class="btn btn-sm btn-primary" id="board-validate">Validate</button>
+    <button type="button" class="btn btn-sm" id="board-clear">Clear</button>
+    <button type="button" class="btn btn-sm" id="board-save">Save JSON</button>
   </div>
 
-  <div id="board" class="relative rounded-lg border border-base-300 bg-base-100" style="height:520px; overflow:hidden">
-    <svg id="wires" class="absolute inset-0 w-full h-full pointer-events-none"></svg>
+  <p id="board-status" class="min-h-4 text-xs" role="status" aria-live="polite"></p>
+
+  <div
+    id="board"
+    class="relative rounded-lg border border-base-300 bg-base-100"
+    style="height: 520px; overflow: hidden"
+    data-api-base="/api/editors"
+    data-width="1920"
+    data-height="1080"
+    data-fps="30"
+    role="group"
+    aria-label="Storyboard node board"
+  >
+    <svg id="wires" class="pointer-events-none absolute inset-0 h-full w-full" role="group" aria-label="Connections between nodes"></svg>
   </div>
-  <pre id="out" class="text-xs bg-base-200 p-2 rounded max-h-40 overflow-auto"></pre>
+
+  <pre id="out" class="max-h-40 overflow-auto rounded bg-base-200 p-2 text-xs" aria-live="polite"></pre>
 </section>
-<script>
-const board = document.getElementById('board');
-const wires = document.getElementById('wires');
-let nodes = [];
-let seq = 1;
-const COLORS = {note:'#f2b33d', image:'#57b4ad', clip:'#7ba7e0', voice:'#e5566f'};
 
-function addNode(kind) {
-  const id = 'n' + (seq++);
-  const el = document.createElement('div');
-  el.className = 'absolute rounded-lg border border-base-300 bg-base-200 p-2 text-xs cursor-move select-none';
-  el.style.width = '160px';
-  el.style.left = (40 + Math.random()*380) + 'px';
-  el.style.top = (40 + Math.random()*360) + 'px';
-  el.style.borderLeft = '4px solid ' + COLORS[kind];
-  el.innerHTML = `<div class="flex justify-between items-center"><b>${kind}</b><button class="opacity-60">×</button></div>
-    <input class="input input-xs input-bordered w-full mt-1" placeholder="${kind}…" />`;
-  el.querySelector('button').onclick = () => { el.remove(); nodes = nodes.filter(n => n.id !== id); drawWires(); };
-  board.appendChild(el);
-  const node = {id, kind, el, x: parseFloat(el.style.left), y: parseFloat(el.style.top)};
-  nodes.push(node);
-  makeDraggable(node);
-  drawWires();
-  return node;
-}
-
-function makeDraggable(node) {
-  let sx=0, sy=0, ox=0, oy=0, dragging=false;
-  node.el.addEventListener('pointerdown', e => {
-    if (e.target.tagName === 'INPUT' || e.target.tagName === 'BUTTON') return;
-    dragging = true; sx = e.clientX; sy = e.clientY; ox = node.x; oy = node.y;
-    node.el.setPointerCapture(e.pointerId);
-  });
-  node.el.addEventListener('pointermove', e => {
-    if (!dragging) return;
-    node.x = Math.max(0, Math.min(board.clientWidth-160, ox + e.clientX - sx));
-    node.y = Math.max(0, Math.min(board.clientHeight-60, oy + e.clientY - sy));
-    node.el.style.left = node.x + 'px'; node.el.style.top = node.y + 'px';
-    drawWires();
-  });
-  node.el.addEventListener('pointerup', () => { dragging = false; });
-}
-
-function drawWires() {
-  const parts = [];
-  for (let i=0;i<nodes.length-1;i++) {
-    const a = nodes[i], b = nodes[i+1];
-    parts.push(`<line x1="${a.x+80}" y1="${a.y+30}" x2="${b.x+80}" y2="${b.y+30}" stroke="#57b4ad" stroke-width="1.5" stroke-dasharray="4 3" opacity="0.6"/>`);
-  }
-  wires.innerHTML = parts.join('');
-}
-
-function clearBoard() { nodes.forEach(n => n.el.remove()); nodes = []; drawWires(); }
-
-function saveBoard() {
-  const data = nodes.map(n => ({id: n.id, kind: n.kind, x: Math.round(n.x), y: Math.round(n.y), text: n.el.querySelector('input').value}));
-  document.getElementById('out').textContent = JSON.stringify({nodes: data}, null, 2);
-  localStorage.setItem('vicp_canvas', JSON.stringify(data));
-}
-
-function loadBoard() {
-  const raw = localStorage.getItem('vicp_canvas');
-  if (!raw) return;
-  try {
-    for (const d of JSON.parse(raw)) {
-      const n = addNode(d.kind);
-      n.x = d.x; n.y = d.y;
-      n.el.style.left = d.x+'px'; n.el.style.top = d.y+'px';
-      n.el.querySelector('input').value = d.text || '';
-    }
-    drawWires();
-  } catch (e) { /* ignore malformed local state */ }
-}
-window.addEventListener('resize', drawWires);
-loadBoard();
-</script>
+<style>
+  .canvas-node { touch-action: none; cursor: grab; }
+  .canvas-node.dragging { cursor: grabbing; z-index: 20; }
+  .canvas-node.port-source { border-color: var(--color-primary); }
+  .canvas-node.node-invalid { border-color: var(--color-error); box-shadow: 0 0 0 2px color-mix(in oklab, var(--color-error) 55%, transparent); }
+  .canvas-node.node-warning { border-color: var(--color-warning); box-shadow: 0 0 0 2px color-mix(in oklab, var(--color-warning) 45%, transparent); }
+  .canvas-node .port { position: absolute; top: 50%; margin-top: -7px; height: 14px; width: 14px; padding: 0; border-radius: 9999px; border: 2px solid var(--color-secondary); background: var(--color-base-100); cursor: crosshair; }
+  .canvas-node .port-in { left: -8px; }
+  .canvas-node .port-out { right: -8px; }
+  .canvas-node .port:hover, .canvas-node .port:focus-visible { background: var(--color-secondary); }
+  .canvas-node .port.port-pending { border-color: var(--color-primary); background: var(--color-primary); box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-primary) 35%, transparent); }
+  .node-issues .issue-error { color: var(--color-error); }
+  .node-issues .issue-warning { color: var(--color-warning); }
+  #wires .wire-hit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer; }
+  #wires .wire-line { fill: none; stroke: var(--color-secondary); stroke-width: 1.5; stroke-dasharray: 4 3; opacity: 0.7; pointer-events: none; }
+  #wires g:hover .wire-line, #wires .wire-hit:focus-visible + .wire-line { stroke: var(--color-error); stroke-dasharray: none; opacity: 1; }
+  #board-status[data-tone="error"] { color: var(--color-error); }
+  #board-status[data-tone="warning"] { color: var(--color-warning); }
+  #board-status[data-tone="success"] { color: var(--color-success); }
+  #board-status[data-tone="info"] { color: var(--color-info); }
+</style>
+<script src="/static/canvas_board.js" defer></script>
 {% endblock %}

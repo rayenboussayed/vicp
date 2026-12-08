@@ -113,6 +113,14 @@ billing unit; latency is milliseconds per call.
 | `fal_flux_pro` | image_gen | 0.88 | 0.04 | 12000 | 0.7 |
 | `recraft` | image_gen | 0.86 | 0.03 | 10000 | 0.65 |
 | `local_diffusion` | image_gen | 0.80 | 0.0 | 20000 | 0.6 |
+| `bfl_flux` | image_gen | 0.89 | 0.04 | 9000 | 0.68 |
+| `grok_imagine` | image_gen | 0.84 | 0.03 | 9000 | 0.65 |
+| `nano_banana` | image_gen | 0.91 | 0.04 | 11000 | 0.78 |
+| `ideogram_v3` | image_gen | 0.87 | 0.03 | 10000 | 0.66 |
+| `qwen_image` | image_gen | 0.85 | 0.02 | 9000 | 0.65 |
+| `luma_photon` | image_gen | 0.84 | 0.025 | 8000 | 0.64 |
+| `stability_sd3` | image_gen | 0.82 | 0.02 | 9000 | 0.6 |
+| `hidream_i1` | image_gen | 0.86 | 0.025 | 12000 | 0.66 |
 
 ### 2.3 Text to speech (`TTS_PROVIDERS`)
 
@@ -126,6 +134,10 @@ billing unit; latency is milliseconds per call.
 | `azure_tts` | tts | 0.84 | 0.01 | 4000 | 0.7 |
 | `fish_audio` | tts | 0.86 | 0.02 | 5000 | 0.72 |
 | `dashscope_tts` | tts | 0.82 | 0.01 | 4000 | 0.7 |
+| `cartesia` | tts | 0.90 | 0.03 | 2000 | 0.78 |
+| `playht` | tts | 0.85 | 0.02 | 2500 | 0.72 |
+| `amazon_polly` | tts | 0.82 | 0.01 | 3000 | 0.7 |
+| `kokoro` | tts | 0.78 | 0.0 | 1500 | 0.6 |
 
 ### 2.4 Music (`MUSIC_PROVIDERS`)
 
@@ -135,6 +147,8 @@ billing unit; latency is milliseconds per call.
 | `elevenlabs_music` | music | 0.88 | 0.04 | 30000 | 0.75 |
 | `mureka` | music | 0.84 | 0.03 | 45000 | 0.7 |
 | `local_musicgen` | music | 0.75 | 0.0 | 60000 | 0.6 |
+| `stable_audio` | music, sfx | 0.86 | 0.03 | 25000 | 0.7 |
+| `lyria` | music | 0.89 | 0.04 | 20000 | 0.72 |
 
 ### 2.5 Stock footage and images (`STOCK_PROVIDERS`)
 
@@ -158,14 +172,14 @@ that are declared but not routed (avatar, lipsync, translate, sfx).
 | Capability | Providers |
 | --- | --- |
 | `video_gen` | fal, atlas, kling, heygen, runway, ark, veo, seedance, grok, minimax, higgsfield, local_wan |
-| `image_gen` | fal, atlas, kling, seedance, grok, fal_flux, atlas_seedream, openai_gpt_image, google_imagen, fal_flux_pro, recraft, local_diffusion |
-| `tts` | kling, heygen, minimax, coqui, elevenlabs, openai_tts, google_tts, piper, azure_tts, fish_audio, dashscope_tts |
-| `music` | elevenlabs, suno, elevenlabs_music, mureka, local_musicgen |
+| `image_gen` | fal, atlas, kling, seedance, grok, fal_flux, atlas_seedream, openai_gpt_image, google_imagen, fal_flux_pro, recraft, local_diffusion, bfl_flux, grok_imagine, nano_banana, ideogram_v3, qwen_image, luma_photon, stability_sd3, hidream_i1 |
+| `tts` | kling, heygen, minimax, coqui, elevenlabs, openai_tts, google_tts, piper, azure_tts, fish_audio, dashscope_tts, cartesia, playht, amazon_polly, kokoro |
+| `music` | elevenlabs, suno, elevenlabs_music, mureka, local_musicgen, stable_audio, lyria |
 | `stock` | pexels, pixabay, unsplash, archive_org, nasa, wikimedia, openverse, mixkit, coverr |
 | `avatar` | kling, heygen |
 | `lipsync` | kling |
 | `translate` | heygen |
-| `sfx` | elevenlabs |
+| `sfx` | elevenlabs, stable_audio |
 
 ## 3. Provider contracts (models and pricing)
 
@@ -344,7 +358,7 @@ MCP tools: `stock_search_plan`, `stock_search_live`, `stock_download`.
 | Provider or engine | Kind | Cost |
 | --- | --- | --- |
 | `local_wan`, `local_diffusion`, `local_musicgen` | Local model descriptors | free (0.0/unit) |
-| `coqui`, `piper` | Local TTS descriptors | free (0.0/unit) |
+| `coqui`, `piper`, `kokoro` | Local TTS descriptors | free (0.0/unit) |
 | all 9 stock providers | Keyless archive descriptors | free (0.0/unit) |
 | faster-whisper STT | Local engine, `[stt]` extra | free |
 | coqui-tts TTS | Local engine, `[tts]` extra | free; XTTS is non-commercial |

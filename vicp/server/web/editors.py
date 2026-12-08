@@ -1051,6 +1051,34 @@ def editor_state_select(body: EditorSelectionBody) -> dict[str, Any]:
     return to_dict(state)
 
 
+class SceneBody(BaseModel):
+    scene_id: str
+    label: str = ""
+    start_s: float = 0.0
+    end_s: float = 0.0
+    clip_ids: list[str] = []
+
+
+class ScenesBody(BaseModel):
+    scenes: list[SceneBody] = []
+
+
+# Process-local scene list for the editor pages: there is no project store, so the
+# Screening page keeps the scenes it mirrors from the loaded film timeline here.
+_SCENES: list[SceneBody] = []
+
+
+@router.get("/state/scenes")
+def editor_state_scenes() -> dict[str, Any]:
+    return {"scenes": [scene.model_dump() for scene in _SCENES]}
+
+
+@router.post("/state/scenes")
+def editor_state_scenes_set(body: ScenesBody) -> dict[str, Any]:
+    _SCENES[:] = body.scenes
+    return {"scenes": [scene.model_dump() for scene in _SCENES]}
+
+
 class ChromaKeyBody(BaseModel):
     color: tuple[int, int, int] = (0, 255, 0)
     similarity: float = 0.1
@@ -1240,3 +1268,55 @@ def autosave_restore_endpoint() -> dict[str, Any]:
 
     saver = Autosaver(Path("/tmp/vicp-autosave"))  # noqa: S108
     return {"payload": saver.restore()}
+
+
+class CanvasNodeBody(BaseModel):
+    id: str
+    kind: str = "note"
+    start: float | None = None
+    end: float | None = None
+
+
+class CanvasWireBody(BaseModel):
+    source: str
+    target: str
+
+
+class CanvasBoardBody(BaseModel):
+    nodes: list[CanvasNodeBody] = []
+    wires: list[CanvasWireBody] = []
+    width: int = 1920
+    height: int = 1080
+    fps: int = 30
+
+
+@router.post("/canvas/validate")
+def canvas_validate_endpoint(body: CanvasBoardBody) -> dict[str, Any]:
+    """Validate the canvas node board as a composition; each node is one layer.
+
+    Issues come back with the offending node's id (``node_id``) so the board can
+    mark that node inline; board-level issues keep ``node_id`` null.
+    """
+    from ...core.composition_validator import validate_composition
+
+    layers: list[dict[str, Any]] = []
+    for node in body.nodes:
+        layer: dict[str, Any] = {"id": node.id, "kind": node.kind}
+        if node.start is not None:
+            layer["start"] = node.start
+        if node.end is not None:
+            layer["end"] = node.end
+        layers.append(layer)
+    comp: dict[str, Any] = {"width": body.width, "height": body.height, "fps": body.fps, "layers": layers}
+    result = validate_composition(comp)
+    by_location = {f"layers[{i}]": node.id for i, node in enumerate(body.nodes)}
+    issues = [
+        {
+            "severity": issue.severity,
+            "message": issue.message,
+            "location": issue.location,
+            "node_id": by_location.get(issue.location),
+        }
+        for issue in result.issues
+    ]
+    return {"ok": result.ok, "issues": issues, "node_count": len(body.nodes), "wire_count": len(body.wires)}

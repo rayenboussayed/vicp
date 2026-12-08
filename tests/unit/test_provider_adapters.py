@@ -10,6 +10,8 @@ def test_all_providers() -> None:
     ps = all_providers()
     assert len(ps) >= 20
     assert all(isinstance(p, ProviderSpec) for p in ps)
+    names = [p.name for p in ps]
+    assert len(names) == len(set(names))
 
 
 def test_providers_for_video() -> None:
@@ -18,3 +20,42 @@ def test_providers_for_video() -> None:
     r = select_provider("video_gen", cands, required_capabilities={"video_gen"})
     assert r is not None
     assert r.provider in {p.name for p in cands}
+
+
+def test_image_provider_catalog_expanded() -> None:
+    cands = providers_for("image_gen")
+    assert len(cands) >= 13
+    names = {p.name for p in cands}
+    assert {
+        "bfl_flux",
+        "grok_imagine",
+        "nano_banana",
+        "ideogram_v3",
+        "qwen_image",
+        "luma_photon",
+        "stability_sd3",
+        "hidream_i1",
+    } <= names
+    r = select_provider("image_gen", cands, required_capabilities={"image_gen"})
+    assert r is not None
+    assert r.provider in names
+
+
+def test_tts_provider_catalog_expanded() -> None:
+    cands = providers_for("tts")
+    assert len(cands) >= 11
+    names = {p.name for p in cands}
+    assert {"cartesia", "playht", "amazon_polly", "kokoro"} <= names
+    r = select_provider("tts", cands, required_capabilities={"tts"})
+    assert r is not None
+    assert r.provider in names
+
+
+def test_music_and_sfx_provider_catalog_expanded() -> None:
+    music = providers_for("music")
+    assert len(music) >= 6
+    names = {p.name for p in music}
+    assert {"stable_audio", "lyria"} <= names
+    sfx = providers_for("sfx")
+    assert len(sfx) >= 2
+    assert "stable_audio" in {p.name for p in sfx}

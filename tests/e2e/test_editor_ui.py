@@ -57,3 +57,49 @@ def test_command_search_endpoint(client: TestClient) -> None:
     assert all(
         "play" in c["id"].lower() or "play" in c["label"].lower() or "play" in c["category"].lower() for c in hits
     )
+
+
+def test_screening_page_renders_scene_panel_and_inspector(client: TestClient) -> None:
+    html = client.get("/ui/screening").text
+    # The page body renders (screening.html fills base.html's `body` block).
+    assert 'id="html"' in html
+    assert 'id="stage"' in html
+    assert 'id="scene-list"' in html
+    assert 'role="listbox"' in html
+    assert 'id="clip-inspector"' in html
+    assert 'id="inspector-position"' in html
+    assert "/static/screening.js" in html
+
+
+def test_screening_script_is_served(client: TestClient) -> None:
+    r = client.get("/static/screening.js")
+    assert r.status_code == 200
+    assert "state/scenes" in r.text
+    assert "state/select" in r.text
+
+
+def test_screening_scenes_endpoint_round_trip(client: TestClient) -> None:
+    client.post("/api/editors/state/scenes", json={"scenes": []})
+    assert client.get("/api/editors/state/scenes").json() == {"scenes": []}
+
+    scenes = [
+        {"scene_id": "track-0", "label": "Track 1", "start_s": 0.0, "end_s": 2.5, "clip_ids": ["clip-a"]},
+        {"scene_id": "track-1", "label": "Track 2", "start_s": 1.0, "end_s": 4.0, "clip_ids": ["clip-b", "clip-c"]},
+    ]
+    saved = client.post("/api/editors/state/scenes", json={"scenes": scenes})
+    assert saved.status_code == 200
+    assert saved.json()["scenes"] == scenes
+    assert client.get("/api/editors/state/scenes").json()["scenes"] == scenes
+
+    selected = client.post(
+        "/api/editors/state/select",
+        json={"scene_id": "track-1", "clip_ids": ["clip-b", "clip-c"], "duration_f": 120},
+    )
+    assert selected.json()["selection"] == {
+        "layer_ids": [],
+        "clip_ids": ["clip-b", "clip-c"],
+        "scene_id": "track-1",
+    }
+
+    # Leave the shared process-local list empty for the other tests.
+    client.post("/api/editors/state/scenes", json={"scenes": []})

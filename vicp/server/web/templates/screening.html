@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Screening editor{% endblock %}
-{% block content %}
+{% block body %}
 <section class="p-6 space-y-4">
   <h1 class="text-2xl font-bold">Screening editor</h1>
   <p class="text-sm opacity-70">Paste a film.html to inspect it, scrub its timeline and point at a clip.</p>
@@ -21,6 +21,44 @@
   <div class="rounded border border-base-300 p-3">
     <div class="text-xs uppercase opacity-60 mb-1">Stage (click to point)</div>
     <canvas id="stage" width="640" height="360" class="w-full max-w-2xl bg-black rounded cursor-crosshair"></canvas>
+  </div>
+
+  <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <section class="rounded border border-base-300 p-3" aria-labelledby="scenes-title">
+      <div class="flex items-center justify-between mb-2">
+        <h2 id="scenes-title" class="text-xs uppercase opacity-60">Scenes</h2>
+        <button id="scenes-refresh" type="button" class="btn btn-xs" aria-label="Refresh scene list">Refresh</button>
+      </div>
+      <ol
+        id="scene-list"
+        class="menu menu-sm max-h-56 overflow-auto rounded-box bg-base-100 p-1"
+        role="listbox"
+        aria-label="Project scenes"
+      ></ol>
+      <p id="scenes-empty" class="text-xs opacity-60 px-2 py-1">
+        No scenes yet. Load a timeline to mirror its tracks here.
+      </p>
+      <p id="screening-status" role="status" aria-live="polite" class="text-xs text-warning min-h-4"></p>
+    </section>
+
+    <aside class="rounded border border-base-300 p-3" aria-labelledby="inspector-title">
+      <h2 id="inspector-title" class="text-xs uppercase opacity-60 mb-2">Clip inspector</h2>
+      <dl id="clip-inspector" class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
+        <dt class="opacity-60">Scene</dt>
+        <dd id="inspector-scene" aria-live="polite">–</dd>
+        <dt class="opacity-60">Clips</dt>
+        <dd id="inspector-clips" aria-live="polite">–</dd>
+        <dt class="opacity-60">Layers</dt>
+        <dd id="inspector-layers">–</dd>
+        <dt class="opacity-60">Position</dt>
+        <dd><output id="inspector-position" for="transport-scrubber" aria-live="off">0 / 0 frames</output></dd>
+        <dt class="opacity-60">Rate</dt>
+        <dd id="inspector-rate">1×</dd>
+        <dt class="opacity-60">Playing</dt>
+        <dd id="inspector-playing">no</dd>
+      </dl>
+      <p class="text-xs opacity-60 mt-2">Pick a scene to fill in its ids; the position follows the transport.</p>
+    </aside>
   </div>
 
   <pre id="out" class="text-xs bg-base-200 p-2 rounded max-h-48 overflow-auto"></pre>
@@ -71,6 +109,7 @@ async function loadTimeline() {
   }
   drawStage(r.clips);
   log(r);
+  document.dispatchEvent(new CustomEvent('screening:timeline', {detail: r}));
 }
 function drawStage(clips) {
   const c = document.getElementById('stage'); const ctx = c.getContext('2d');
@@ -100,5 +139,6 @@ document.getElementById('stage').addEventListener('click', async (e) => {
   log(r);
 });
 </script>
+<script src="/static/screening.js" defer></script>
 {% endblock %}
 {% block transport %}{% include "partials/_transport.html" %}{% endblock %}

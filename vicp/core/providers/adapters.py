@@ -167,6 +167,70 @@ IMAGE_PROVIDERS: list[ProviderSpec] = [
         latency_ms=20000,
         continuity=0.6,
     ),
+    ProviderSpec(
+        name="bfl_flux",
+        capabilities={"image_gen"},
+        quality=0.89,
+        cost_per_unit=0.04,
+        latency_ms=9000,
+        continuity=0.68,
+    ),
+    ProviderSpec(
+        name="grok_imagine",
+        capabilities={"image_gen"},
+        quality=0.84,
+        cost_per_unit=0.03,
+        latency_ms=9000,
+        continuity=0.65,
+    ),
+    ProviderSpec(
+        name="nano_banana",
+        capabilities={"image_gen"},
+        quality=0.91,
+        cost_per_unit=0.04,
+        latency_ms=11000,
+        continuity=0.78,
+    ),
+    ProviderSpec(
+        name="ideogram_v3",
+        capabilities={"image_gen"},
+        quality=0.87,
+        cost_per_unit=0.03,
+        latency_ms=10000,
+        continuity=0.66,
+    ),
+    ProviderSpec(
+        name="qwen_image",
+        capabilities={"image_gen"},
+        quality=0.85,
+        cost_per_unit=0.02,
+        latency_ms=9000,
+        continuity=0.65,
+    ),
+    ProviderSpec(
+        name="luma_photon",
+        capabilities={"image_gen"},
+        quality=0.84,
+        cost_per_unit=0.025,
+        latency_ms=8000,
+        continuity=0.64,
+    ),
+    ProviderSpec(
+        name="stability_sd3",
+        capabilities={"image_gen"},
+        quality=0.82,
+        cost_per_unit=0.02,
+        latency_ms=9000,
+        continuity=0.6,
+    ),
+    ProviderSpec(
+        name="hidream_i1",
+        capabilities={"image_gen"},
+        quality=0.86,
+        cost_per_unit=0.025,
+        latency_ms=12000,
+        continuity=0.66,
+    ),
 ]
 
 # TTS providers
@@ -196,6 +260,16 @@ TTS_PROVIDERS: list[ProviderSpec] = [
     ProviderSpec(
         name="dashscope_tts", capabilities={"tts"}, quality=0.82, cost_per_unit=0.01, latency_ms=4000, continuity=0.7
     ),
+    ProviderSpec(
+        name="cartesia", capabilities={"tts"}, quality=0.9, cost_per_unit=0.03, latency_ms=2000, continuity=0.78
+    ),
+    ProviderSpec(
+        name="playht", capabilities={"tts"}, quality=0.85, cost_per_unit=0.02, latency_ms=2500, continuity=0.72
+    ),
+    ProviderSpec(
+        name="amazon_polly", capabilities={"tts"}, quality=0.82, cost_per_unit=0.01, latency_ms=3000, continuity=0.7
+    ),
+    ProviderSpec(name="kokoro", capabilities={"tts"}, quality=0.78, cost_per_unit=0.0, latency_ms=1500, continuity=0.6),
 ]
 
 # Music providers
@@ -216,6 +290,17 @@ MUSIC_PROVIDERS: list[ProviderSpec] = [
     ),
     ProviderSpec(
         name="local_musicgen", capabilities={"music"}, quality=0.75, cost_per_unit=0.0, latency_ms=60000, continuity=0.6
+    ),
+    ProviderSpec(
+        name="stable_audio",
+        capabilities={"music", "sfx"},
+        quality=0.86,
+        cost_per_unit=0.03,
+        latency_ms=25000,
+        continuity=0.7,
+    ),
+    ProviderSpec(
+        name="lyria", capabilities={"music"}, quality=0.89, cost_per_unit=0.04, latency_ms=20000, continuity=0.72
     ),
 ]
 

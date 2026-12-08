@@ -59,12 +59,22 @@ class TimelineBody(BaseModel):
     timeline: dict[str, Any]
 
 
+def _edit_result(timeline: Any) -> dict[str, Any]:
+    """Summary keys at the top level plus the full timeline, so the editor keeps editing the result.
+
+    The summary drives the strip labels; the timeline is fed back into the next action and shown
+    in the page's details panel.
+    """
+    from ...core.timeline_edit import summary
+
+    return {**summary(timeline), "timeline": timeline.model_dump(mode="json")}
+
+
 @router.post("/timeline/summary")
 def timeline_summary(body: TimelineBody) -> dict[str, Any]:
     from ...core.schemas import Timeline
-    from ...core.timeline_edit import summary
 
-    return summary(Timeline.model_validate(body.timeline))
+    return _edit_result(Timeline.model_validate(body.timeline))
 
 
 class TrimBody(BaseModel):
@@ -77,9 +87,9 @@ class TrimBody(BaseModel):
 @router.post("/timeline/trim")
 def timeline_trim(body: TrimBody) -> dict[str, Any]:
     from ...core.schemas import Timeline
-    from ...core.timeline_edit import summary, trim
+    from ...core.timeline_edit import trim
 
-    return summary(trim(Timeline.model_validate(body.timeline), body.layer_id, body.start_f, body.end_f))
+    return _edit_result(trim(Timeline.model_validate(body.timeline), body.layer_id, body.start_f, body.end_f))
 
 
 class SplitBody(BaseModel):
@@ -91,9 +101,9 @@ class SplitBody(BaseModel):
 @router.post("/timeline/split")
 def timeline_split(body: SplitBody) -> dict[str, Any]:
     from ...core.schemas import Timeline
-    from ...core.timeline_edit import split, summary
+    from ...core.timeline_edit import split
 
-    return summary(split(Timeline.model_validate(body.timeline), body.layer_id, body.at_f))
+    return _edit_result(split(Timeline.model_validate(body.timeline), body.layer_id, body.at_f))
 
 
 class ReorderBody(BaseModel):
@@ -104,9 +114,9 @@ class ReorderBody(BaseModel):
 @router.post("/timeline/reorder")
 def timeline_reorder(body: ReorderBody) -> dict[str, Any]:
     from ...core.schemas import Timeline
-    from ...core.timeline_edit import reorder, summary
+    from ...core.timeline_edit import reorder
 
-    return summary(reorder(Timeline.model_validate(body.timeline), body.order))
+    return _edit_result(reorder(Timeline.model_validate(body.timeline), body.order))
 
 
 class GainBody(BaseModel):
