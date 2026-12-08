@@ -35,6 +35,35 @@ def test_keyframes_are_sorted_and_duration() -> None:
     assert [k.f for k in tl.layers[0].keyframes] == [1, 4] and tl.duration_s == 2.0
 
 
+def test_scenes_default_empty_and_valid() -> None:
+    assert Timeline.model_validate({"duration_f": 100}).scenes == []
+    tl = Timeline.model_validate(
+        {
+            "duration_f": 100,
+            "scenes": [
+                {"start_f": 0, "end_f": 40, "name": "intro"},
+                {"start_f": 40, "end_f": 100},
+            ],
+        }
+    )
+    assert [(s.start_f, s.end_f, s.name) for s in tl.scenes] == [(0, 40, "intro"), (40, 100, "")]
+
+
+@pytest.mark.parametrize(
+    ("scenes", "message"),
+    [
+        ([{"start_f": 10, "end_f": 20}, {"start_f": 0, "end_f": 5}], "sorted"),
+        ([{"start_f": 0, "end_f": 20}, {"start_f": 10, "end_f": 30}], "overlap"),
+        ([{"start_f": -1, "end_f": 10}], "within"),
+        ([{"start_f": 90, "end_f": 101}], "within"),
+        ([{"start_f": 10, "end_f": 10}], "greater than start_f"),
+    ],
+)
+def test_invalid_scenes_are_rejected(scenes: list[dict[str, object]], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        Timeline.model_validate({"duration_f": 100, "scenes": scenes})
+
+
 def test_layer_enabled_and_volume_points() -> None:
     tl = Timeline.model_validate(
         {

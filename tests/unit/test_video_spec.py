@@ -15,9 +15,12 @@ from vicp.config import Settings
 from vicp.core.lottie import parse_lottie
 from vicp.core.media.audio import render_video_layer_audio
 from vicp.core.media.compositor import Compositor
+from vicp.core.scene_graph import Scene, ScenePlan
 from vicp.core.schemas import Timeline, VideoSource
 from vicp.core.video_spec import (
     FrameContext,
+    SpecVideo,
+    Video,
     VideoSpec,
     duration_frames,
     frame_context,
@@ -27,6 +30,7 @@ from vicp.core.video_spec import (
     text_context,
     to_dict,
     validate,
+    validate_video,
 )
 
 BASE = VideoSpec(fps=30.0, width=1920, height=1080, background="#000000", duration_s=2.0, audio_path=None)
@@ -480,3 +484,91 @@ def test_compositor_reverse_reverses_the_layer_audio(media: dict[str, Path]) -> 
     backward_samples, backward_start = backward
     assert forward_start == backward_start == 0
     np.testing.assert_array_equal(backward_samples, forward_samples[::-1])
+
+
+# ------------------------------------------------------------------------------- Video protocol
+
+BASE_VIDEO = SpecVideo(fps=30.0, width=1920, height=1080, background="#000000", duration_s=2.0, audio_path=None)
+
+
+class _DuckVideo:
+    """A Video that is not a VideoSpec, to prove the protocol is structural."""
+
+    fps = 30.0
+    width = 640
+    height = 360
+    background = "#123456"
+
+    def duration(self) -> float:
+        return 1.0
+
+    def audio(self) -> str | None:
+        return None
+
+    def render_frame(self, frame: int) -> FrameContext:
+        return frame_context(BASE, frame)
+
+    def define_scenes(self) -> ScenePlan:
+        return ScenePlan()
+
+
+def test_spec_video_satisfies_the_video_protocol() -> None:
+    assert isinstance(BASE_VIDEO, Video)
+    assert (BASE_VIDEO.fps, BASE_VIDEO.width, BASE_VIDEO.height) == (30.0, 1920, 1080)
+    assert BASE_VIDEO.background == "#000000"
+    assert isinstance(_DuckVideo(), Video)
+    assert not isinstance(BASE, Video)  # a plain spec has no protocol methods
+
+
+def test_spec_video_duration_and_audio_come_from_the_spec() -> None:
+    assert BASE_VIDEO.duration() == 2.0
+    assert BASE_VIDEO.audio() is None
+    with_audio = replace(BASE_VIDEO, duration_s=2.5, audio_path="score.mp3")
+    assert with_audio.duration() == 2.5
+    assert with_audio.audio() == "score.mp3"
+
+
+def test_spec_video_render_frame_returns_a_clamped_context() -> None:
+    low = BASE_VIDEO.render_frame(-3)
+    assert isinstance(low, FrameContext)
+    assert low.spec is BASE_VIDEO
+    assert (low.index, low.seconds) == (0, 0.0)
+    mid = BASE_VIDEO.render_frame(7)
+    assert mid.index == 7
+    assert mid.seconds == pytest.approx(7 / 30)
+    high = BASE_VIDEO.render_frame(10_000)
+    assert high.index == 59  # 60 frames, last index 59
+    assert high.seconds == pytest.approx(59 / 30)
+
+
+def test_spec_video_define_scenes_without_scenes_is_an_empty_plan() -> None:
+    plan = BASE_VIDEO.define_scenes()
+    assert isinstance(plan, ScenePlan)
+    assert plan.scenes == []
+    assert plan.total_s == 0.0
+
+
+def test_spec_video_define_scenes_lays_out_the_given_scenes() -> None:
+    scenes = [Scene(name="intro", start_s=0.0, end_s=1.0), Scene(name="outro", start_s=1.0, end_s=2.5)]
+    plan = replace(BASE_VIDEO, scenes=scenes).define_scenes()
+    assert plan.scenes == scenes
+    assert plan.scenes is not scenes  # a copy, not the field itself
+    assert plan.total_s == 2.5
+    assert plan.crossfades == []
+
+
+def test_validate_video_accepts_a_usable_video() -> None:
+    assert validate_video(BASE_VIDEO) == []
+    assert validate_video(replace(BASE_VIDEO, audio_path="music.mp3")) == []
+    assert validate_video(_DuckVideo()) == []  # reads the protocol, not VideoSpec fields
+
+
+def test_validate_video_reports_protocol_problems() -> None:
+    video = replace(BASE_VIDEO, fps=-1.0, width=0, height=-2, background="midnight", duration_s=0.0)
+    errors = validate_video(video)
+    assert len(errors) == 5
+    assert any("fps" in error for error in errors)
+    assert any("width" in error for error in errors)
+    assert any("height" in error for error in errors)
+    assert any("duration_s" in error for error in errors)
+    assert any("background" in error for error in errors)

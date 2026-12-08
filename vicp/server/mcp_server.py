@@ -501,9 +501,9 @@ def build_server(svc: Service) -> MCPServer:
         """Analyze a reference media file and propose differentiated concepts."""
         from ..core.reference import analyze_reference, propose_concepts
 
-        analysis = await asyncio.to_thread(analyze_reference, path)
-        concepts = propose_concepts(analysis, topic) if topic else []
-        return _jsonable({"facts": analysis.facts, "concepts": concepts})  # type: ignore[no-any-return]
+        brief = await asyncio.to_thread(analyze_reference, path)
+        concepts = propose_concepts(brief, n=3) if topic else []
+        return _jsonable({**brief, "concepts": concepts})  # type: ignore[no-any-return]
 
     @tool
     async def corpus_search(query: str, k: int = 10, index_json: str = "[]") -> dict[str, Any]:

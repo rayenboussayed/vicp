@@ -13,16 +13,19 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
-from typing import Final
+from typing import Any, Final, Protocol, runtime_checkable
 
 from .lottie import LottieAnimation, duration_s, parse_lottie, render_frame
 from .palettes import validate_hex
+from .scene_graph import Scene, ScenePlan
 from .svg_scene import render as render_svg
 
 __all__ = [
     "FrameContext",
+    "SpecVideo",
+    "Video",
     "VideoSpec",
     "duration_frames",
     "frame_context",
@@ -32,6 +35,7 @@ __all__ = [
     "text_context",
     "to_dict",
     "validate",
+    "validate_video",
 ]
 
 _IMAGE_EXTS: Final[tuple[str, ...]] = (".png", ".jpg", ".webp")
@@ -159,6 +163,82 @@ class FrameContext:
         return None
 
 
+@runtime_checkable
+class Video(Protocol):
+    """What every video offers: its format, length, soundtrack and frames.
+
+    A structural contract over :class:`VideoSpec` and :class:`FrameContext`:
+    anything with these attributes and methods is a video, so callers can
+    depend on the protocol instead of one concrete class. Runtime-checkable,
+    so ``isinstance(video, Video)`` works - it checks that the members exist,
+    not their types.
+
+    Attributes:
+        fps: Frames per second.
+        width: Frame width in pixels.
+        height: Frame height in pixels.
+        background: Canvas fill as a hex color.
+    """
+
+    fps: float
+    width: int
+    height: int
+    background: str
+
+    def duration(self) -> float:
+        """Length of the video in seconds."""
+        ...
+
+    def audio(self) -> str | None:
+        """Soundtrack file mixed under the video, if any."""
+        ...
+
+    def render_frame(self, frame: int) -> Any:
+        """What frame ``frame`` draws - a :class:`FrameContext` by default."""
+        ...
+
+    def define_scenes(self) -> Any:
+        """The video's scenes - a :class:`ScenePlan` by default."""
+        ...
+
+
+@dataclass
+class SpecVideo(VideoSpec):
+    """A :class:`VideoSpec` that implements the :class:`Video` protocol.
+
+    The spec already carries the format, length and soundtrack; this adds the
+    protocol methods and an optional scene list.
+
+    Attributes:
+        scenes: Scenes to lay out, in playback order; empty means no plan.
+    """
+
+    scenes: list[Scene] = field(default_factory=list)
+
+    def duration(self) -> float:
+        """Length of the video in seconds, from ``duration_s``."""
+        return self.duration_s
+
+    def audio(self) -> str | None:
+        """Soundtrack mixed under the video, if any, from ``audio_path``."""
+        return self.audio_path
+
+    def render_frame(self, frame: int) -> FrameContext:
+        """Context for frame ``frame``, clamped into the video's frame range.
+
+        This returns what a frame *sees* - spec, index, seconds, media dir -
+        and the actual drawing is the subclass's job: a real video component
+        overrides this method and paints the frame from that context.
+        """
+        return frame_context(self, frame)
+
+    def define_scenes(self) -> ScenePlan:
+        """The video's scenes: a plan over ``scenes``, or an empty plan."""
+        if not self.scenes:
+            return ScenePlan()
+        return ScenePlan(scenes=list(self.scenes), total_s=max(scene.end_s for scene in self.scenes))
+
+
 def duration_frames(spec: VideoSpec) -> int:
     """Return the spec's length in whole frames: ``duration_s * fps``, rounded.
 
@@ -197,6 +277,26 @@ def validate(spec: VideoSpec) -> list[str]:
     if not validate_hex(spec.background):
         errors.append(f"background must be a hex color like #rrggbb, got {spec.background!r}")
     return errors
+
+
+def validate_video(v: Video) -> list[str]:
+    """Return one message per problem with ``v`` (empty when it is usable).
+
+    Checks the :class:`Video` protocol surface - fps, width, height,
+    background and duration - by reusing :func:`validate` on a
+    :class:`VideoSpec` built from it, so any video implementation can be
+    checked, not just a :class:`SpecVideo`.
+    """
+    return validate(
+        VideoSpec(
+            fps=v.fps,
+            width=v.width,
+            height=v.height,
+            background=v.background,
+            duration_s=v.duration(),
+            audio_path=v.audio(),
+        )
+    )
 
 
 def _frame_seconds(spec: VideoSpec, frame: int) -> float:

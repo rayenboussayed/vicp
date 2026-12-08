@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from vicp.core.reference import ReferenceAnalysis, propose_concepts
+from vicp.core.reference import propose_concepts
 
 
 @dataclass
@@ -26,21 +26,25 @@ class PasteVideoPlan:
 
 def plan_from_reference(ref_analysis: dict[str, Any], topic: str, target_duration_s: float = 60.0) -> PasteVideoPlan:
     """Build a deterministic scaffold plan from a reference video analysis."""
-    analysis = ReferenceAnalysis(
-        path=str(ref_analysis.get("path", "")),
-        facts=dict(ref_analysis),
-    )
-    concepts = propose_concepts(analysis, topic)
+    concepts = propose_concepts(ref_analysis, n=3)
 
     keeps: list[str] = []
+    raw_tags = ref_analysis.get("style_tags")
+    for tag in raw_tags if isinstance(raw_tags, list) else []:
+        value = str(tag)
+        if value and value not in keeps:
+            keeps.append(value)
+    for fact in ("pacing", "transcript"):
+        if ref_analysis.get(fact) and fact not in keeps:
+            keeps.append(fact)
+    if not keeps:
+        keeps.append("structure")
+
     changes: list[str] = []
     for concept in concepts:
-        for item in concept.get("keeps", []) or []:
-            if item not in keeps:
-                keeps.append(str(item))
-        for item in concept.get("changes", []) or []:
-            if item not in changes:
-                changes.append(str(item))
+        value = f"{topic}: {concept['name']}" if topic else concept["name"]
+        if value not in changes:
+            changes.append(value)
 
     look = str(ref_analysis.get("look") or ref_analysis.get("style") or "reference-matched")
     tool_path = "video_analyzer -> paste_video -> render"

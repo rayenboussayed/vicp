@@ -1331,6 +1331,36 @@ def test_timeline_edit_operations() -> None:
     assert summary(tl)["duration_f"] == 90
 
 
+def test_timeline_scenes() -> None:
+    from vicp.core.schemas import Layer, TextSource, Timeline, TimelineScene
+    from vicp.core.timeline_edit import derived_scenes, scene_ranges, summary
+
+    tl = Timeline(
+        fps=30,
+        width=320,
+        height=180,
+        duration_f=300,
+        layers=[
+            Layer(id="a", start_f=0, end_f=60, source=TextSource(text="A")),
+            Layer(id="b", start_f=50, end_f=90, source=TextSource(text="B")),  # overlaps a
+            Layer(id="c", start_f=120, end_f=150, source=TextSource(text="C")),  # exactly 1 s after b
+            Layer(id="d", start_f=200, end_f=240, source=TextSource(text="D")),  # more than 1 s after c
+        ],
+    )
+    assert [(s.start_f, s.end_f) for s in derived_scenes(tl)] == [(0, 150), (200, 240)]
+    assert [(s.start_f, s.end_f) for s in derived_scenes(tl, gap_s=0.5)] == [(0, 90), (120, 150), (200, 240)]
+    assert scene_ranges(tl) == [(0, 150), (200, 240)]
+    assert summary(tl)["scene_count"] == 2
+    # Explicit scenes win over the derived ones.
+    explicit = tl.model_copy(update={"scenes": [TimelineScene(0, 100, "hook"), TimelineScene(100, 300, "body")]})
+    assert derived_scenes(explicit) == [TimelineScene(0, 100, "hook"), TimelineScene(100, 300, "body")]
+    assert scene_ranges(explicit) == [(0, 100), (100, 300)]
+    # Layer activity is clamped to the timeline; no layers means no scenes.
+    over = Timeline(duration_f=100, layers=[Layer(id="x", start_f=50, end_f=500, source=TextSource(text="X"))])
+    assert scene_ranges(over) == [(50, 100)]
+    assert derived_scenes(Timeline(duration_f=10)) == []
+
+
 def test_image_metrics() -> None:
     import tempfile
     from pathlib import Path

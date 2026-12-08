@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from vicp.core.corpus import Corpus, CorpusClip
-from vicp.core.reference import ReferenceAnalysis, propose_concepts
+from vicp.core.reference import propose_concepts
 from vicp.core.render import RenderJob, SceneMarker
 
 
@@ -30,7 +30,6 @@ def test_corpus_search() -> None:
 
 
 def test_reference_propose() -> None:
-    a = ReferenceAnalysis(path="x.mp4")
-    cs = propose_concepts(a, "black holes")
-    assert len(cs) >= 2
-    assert all("title" in c for c in cs)
+    cs = propose_concepts({"duration_s": 42.0, "style_tags": ["talking-head"]}, 3)
+    assert len(cs) == 3
+    assert all({"name", "angle", "why"} <= set(c) for c in cs)

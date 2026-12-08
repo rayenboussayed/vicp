@@ -7,6 +7,7 @@ frame index, so a render is reproducible and verifiable frame by frame.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -306,6 +307,19 @@ class Captions(Strict):
     max_gap_s: float = Field(0.35, gt=0)
 
 
+@dataclass
+class TimelineScene:
+    """A named frame range of a timeline; ``end_f`` is exclusive.
+
+    Scenes are optional: when a Timeline carries none, :func:`vicp.core.timeline_edit.derived_scenes`
+    splits the timeline at gaps in layer activity instead.
+    """
+
+    start_f: int
+    end_f: int
+    name: str = ""
+
+
 class Timeline(Strict):
     fps: int = Field(30, ge=1, le=120)
     width: int = Field(1920, ge=16, le=7680)
@@ -317,6 +331,9 @@ class Timeline(Strict):
     audio: list[AudioTrack] = Field(default_factory=list)
     ducking: Ducking = Field(default_factory=Ducking)
     captions: Captions | None = None
+    scenes: list[TimelineScene] = Field(
+        default_factory=list, description="Explicit scene ranges; empty derives them from layer activity"
+    )
     loudness_lufs: float | None = Field(None, ge=-40, le=-5, description="Default: the server's runtime setting")
 
     @model_validator(mode="after")
@@ -326,6 +343,18 @@ class Timeline(Strict):
         ids = [layer.id for layer in self.layers]
         if len(ids) != len(set(ids)):
             raise ValueError("layer ids must be unique")
+        previous: TimelineScene | None = None
+        for index, scene in enumerate(self.scenes):
+            if scene.end_f <= scene.start_f:
+                raise ValueError(f"scenes[{index}]: end_f must be greater than start_f")
+            if scene.start_f < 0 or scene.end_f > self.duration_f:
+                raise ValueError(f"scenes[{index}]: must lie within [0, duration_f]")
+            if previous is not None:
+                if scene.start_f < previous.start_f:
+                    raise ValueError("scenes must be sorted by start_f")
+                if scene.start_f < previous.end_f:
+                    raise ValueError("scenes must not overlap")
+            previous = scene
         return self
 
     @property

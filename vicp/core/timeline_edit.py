@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from vicp.core.schemas import AudioTrack, Layer, Timeline
+from vicp.core.schemas import AudioTrack, Layer, Timeline, TimelineScene
 
 
 def find_layer(tl: Timeline, layer_id: str) -> Layer:
@@ -100,12 +100,41 @@ def append_audio(tl: Timeline, track: AudioTrack) -> Timeline:
     return tl.model_copy(update={"audio": [*tl.audio, track]})
 
 
+def derived_scenes(tl: Timeline, gap_s: float = 1.0) -> list[TimelineScene]:
+    """Scene ranges of a timeline: the explicit ``tl.scenes`` when set, else layer activity.
+
+    Layer intervals are merged while the gap between them is at most ``gap_s`` seconds, so every
+    longer hole in the timeline starts a new scene. Intervals are clamped to ``[0, duration_f]``.
+    """
+    if tl.scenes:
+        return list(tl.scenes)
+    spans = sorted(
+        (max(0, layer.start_f), min(tl.duration_f, layer.end_f))
+        for layer in tl.layers
+        if layer.start_f < tl.duration_f and layer.end_f > 0
+    )
+    threshold_f = max(0, round(gap_s * tl.fps))
+    scenes: list[TimelineScene] = []
+    for start_f, end_f in spans:
+        if scenes and start_f - scenes[-1].end_f <= threshold_f:
+            scenes[-1].end_f = max(scenes[-1].end_f, end_f)
+        else:
+            scenes.append(TimelineScene(start_f, end_f))
+    return scenes
+
+
+def scene_ranges(tl: Timeline) -> list[tuple[int, int]]:
+    """``(start_f, end_f)`` pairs of :func:`derived_scenes`."""
+    return [(scene.start_f, scene.end_f) for scene in derived_scenes(tl)]
+
+
 def summary(tl: Timeline) -> dict[str, Any]:
     """Small structural summary for the editor UI."""
     return {
         "fps": tl.fps,
         "size": [tl.width, tl.height],
         "duration_f": tl.duration_f,
+        "scene_count": len(derived_scenes(tl)),
         "layers": [
             {"id": layer.id, "start_f": layer.start_f, "end_f": layer.end_f, "z": layer.z, "kind": layer.source.kind}
             for layer in tl.layers
