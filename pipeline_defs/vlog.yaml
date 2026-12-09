@@ -2,6 +2,7 @@ name: vlog
 title: Vlog (ingest, silence cut, beats, captions, thumbnail, chapters, loudness, compose)
 description: Vlog pipeline that probes the source, trims silence, locks the beat grid, plans captions, a thumbnail, chapters and loudness before composing.
 render_runtime: remotion
+validate_artifacts: true
 platform_profiles:
   - youtube_1080p
   - youtube_shorts
@@ -46,3 +47,5 @@ stages:
     tools: [render, quality_check]
     human_gate: false
     success_gate: delivery_promise
+    produces: [compose]
+    artifact: render_report

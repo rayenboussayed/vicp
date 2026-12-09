@@ -1,6 +1,7 @@
 name: avatar_spokesperson
 description: Avatar spokesperson pipeline (script, avatar select, voice, lip sync, compose)
 render_runtime: remotion
+validate_artifacts: true
 platform_profiles:
   - youtube_1080p
   - youtube_shorts
@@ -9,6 +10,8 @@ stages:
     director_skill: pipelines/avatar_spokesperson/script
     tools: [script_write]
     human_gate: true
+    produces: [script]
+    artifact: script
   - name: avatar_select
     director_skill: pipelines/avatar_spokesperson/avatar_select
     tools: [heygen_avatar]
@@ -26,3 +29,5 @@ stages:
     tools: [render, quality_check]
     human_gate: false
     success_gate: delivery_promise
+    produces: [compose]
+    artifact: render_report

@@ -1,6 +1,7 @@
 name: music
 title: Music video (beat grid, cut plan, compose)
 description: Detect the beat grid of a track and cut shots on the beat.
+validate_artifacts: true
 stages:
   - name: beats
     director_skill: music/beats
@@ -14,3 +15,5 @@ stages:
     director_skill: music/compose
     tools: [compose]
     review_criteria: [output composed]
+    produces: [compose]
+    artifact: render_report

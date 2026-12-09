@@ -1,6 +1,7 @@
 name: character
 title: Character animation (design, rig, poses, actions, QA)
 description: Build a rigged 2D character and an action timeline for the compositor.
+validate_artifacts: true
 stages:
   - name: design
     director_skill: character/design
@@ -10,15 +11,23 @@ stages:
     director_skill: character/rig
     tools: [character]
     review_criteria: [rig validates]
+    produces: [rig]
+    artifact: rig_plan
   - name: poses
     director_skill: character/poses
     tools: [character]
     review_criteria: [poses defined]
+    produces: [poses]
+    artifact: pose_library
   - name: actions
     director_skill: character/actions
     tools: [character]
     review_criteria: [actions validate]
+    produces: [actions]
+    artifact: action_timeline
   - name: qa
     director_skill: character/qa
     tools: [character]
     review_criteria: [verdict pass]
+    produces: [character_qa]
+    artifact: character_qa_report

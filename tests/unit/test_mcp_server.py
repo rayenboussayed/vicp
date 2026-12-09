@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +16,65 @@ from vicp import mcp_server
 from vicp.service import Service
 
 pytestmark = pytest.mark.anyio
+
+
+@dataclass
+class FakeConnectorTool:
+    """The mcp Tool fields :class:`McpConnector` reads."""
+
+    name: str
+    description: str | None
+    input_schema: dict[str, Any]
+
+
+@dataclass
+class FakeConnectorListResult:
+    """The mcp ListToolsResult field the connector reads."""
+
+    tools: list[FakeConnectorTool]
+
+
+@dataclass
+class FakeConnectorText:
+    """A text content block."""
+
+    text: str
+
+
+@dataclass
+class FakeConnectorCallResult:
+    """The mcp CallToolResult fields the connector reads."""
+
+    content: list[FakeConnectorText] = field(default_factory=list)
+    structured_content: dict[str, Any] | None = None
+    is_error: bool = False
+
+
+class FakeConnectorSession:
+    """Minimal stand-in for ``mcp.ClientSession`` injected through ``_CONNECTOR_SESSION_FACTORY``."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def list_tools(self) -> FakeConnectorListResult:
+        return FakeConnectorListResult(
+            [
+                FakeConnectorTool(name="echo", description="Echo the arguments", input_schema={"type": "object"}),
+                FakeConnectorTool(name="noop", description=None, input_schema={}),
+            ]
+        )
+
+    async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> FakeConnectorCallResult:
+        self.calls.append((name, arguments or {}))
+        return FakeConnectorCallResult(structured_content={"echo": arguments or {}})
+
+
+async def call_connector(c: Client, **args: Any) -> Any:
+    """Call connector_call (its ``tool`` argument collides with the call() helper's parameter)."""
+    r = await c.call_tool("connector_call", args)
+    assert not r.is_error, r.content[0].text  # type: ignore[union-attr]
+    return r.structured_content if r.structured_content is not None else r.content
+
 
 # The count assertion pins the total; these names pin the tools this module never
 # exercises, so a rename or a drop cannot hide behind the count.
@@ -136,7 +197,7 @@ async def call(c: Client, tool: str, **args: Any) -> Any:
 async def test_tools_end_to_end(svc: Service, media: dict[str, Path]) -> None:
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         names = {t.name for t in (await c.list_tools()).tools}
-        assert len(names) == 164
+        assert len(names) == 167
         assert {"render", "tts", "function_run", "catalog_get", "film_parse", "profile_list", "corpus_search"} <= names
         assert {"stage_skill_parse", "library_scan", "action_timeline", "checkpoint_status"} <= names
         assert names >= REMAINING_TOOL_NAMES
@@ -396,6 +457,127 @@ async def test_plugin_tool_dispatch(svc: Service, tmp_path: Path) -> None:
         assert all(tool["plugin"] != "toolbox" for tool in gone["tools"])
         stale = await c.call_tool("plugin_tool_call", {"name": "double", "arguments": {"x": 1}})
         assert stale.is_error and "unknown plugin tool" in stale.content[0].text  # type: ignore[union-attr]
+
+
+async def test_actions_tools(svc: Service, monkeypatch: pytest.MonkeyPatch) -> None:
+    from vicp.core.actions import ActionDescriptor, ActionRegistry
+
+    monkeypatch.setattr(mcp_server, "_ACTION_REGISTRY", ActionRegistry())
+    spent: list[dict[str, Any]] = []
+    mcp_server.action_registry().register(
+        ActionDescriptor(
+            name="test-spend",
+            summary="Spend a little",
+            input_schema={"type": "object", "properties": {"note": {"type": "string"}}},
+            effects=frozenset({"spend"}),
+            handler=spent.append,
+        )
+    )
+    async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
+        listed = await call(c, "actions_list")
+        assert listed["count"] == len(listed["actions"])
+        assert listed["count"] >= 3
+        by_name = {action["name"]: action for action in listed["actions"]}
+        assert {"list-pipelines", "list-projects", "test-spend"} <= set(by_name)
+        assert by_name["list-pipelines"]["effects"] == ["read"]
+        assert by_name["list-pipelines"]["input_schema"] == {"type": "object", "properties": {}}
+        assert by_name["test-spend"]["effects"] == ["spend"]
+        reads = {action["name"] for action in (await call(c, "actions_list", effect="read"))["actions"]}
+        assert {"list-pipelines", "list-projects"} <= reads and "test-spend" not in reads
+        bad_effect = await c.call_tool("actions_list", {"effect": "delete"})
+        assert bad_effect.is_error and "unknown effect" in bad_effect.content[0].text  # type: ignore[union-attr]
+        pipelines = await call(c, "actions_invoke", name="list-pipelines")
+        assert pipelines["count"] >= 1
+        assert "talking_head" in {item["name"] for item in pipelines["pipelines"]}
+        projects = await call(c, "actions_invoke", name="list-projects")
+        assert projects == {"root": str(svc.settings.data_dir / "projects"), "count": 0, "projects": []}
+        rooted = await call(c, "actions_invoke", name="list-projects", arguments={"root": str(svc.settings.data_dir)})
+        assert rooted["root"] == str(svc.settings.data_dir)
+        unknown = await c.call_tool("actions_invoke", {"name": "nope"})
+        assert unknown.is_error and "unknown action 'nope'" in unknown.content[0].text  # type: ignore[union-attr]
+        invalid = await c.call_tool("actions_invoke", {"name": "test-spend", "arguments": {"note": 3}})
+        assert invalid.is_error and "must be of type string" in invalid.content[0].text  # type: ignore[union-attr]
+        refused = await c.call_tool("actions_invoke", {"name": "test-spend"})
+        assert refused.is_error and "requires confirmation" in refused.content[0].text  # type: ignore[union-attr]
+        assert spent == []
+        confirmed = await call(c, "actions_invoke", name="test-spend", arguments={"note": "ok", "confirmed": True})
+        assert confirmed == {"result": None}
+        assert spent == [{"note": "ok"}]
+
+
+async def test_connector_call_dry_run_without_config(svc: Service) -> None:
+    async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
+        result = await call_connector(c, connector="missing", tool="echo")
+        assert result["dry_run"] is True
+        assert result["connector"] == "missing" and result["tool"] == "echo"
+        assert "no connector named 'missing'" in result["reason"]
+        assert any("plugin_runtime_load" in hint for hint in result["how_to_configure"])
+        # A name that is not JSON and a JSON value that is not an object also fall through to the dry run.
+        assert (await call_connector(c, connector="[1, 2]", tool="echo"))["dry_run"] is True
+
+
+async def test_connector_call_dispatches_with_a_fake_session(svc: Service, monkeypatch: pytest.MonkeyPatch) -> None:
+    configs: list[Any] = []
+    sessions: list[FakeConnectorSession] = []
+
+    def factory(config: Any) -> FakeConnectorSession:
+        configs.append(config)
+        sessions.append(FakeConnectorSession())
+        return sessions[-1]
+
+    monkeypatch.setattr(mcp_server, "_CONNECTOR_SESSION_FACTORY", factory)
+    async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
+        connector = '{"name": "fake", "transport": "stdio", "command": "fake-server", "args": ["--x"]}'
+        assert await call_connector(c, connector=connector, tool="echo", arguments={"x": 1}) == {"echo": {"x": 1}}
+        assert configs[0].name == "fake" and configs[0].command == "fake-server" and configs[0].args == ["--x"]
+        assert sessions[0].calls == [("echo", {"x": 1})]
+        # A JSON config without a name still gets one.
+        await call_connector(c, connector='{"transport": "stdio", "command": "other"}', tool="noop")
+        assert configs[1].name == "connector" and configs[1].command == "other"
+        unknown = await c.call_tool("connector_call", {"connector": connector, "tool": "nope"})
+        assert unknown.is_error
+        text = unknown.content[0].text  # type: ignore[union-attr]
+        assert "unknown tool 'nope'" in text and "echo" in text and "noop" in text
+
+
+async def test_connector_call_finds_a_plugin_connector(
+    svc: Service, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import vicp.core.plugin_runtime as plugin_runtime
+    from vicp.core.plugin_runtime import PluginRegistry
+
+    root = tmp_path / "plugins"
+    plugin_dir = root / "demo"
+    plugin_dir.mkdir(parents=True)
+    manifest = {
+        "name": "demo",
+        "version": "1.0.0",
+        "kind": "editor",
+        "entry": "main.py",
+        "connectors": ["github"],
+    }
+    (plugin_dir / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (plugin_dir / "main.py").write_text("def run(params):\n    return {}\n", encoding="utf-8")
+    # A direct-loading registry stands in for the shared one so no sandbox process is needed.
+    registry = PluginRegistry(sandboxed=False)
+    monkeypatch.setattr(plugin_runtime, "shared_registry", lambda: registry)
+    monkeypatch.setattr(mcp_server, "_CONNECTOR_SESSION_FACTORY", lambda config: FakeConnectorSession())
+    async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
+        result = await call_connector(c, connector="github", tool="echo", directory=str(root))
+        assert result == {"echo": {}}
+        assert registry.list("connector") == ["github"]
+
+
+async def test_connector_call_without_a_factory_connects_for_real(
+    svc: Service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mcp_server, "_CONNECTOR_SESSION_FACTORY", None)
+    async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
+        # A stdio connector with no command fails before any process is started.
+        result = await c.call_tool(
+            "connector_call", {"connector": '{"name": "broken", "transport": "stdio"}', "tool": "echo"}
+        )
+        assert result.is_error and "no command" in result.content[0].text  # type: ignore[union-attr]
 
 
 async def test_film_import_tool(svc: Service) -> None:

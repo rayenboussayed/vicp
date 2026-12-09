@@ -17,7 +17,7 @@ plus content-addressed blobs.
 ```
                        ┌───────────────────────────────┐
    AI agent ──MCP─────▶│ vicp/server/mcp_server.py     │─┐
-                       │ 164 MCP tools + 1 prompt      │ │
+                       │ 167 MCP tools + 1 prompt      │ │
                        └───────────────────────────────┘ │
                                                          │
                        ┌───────────────────────────────┐ │
@@ -66,7 +66,9 @@ vicp/
 │   ├── artifact_schema.py named schemas for pipeline stage artifacts
 │   ├── catalog.py         effects, sounds, transitions, motions, style guide
 │   ├── service.py         the single implementation of every operation
-│   ├── media/             compositor, ffmpeg, render, qc, captions, audio, fx
+│   ├── media/             compositor, ffmpeg, render, qc, captions, audio, fx, blend,
+│   │                      finish, lut, transitions, text, colors, easing, registry,
+│   │                      skia_canvas, svg_raster
 │   ├── engines/           speech (STT/TTS), blender, pyo worker, model manager
 │   ├── pipelines/         manifest loader, runner, checkpoint store, handlers
 │   ├── providers/         ProviderSpec adapters + 7-dimension selector
@@ -210,7 +212,7 @@ Key mechanics:
 
 ## 5. MCP server
 
-`vicp/server/mcp_server.py` builds an `MCPServer("vicp", ...)` and declares **164
+`vicp/server/mcp_server.py` builds an `MCPServer("vicp", ...)` and declares **167
 tools** plus **one prompt** (`explainer_video`). Every tool is wrapped by one adapter that:
 
 1. refreshes the runtime config and refuses to run when the dashboard switch
@@ -238,7 +240,8 @@ Tool areas (see `docs/AGENT_GUIDE.md` for the full list):
 | Editor | `editor_state`, `editor_commands`, `interchange_*`, `waveform_peaks`, `keyframes_evaluate`, `autosave_snapshot`, `chroma_key_filter`, `beauty_filter`, `proxy_plan`, `multicam_plan`, `face_tracks`, `duration_resolve`, `frame_protocol_parse`, `parity_*` |
 | Stock | `stock_search_plan`, `stock_search_live`, `stock_download` |
 | Libraries | `library_*` |
-| Plugins | `plugin_discover`, `plugin_runtime_*`, `plugin_services`, `plugin_connectors`, `plugin_service_find`, `plugin_tools`, `plugin_tool_call` |
+| Plugins | `plugin_discover`, `plugin_runtime_*`, `plugin_services`, `plugin_connectors`, `plugin_service_find`, `plugin_tools`, `plugin_tool_call`, `connector_call` |
+| Actions | `actions_list`, `actions_invoke` |
 | Publish and packaging | `publish_*`, `bundle_build`, `thumbnails_plan`, `watermark_args`, ... |
 | Providers, scoring, budget | `provider_contracts`, `provider_engine_status`, `score_provider`, `select_provider`, `budget_mode_decide`, `cost_log_entry` |
 | Generation | `image_generate`, `video_generate`, `music_generate` |

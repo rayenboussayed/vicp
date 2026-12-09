@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from typing import get_args
+
 import pytest
 from pydantic import ValidationError
 
 from vicp import catalog
 from vicp.core.volume import VolumePoint, gain_at
-from vicp.schemas import Timeline, Transform, VideoSource
+from vicp.schemas import BlendMode, Timeline, Transform, VideoSource
 
 LAYER = {"id": "a", "start_f": 0, "end_f": 5, "source": {"kind": "color", "color": "#000000"}}
 
@@ -76,6 +78,20 @@ def test_layer_enabled_and_volume_points() -> None:
     assert tl.layers[0].volume_points[0].at_f == 0
     off = Timeline.model_validate({"duration_f": 10, "layers": [{**LAYER, "enabled": False}]})
     assert off.layers[0].enabled is False
+
+
+@pytest.mark.parametrize("mode", get_args(BlendMode))
+def test_layer_accepts_every_blend_mode(mode: str) -> None:
+    layer = Timeline.model_validate({"duration_f": 10, "layers": [{**LAYER, "blend": mode}]}).layers[0]
+    assert layer.blend == mode and layer.blend_mode == mode
+
+
+def test_layer_blend_mode_alias_default_and_validation() -> None:
+    aliased = Timeline.model_validate({"duration_f": 10, "layers": [{**LAYER, "blend_mode": "screen"}]})
+    assert aliased.layers[0].blend == "screen"
+    assert Timeline.model_validate({"duration_f": 10, "layers": [LAYER]}).layers[0].blend_mode == "normal"
+    with pytest.raises(ValidationError, match="literal"):
+        Timeline.model_validate({"duration_f": 10, "layers": [{**LAYER, "blend": "hologram"}]})
 
 
 @pytest.mark.parametrize(

@@ -7,6 +7,7 @@ sys.modules[__name__] = _impl
 
 _SUBMODULES = [
     "audio",
+    "blend",
     "captions",
     "colors",
     "compositor",

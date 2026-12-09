@@ -13,15 +13,17 @@ import functools
 import json
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import asdict
+from dataclasses import asdict, fields
 from typing import Annotated, Any, Literal, ParamSpec, TypeVar
 
+from mcp import ClientSession
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Context, Image
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, Field
 
 from ..core import __version__
+from ..core.actions import EFFECTS, ActionDescriptor, ActionRegistry
 from ..core.catalog import STYLE_GUIDE, catalog
 from ..core.db import FINISHED, Function, Job, Session, SessionAsset
 from ..core.engines.blender import BlenderScene
@@ -30,6 +32,7 @@ from ..core.sandbox import FunctionKind
 from ..core.schemas import Effect, Timeline
 from ..core.service import Service
 from ..core.voices import Voice
+from .mcp_client import ConnectorConfig, McpConnector, config_from_descriptor
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -122,6 +125,103 @@ def _summary(value: Any) -> Any:
     data = _jsonable(value)
     text = json.dumps(data, default=str)
     return data if len(text) <= LOG_SUMMARY_BYTES else {"truncated": True, "preview": text[:LOG_SUMMARY_PREVIEW_CHARS]}
+
+
+# ---------------------------------------------------------------------------------------------- actions
+# Process-local action registry behind actions_list/actions_invoke. The built-in entries are
+# safe read-only actions registered on every call (registration replaces by name); in-process
+# callers may register more through action_registry().
+_ACTION_REGISTRY = ActionRegistry()
+
+
+def action_registry() -> ActionRegistry:
+    """The process-local action registry the MCP action tools read and runtime callers extend."""
+    return _ACTION_REGISTRY
+
+
+def _register_builtin_actions(svc: Service) -> None:
+    """Register the built-in read-only actions (idempotent by name) against this service."""
+    registry = action_registry()
+    library_root = svc.settings.data_dir / "projects"
+
+    def list_pipelines(_arguments: dict[str, Any]) -> dict[str, Any]:
+        from ..core.project_scaffold import available_pipelines, load_pipeline
+
+        items: list[dict[str, Any]] = []
+        for name in available_pipelines():
+            manifest = load_pipeline(name)
+            items.append(
+                {
+                    "name": manifest.name,
+                    "description": manifest.description,
+                    "stages": [stage.name for stage in manifest.stages],
+                    "render_runtime": manifest.render_runtime,
+                }
+            )
+        return {"pipelines": items, "count": len(items)}
+
+    def list_projects(arguments: dict[str, Any]) -> dict[str, Any]:
+        from ..core.project_scaffold import list_projects as scan_projects
+
+        root = str(arguments.get("root") or library_root)
+        rows = scan_projects(root)
+        return {"root": root, "count": len(rows), "projects": rows}
+
+    if registry.get("list-pipelines") is None:
+        registry.register(
+            ActionDescriptor(
+                name="list-pipelines",
+                summary="List the pipeline manifests in pipeline_defs with their stages.",
+                input_schema={"type": "object", "properties": {}},
+                effects=frozenset({"read"}),
+                handler=list_pipelines,
+            )
+        )
+    if registry.get("list-projects") is None:
+        registry.register(
+            ActionDescriptor(
+                name="list-projects",
+                summary="List vicp projects under the library directory (or a given root).",
+                input_schema={"type": "object", "properties": {"root": {"type": "string"}}},
+                effects=frozenset({"read"}),
+                handler=list_projects,
+            )
+        )
+
+
+# ---------------------------------------------------------------------------------------------- connectors
+# Test seam: when set, connector_call builds its session with this factory instead of connecting to a
+# real MCP server (tests inject a fake session). None in production.
+_CONNECTOR_SESSION_FACTORY: Callable[[ConnectorConfig], ClientSession] | None = None
+
+
+def _connector_config_from_json(text: str) -> ConnectorConfig | None:
+    """A :class:`ConnectorConfig` from a JSON object string, or None when ``text`` is not one."""
+    try:
+        raw = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(raw, dict):
+        return None
+    known = {item.name for item in fields(ConnectorConfig)}
+    values: dict[str, Any] = {key: value for key, value in raw.items() if key in known}
+    if not str(values.get("name", "")).strip():
+        values["name"] = "connector"
+    return ConnectorConfig(**values)
+
+
+async def _resolve_connector_config(connector: str, directory: str) -> ConnectorConfig | None:
+    """The config for ``connector``: plugins loaded from ``directory`` first, then a JSON config, then
+    the plugin runtime registry."""
+    from ..core.plugin_runtime import find_connector, shared_registry
+
+    if directory.strip():
+        await asyncio.to_thread(shared_registry().load, directory)
+    parsed = _connector_config_from_json(connector)
+    if parsed is not None:
+        return parsed
+    descriptor = find_connector(shared_registry(), connector)
+    return config_from_descriptor(descriptor) if descriptor is not None else None
 
 
 def build_server(svc: Service) -> MCPServer:
@@ -1559,6 +1659,56 @@ def build_server(svc: Service) -> MCPServer:
         return _jsonable({"connectors": connectors_state(shared_registry())})  # type: ignore[no-any-return]
 
     @tool
+    async def connector_call(
+        connector: str,
+        tool: str,
+        arguments: dict[str, Any] | None = None,
+        directory: str = "",
+    ) -> dict[str, Any]:
+        """Call one tool of an MCP connector declared by a plugin.
+
+        The connector is discovered in the plugin runtime (plugins under ``directory`` are loaded
+        first when it is given) or described by ``connector`` itself as a ConnectorConfig JSON
+        object (``{"name", "transport", "command", "args", "url", "timeout_s"}``). Its tools are
+        listed to validate ``tool`` before the call, and the tool's result is returned. With no
+        connector configured nothing is started: a dry run says how to configure one.
+        """
+        config = await _resolve_connector_config(connector, directory)
+        if config is None:
+            from ..core.plugin_runtime import connectors_state, shared_registry
+
+            return {
+                "dry_run": True,
+                "connector": connector,
+                "tool": tool,
+                "arguments": dict(arguments or {}),
+                "reason": f"no connector named {connector!r} is configured",
+                "available_connectors": [item["name"] for item in connectors_state(shared_registry())],
+                "how_to_configure": [
+                    "Load the plugin that declares it: plugin_runtime_load(directory='/path/to/plugins').",
+                    "Or pass a ConnectorConfig JSON object as `connector`, for example "
+                    '{"name": "local", "transport": "stdio", "command": "npx", "args": ["-y", "some-mcp-server"]} '
+                    'or {"name": "remote", "transport": "http", "url": "https://example.com/mcp"}.',
+                    "Then call connector_call again with the connector name and a tool it exposes.",
+                ],
+            }
+        client = McpConnector(config)
+        factory = _CONNECTOR_SESSION_FACTORY
+        if factory is not None:
+            client.session = factory(config)
+        else:
+            await client.connect()
+        try:
+            names = [item.name for item in await client.list_tools()]
+            if tool not in names:
+                raise ToolError(
+                    f"unknown tool {tool!r} on connector {config.name!r}; available: {', '.join(names) or 'none'}"
+                )
+            return await client.call_tool(tool, dict(arguments or {}))
+        finally:
+            await client.close()
+
+    @tool
     async def plugin_service_find(name: str) -> dict[str, Any]:
         """Find one declared service by name and report its models and whether its key is configured."""
         from ..core.plugin_runtime import find_service, service_entry, shared_registry
@@ -1597,6 +1747,44 @@ def build_server(svc: Service) -> MCPServer:
         from ..core.plugin_runtime import call_plugin_tool, shared_registry
 
         result = await asyncio.to_thread(call_plugin_tool, shared_registry(), name, arguments)
+        value = _jsonable(result)
+        return value if isinstance(value, dict) else {"result": value}
+
+    @tool
+    async def actions_list(effect: str | None = None) -> dict[str, Any]:
+        """List the actions this server can run: name, summary, effects and input schema.
+
+        Built-ins are safe read-only actions (``list-pipelines``, ``list-projects``); actions
+        registered in this process at runtime appear too. Pass ``effect`` to keep only actions
+        that have it (read, write, spend or send).
+        """
+        _register_builtin_actions(svc)
+        if effect is not None and effect not in EFFECTS:
+            raise ToolError(f"unknown effect {effect!r}; expected one of: {', '.join(sorted(EFFECTS))}")
+        descriptors = [
+            {
+                "name": descriptor.name,
+                "summary": descriptor.summary,
+                "effects": sorted(descriptor.effects),
+                "input_schema": descriptor.input_schema,
+            }
+            for descriptor in _ACTION_REGISTRY.list(effect)
+        ]
+        return {"actions": descriptors, "count": len(descriptors)}
+
+    @tool
+    async def actions_invoke(name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Run one action from ``actions_list`` with ``arguments`` and return its result.
+
+        Arguments are validated against the action's input schema first; a spend or send action
+        also needs ``confirmed=True`` in ``arguments``. An object result is returned as-is, any
+        other JSON value under ``result``.
+        """
+        _register_builtin_actions(svc)
+        try:
+            result = _ACTION_REGISTRY.invoke(name, dict(arguments or {}))
+        except (KeyError, ValueError, PermissionError) as exc:
+            raise ToolError(str(exc.args[0] if exc.args else exc)) from None
         value = _jsonable(result)
         return value if isinstance(value, dict) else {"result": value}
 

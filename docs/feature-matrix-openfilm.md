@@ -8,7 +8,9 @@ Source: https://github.com/openfilm/openfilm (cloned at `/tmp/opencode/refs/open
 - **vicp mapping**: existing vicp capability or gap.
 - **Deps**: upstream/runtime dependencies.
 
-## Status update (v0.5.16)
+## Status update (v0.5.17)
+
+v0.5.17 added pixel chroma keying (`chroma_key.apply_key` behind the `chroma` effect), blend modes (`media/blend.py`), explainer voice-over stages, four more provider endpoints, the actions and connector tools (`actions_list`, `actions_invoke`, `connector_call`) and another perf/memory expansion.
 
 v0.5.16 added the SVG rig player (`rig_player.py`), CSS keyframes on clip time, the rendered grade LUT, a color_grade ingest fix and another perf/memory expansion.
 

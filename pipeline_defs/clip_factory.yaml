@@ -1,6 +1,7 @@
 name: clip_factory
 description: Clip factory pipeline (batch ranked short-form clips from one long source)
 render_runtime: remotion
+validate_artifacts: true
 platform_profiles:
   - youtube_shorts
   - tiktok
@@ -27,3 +28,5 @@ stages:
     tools: [render, quality_check]
     human_gate: false
     success_gate: delivery_promise
+    produces: [compose]
+    artifact: render_report

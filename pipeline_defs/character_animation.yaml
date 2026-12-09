@@ -1,6 +1,7 @@
 name: character_animation
 description: Character animation pipeline (local rigged cartoon characters)
 render_runtime: hyperframes
+validate_artifacts: true
 platform_profiles:
   - youtube_1080p
   - youtube_shorts
@@ -13,10 +14,14 @@ stages:
     director_skill: pipelines/character_animation/rig_plan
     tools: [rig]
     human_gate: false
+    produces: [rig_plan]
+    artifact: rig_plan
   - name: scene_plan
     director_skill: pipelines/character_animation/scene_plan
     tools: [storyboard_architect]
     human_gate: true
+    produces: [scene_plan]
+    artifact: scene_plan
   - name: assets
     director_skill: pipelines/character_animation/assets
     tools: [svg_rig, pose_library]
@@ -26,3 +31,5 @@ stages:
     tools: [render, quality_check]
     human_gate: false
     success_gate: delivery_promise
+    produces: [compose]
+    artifact: render_report

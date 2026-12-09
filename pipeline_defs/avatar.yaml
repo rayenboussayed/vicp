@@ -1,6 +1,7 @@
 name: avatar
 title: Avatar spokesperson (select, voice, lip-sync, compose)
 description: Build a talking-avatar video from a script using the avatar artifacts.
+validate_artifacts: true
 stages:
   - name: avatar_select
     director_skill: avatar/select
@@ -18,3 +19,5 @@ stages:
     director_skill: avatar/compose
     tools: [compose]
     review_criteria: [output composed]
+    produces: [compose]
+    artifact: render_report

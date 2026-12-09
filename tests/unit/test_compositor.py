@@ -9,10 +9,12 @@ from typing import Any, get_args
 
 import numpy as np
 import pytest
+from PIL import Image
+from vicp.media.blend import BLEND_MODES, apply_blend, blend_images
 from vicp.media.compositor import Compositor, State, apply_idle, apply_motion, depth_scale, interpolate
 
 from vicp.media import compositor as comp_mod
-from vicp.schemas import IdleType, MotionType, Timeline
+from vicp.schemas import BlendMode, IdleType, MotionType, Timeline
 
 W, H = 320, 180
 
@@ -392,3 +394,152 @@ def test_close_releases_decoders_and_drops_the_buffer() -> None:
     assert clip.closed == 1 and c._videos == {} and c._buffer == {}
     assert c.buffer_stats()["misses"] == 1  # counters survive the drop
     c.close()  # idempotent
+
+
+# --------------------------------------------------------------------------------- blend modes
+
+BASE_RGB = (100, 150, 200)
+TOP_RGB = (50, 200, 120)
+
+
+def solid(color: tuple[int, ...], size: tuple[int, int] = (8, 8), mode: str = "RGB") -> Image.Image:
+    return Image.new(mode, size, color)
+
+
+def mode_rgb(mode: str) -> np.ndarray:
+    """The documented per-channel formula of each blend mode, on the two solid colours."""
+    b = np.array(BASE_RGB, np.float32)
+    s = np.array(TOP_RGB, np.float32)
+    match mode:
+        case "normal":
+            return s
+        case "multiply":
+            return b * s / 255
+        case "screen":
+            return 255 - (255 - b) * (255 - s) / 255
+        case "overlay":
+            return np.where(b <= 127.5, 2 * b * s / 255, 255 - 2 * (255 - b) * (255 - s) / 255)
+        case "add":
+            return np.minimum(255, b + s)
+        case "subtract":
+            return np.maximum(0, b - s)
+        case "difference":
+            return np.abs(b - s)
+        case "darken":
+            return np.minimum(b, s)
+        case _:  # lighten
+            return np.maximum(b, s)
+
+
+def test_blend_mode_names_match_the_schema_literal() -> None:
+    assert set(get_args(BlendMode)) == set(BLEND_MODES)
+
+
+@pytest.mark.parametrize("mode", list(BLEND_MODES))
+def test_every_blend_mode_does_its_math_on_solid_colours(mode: str) -> None:
+    out = blend_images(solid(BASE_RGB), solid(TOP_RGB), mode)
+    assert out.size == (8, 8) and out.mode == "RGB"
+    assert np.allclose(np.asarray(out, np.float32), np.broadcast_to(mode_rgb(mode), (8, 8, 3)), atol=1.0)
+
+
+@pytest.mark.parametrize("mode", list(BLEND_MODES))
+def test_blend_opacity_mixes_with_the_base(mode: str) -> None:
+    out = np.asarray(blend_images(solid(BASE_RGB), solid(TOP_RGB), mode, opacity=0.25), np.float32)
+    expected = np.array(BASE_RGB, np.float32) * 0.75 + mode_rgb(mode) * 0.25
+    assert np.allclose(out, expected[None, None, :], atol=1.0)
+
+
+def test_blend_opacity_extremes_are_the_base_and_the_full_blend() -> None:
+    base, top = solid(BASE_RGB), solid(TOP_RGB)
+    assert np.array_equal(np.asarray(blend_images(base, top, "multiply", 0.0)), np.asarray(base))
+    assert np.array_equal(
+        np.asarray(blend_images(base, top, "multiply", 1.0)), np.asarray(blend_images(base, top, "multiply"))
+    )
+
+
+def test_transparent_top_mixes_by_its_alpha() -> None:
+    half = solid((*TOP_RGB, 128), mode="RGBA")
+    out = np.asarray(blend_images(solid(BASE_RGB), half, "multiply"), np.float32)
+    expected = np.array(BASE_RGB, np.float32) * (1 - 128 / 255) + mode_rgb("multiply") * 128 / 255
+    assert np.allclose(out, expected[None, None, :], atol=1.0)
+    clear = solid((*TOP_RGB, 0), mode="RGBA")
+    assert np.array_equal(np.asarray(blend_images(solid(BASE_RGB), clear, "screen")), np.asarray(solid(BASE_RGB)))
+
+
+def test_size_mismatch_resizes_the_top_with_lanczos() -> None:
+    out = blend_images(solid(BASE_RGB, (8, 8)), solid(TOP_RGB, (4, 4)), "multiply")
+    assert out.size == (8, 8)
+    assert np.allclose(np.asarray(out, np.float32), np.broadcast_to(mode_rgb("multiply"), (8, 8, 3)), atol=2.0)
+
+
+def test_invalid_blend_mode_and_opacity_are_rejected() -> None:
+    with pytest.raises(ValueError, match="unknown blend mode"):
+        blend_images(solid(BASE_RGB), solid(TOP_RGB), "hologram")
+    for bad in (-0.1, 1.1):
+        with pytest.raises(ValueError, match="opacity"):
+            blend_images(solid(BASE_RGB), solid(TOP_RGB), "normal", bad)
+        with pytest.raises(ValueError, match="opacity"):
+            apply_blend(solid(BASE_RGB, mode="RGBA"), solid(TOP_RGB, mode="RGBA"), "normal", bad)
+
+
+def test_apply_blend_normal_is_the_plain_alpha_composite() -> None:
+    canvas = solid((10, 20, 30, 200), mode="RGBA")
+    layer = solid((200, 100, 50, 128), mode="RGBA")
+    expected = canvas.copy()
+    expected.alpha_composite(layer)
+    assert np.array_equal(np.asarray(apply_blend(canvas, layer, "normal", 1.0)), np.asarray(expected))
+
+
+def test_apply_blend_normal_opacity_scales_the_layer_alpha() -> None:
+    canvas = solid((10, 20, 30, 255), mode="RGBA")
+    layer = solid((200, 100, 50, 255), mode="RGBA")
+    out = np.asarray(apply_blend(canvas, layer, "normal", 0.5), np.float32)[0, 0]
+    assert np.allclose(out[:3], (np.array((10, 20, 30)) + np.array((200, 100, 50))) / 2, atol=1.0)
+    assert out[3] == 255
+
+
+def test_apply_blend_keeps_the_canvas_alpha() -> None:
+    canvas = solid((10, 20, 30, 111), mode="RGBA")
+    out = np.asarray(apply_blend(canvas, solid((200, 100, 50, 255), mode="RGBA"), "screen", 1.0))
+    assert out[0, 0, 3] == 111
+
+
+def test_layer_blend_mode_reaches_the_compositor() -> None:
+    under = {"id": "under", "start_f": 0, "end_f": 30, "source": {"kind": "color", "color": "#336699"}}
+    over = {
+        "id": "over",
+        "start_f": 0,
+        "end_f": 30,
+        "blend": "multiply",
+        "source": {"kind": "color", "color": "#ff8000"},
+    }
+    frame = Compositor(tl([under, over]), no_assets).frame(0)
+    expected = np.array([0x33, 0x66, 0x99], np.float32) * np.array([0xFF, 0x80, 0x00], np.float32) / 255
+    assert np.allclose(frame[H // 2, W // 2].astype(np.float32), expected, atol=1.5)
+
+
+def test_default_blend_matches_an_explicit_normal_layer() -> None:
+    plain = Compositor(tl([square()]), no_assets).frame(0)
+    explicit = Compositor(tl([square(blend="normal")]), no_assets).frame(0)
+    assert np.array_equal(plain, explicit)
+
+
+def test_normal_opaque_layer_keeps_the_plain_composite(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("a normal fully opaque layer must keep the plain alpha composite")
+
+    monkeypatch.setattr(comp_mod, "apply_blend", boom)
+    assert Compositor(tl([square()]), no_assets).frame(0).any()
+
+
+def test_reduced_opacity_routes_through_apply_blend(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[str, float]] = []
+    real = comp_mod.apply_blend
+
+    def spy(canvas: Image.Image, layer: Image.Image, mode: BlendMode, opacity: float) -> Image.Image:
+        seen.append((mode, opacity))
+        return real(canvas, layer, mode, opacity)
+
+    monkeypatch.setattr(comp_mod, "apply_blend", spy)
+    assert Compositor(tl([square(transform={"opacity": 0.5})]), no_assets).frame(0).any()
+    assert seen == [("normal", 1.0)]  # the opacity lives in the layer alpha, not in the blend call

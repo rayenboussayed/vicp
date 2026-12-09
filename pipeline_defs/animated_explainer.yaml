@@ -1,6 +1,7 @@
 name: animated_explainer
 description: "Animated explainer pipeline (OpenMontage-style): research -> proposal -> script -> scene_plan -> assets -> edit -> compose -> publish"
 render_runtime: remotion
+validate_artifacts: true
 platform_profiles:
   - youtube_1080p
   - youtube_shorts
@@ -9,14 +10,20 @@ stages:
     director_skill: pipelines/animated_explainer/research
     tools: [web_search, topic_radar]
     human_gate: false
+    produces: [research]
+    artifact: research_brief
   - name: proposal
     director_skill: pipelines/animated_explainer/proposal
     tools: [concept_generate]
     human_gate: true
+    produces: [proposal]
+    artifact: proposal_packet
   - name: script
     director_skill: pipelines/animated_explainer/script
     tools: [script_write]
     human_gate: true
+    produces: [script]
+    artifact: script
   - name: scene_plan
     director_skill: pipelines/animated_explainer/scene_plan
     tools: [storyboard_architect]
@@ -34,6 +41,8 @@ stages:
     tools: [render, quality_check]
     human_gate: false
     success_gate: delivery_promise
+    produces: [compose]
+    artifact: render_report
   - name: publish
     director_skill: pipelines/animated_explainer/publish
     tools: [metadata, chapters, thumbnail]

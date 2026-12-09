@@ -1,6 +1,7 @@
 name: screen_demo
 description: Screen demo pipeline (polished software screen recordings)
 render_runtime: remotion
+validate_artifacts: true
 platform_profiles:
   - youtube_1080p
 stages:
@@ -25,3 +26,5 @@ stages:
     tools: [render, quality_check]
     human_gate: false
     success_gate: delivery_promise
+    produces: [compose]
+    artifact: render_report

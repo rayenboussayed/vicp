@@ -1,6 +1,7 @@
 name: animation
 description: Animation pipeline (motion graphics, kinetic typography, animated sequences)
 render_runtime: hyperframes
+validate_artifacts: true
 platform_profiles:
   - youtube_1080p
   - youtube_shorts
@@ -10,6 +11,8 @@ stages:
     director_skill: pipelines/animation/research
     tools: [web_search]
     human_gate: false
+    produces: [research]
+    artifact: research_brief
   - name: storyboard
     director_skill: pipelines/animation/storyboard
     tools: [storyboard_architect]
@@ -23,3 +26,5 @@ stages:
     tools: [render, quality_check]
     human_gate: false
     success_gate: delivery_promise
+    produces: [compose]
+    artifact: render_report

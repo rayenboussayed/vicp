@@ -1,6 +1,7 @@
 name: podcast
 description: Podcast repurpose pipeline (highlights to video)
 render_runtime: remotion
+validate_artifacts: true
 platform_profiles:
   - youtube_1080p
   - youtube_shorts
@@ -26,3 +27,5 @@ stages:
     tools: [render, quality_check]
     human_gate: false
     success_gate: delivery_promise
+    produces: [compose]
+    artifact: render_report

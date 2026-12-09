@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
 from .duration import clamp_duration
 from .volume import VolumePoint, validate_points
@@ -64,6 +64,18 @@ MotionType = Literal[
     "blur",
 ]
 IdleType = Literal["float", "bounce", "wobble", "pulse", "drift", "shake", "spin", "audio"]
+# How a layer mixes into what is under it; the functions live in vicp.core.media.blend.BLEND_MODES.
+BlendMode = Literal[
+    "normal",
+    "multiply",
+    "screen",
+    "overlay",
+    "add",
+    "subtract",
+    "difference",
+    "darken",
+    "lighten",
+]
 TransitionType = Literal[
     "flash",
     "light_streak",
@@ -272,10 +284,19 @@ class Layer(Strict):
     exit: Motion | None = None
     idle: Idle | None = None
     effects: list[Effect] = Field(default_factory=list)
-    blend: Literal["normal", "add", "screen", "multiply"] = "normal"
+    blend: BlendMode = Field(
+        "normal",
+        validation_alias=AliasChoices("blend", "blend_mode"),
+        description="How the layer mixes into the layers under it (see BLEND_MODES in vicp.core.media.blend)",
+    )
     volume_points: list[VolumePoint] = Field(
         default_factory=list, description="Gain automation of the layer's sound, frames relative to start_f"
     )
+
+    @property
+    def blend_mode(self) -> BlendMode:
+        """The layer's blend mode; ``blend`` is the stored field name, kept for compatibility."""
+        return self.blend
 
     @model_validator(mode="after")
     def _order(self) -> Layer:

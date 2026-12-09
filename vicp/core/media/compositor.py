@@ -45,6 +45,7 @@ from ..svg_scene import SubtreeCache, SvgNode
 from ..svg_scene import render as render_svg
 from ..video_spec import reversed_source_frames
 from . import ffmpeg, transitions
+from .blend import apply_blend
 from .captions import CaptionTrack, load_words
 from .colors import rgba
 from .easing import ease
@@ -311,23 +312,6 @@ def layer_perspective_transfer(
     if coeffs is None:
         return None
     return x0, y0, x1, y1, coeffs
-
-
-def blend_layer_onto(canvas: Image.Image, out: Image.Image, box: tuple[int, int, int, int], mode: str) -> None:
-    """Composite ``out`` onto ``canvas`` at ``box`` with the layer blend mode."""
-    if mode == "normal":
-        canvas.alpha_composite(out, (box[0], box[1]))
-        return
-    dst = np.asarray(canvas.crop(box), np.float32)
-    src = np.asarray(out, np.float32)
-    k, s_rgb, d_rgb = src[..., 3:] / 255, src[..., :3], dst[..., :3]
-    if mode == "add":
-        rgb = d_rgb + s_rgb * k
-    elif mode == "screen":
-        rgb = 255 - (255 - d_rgb) * (255 - s_rgb * k) / 255
-    else:  # multiply
-        rgb = d_rgb * (1 - k + k * s_rgb / 255)
-    canvas.paste(Image.fromarray(np.dstack([np.clip(rgb, 0, 255), dst[..., 3:]]).astype(np.uint8)), box)
 
 
 def _particle_geometry(
@@ -888,7 +872,12 @@ class Compositor:
             x0, y0, x1, y1, coeffs = transfer
             mode = Image.Transform.AFFINE
         out = img.convert("RGBa").transform((x1 - x0, y1 - y0), mode, coeffs, Image.Resampling.BICUBIC).convert("RGBA")
-        blend_layer_onto(canvas, out, (x0, y0, x1, y1), layer.blend)
+        if layer.blend == "normal" and layer_state.opacity >= 1:
+            canvas.alpha_composite(out, (x0, y0))
+        else:
+            # The opacity is already in ``out``'s alpha (apply_layer_style), so the blend
+            # gets it exactly once and only the mode decides the mix.
+            canvas.paste(apply_blend(canvas.crop((x0, y0, x1, y1)), out, layer.blend, 1.0), (x0, y0))
         return x0, y0, x1, y1
 
     def draw_layer(self, canvas: Image.Image, layer: Layer, f: int) -> tuple[int, int, int, int] | None:

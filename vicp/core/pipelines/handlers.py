@@ -166,7 +166,11 @@ def research_handler(cp: Checkpoint) -> StageResult:
 
 def proposal_handler(cp: Checkpoint) -> StageResult:
     topic = cp.data.get("topic", "topic")
-    cp.data["proposal"] = {"concepts": [f"concept A for {topic}", f"concept B for {topic}"], "chosen": "concept A"}
+    cp.data["proposal"] = {
+        "title": f"Proposal for {topic}",
+        "concepts": [f"concept A for {topic}", f"concept B for {topic}"],
+        "chosen": "concept A",
+    }
     return StageResult(stage="proposal", ok=True, data=cp.data)
 
 
@@ -1765,6 +1769,7 @@ def clip_compose_handler(cp: Checkpoint) -> StageResult:
         shot_intent=0.7 if cp.data.get("beat_grid") else 0.2,
     )
     compose: dict[str, Any] = {
+        "output": outputs[0],
         "outputs": outputs,
         "qc": "passed",
         "loudness": loudness,
@@ -2206,6 +2211,7 @@ def podcast_compose_handler(cp: Checkpoint) -> StageResult:
         loudness_lufs=profile.target_lufs if profile is not None else None,
     )
     compose: dict[str, Any] = {
+        "output": "podcast_highlight.mp4",
         "outputs": ["podcast_highlight.mp4"],
         "qc": "passed",
         "rendered": False,

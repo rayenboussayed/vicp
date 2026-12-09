@@ -1,6 +1,7 @@
 name: cinematic
 description: Cinematic pipeline (trailer/teaser/mood edit)
 render_runtime: hyperframes
+validate_artifacts: true
 platform_profiles:
   - youtube_1080p
   - cinematic
@@ -9,10 +10,14 @@ stages:
     director_skill: pipelines/cinematic/research
     tools: [web_search]
     human_gate: false
+    produces: [research]
+    artifact: research_brief
   - name: concept
     director_skill: pipelines/cinematic/concept
     tools: [concept_generate]
     human_gate: true
+    produces: [concept]
+    artifact: proposal_packet
   - name: storyboard
     director_skill: pipelines/cinematic/storyboard
     tools: [storyboard_architect]
@@ -26,3 +31,5 @@ stages:
     tools: [render, quality_check]
     human_gate: false
     success_gate: delivery_promise
+    produces: [compose]
+    artifact: render_report
