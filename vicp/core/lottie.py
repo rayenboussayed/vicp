@@ -3,16 +3,21 @@
 Reads the subset of the Lottie (Bodymovin) JSON format needed to turn one
 animation into one frame of an :class:`~vicp.core.svg_scene.SvgNode` tree:
 canvas size and frame range, shape / solid / null layers, the layer transform
-and simple shape items (ellipse, rectangle, path) with a flat fill.
+and simple shape items (ellipse, rectangle, star, polystar, path) painted by a
+flat fill, the first stop of a gradient or a stroke, group transforms and
+layer parenting.
 
 Deliberate limitations, so the implementation stays small:
 
 * keyframes interpolate linearly - Lottie's bezier easing handles (``i``/``o``)
   are ignored, while hold keyframes (``h``) are honoured;
-* shape-group transforms, masks, mattes, effects, expressions and parenting are
-  not evaluated;
+* masks, mattes and effects are not evaluated;
+* trim paths (``tm``) are ignored: a trimmed stroke is drawn whole;
+* gradient fills (``gf``) are approximated by their first colour stop;
+* star / polystar roundness (``os`` / ``is``) is ignored and corners stay sharp;
 * path morphing is not interpolated: the covering keyframe's path is used;
-* fill alpha is dropped (the RGB components become an ``#rrggbb`` colour).
+* fill alpha is dropped (the RGB components become an ``#rrggbb`` colour);
+* malformed shape items are skipped instead of failing the whole frame.
 
 Pure Python: no dependency beyond the standard library and the package's own
 :mod:`~vicp.core.svg_scene` tree, so every frame is a plain function of the
@@ -21,6 +26,7 @@ animation data and the frame number.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -46,6 +52,9 @@ class LottieLayer:
         transform: Raw ``ks`` transform object, evaluated by :func:`layer_transform`.
         shapes: Raw shape items; solid layers hold one synthetic
             ``{"ty": "solid", "sw": width, "sh": height, "sc": colour}`` item.
+        index: Position of the layer in the source ``layers`` list, kept so
+            ``parent`` references stay valid even when layers are skipped.
+        parent: Source index of the parent layer (``parent``), or ``None``.
     """
 
     name: str
@@ -54,6 +63,8 @@ class LottieLayer:
     out_frame: int
     transform: dict[str, Any]
     shapes: list[dict[str, Any]]
+    index: int = -1
+    parent: int | None = None
 
 
 @dataclass
@@ -82,6 +93,13 @@ def _number(value: Any) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"expected a number, got {type(value).__name__}")
     return float(value)
+
+
+def _optional_int(value: Any) -> int | None:
+    """``value`` as an int, or ``None`` when it is missing or not a number."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return int(value)
 
 
 def _as_list(value: Any) -> list[Any]:
@@ -194,19 +212,13 @@ def _component(values: list[float], index: int, default: float) -> float:
     return values[index] if index < len(values) else default
 
 
-def layer_transform(layer: LottieLayer, frame: int) -> dict[str, float]:
-    """Evaluate a layer's transform at ``frame``.
+def _transform_values(ks: dict[str, Any], frame: int) -> dict[str, float]:
+    """Evaluate a Lottie transform object (a layer's ``ks`` or a group's ``tr``) at ``frame``.
 
-    Reads ``ks.p`` (position), ``ks.s`` (scale in percent), ``ks.r`` (rotation
-    in degrees), ``ks.o`` (opacity, 0-100) and ``ks.a`` (anchor point), with
-    Lottie's defaults for the missing ones.
-
-    Returns:
-        Flat scalar keys: ``x``/``y`` (position), ``scale_x``/``scale_y``
-        (percent), ``rotation`` (degrees), ``opacity`` (0-100) and
-        ``anchor_x``/``anchor_y``.
+    Reads ``p`` (position), ``s`` (scale in percent), ``r`` (rotation in
+    degrees), ``o`` (opacity, 0-100) and ``a`` (anchor point), with Lottie's
+    defaults for the missing ones.
     """
-    ks = layer.transform
     position = _vector(ks.get("p", [0, 0]), frame)
     scale = _vector(ks.get("s", [100, 100]), frame)
     anchor = _vector(ks.get("a", [0, 0]), frame)
@@ -221,6 +233,17 @@ def layer_transform(layer: LottieLayer, frame: int) -> dict[str, float]:
         "anchor_x": _component(anchor, 0, 0.0),
         "anchor_y": _component(anchor, 1, 0.0),
     }
+
+
+def layer_transform(layer: LottieLayer, frame: int) -> dict[str, float]:
+    """Evaluate a layer's transform at ``frame``.
+
+    Returns:
+        Flat scalar keys: ``x``/``y`` (position), ``scale_x``/``scale_y``
+        (percent), ``rotation`` (degrees), ``opacity`` (0-100) and
+        ``anchor_x``/``anchor_y``.
+    """
+    return _transform_values(layer.transform, frame)
 
 
 def parse_lottie(data: dict[str, Any]) -> LottieAnimation:
@@ -273,6 +296,8 @@ def parse_lottie(data: dict[str, Any]) -> LottieAnimation:
                 out_frame=int(_number(raw.get("op", out_frame))),
                 transform=transform,
                 shapes=shapes,
+                index=index,
+                parent=_optional_int(raw.get("parent")),
             )
         )
     return LottieAnimation(
@@ -286,8 +311,12 @@ def parse_lottie(data: dict[str, Any]) -> LottieAnimation:
 
 
 def _num(value: float) -> str:
-    """Compact deterministic number for SVG attributes (never ``-0``)."""
-    text = f"{value:g}"
+    """Compact deterministic number for SVG attributes (never ``-0``).
+
+    Rounded to six decimals first so floating-point noise from trigonometry
+    (``cos(90deg)`` is not exactly 0) never leaks into the markup.
+    """
+    text = f"{round(value, 6):g}"
     return "0" if text == "-0" else text
 
 
@@ -301,19 +330,66 @@ def _point(values: list[float]) -> tuple[float, float]:
     return (_component(values, 0, 0.0), _component(values, 1, 0.0))
 
 
-def _color(value: Any, frame: int) -> str:
-    """Lottie's normalised RGBA array as an ``#rrggbb`` colour (alpha dropped)."""
-    components = _vector(value, frame)
+def _hex(components: list[float]) -> str:
+    """Normalised RGB components as an ``#rrggbb`` colour, clamped and alpha-free."""
     channels = [round(min(1.0, max(0.0, _component(components, index, 0.0))) * 255) for index in range(3)]
     return "#" + "".join(f"{channel:02x}" for channel in channels)
 
 
+def _color(value: Any, frame: int) -> str:
+    """Lottie's normalised RGBA array as an ``#rrggbb`` colour (alpha dropped)."""
+    return _hex(_vector(value, frame))
+
+
+def _gradient_stop(item: dict[str, Any], frame: int) -> str | None:
+    """First colour stop of a gradient item as ``#rrggbb``, or ``None`` when it has none."""
+    gradient = item.get("g")
+    if not isinstance(gradient, dict):
+        return None
+    values = _vector(gradient.get("k", []), frame)
+    # Each stop is an offset followed by RGB(A); the first colour starts at index 1.
+    return _hex(values[1:4]) if len(values) >= 4 else None
+
+
 def _fill(items: list[dict[str, Any]], frame: int, inherited: str) -> str:
-    """Colour of the first fill item in ``items``, else ``inherited``."""
+    """Paint of the first fill or gradient item in ``items``, else ``inherited``.
+
+    A gradient fill (``gf``) is approximated by its first colour stop; its
+    geometry and remaining stops are ignored.
+    """
     for item in items:
-        if item.get("ty") == "fl":
-            return _color(item.get("c", [0, 0, 0]), frame)
+        kind = item.get("ty")
+        try:
+            if kind == "fl":
+                return _color(item.get("c", [0, 0, 0]), frame)
+            if kind == "gf":
+                stop = _gradient_stop(item, frame)
+                if stop is not None:
+                    return stop
+        except ValueError:
+            continue
     return inherited
+
+
+def _stroke(items: list[dict[str, Any]], frame: int) -> tuple[str, float] | None:
+    """Colour and width of the first stroke item in ``items``, or ``None``."""
+    for item in items:
+        if item.get("ty") != "st":
+            continue
+        try:
+            return _color(item.get("c", [0, 0, 0]), frame), keyframed(item.get("w", 1), frame)
+        except ValueError:
+            return None
+    return None
+
+
+def _stroke_node(node: SvgNode, stroke: tuple[str, float] | None) -> SvgNode:
+    """Apply a stroke colour and width to ``node`` (a no-op without a stroke)."""
+    if stroke is not None:
+        colour, width = stroke
+        node.attrs["stroke"] = colour
+        node.attrs["stroke-width"] = _num(width)
+    return node
 
 
 def _ellipse(item: dict[str, Any], frame: int, fill: str) -> SvgNode:
@@ -341,6 +417,29 @@ def _rectangle(item: dict[str, Any], frame: int, fill: str) -> SvgNode:
         fill=fill,
         rx=radius if radius > 0 else None,
     )
+
+
+def _star(item: dict[str, Any], frame: int, fill: str, *, polygon: bool) -> SvgNode:
+    """Lottie star (``sr``) or polystar (``sy``) item as a closed ``<path>``.
+
+    Vertices alternate between the outer and inner radius for a star; a polygon
+    keeps only the outer one. Roundness (``os`` / ``is``) is ignored, so every
+    corner stays sharp.
+    """
+    centre = _point(_vector(item.get("p", [0, 0]), frame))
+    rotation = keyframed(item.get("r", 0), frame)
+    count = max(int(keyframed(item.get("pt", 5), frame)), 1)
+    outer = keyframed(item.get("or", 0), frame)
+    inner = 0.0 if polygon else keyframed(item.get("ir", outer), frame)
+    steps = count if polygon else count * 2
+    vertices: list[str] = []
+    for index in range(steps):
+        radius = outer if polygon or index % 2 == 0 else inner
+        angle = math.radians(rotation - 90) + (2 * math.pi if polygon else math.pi) * index / count
+        x = centre[0] + radius * math.cos(angle)
+        y = centre[1] + radius * math.sin(angle)
+        vertices.append(f"{'M' if index == 0 else 'L'} {_num(x)} {_num(y)}")
+    return path(" ".join([*vertices, "Z"]), fill=fill, stroke="none", stroke_width=0)
 
 
 def _covering_path(value: Any, frame: int) -> dict[str, Any]:
@@ -391,28 +490,120 @@ def _path_node(item: dict[str, Any], frame: int, fill: str) -> SvgNode:
     return path(_path_data(item.get("ks", {}), frame), fill=fill, stroke="none", stroke_width=0)
 
 
+def _transform_attr(transform: dict[str, float]) -> str:
+    """SVG transform list for an evaluated Lottie transform."""
+    return (
+        f"translate({_num(transform['x'])} {_num(transform['y'])}) "
+        f"rotate({_num(transform['rotation'])}) "
+        f"scale({_num(transform['scale_x'] / 100)} {_num(transform['scale_y'] / 100)}) "
+        f"translate({_num(-transform['anchor_x'])} {_num(-transform['anchor_y'])})"
+    )
+
+
+#: SVG affine matrix ``a b c d e f``.
+Matrix = tuple[float, float, float, float, float, float]
+
+
+def _matrix(transform: dict[str, float]) -> Matrix:
+    """Affine matrix of an evaluated Lottie transform (``translate rotate scale -anchor``)."""
+    angle = math.radians(transform["rotation"])
+    cos, sin = math.cos(angle), math.sin(angle)
+    scale_x, scale_y = transform["scale_x"] / 100, transform["scale_y"] / 100
+    a, b, c, d = cos * scale_x, sin * scale_x, -sin * scale_y, cos * scale_y
+    e = transform["x"] - a * transform["anchor_x"] - c * transform["anchor_y"]
+    f = transform["y"] - b * transform["anchor_x"] - d * transform["anchor_y"]
+    return (a, b, c, d, e, f)
+
+
+def _compose(outer: Matrix, inner: Matrix) -> Matrix:
+    """Matrix product ``outer * inner`` (``inner`` applied first)."""
+    a1, b1, c1, d1, e1, f1 = outer
+    a2, b2, c2, d2, e2, f2 = inner
+    return (
+        a1 * a2 + c1 * b2,
+        b1 * a2 + d1 * b2,
+        a1 * c2 + c1 * d2,
+        b1 * c2 + d1 * d2,
+        a1 * e2 + c1 * f2 + e1,
+        b1 * e2 + d1 * f2 + f1,
+    )
+
+
+def _layer_transform_attr(layer: LottieLayer, by_index: dict[int, LottieLayer], frame: int) -> str:
+    """SVG transform of ``layer``, composed with every ancestor when it is parented.
+
+    Lottie's ``parent`` points at a layer index in the source file: parenting
+    composes transforms (position, scale, rotation) down the chain, while
+    opacity stays each layer's own. Missing parents and cycles are ignored.
+    """
+    transform = layer_transform(layer, frame)
+    parent_index = layer.parent
+    if parent_index is None or parent_index not in by_index or parent_index == layer.index:
+        return _transform_attr(transform)
+    matrix = _matrix(transform)
+    seen = {layer.index}
+    while parent_index is not None and parent_index in by_index and parent_index not in seen:
+        seen.add(parent_index)
+        parent = by_index[parent_index]
+        matrix = _compose(_matrix(layer_transform(parent, frame)), matrix)
+        parent_index = parent.parent
+    return f"matrix({' '.join(_num(value) for value in matrix)})"
+
+
+def _group_nodes(item: dict[str, Any], frame: int) -> list[SvgNode]:
+    """Children of a Lottie group, wrapped in the group's ``tr`` transform when present."""
+    raw_children = item.get("it")
+    children = [child for child in raw_children if isinstance(child, dict)] if isinstance(raw_children, list) else []
+    transform_item = next((child for child in children if child.get("ty") == "tr"), None)
+    content = [child for child in children if child is not transform_item]
+    nodes = _shape_nodes(content, frame)
+    if transform_item is None:
+        return nodes
+    try:
+        transform = _transform_values(transform_item, frame)
+    except ValueError:
+        return nodes
+    return [group(nodes, transform=_transform_attr(transform), opacity=transform["opacity"] / 100)]
+
+
 def _shape_nodes(items: list[dict[str, Any]], frame: int) -> list[SvgNode]:
-    """Convert shape items to nodes, recursing into groups with their fill."""
+    """Convert shape items to nodes, recursing into groups with their own styles.
+
+    Fill, gradient and stroke items style the shapes of their own list. A
+    malformed item (bad property value, unreadable path, ...) is skipped so one
+    broken shape never fails the whole frame.
+    """
     fill = _fill(items, frame, "none")
+    stroke = _stroke(items, frame)
     nodes: list[SvgNode] = []
     for item in items:
         kind = item.get("ty")
-        if kind == "gr":
-            raw_children = item.get("it")
-            children = (
-                [child for child in raw_children if isinstance(child, dict)] if isinstance(raw_children, list) else []
-            )
-            nodes.extend(_shape_nodes(children, frame))
-        elif kind == "el":
-            nodes.append(_ellipse(item, frame, fill))
-        elif kind == "rc":
-            nodes.append(_rectangle(item, frame, fill))
-        elif kind == "sh":
-            nodes.append(_path_node(item, frame, fill))
-        elif kind == "solid":
-            nodes.append(
-                rect(0, 0, _number(item.get("sw", 0)), _number(item.get("sh", 0)), fill=str(item.get("sc", "#000000")))
-            )
+        try:
+            if kind == "gr":
+                nodes.extend(_group_nodes(item, frame))
+            elif kind == "el":
+                nodes.append(_stroke_node(_ellipse(item, frame, fill), stroke))
+            elif kind == "rc":
+                nodes.append(_stroke_node(_rectangle(item, frame, fill), stroke))
+            elif kind == "sh":
+                nodes.append(_stroke_node(_path_node(item, frame, fill), stroke))
+            elif kind == "sr":
+                nodes.append(_stroke_node(_star(item, frame, fill, polygon=False), stroke))
+            elif kind == "sy":
+                polygon = keyframed(item.get("sy", 1), frame) == 2
+                nodes.append(_stroke_node(_star(item, frame, fill, polygon=polygon), stroke))
+            elif kind == "solid":
+                nodes.append(
+                    rect(
+                        0,
+                        0,
+                        _number(item.get("sw", 0)),
+                        _number(item.get("sh", 0)),
+                        fill=str(item.get("sc", "#000000")),
+                    )
+                )
+        except ValueError:
+            continue
     return nodes
 
 
@@ -422,24 +613,19 @@ def render_frame(anim: LottieAnimation, frame: int) -> SvgNode:
     Only layers covering ``frame`` (``in_frame <= frame < out_frame``) appear,
     each as a ``<g>`` carrying its evaluated transform and opacity. Lottie
     lists the topmost layer first while SVG paints the last child on top, so
-    layers are emitted in reverse order.
+    layers are emitted in reverse order. A parented layer's transform is
+    composed with its ancestors' before it is written.
     """
+    by_index = {layer.index: layer for layer in anim.layers}
     children: list[SvgNode] = []
     for layer in reversed(anim.layers):
         if not layer.in_frame <= frame < layer.out_frame:
             continue
-        transform = layer_transform(layer, frame)
-        layer_transform_attr = (
-            f"translate({_num(transform['x'])} {_num(transform['y'])}) "
-            f"rotate({_num(transform['rotation'])}) "
-            f"scale({_num(transform['scale_x'] / 100)} {_num(transform['scale_y'] / 100)}) "
-            f"translate({_num(-transform['anchor_x'])} {_num(-transform['anchor_y'])})"
-        )
         children.append(
             group(
                 _shape_nodes(layer.shapes, frame),
-                transform=layer_transform_attr,
-                opacity=transform["opacity"] / 100,
+                transform=_layer_transform_attr(layer, by_index, frame),
+                opacity=layer_transform(layer, frame)["opacity"] / 100,
             )
         )
     return svg(anim.width, anim.height, children)

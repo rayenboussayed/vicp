@@ -74,7 +74,7 @@ dashboard POSTs need htmx's `HX-Request` header. Backlot also exposes
 
 ## 3. MCP tools by area
 
-161 tools plus the `explainer_video` prompt exist in `vicp/server/mcp_server.py`.
+162 tools plus the `explainer_video` prompt exist in `vicp/server/mcp_server.py`.
 
 ### Sessions and assets
 `session_create`, `session_info`, `session_list`, `asset_import`, `asset_list`
@@ -83,8 +83,8 @@ dashboard POSTs need htmx's `HX-Request` header. Backlot also exposes
 `catalog_get`
 
 ### Timeline
-`timeline_save`, `timeline_get`, `preview_frame`, `still_save`, `timeline_summary`,
-`timeline_trim`, `timeline_overrides_apply`
+`timeline_save`, `timeline_get`, `preview_frame`, `preview_stats`, `still_save`,
+`timeline_summary`, `timeline_trim`, `timeline_overrides_apply`
 
 ### Render and jobs
 `render`, `job_status`, `job_cancel`

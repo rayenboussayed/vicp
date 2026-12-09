@@ -137,7 +137,7 @@ async def call(c: Client, tool: str, **args: Any) -> Any:
 async def test_tools_end_to_end(svc: Service, media: dict[str, Path]) -> None:
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         names = {t.name for t in (await c.list_tools()).tools}
-        assert len(names) == 161
+        assert len(names) == 162
         assert {"render", "tts", "function_run", "catalog_get", "film_parse", "profile_list", "corpus_search"} <= names
         assert {"stage_skill_parse", "library_scan", "action_timeline", "checkpoint_status"} <= names
         assert names >= REMAINING_TOOL_NAMES
@@ -199,6 +199,29 @@ async def test_tools_end_to_end(svc: Service, media: dict[str, Path]) -> None:
         assert (await call(c, "function_delete", name="triple_it")) == {"deleted": "triple_it"}
         prompt = await c.get_prompt("explainer_video", {"topic": "octopus hearts"})
         assert "octopus hearts" in prompt.messages[0].content.text  # type: ignore[union-attr]
+
+
+async def test_preview_stats_tool(svc: Service, monkeypatch: pytest.MonkeyPatch) -> None:
+    from vicp.core import service as service_mod
+
+    zeros = dict.fromkeys(service_mod._PREVIEW_STAT_KEYS, 0)
+    async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
+        unknown = await call(c, "preview_stats", session_id="00000000-0000-0000-0000-000000000000")
+        assert unknown == zeros
+        sid = (await call(c, "session_create", title="preview"))["id"]
+        monkeypatch.setattr(svc.settings, "preview_prefetch", 2)
+        tl = {
+            "width": 64,
+            "height": 36,
+            "duration_f": 15,
+            "layers": [{"id": "t", "start_f": 0, "end_f": 15, "source": {"kind": "text", "text": "Hi"}}],
+        }
+        await call(c, "timeline_save", session_id=sid, name="main", timeline=tl)
+        await call(c, "preview_frame", session_id=sid, timeline="main", frame=0, width=64)
+        first = await call(c, "preview_stats", session_id=sid)
+        assert first["rendered"] >= 1 and first["hits"] == 0
+        await call(c, "preview_frame", session_id=sid, timeline="main", frame=0, width=64)
+        assert (await call(c, "preview_stats", session_id=sid))["hits"] > 0
 
 
 async def test_core_module_tools(svc: Service, tmp_path: Path) -> None:

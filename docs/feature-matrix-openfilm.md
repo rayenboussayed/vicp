@@ -8,7 +8,9 @@ Source: https://github.com/openfilm/openfilm (cloned at `/tmp/opencode/refs/open
 - **vicp mapping**: existing vicp capability or gap.
 - **Deps**: upstream/runtime dependencies.
 
-## Status update (v0.5.9)
+## Status update (v0.5.10)
+
+v0.5.10 added service previewer wiring, film track captions and override import, pitch-preserving audio speed, the Backlot replay scrubber and another perf/memory expansion.
 
 v0.5.9 added real pipeline asset renders, canvas generate PNGs and a further expanded perf/memory test suite.
 

@@ -17,7 +17,7 @@ plus content-addressed blobs.
 ```
                        ┌───────────────────────────────┐
    AI agent ──MCP─────▶│ vicp/server/mcp_server.py     │─┐
-                       │ 161 MCP tools + 1 prompt      │ │
+                       │ 162 MCP tools + 1 prompt      │ │
                        └───────────────────────────────┘ │
                                                          │
                        ┌───────────────────────────────┐ │
@@ -117,11 +117,25 @@ vicp/
 │   ├── stock_fetch.py     keyless stock clients (NASA, Wikimedia, Openverse, LOC, Met, ...)
 │   ├── local_video_gen.py local text-to-video planning, availability probe, frame encoding
 │   ├── lipsync_render.py  deterministic mouth animation over a still portrait + ffmpeg mux args
-│   └── ...                175 top-level modules in total (film, qc, render, profiles,
+│   ├── screen_capture.py  screen capture backend selection by platform and availability
+│   ├── screen_recorder.py screen capture plan (backend, region, fps) and bounded recording
+│   ├── atlas_gateway.py   Atlas Cloud gateway: route catalog and model-family selection
+│   ├── agent_skills.py    provider-scoped agent skill registry (Layer 3 knowledge)
+│   ├── stage_skills.py    per-stage director instructions as Markdown documents
+│   ├── backlot_board.py   backlot living-storyboard state derivation and (de)serialisation
+│   ├── creative_gates.py  creative hold states waiting for a chat reply
+│   ├── replay_run.py      scrubbable replay timeline built from production events
+│   ├── per_action_approval.py per-action cost threshold -> approval decision
+│   ├── keeps_changes_cost.py keeps / changes / cost artifact for a remake
+│   ├── storyboard_diff.py semantic storyboard diff for version history
+│   ├── determinism.py     frame-level render determinism check
+│   ├── project_scaffold.py create and list ready-to-run video projects
+│   └── ...                176 top-level modules in total (film, qc, render, profiles,
 │                          plugins, corpus, reference, enhance, rig, character, ...)
 ├── server/                framework-bound: FastAPI, MCP SDK, uvicorn
 │   ├── __main__.py        `vicp serve` / `stdio` / `token` CLI
 │   ├── mcp_server.py      MCP tool adapters over Service (`build_server`)
+│   ├── mcp_client.py      MCP client for plugin connectors (stdio and streamable HTTP)
 │   └── web/
 │       ├── app.py         FastAPI app, Guard middleware, dashboard, MCP mount
 │       ├── editors.py     JSON API for the editor surfaces
@@ -192,7 +206,7 @@ Key mechanics:
 
 ## 5. MCP server
 
-`vicp/server/mcp_server.py` builds an `MCPServer("vicp", ...)` and declares **161
+`vicp/server/mcp_server.py` builds an `MCPServer("vicp", ...)` and declares **162
 tools** plus **one prompt** (`explainer_video`). Every tool is wrapped by one adapter that:
 
 1. refreshes the runtime config and refuses to run when the dashboard switch
@@ -210,7 +224,7 @@ Tool areas (see `docs/AGENT_GUIDE.md` for the full list):
 | --- | --- |
 | Sessions and assets | `session_create`, `session_info`, `session_list`, `asset_import`, `asset_list` |
 | Discovery | `catalog_get` |
-| Timeline | `timeline_save`, `timeline_get`, `preview_frame`, `still_save`, `timeline_summary`, `timeline_trim` |
+| Timeline | `timeline_save`, `timeline_get`, `preview_frame`, `preview_stats`, `still_save`, `timeline_summary`, `timeline_trim` |
 | Render and jobs | `render`, `job_status`, `job_cancel` |
 | Audio and voice | `tts`, `voice_enroll`, `voice_list`, `voice_delete`, `stt`, `sfx`, `audio_effects`, `captions_export` |
 | 3D | `blender_render` |

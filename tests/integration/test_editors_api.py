@@ -787,6 +787,39 @@ def test_stateful_routes_over_http(editors_client: TestClient) -> None:
     assert c.post("/api/editors/autosave/restore").json()["payload"]["marker"] == "route-coverage"
 
 
+def test_preview_stats_route(sync_svc: Service, monkeypatch: pytest.MonkeyPatch) -> None:
+    from vicp.core import service as service_mod
+    from vicp.schemas import Timeline
+
+    app = FastAPI()
+    app.state.service = sync_svc
+    app.include_router(router)
+    zeros = dict.fromkeys(service_mod._PREVIEW_STAT_KEYS, 0)
+    with TestClient(app) as c:
+        unknown = c.get("/api/editors/preview/stats", params={"session_id": "00000000-0000-0000-0000-000000000000"})
+        assert unknown.json() == zeros
+        sid = sync_svc.create_session("preview").id
+        sync_svc.save_timeline(
+            sid,
+            "main",
+            Timeline.model_validate(
+                {
+                    "width": 64,
+                    "height": 36,
+                    "duration_f": 15,
+                    "layers": [{"id": "t", "start_f": 0, "end_f": 15, "source": {"kind": "text", "text": "Hi"}}],
+                }
+            ),
+        )
+        monkeypatch.setattr(sync_svc.settings, "preview_prefetch", 2)
+        sync_svc.preview_frame(sid, "main", 0, 32)
+        stats = c.get("/api/editors/preview/stats", params={"session_id": sid}).json()
+        assert set(stats) == set(zeros) and stats["rendered"] >= 1
+        sync_svc.preview_frame(sid, "main", 0, 32)
+        assert c.get("/api/editors/preview/stats", params={"session_id": sid}).json()["hits"] > 0
+        sync_svc.delete_session(sid)
+
+
 def test_gate_and_decision_routes_over_http(editors_client: TestClient) -> None:
     c = editors_client
     gate = c.post("/api/editors/qc/precompose-gate", json={"promise_type": "motion_led", "motion_ratio": 0.8}).json()

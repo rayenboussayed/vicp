@@ -226,6 +226,12 @@ def build_server(svc: Service) -> MCPServer:
         return Image(data=await asyncio.to_thread(svc.preview_frame, session_id, timeline, frame, width), format="png")
 
     @tool
+    async def preview_stats(session_id: SessionId) -> dict[str, int]:
+        """Previewer counters for the session's current timeline: hits, misses, rendered, prepared, evictions,
+        prepared_scenes and reused (all zero when the session never previewed)."""
+        return await asyncio.to_thread(svc.preview_stats, session_id)
+
+    @tool
     async def still_save(
         session_id: SessionId,
         timeline: str,

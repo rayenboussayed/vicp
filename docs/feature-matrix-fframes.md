@@ -9,7 +9,9 @@ Source: GitHub upstream https://github.com/dmtrKovalenko/fframes (crates.io `ffr
 - **Deps**: upstream/runtime dependencies.
 - **Python-only note**: fframes is originally Rust, but vicp replicates its contract in pure Python + Skia (`skia-python`) so no Rust toolchain is required. GPU acceleration comes from Skia's GL backend (optional `graphics` extra).
 
-## Status update (v0.5.9)
+## Status update (v0.5.10)
+
+v0.5.10 added service previewer wiring, film track captions and override import, pitch-preserving audio speed, the Backlot replay scrubber and another perf/memory expansion.
 
 v0.5.9 added real pipeline asset renders, canvas generate PNGs and a further expanded perf/memory test suite.
 

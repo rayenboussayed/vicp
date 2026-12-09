@@ -2192,6 +2192,25 @@ The models a declared service offers, in declaration order.
 | `200` | Successful Response | map<string, any> |
 | `422` | Validation Error | HTTPValidationError |
 
+### `GET /api/editors/preview/stats`
+
+Preview Stats Endpoint
+
+Previewer counters for the session's current timeline (zeros when it never previewed). Same payload as the MCP ``preview_stats`` tool: ``hits`` growing between two identical previews proves the preview ring survived across calls.
+
+**Parameters**
+
+| Name | In | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- | --- |
+| `session_id` | query | string | yes | - | - |
+
+**Responses**
+
+| Status | Description | Schema |
+| --- | --- | --- |
+| `200` | Successful Response | map<string, integer> |
+| `422` | Validation Error | HTTPValidationError |
+
 ### `GET /api/editors/profiles`
 
 List Profiles

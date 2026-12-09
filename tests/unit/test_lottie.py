@@ -98,6 +98,13 @@ def test_parse_lottie_tolerates_sparse_layers() -> None:
     assert (layer.in_frame, layer.out_frame) == (0, 60)
 
 
+def test_parse_lottie_records_source_index_and_parent() -> None:
+    anim = parse_lottie(_animation(layers=[_layer(99), _layer(3, parent=0), _layer(4, parent="nope")]))
+    # Skipped layers keep their slot, so parent indices still point at the source order.
+    assert [layer.index for layer in anim.layers] == [1, 2]
+    assert [layer.parent for layer in anim.layers] == [0, None]
+
+
 # -- keyframed ------------------------------------------------------------
 
 
@@ -247,10 +254,9 @@ def test_render_frame_skips_empty_path_data() -> None:
     assert _render(data).children[0].children[0].attrs["d"] == ""
 
 
-def test_render_frame_rejects_invalid_path_data() -> None:
+def test_render_frame_skips_invalid_path_data() -> None:
     data = _animation(layers=[_shape_layer({"ty": "sh", "ks": "nope"})])
-    with pytest.raises(ValueError, match="path data"):
-        _render(data)
+    assert _render(data).children[0].children == []
 
 
 def test_path_uses_the_covering_keyframe_without_morphing() -> None:
@@ -314,6 +320,158 @@ def test_render_frame_samples_animated_shape_values() -> None:
     )
     ellipse = _render(data, 5).children[0].children[0]
     assert (ellipse.attrs["cx"], ellipse.attrs["cy"]) == ("5.0", "5.0")
+
+
+def test_render_frame_draws_star_shapes() -> None:
+    star = {"ty": "sr", "p": _static([50, 40]), "pt": _static(5), "or": _static(10), "ir": _static(5), "r": _static(0)}
+    data = _animation(layers=[_shape_layer(star, {"ty": "fl", "c": _static([0, 0, 0, 1])})])
+    node = _render(data).children[0].children[0]
+    assert node.tag == "path"
+    assert node.attrs["fill"] == "#000000"
+    assert node.attrs["d"].startswith("M 50 30 L ")  # first outer vertex above the centre
+    assert node.attrs["d"].count("L") == 9  # 5 points -> 10 alternating vertices
+    assert node.attrs["d"].endswith("Z")
+
+
+def test_render_frame_draws_polystar_polygons_and_stars() -> None:
+    polygon = {
+        "ty": "sy",
+        "sy": _static(2),
+        "p": _static([50, 40]),
+        "pt": _static(4),
+        "or": _static(10),
+        "r": _static(0),
+    }
+    star = {
+        "ty": "sy",
+        "sy": _static(1),
+        "p": _static([50, 40]),
+        "pt": _static(4),
+        "or": _static(10),
+        "ir": _static(4),
+        "r": _static(0),
+    }
+    polygon_node, star_node = _render(_animation(layers=[_shape_layer(polygon, star)])).children[0].children
+    assert polygon_node.attrs["d"] == "M 50 30 L 60 40 L 50 50 L 40 40 Z"
+    assert star_node.attrs["d"].count("L") == 7  # 4 points -> 8 alternating vertices
+
+
+def test_render_frame_samples_rectangle_radius() -> None:
+    radius = {"a": 1, "k": [{"t": 0, "s": [0], "e": [4]}, {"t": 10, "s": [4]}]}
+    data = _animation(layers=[_shape_layer({"ty": "rc", "p": _static([0, 0]), "s": _static([10, 10]), "r": radius})])
+    assert _render(data, 5).children[0].children[0].attrs["rx"] == "2.0"
+
+
+def test_gradient_fill_uses_its_first_colour_stop() -> None:
+    gradient = {"ty": "gf", "t": 1, "g": {"p": 2, "k": _static([0, 1, 0, 0, 1, 0, 0, 1])}}
+    data = _animation(layers=[_shape_layer({"ty": "rc", "p": _static([0, 0]), "s": _static([2, 2])}, gradient)])
+    assert _render(data).children[0].children[0].attrs["fill"] == "#ff0000"
+
+
+def test_stroke_item_outlines_shapes() -> None:
+    path_value = _static({"i": [], "o": [], "v": [[0, 0], [4, 4]], "c": False})
+    data = _animation(
+        layers=[
+            _shape_layer(
+                {"ty": "rc", "p": _static([0, 0]), "s": _static([2, 2])},
+                {"ty": "sh", "ks": path_value},
+                {"ty": "st", "c": _static([0, 0, 1, 1]), "w": _static(3)},
+            )
+        ]
+    )
+    rectangle, path_node = _render(data).children[0].children
+    assert (rectangle.attrs["stroke"], rectangle.attrs["stroke-width"]) == ("#0000ff", "3")
+    # A stroke replaces the path's default "none" outline.
+    assert (path_node.attrs["stroke"], path_node.attrs["stroke-width"]) == ("#0000ff", "3")
+
+
+def test_group_transform_wraps_and_transforms_children() -> None:
+    transform = {
+        "ty": "tr",
+        "p": _static([10, 20]),
+        "s": _static([50, 50]),
+        "r": _static(45),
+        "o": _static(50),
+        "a": _static([1, 1]),
+    }
+    data = _animation(layers=[_shape_layer({"ty": "rc", "p": _static([0, 0]), "s": _static([2, 2])}, transform)])
+    outer = _render(data).children[0]
+    assert len(outer.children) == 1
+    group_node = outer.children[0]
+    assert group_node.tag == "g"
+    assert group_node.attrs["transform"] == "translate(10 20) rotate(45) scale(0.5 0.5) translate(-1 -1)"
+    assert group_node.attrs["opacity"] == "0.5"
+    assert [child.tag for child in group_node.children] == ["rect"]
+
+
+def test_group_transform_malformed_is_ignored() -> None:
+    data = _animation(
+        layers=[_shape_layer({"ty": "rc", "p": _static([0, 0]), "s": _static([2, 2])}, {"ty": "tr", "p": "nope"})]
+    )
+    assert [child.tag for child in _render(data).children[0].children] == ["rect"]
+
+
+def test_render_frame_composes_parent_transforms() -> None:
+    parent = _layer(3, ks={"p": _static([10, 20]), "s": _static([200, 200]), "r": _static(90)})
+    child = _shape_layer(
+        {"ty": "rc", "p": _static([0, 0]), "s": _static([2, 2])},
+        parent=0,
+        ks={"p": _static([5, 0])},
+    )
+    children = _render(_animation(layers=[parent, child])).children
+    # Parent rotate(90) scale(2) then the child's own translate(5, 0): (5, 0) -> (10, 30).
+    assert children[0].attrs["transform"] == "matrix(0 2 -2 0 10 30)"
+    assert children[1].attrs["transform"] == "translate(10 20) rotate(90) scale(2 2) translate(0 0)"
+
+
+def test_missing_parent_is_ignored() -> None:
+    child = _shape_layer({"ty": "rc", "p": _static([0, 0]), "s": _static([2, 2])}, parent=99, ks={"p": _static([5, 0])})
+    node = _render(_animation(layers=[child])).children[0]
+    assert node.attrs["transform"] == "translate(5 0) rotate(0) scale(1 1) translate(0 0)"
+
+
+def test_parent_cycles_terminate() -> None:
+    first = _layer(3, parent=1)
+    second = _layer(3, parent=0)
+    transforms = [child.attrs["transform"] for child in _render(_animation(layers=[first, second])).children]
+    assert all(value.startswith("matrix(") for value in transforms)
+
+
+def test_trim_path_is_ignored_on_strokes() -> None:
+    data = _animation(
+        layers=[
+            _shape_layer(
+                {"ty": "sh", "ks": _static({"i": [], "o": [], "v": [[0, 0], [10, 0]], "c": False})},
+                {"ty": "tm", "s": _static(0), "e": _static(50), "o": _static(0), "m": 1},
+                {"ty": "st", "c": _static([0, 0, 0, 1]), "w": _static(2)},
+            )
+        ]
+    )
+    node = _render(data).children[0].children[0]
+    # Trim paths are a documented no-op: the stroke is drawn whole.
+    assert node.attrs["d"] == "M 0 0 C 0 0 10 0 10 0"
+    assert node.attrs["stroke"] == "#000000"
+
+
+def test_render_frame_skips_malformed_shapes() -> None:
+    data = _animation(
+        layers=[
+            _shape_layer(
+                {"ty": "sh", "ks": "nope"},
+                {"ty": "sr", "p": _static([0, 0]), "pt": "many", "or": _static(5)},
+                {"ty": "gf", "g": {"k": []}},
+                {"ty": "gf", "g": "nope"},
+                {"ty": "fl", "c": "nope"},
+                {"ty": "st", "c": "nope"},
+                {"ty": "gr", "it": "nope"},
+                {"ty": "el", "p": "nope", "s": _static([2, 2])},
+                {"ty": "el", "p": _static([1, 1]), "s": _static([2, 2])},
+            )
+        ]
+    )
+    children = _render(data).children[0].children
+    assert [child.tag for child in children] == ["circle"]
+    assert children[0].attrs["fill"] == "none"  # the unreadable gradient is skipped too
 
 
 # -- duration_s -----------------------------------------------------------

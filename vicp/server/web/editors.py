@@ -43,6 +43,7 @@ from ...core.plugin_runtime import (
 )
 from ...core.profiles import PROFILES, get_profile
 from ...core.qc import inspect_media, slideshow_risk_score
+from ...core.service import Service
 from ...core.storyboard_gate import GateStatus, GateStore, StoryboardGate, approve, gate_blocks, reject
 
 router = APIRouter(prefix="/api/editors", tags=["editors"])
@@ -1402,6 +1403,17 @@ def editor_state_scenes() -> dict[str, Any]:
 def editor_state_scenes_set(body: ScenesBody) -> dict[str, Any]:
     _SCENES[:] = body.scenes
     return {"scenes": [scene.model_dump() for scene in _SCENES]}
+
+
+@router.get("/preview/stats")
+def preview_stats_endpoint(request: Request, session_id: str) -> dict[str, int]:
+    """Previewer counters for the session's current timeline (zeros when it never previewed).
+
+    Same payload as the MCP ``preview_stats`` tool: ``hits`` growing between two
+    identical previews proves the preview ring survived across calls.
+    """
+    service: Service = request.app.state.service
+    return service.preview_stats(session_id)
 
 
 class ChromaKeyBody(BaseModel):

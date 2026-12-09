@@ -139,6 +139,7 @@ def create_app(svc: Service) -> FastAPI:
         await svc.stop()
 
     app = FastAPI(title="vicp", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.service = svc  # routes in included routers read the service from app.state
 
     def page(request: Request, name: str, **ctx: Any) -> HTMLResponse:
         return TEMPLATES.TemplateResponse(request, name, {"rt": svc.runtime, "settings": svc.settings, **ctx})
