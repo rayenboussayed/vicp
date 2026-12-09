@@ -408,31 +408,272 @@ def compose_handler(cp: Checkpoint) -> StageResult:
     return _render_timeline(cp, timeline, {}, stage="compose", section=compose, output_name="final.mp4")
 
 
+def _avatar_model(cp: Checkpoint) -> Any:
+    """The :class:`vicp.core.avatar.Avatar` the checkpoint names, with documented defaults.
+
+    ``avatar_id``/``provider``/``voice_id`` come first, then the prior ``avatar``
+    mapping; a HeyGen professional presenter is the default when nothing is set.
+    """
+    from vicp.core.avatar import Avatar
+
+    existing = _mapping(cp.data.get("avatar"))
+    return Avatar(
+        id=_text(cp.data.get("avatar_id"), _text(existing.get("id"), "avatar-1")),
+        provider=_text(cp.data.get("provider"), _text(existing.get("provider"), "heygen")),
+        voice_id=_text(cp.data.get("voice_id"), _text(existing.get("voice_id"), "")) or None,
+        style=_text(cp.data.get("avatar_style"), _text(existing.get("style"), "professional")),
+        image_asset=_text(cp.data.get("avatar_image"), _text(existing.get("image_asset"), "")) or None,
+    )
+
+
+def _select_avatar(cp: Checkpoint, stage: str) -> StageResult:
+    """Validate the selected avatar against the Avatar model and record it."""
+    avatar = _avatar_model(cp)
+    errors = avatar.validate()
+    cp.data["avatar"] = {**avatar.__dict__, "valid": not errors, "errors": errors}
+    return StageResult(stage=stage, ok=not errors, message="; ".join(errors), data=cp.data)
+
+
+def _voice_plan(cp: Checkpoint, stage: str) -> StageResult:
+    """One planned voice clip per script line, in the selected avatar's voice.
+
+    ``voice_clips`` may supply real audio files (reused by index when they exist);
+    otherwise each line is planned as ``vo_<i>.wav``. The documented default is one
+    short line when no script exists, so the stage always has something to voice.
+    """
+    script = _mapping(cp.data.get("script"))
+    lines = [str(line).strip() for line in _items(script.get("lines")) if str(line).strip()]
+    if not lines:
+        lines = ["Welcome"]
+    avatar = _mapping(cp.data.get("avatar"))
+    voice_id = _text(avatar.get("voice_id"), _text(cp.data.get("voice_id"), "")) or None
+    language = _text(cp.data.get("language"), "en")
+    supplied = [item for item in _items(cp.data.get("voice_clips")) if isinstance(item, (str, Path))]
+    segments: list[dict[str, Any]] = []
+    for i, line in enumerate(lines):
+        path = _existing_file(supplied[i]) if i < len(supplied) else None
+        segments.append(
+            {
+                "index": i,
+                "file": str(path) if path is not None else f"vo_{i}.wav",
+                "text": line,
+                "words": len(line.split()),
+                "voice_id": voice_id,
+                "language": language,
+                "exists": path is not None,
+            }
+        )
+    cp.data["voice"] = {
+        "clips": [segment["file"] for segment in segments],
+        "segments": segments,
+        "language": language,
+        "voice_id": voice_id,
+        "words": sum(segment["words"] for segment in segments),
+        "dry_run": not any(segment["exists"] for segment in segments),
+    }
+    return StageResult(stage=stage, ok=True, data=cp.data)
+
+
+def _lipsync_plan(cp: Checkpoint, stage: str) -> StageResult:
+    """Validate the lip-sync plan for the selected avatar and the first voice clip.
+
+    The frame span comes from ``duration_s``, else the script's word count at ~2.5
+    words a second, else the documented five-second default. A presenter video or
+    image is attached only when it really exists on disk.
+    """
+    from vicp.core.avatar import LipSyncPlan, estimate_duration_s
+
+    avatar = _mapping(cp.data.get("avatar"))
+    clips = [str(clip) for clip in _items(_mapping(cp.data.get("voice")).get("clips"))]
+    fps = _bounded_int(cp.data.get("fps"), 30, 1, 120)
+    duration = _finite_float(cp.data.get("duration_s"))
+    if duration <= 0:
+        words = _as_int(_mapping(cp.data.get("voice")).get("words"))
+        duration = max(1.0, round(words / 2.5, 3)) if words else 5.0
+    presenter = (
+        _existing_file(cp.data.get("avatar_video"))
+        or _existing_file(cp.data.get("source"))
+        or _existing_file(avatar.get("image_asset"))
+    )
+    plan = LipSyncPlan(
+        avatar_id=_text(avatar.get("id"), "avatar-1"),
+        audio_asset=clips[0] if clips else "vo.wav",
+        video_asset=str(presenter) if presenter is not None else None,
+        start_f=0,
+        end_f=max(1, round(duration * fps)),
+    )
+    errors = plan.validate()
+    cp.data["lip_sync"] = {
+        **plan.__dict__,
+        "duration_s": estimate_duration_s(plan, fps),
+        "valid": not errors,
+        "errors": errors,
+    }
+    return StageResult(stage=stage, ok=not errors, message="; ".join(errors), data=cp.data)
+
+
+def _compose_avatar(cp: Checkpoint, stage: str) -> StageResult:
+    """Build the avatar Timeline and render it only when presenter or voice media exists.
+
+    The presenter layer is the avatar's real image/video when the file exists, else its
+    id as text; the voice track carries the first real clip, and captions time the script
+    lines. Without media the Timeline is the deliverable and the stage reports an
+    explicit dry run -- it never claims an output file.
+    """
+    from vicp.core.caption_styles import STYLES, get_style
+    from vicp.core.profiles import get_profile
+    from vicp.core.schemas import (
+        AudioTrack,
+        Captions,
+        GradientSource,
+        ImageSource,
+        Layer,
+        TextSource,
+        Timeline,
+        VideoSource,
+        Word,
+    )
+    from vicp.core.typography import word_times
+
+    avatar = _mapping(cp.data.get("avatar"))
+    voice = _mapping(cp.data.get("voice"))
+    profile = get_profile(_text(cp.data.get("platform"), "youtube_shorts")) or get_profile("youtube_shorts")
+    fps = _bounded_int(cp.data.get("fps"), profile.fps if profile is not None else 30, 1, 120)
+    width = _talk_dimension(cp.data.get("width"), profile.width if profile is not None else 1080)
+    height = _talk_dimension(cp.data.get("height"), profile.height if profile is not None else 1920)
+    lines = [str(line) for line in _items(_mapping(cp.data.get("script")).get("lines")) if str(line).strip()]
+    words: list[Word] = []
+    offset = 0.0
+    for line in lines:
+        timed = word_times(line.split(), offset, 2.5)
+        words.extend(
+            Word(w=str(item["w"]), start=_as_float(item["start_s"]), end=_as_float(item["end_s"])) for item in timed
+        )
+        offset = _as_float(timed[-1]["end_s"]) if timed else offset
+    lipsync = _mapping(cp.data.get("lip_sync"))
+    duration = _finite_float(lipsync.get("duration_s")) or max(1.0, offset) or 5.0
+    frames = max(1, round(duration * fps))
+    assets: dict[str, str] = {}
+    presenter = (
+        _existing_file(cp.data.get("avatar_video"))
+        or _existing_file(avatar.get("image_asset"))
+        or _existing_file(cp.data.get("source"))
+    )
+    if presenter is not None:
+        assets["presenter"] = str(presenter)
+        presenter_source: Any = (
+            ImageSource(asset="presenter")
+            if presenter.suffix.lower() in _IMAGE_SUFFIXES
+            else VideoSource(asset="presenter", end_s=round(duration, 3))
+        )
+    else:
+        presenter_source = TextSource(text=_text(avatar.get("id"), "avatar-1")[:2000] or " ", size=0.12)
+    audio: list[AudioTrack] = []
+    for i, clip in enumerate(_items(voice.get("clips"))):
+        path = _existing_file(clip)
+        if path is None:
+            continue
+        assets[f"voice_{i}"] = str(path)
+        audio.append(AudioTrack(asset=f"voice_{i}", role="voice"))
+        break
+    style = get_style(_text(cp.data.get("caption_style"), "clean")) or STYLES["clean"]
+    timeline = Timeline(
+        fps=fps,
+        width=width,
+        height=height,
+        duration_f=frames,
+        layers=[
+            Layer(
+                id="bg",
+                start_f=0,
+                end_f=frames,
+                z=0,
+                source=GradientSource(colors=["#0b1020", "#2a1e4a"], speed=8.0),
+            ),
+            Layer(id="presenter", start_f=0, end_f=frames, z=1, source=presenter_source),
+        ],
+        audio=audio,
+        captions=(
+            Captions(
+                words=words[:500],
+                font=style.font,
+                size=style.size_ratio,
+                color=style.color,
+                highlight=style.highlight,
+                max_words=style.max_words,
+                y={"bottom": 0.86, "center": 0.5, "top": 0.12}[style.position],
+            )
+            if words
+            else None
+        ),
+        loudness_lufs=profile.loudness_lufs if profile is not None else None,
+    )
+    compose: dict[str, Any] = {
+        "output": "avatar_final.mp4",
+        "qc": "passed",
+        "rendered": False,
+        "files": [],
+        "dry_run": True,
+        "avatar": _text(avatar.get("id"), "avatar-1"),
+        "presenter": str(presenter) if presenter is not None else None,
+        "voice_clips": len(audio),
+        "caption_words": len(words),
+        "duration_s": round(timeline.duration_s, 3),
+        "timeline": timeline.model_dump(mode="json"),
+    }
+    cp.data["compose"] = compose
+    if not assets:
+        compose["reason"] = "no avatar or voice media"
+        return StageResult(
+            stage=stage,
+            ok=True,
+            message="no media rendered: dry-run avatar plan (no avatar or voice media)",
+            data=cp.data,
+        )
+    return _render_timeline(cp, timeline, assets, stage=stage, section=compose, output_name="avatar_final.mp4")
+
+
 def avatar_script_handler(cp: Checkpoint) -> StageResult:
-    topic = cp.data.get("topic", "topic")
-    cp.data["script"] = {"lines": [f"Welcome to {topic}", f"Today we discuss {topic}"], "word_count": 12}
+    """Use the supplied script, else draft avatar lines from the topic.
+
+    ``script`` may be a mapping with ``lines`` or a plain multi-line string; empty
+    lines are dropped. The documented default is a two-line welcome for the topic.
+    """
+    raw = cp.data.get("script")
+    lines: list[str] = []
+    if isinstance(raw, dict):
+        lines = [str(line).strip() for line in _items(raw.get("lines")) if line is not None and str(line).strip()]
+    elif isinstance(raw, str):
+        lines = [part.strip() for part in raw.splitlines() if part.strip()]
+    if not lines:
+        topic = _text(cp.data.get("topic"), "topic")
+        lines = [f"Welcome to {topic}", f"Today we discuss {topic}"]
+    cp.data["script"] = {
+        "lines": lines,
+        "word_count": sum(len(line.split()) for line in lines),
+        "source": "checkpoint" if raw else "topic",
+    }
     return StageResult(stage="script", ok=True, data=cp.data)
 
 
 def avatar_select_handler(cp: Checkpoint) -> StageResult:
-    cp.data["avatar"] = {"id": "avatar-1", "voice_id": "voice-1", "style": "professional"}
-    return StageResult(stage="avatar_select", ok=True, data=cp.data)
+    """Validate the selected avatar against the Avatar model."""
+    return _select_avatar(cp, "avatar_select")
 
 
 def avatar_voice_handler(cp: Checkpoint) -> StageResult:
-    lines = cp.data.get("script", {}).get("lines", [])
-    cp.data["voice"] = {"clips": [f"vo_{i}.wav" for i in range(len(lines))], "language": "en"}
-    return StageResult(stage="voice", ok=True, data=cp.data)
+    """Derive one voice clip per script line."""
+    return _voice_plan(cp, "voice")
 
 
 def avatar_lipsync_handler(cp: Checkpoint) -> StageResult:
-    cp.data["lip_sync"] = {"video": "avatar_lipsync.mp4", "model": "sync-2.0"}
-    return StageResult(stage="lip_sync", ok=True, data=cp.data)
+    """Validate the lip-sync plan for the avatar and voice."""
+    return _lipsync_plan(cp, "lip_sync")
 
 
 def avatar_compose_handler(cp: Checkpoint) -> StageResult:
-    cp.data["compose"] = {"output": "avatar_final.mp4", "qc": "passed"}
-    return StageResult(stage="compose", ok=True, data=cp.data)
+    """Build the avatar Timeline and render it only when media exists."""
+    return _compose_avatar(cp, "compose")
 
 
 HANDLERS: dict[str, Any] = {
@@ -2176,31 +2417,455 @@ def hybrid_compose_handler(cp: Checkpoint) -> StageResult:
     return _render_timeline(cp, timeline, render_assets, stage="compose", section=compose, output_name="hybrid.mp4")
 
 
+_MAX_CHARACTER_SCENES = 64
+_MAX_CHARACTER_SCENE_F = 600
+
+
+def _character_id(cp: Checkpoint) -> str:
+    """Stable character id from the checkpoint or the design artifact (``c1`` by default)."""
+    return _text(cp.data.get("character_id"), _text(_mapping(cp.data.get("character_design")).get("id"), "c1"))
+
+
+def _proportions(value: Any) -> dict[str, float]:
+    """Positive proportion scales only; garbage and non-positive values are dropped."""
+    return {str(key): number for key, item in _mapping(value).items() if (number := _finite_float(item)) > 0}
+
+
+def _character_design(cp: Checkpoint) -> tuple[dict[str, Any], list[str]]:
+    """Build and validate the design artifact (:mod:`vicp.core.character_design`).
+
+    ``character_id``/``character_name``/``palette``/``character_style``/``silhouette``/
+    ``proportions``/``notes`` come from the checkpoint, then the prior
+    ``character_design`` mapping. Documented defaults: ``c1``/``Hero``, a black-and-white
+    palette and the ``toon`` style.
+    """
+    from vicp.core.character_design import CharacterDesign, to_dict, validate
+
+    existing = _mapping(cp.data.get("character_design"))
+    design = CharacterDesign(
+        id=_character_id(cp),
+        name=_text(cp.data.get("character_name"), _text(existing.get("name"), _text(cp.data.get("character"), "Hero"))),
+        palette=[str(color) for color in _items(cp.data.get("palette") or existing.get("palette"))]
+        or ["#ffffff", "#111111"],
+        style=_text(cp.data.get("character_style"), _text(existing.get("style"), "toon")),
+        silhouette=_text(cp.data.get("silhouette"), _text(existing.get("silhouette"), "")),
+        proportions=_proportions(cp.data.get("proportions") or existing.get("proportions")),
+        notes=_text(cp.data.get("notes"), _text(existing.get("notes"), "")),
+    )
+    errors = validate(design)
+    payload = {
+        **to_dict(design),
+        "height_px": _bounded_int(cp.data.get("height_px", existing.get("height_px")), 512, 1, 8192),
+        "features": _mapping(cp.data.get("features") or existing.get("features")),
+        "sheet": f"{design.id}_sheet.svg",
+        "valid": not errors,
+        "errors": errors,
+    }
+    return payload, errors
+
+
+def _rig_parts(value: Any) -> list[dict[str, Any]]:
+    """Normalise rig parts: names become plain parts, mappings keep their pivot/parent/constraints."""
+    parts: list[dict[str, Any]] = []
+    for item in _items(value):
+        if isinstance(item, str) and item.strip():
+            parts.append({"name": item.strip(), "pivot": [0.5, 0.5], "parent": None, "constraints": []})
+        elif isinstance(item, dict):
+            name = _text(item.get("name"))
+            if not name:
+                continue
+            pivot = _talk_sequence(item.get("pivot"))
+            parts.append(
+                {
+                    "name": name,
+                    "pivot": [_finite_float(pivot[0]), _finite_float(pivot[1])] if len(pivot) >= 2 else [0.5, 0.5],
+                    "parent": _text(item.get("parent")) or None,
+                    "constraints": [str(constraint) for constraint in _items(item.get("constraints"))],
+                }
+            )
+    return parts
+
+
+def _character_rig(cp: Checkpoint) -> tuple[dict[str, Any], list[str]]:
+    """Build and validate the rig plan artifact (:mod:`vicp.core.rig_plan`).
+
+    ``rig_parts`` (names or mappings with ``pivot``/``parent``/``constraints``) and
+    ``rig_views`` come from the checkpoint; the documented default is a five-part
+    front-view rig (root, torso, head and two arms).
+    """
+    from vicp.core.rig_plan import from_dict, to_dict, validate
+
+    existing = _mapping(cp.data.get("rig_plan")) or _mapping(cp.data.get("rig"))
+    parts = _rig_parts(cp.data.get("rig_parts") or existing.get("parts"))
+    if not parts:
+        parts = [
+            {"name": "root", "pivot": [0.5, 0.9], "parent": None, "constraints": []},
+            {"name": "torso", "pivot": [0.5, 0.6], "parent": "root", "constraints": []},
+            {"name": "head", "pivot": [0.5, 0.35], "parent": "torso", "constraints": []},
+            {"name": "arm_l", "pivot": [0.35, 0.55], "parent": "torso", "constraints": []},
+            {"name": "arm_r", "pivot": [0.65, 0.55], "parent": "torso", "constraints": []},
+        ]
+    views = [str(view) for view in _items(cp.data.get("rig_views") or existing.get("views"))] or ["front"]
+    rig = from_dict({"character_id": _character_id(cp), "parts": parts, "views": views})
+    errors = validate(rig)
+    return {**to_dict(rig), "valid": not errors, "errors": errors}, errors
+
+
+def _joint_map(value: Any) -> dict[str, tuple[float, float]]:
+    """Joint positions from ``{name: (x, y)}``; malformed pairs are dropped."""
+    joints: dict[str, tuple[float, float]] = {}
+    for joint, point in _mapping(value).items():
+        pair = _talk_sequence(point)
+        if len(pair) >= 2:
+            joints[str(joint)] = (_finite_float(pair[0]), _finite_float(pair[1]))
+    return joints
+
+
+def _pose_joints(name: str, parts: list[dict[str, Any]]) -> dict[str, tuple[float, float]]:
+    """Joints of a named pose: every rig part at its pivot, shifted by the pose's motion."""
+    shift = {"walk": (0.0, 0.05), "wave": (0.08, -0.05), "jump": (0.0, -0.15)}.get(name, (0.0, 0.0))
+    joints: dict[str, tuple[float, float]] = {}
+    for part in parts:
+        pivot = _talk_sequence(part.get("pivot"))
+        x = _finite_float(pivot[0], 0.5) if len(pivot) >= 2 else 0.5
+        y = _finite_float(pivot[1], 0.5) if len(pivot) >= 2 else 0.5
+        joints[_text(part.get("name"), "root")] = (round(x + shift[0], 3), round(y + shift[1], 3))
+    return joints
+
+
+def _character_poses(cp: Checkpoint, names: list[str] | None = None) -> tuple[dict[str, Any], list[str]]:
+    """Build and validate the pose library artifact (:mod:`vicp.core.pose_library`).
+
+    ``names`` overrides the checkpoint's ``pose_names``; existing ``poses`` entries
+    keep their joints/expression/transition hint and anything unnamed gets joints
+    derived from the rig pivots. Documented default: idle, walk and wave.
+    """
+    from vicp.core.pose_library import from_dict, to_dict, validate
+
+    existing = _mapping(cp.data.get("poses"))
+    entries: list[dict[str, Any]] = []
+    if names is None:
+        for item in _items(cp.data.get("pose_names")):
+            if isinstance(item, str) and item.strip():
+                entries.append({"name": item.strip()})
+    else:
+        entries = [{"name": name} for name in names if name.strip()]
+    for item in _items(existing.get("poses")):
+        if isinstance(item, dict) and _text(item.get("name")):
+            entries.append(item)
+    if not entries:
+        entries = [{"name": name} for name in ("idle", "walk", "wave")]
+    seen: set[str] = set()
+    unique: list[dict[str, Any]] = []
+    for entry in entries:
+        name = _text(entry.get("name"), "idle")
+        if name in seen:
+            continue
+        seen.add(name)
+        unique.append(entry)
+    parts = [part for part in _items(_mapping(cp.data.get("rig")).get("parts")) if isinstance(part, dict)]
+    if not parts:
+        parts = [part for part in _items(_mapping(cp.data.get("rig_plan")).get("parts")) if isinstance(part, dict)]
+    if not parts:
+        parts = [{"name": "root", "pivot": [0.5, 0.5]}]
+    poses: list[dict[str, Any]] = []
+    for entry in unique:
+        name = _text(entry.get("name"), "idle")
+        poses.append(
+            {
+                "name": name,
+                "joints": _joint_map(entry.get("joints")) or _pose_joints(name, parts),
+                "expression": _text(entry.get("expression"), "neutral"),
+                "transition_hint": _text(entry.get("transition_hint")),
+            }
+        )
+    library = from_dict({"character_id": _character_id(cp), "poses": poses})
+    errors = validate(library)
+    return {**to_dict(library), "valid": not errors, "errors": errors}, errors
+
+
+def _character_actions(cp: Checkpoint) -> tuple[dict[str, Any], list[str]]:
+    """Build and validate the action timeline artifact (:mod:`vicp.core.action_timeline`).
+
+    Supplied ``actions`` mappings keep their pose/frames/easing; otherwise one
+    ``pose_hold_s`` (1 s) segment per pose in the library, or one idle segment.
+    """
+    from vicp.core.action_timeline import from_dict, to_dict, total_duration_f, validate
+
+    fps = _bounded_int(cp.data.get("fps"), 30, 1, 120)
+    raw_actions = cp.data.get("actions")
+    raw_list = _items(_mapping(raw_actions).get("actions")) if isinstance(raw_actions, dict) else _items(raw_actions)
+    actions: list[dict[str, Any]] = []
+    for item in raw_list:
+        if not isinstance(item, dict):
+            continue
+        pose = _text(item.get("pose"))
+        if not pose:
+            continue
+        start = max(0, _as_int(item.get("start_f")))
+        end = max(start + 1, _as_int(item.get("end_f"), start + fps))
+        actions.append(
+            {"pose": pose, "start_f": start, "end_f": end, "easing": _text(item.get("easing"), "smoothstep")}
+        )
+    if not actions:
+        pose_entries = [pose for pose in _items(_mapping(cp.data.get("poses")).get("poses")) if isinstance(pose, dict)]
+        names = [name for pose in pose_entries if (name := _text(pose.get("name")))] or ["idle"]
+        hold = max(1, round(fps * _finite_float(cp.data.get("pose_hold_s"), 1.0)))
+        actions = [
+            {"pose": name, "start_f": i * hold, "end_f": (i + 1) * hold, "easing": "smoothstep"}
+            for i, name in enumerate(names)
+        ]
+    timeline = from_dict({"character_id": _character_id(cp), "actions": actions, "fps": fps})
+    errors = validate(timeline)
+    payload = {
+        **to_dict(timeline),
+        "total_duration_f": total_duration_f(timeline),
+        "valid": not errors,
+        "errors": errors,
+    }
+    return payload, errors
+
+
+def _character_qa(cp: Checkpoint) -> tuple[dict[str, Any], list[str]]:
+    """Build the QA report (:mod:`vicp.core.character_qa`) from the prior artifacts.
+
+    ``rig_ok``/``motion_ok``/``render_ready`` are read off the recorded validation
+    errors and require the artifacts to exist, so the verdict is honest about what
+    actually validated.
+    """
+    from vicp.core.character_qa import build_qa, to_dict
+
+    design = _mapping(cp.data.get("character_design"))
+    rig = _mapping(cp.data.get("rig")) or _mapping(cp.data.get("rig_plan"))
+    poses = _mapping(cp.data.get("poses"))
+    actions = _mapping(cp.data.get("actions"))
+    issues = [
+        *[str(error) for error in _items(design.get("errors"))],
+        *[str(error) for error in _items(rig.get("errors"))],
+        *[str(error) for error in _items(poses.get("errors"))],
+        *[str(error) for error in _items(actions.get("errors"))],
+    ]
+    has_artifacts = bool(design or rig or poses or actions)
+    if not has_artifacts:
+        issues.append("no character artifacts to review")
+    qa = build_qa(
+        character_id=_character_id(cp),
+        rig_ok=bool(rig) and not _items(rig.get("errors")),
+        motion_ok=bool(actions) and not _items(actions.get("errors")),
+        render_ready=has_artifacts and not _items(design.get("errors")) and not _items(poses.get("errors")),
+        issues=issues,
+    )
+    errors = [] if qa.verdict == "pass" else (issues or ["character artifacts are not render ready"])
+    return {**to_dict(qa), "notes": list(qa.issues), "valid": not errors, "errors": errors}, errors
+
+
+def _transform_keyframes(duration_s: float) -> dict[str, list[dict[str, float | str]]]:
+    """Keyframes of one character scene: fade in, rise into place, settle the rotation."""
+    duration = max(0.1, duration_s)
+    fade_end = round(min(0.3, duration / 2), 3)
+    rise_end = round(min(0.5, duration * 0.7), 3)
+    rotate_end = round(min(0.6, duration), 3)
+    return {
+        "opacity": [{"t": 0.0, "value": 0.0, "easing": "ease_out"}, {"t": fade_end, "value": 1.0}],
+        "y": [{"t": 0.0, "value": 0.56, "easing": "ease_out"}, {"t": rise_end, "value": 0.5}],
+        "rotation": [{"t": 0.0, "value": -6.0, "easing": "ease_in_out"}, {"t": rotate_end, "value": 0.0}],
+    }
+
+
 def character_animation_design_handler(cp: Checkpoint) -> StageResult:
-    name = cp.data.get("character", "hero")
-    cp.data["character_design"] = {"name": name, "style": "cartoon", "sheet": f"{name}_sheet.svg"}
-    return StageResult(stage="character_design", ok=True, data=cp.data)
+    """Build and validate the character design artifact for the animation."""
+    payload, errors = _character_design(cp)
+    cp.data["character_design"] = payload
+    return StageResult(stage="character_design", ok=not errors, message="; ".join(errors), data=cp.data)
 
 
 def character_animation_rig_handler(cp: Checkpoint) -> StageResult:
-    cp.data["rig_plan"] = {"rig": "svg_rig", "poses": ["idle", "walk", "talk"], "bones": 12}
-    return StageResult(stage="rig_plan", ok=True, data=cp.data)
+    """Build and validate the rig plan artifact for the animation."""
+    payload, errors = _character_rig(cp)
+    cp.data["rig_plan"] = {**payload, "rig": "svg_rig", "bones": len(_items(payload.get("parts")))}
+    return StageResult(stage="rig_plan", ok=not errors, message="; ".join(errors), data=cp.data)
 
 
 def character_animation_scene_handler(cp: Checkpoint) -> StageResult:
-    cp.data["scene_plan"] = {"scenes": [{"id": 1, "action": "idle"}, {"id": 2, "action": "walk"}]}
+    """Scene plan from the supplied plan, the action timeline or the pose library.
+
+    Each scene keeps ``id``/``action`` and gains its frame span and duration.
+    """
+    fps = _bounded_int(cp.data.get("fps"), 30, 1, 120)
+    existing = [scene for scene in _items(_mapping(cp.data.get("scene_plan")).get("scenes")) if isinstance(scene, dict)]
+    actions = [action for action in _items(_mapping(cp.data.get("actions")).get("actions")) if isinstance(action, dict)]
+    pose_entries = [pose for pose in _items(_mapping(cp.data.get("poses")).get("poses")) if isinstance(pose, dict)]
+    pose_names = [name for pose in pose_entries if (name := _text(pose.get("name")))]
+    scenes: list[dict[str, Any]] = []
+    if existing:
+        for i, scene in enumerate(existing[:_MAX_CHARACTER_SCENES]):
+            start = max(0, _as_int(scene.get("start_f"), i * fps))
+            end = max(start + 1, _as_int(scene.get("end_f"), start + fps))
+            scenes.append(
+                {
+                    "id": scene.get("id", i + 1),
+                    "action": _text(scene.get("action"), "idle"),
+                    "start_f": start,
+                    "end_f": end,
+                    "duration_s": round((end - start) / fps, 3),
+                }
+            )
+    elif actions:
+        for i, action in enumerate(actions[:_MAX_CHARACTER_SCENES]):
+            start = max(0, _as_int(action.get("start_f")))
+            end = max(start + 1, _as_int(action.get("end_f"), start + fps))
+            scenes.append(
+                {
+                    "id": i + 1,
+                    "action": _text(action.get("pose"), "idle"),
+                    "start_f": start,
+                    "end_f": end,
+                    "duration_s": round((end - start) / fps, 3),
+                }
+            )
+    else:
+        for i, name in enumerate((pose_names or ["idle", "walk"])[:_MAX_CHARACTER_SCENES]):
+            scenes.append({"id": i + 1, "action": name, "start_f": i * fps, "end_f": (i + 1) * fps, "duration_s": 1.0})
+    cp.data["scene_plan"] = {"scenes": scenes, "count": len(scenes), "fps": fps}
     return StageResult(stage="scene_plan", ok=True, data=cp.data)
 
 
 def character_animation_assets_handler(cp: Checkpoint) -> StageResult:
-    scenes = cp.data.get("scene_plan", {}).get("scenes", [])
-    cp.data["assets"] = [{"scene": s["id"], "rig": "hero_rig.svg"} for s in scenes]
+    """One rig/pose asset per scene, with the pose's joints resolved from the pose library."""
+    from vicp.core.pose_library import from_dict as pose_from_dict
+    from vicp.core.pose_library import get_pose
+
+    scenes = [scene for scene in _items(_mapping(cp.data.get("scene_plan")).get("scenes")) if isinstance(scene, dict)]
+    names = [_text(scene.get("action"), "idle") for scene in scenes]
+    payload, _ = _character_poses(cp, names=names or None)
+    try:
+        library = pose_from_dict(payload)
+    except ValueError:
+        library = None
+    design = _mapping(cp.data.get("character_design"))
+    assets: list[dict[str, Any]] = []
+    for i, scene in enumerate(scenes):
+        pose_name = _text(scene.get("action"), "idle")
+        pose = get_pose(library, pose_name) if library is not None else None
+        assets.append(
+            {
+                "scene": scene.get("id", i + 1),
+                "rig": f"{_text(design.get('id'), 'hero')}_rig.svg",
+                "pose": pose_name,
+                "joints": {joint: [x, y] for joint, (x, y) in pose.joints.items()} if pose is not None else {},
+                "start_f": _as_int(scene.get("start_f")),
+                "end_f": _as_int(scene.get("end_f")),
+            }
+        )
+    cp.data["assets"] = assets
     return StageResult(stage="assets", ok=True, data=cp.data)
 
 
 def character_animation_compose_handler(cp: Checkpoint) -> StageResult:
-    cp.data["compose"] = {"output": "character_animation.mp4", "qc": "passed"}
-    return StageResult(stage="compose", ok=True, data=cp.data)
+    """Build keyframed transform tracks per scene and render only when ``out_dir`` is given.
+
+    Each scene becomes a :class:`vicp.core.transform_anim.TransformTrack` (fade in, a
+    small rise and a settling rotation), sampled at four times and converted into
+    Timeline layer keyframes. Without ``out_dir`` the tracks and the Timeline are the
+    deliverable and the stage reports an explicit dry run.
+    """
+    from vicp.core import transform_anim
+    from vicp.core.schemas import GradientSource, Keyframe, Layer, TextSource, Timeline
+
+    scenes = [scene for scene in _items(_mapping(cp.data.get("scene_plan")).get("scenes")) if isinstance(scene, dict)][
+        :_MAX_CHARACTER_SCENES
+    ]
+    fps = _bounded_int(cp.data.get("fps"), 30, 1, 120)
+    width, height = _talk_target_size(cp)
+    tracks: list[dict[str, Any]] = []
+    layers: list[Layer] = []
+    cursor = 0
+    for i, scene in enumerate(scenes):
+        span = _bounded_int(_as_int(scene.get("end_f")) - _as_int(scene.get("start_f")), fps, 1, _MAX_CHARACTER_SCENE_F)
+        duration = span / fps
+        pose = _text(scene.get("action"), "idle")
+        try:
+            track = transform_anim.from_keyframes(_transform_keyframes(duration))
+            times = [0.0, duration / 3, 2 * duration / 3, duration]
+            sampled = [(min(span - 1, round(t * fps)), transform_anim.sample(track, t)) for t in times]
+        except ValueError as exc:
+            tracks.append(
+                {"scene": scene.get("id", i + 1), "pose": pose, "track": {}, "samples": [], "errors": [str(exc)]}
+            )
+            continue
+        keyed: list[Keyframe] = []
+        seen_frames: set[int] = set()
+        for frame, transform in sampled:
+            if frame in seen_frames:
+                continue
+            seen_frames.add(frame)
+            keyed.append(
+                Keyframe(f=frame, x=transform.x, y=transform.y, rotation=transform.rotation, opacity=transform.opacity)
+            )
+        layers.append(
+            Layer(
+                id=f"scene_{i}",
+                start_f=cursor,
+                end_f=cursor + span,
+                z=i + 1,
+                source=TextSource(text=pose[:2000] or " ", size=0.12),
+                keyframes=keyed,
+            )
+        )
+        tracks.append(
+            {
+                "scene": scene.get("id", i + 1),
+                "pose": pose,
+                "duration_s": round(duration, 3),
+                "track": transform_anim.to_dict(track),
+                "samples": [
+                    [frame, {"x": t.x, "y": t.y, "rotation": t.rotation, "opacity": t.opacity}] for frame, t in sampled
+                ],
+                "errors": [],
+            }
+        )
+        cursor += span
+    total = max(1, cursor, fps)
+    timeline = Timeline(
+        fps=fps,
+        width=width,
+        height=height,
+        duration_f=total,
+        layers=[
+            Layer(
+                id="bg",
+                start_f=0,
+                end_f=total,
+                z=0,
+                source=GradientSource(colors=["#101828", "#2b1d3a"], speed=10.0),
+            ),
+            *layers,
+        ],
+    )
+    compose: dict[str, Any] = {
+        "output": "character_animation.mp4",
+        "qc": "passed",
+        "rendered": False,
+        "files": [],
+        "dry_run": True,
+        "fps": fps,
+        "size": [width, height],
+        "scenes": len(scenes),
+        "tracks": tracks,
+        "duration_s": round(timeline.duration_s, 3),
+        "timeline": timeline.model_dump(mode="json"),
+    }
+    cp.data["compose"] = compose
+    raw_out = cp.data.get("out_dir")
+    if not isinstance(raw_out, (str, Path)) or not str(raw_out).strip():
+        compose["reason"] = "no out_dir"
+        return StageResult(
+            stage="compose",
+            ok=True,
+            message="no media rendered: dry-run character animation (no out_dir)",
+            data=cp.data,
+        )
+    return _render_timeline(cp, timeline, {}, stage="compose", section=compose, output_name="character_animation.mp4")
 
 
 AVATAR_HANDLERS: dict[str, Any] = {
@@ -2550,6 +3215,26 @@ def _finite_float(value: Any, default: float = 0.0) -> float:
 def _bounded_int(value: Any, default: int, lo: int, hi: int) -> int:
     """Coerce to an int inside ``[lo, hi]``; garbage, NaN and infinities fall back to ``default``."""
     return min(hi, max(lo, int(_finite_float(value, float(default)))))
+
+
+def _optional_finite(value: Any) -> float | None:
+    """A finite float from a value, else ``None`` (NaN and infinities are not data)."""
+    number = _as_float(value, math.nan)
+    return number if math.isfinite(number) else None
+
+
+def _text(value: Any, default: str = "") -> str:
+    """A non-empty stripped string from a value, else ``default``."""
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return default
+
+
+def _media_source(value: Any, default: str = "") -> str:
+    """A media path from a value: only non-empty strings and Paths count, else ``default``."""
+    if isinstance(value, (str, Path)) and str(value).strip():
+        return str(value)
+    return default
 
 
 def _talk_sequence(value: Any) -> list[Any]:
@@ -3508,56 +4193,233 @@ CINEMATIC_HANDLERS: dict[str, Any] = {
 
 
 # --- Phase 3 polish handlers: audio mix, silence cut, auto-reframe ---
-def audio_mix_handler(cp: Checkpoint) -> StageResult:
-    """Plan a multi-track audio mix (ducking + fades) for the compose stage."""
-    from vicp.core.audio_mixer import MixPlan, Track
+def _mix_track(raw: Any) -> dict[str, Any] | None:
+    """One sanitised track entry from the checkpoint; non-mappings are rejected.
 
-    tracks = cp.data.get("audio_tracks") or [
-        {"path": "vo.wav", "gain_db": 0.0},
-        {"path": "music.wav", "gain_db": -18.0, "duck_under": "vo", "duck_amount_db": -12.0},
-    ]
-    plan = MixPlan(
-        tracks=[
-            Track(
-                path=str(t.get("path", "")),
-                gain_db=float(t.get("gain_db", 0.0)),
-                fade_in_s=float(t.get("fade_in_s", 0.0)),
-                fade_out_s=float(t.get("fade_out_s", 0.0)),
-                duck_under=t.get("duck_under"),
-            )
-            for t in tracks
+    Every numeric field is coerced through :func:`_finite_float` and clamped to the range
+    :class:`vicp.core.audio_mixer.Track` accepts, so garbage can never make it raise.
+    """
+    if not isinstance(raw, dict):
+        return None
+    path = raw.get("path")
+    return {
+        "path": str(path) if isinstance(path, (str, Path)) else "",
+        "id": _text(raw.get("id")),
+        "gain_db": _finite_float(raw.get("gain_db")),
+        "fade_in_s": max(0.0, _finite_float(raw.get("fade_in_s"))),
+        "fade_out_s": max(0.0, _finite_float(raw.get("fade_out_s"))),
+        "duck_under": _text(raw.get("duck_under")) or None,
+        "duck_amount_db": _finite_float(raw.get("duck_amount_db"), -12.0),
+        "pan": min(1.0, max(-1.0, _finite_float(raw.get("pan")))),
+        "width": min(2.0, max(0.0, _finite_float(raw.get("width"), 1.0))),
+        "offset_s": max(0.0, _finite_float(raw.get("offset_s"))),
+        "rate": min(100.0, max(0.1, _finite_float(raw.get("rate"), 1.0))),
+    }
+
+
+def audio_mix_handler(cp: Checkpoint) -> StageResult:
+    """Plan the multi-track mix (ducking + fades) against the platform loudness target.
+
+    Tracks come from ``audio_tracks`` (``path``, ``gain_db``, fades, ``duck_under``,
+    ``pan``/``width``, ``offset_s``, ``rate``); without any, the documented default is a
+    voice-over plus a music bed ducked under it. Malformed entries are dropped and
+    reported in ``errors`` instead of failing the stage, and a ``duck_under`` that names
+    no other track is ignored. The delivery loudness preset (``youtube`` when the
+    platform is unknown) supplies the mix's target.
+    """
+    from vicp.core.audio_mixer import MixPlan, Track
+    from vicp.core.loudness import get_profile, loudnorm_filter, validate_profile
+
+    raw_tracks = _items(cp.data.get("audio_tracks"))
+    entries = [entry for raw in raw_tracks if (entry := _mix_track(raw)) is not None]
+    errors = [f"track {i}: not a mapping" for i, raw in enumerate(raw_tracks) if not isinstance(raw, dict)]
+    if not entries:
+        defaults = [
+            {"path": "vo.wav", "id": "vo", "gain_db": 0.0},
+            {"path": "music.wav", "id": "music", "gain_db": -18.0, "duck_under": "vo", "duck_amount_db": -12.0},
         ]
-    )
-    cp.data["audio_mix"] = {"filter": plan.ffmpeg_filter(), "tracks": len(plan.tracks)}
+        entries = [entry for raw in defaults if (entry := _mix_track(raw)) is not None]
+    seen_ids: set[str] = set()
+    for entry in entries:
+        if entry["id"] in seen_ids:
+            entry["id"] = ""
+        seen_ids.add(entry["id"])
+    known = {entry["id"] for entry in entries if entry["id"]}
+    known |= {Path(entry["path"]).stem for entry in entries if entry["path"]}
+    tracks = [
+        Track(
+            path=entry["path"],
+            gain_db=entry["gain_db"],
+            fade_in_s=entry["fade_in_s"],
+            fade_out_s=entry["fade_out_s"],
+            duck_under=(
+                entry["duck_under"]
+                if entry["duck_under"] in known
+                and entry["duck_under"] != entry["id"]
+                and entry["duck_under"] != Path(entry["path"]).stem
+                else None
+            ),
+            duck_amount_db=entry["duck_amount_db"],
+            id=entry["id"],
+            pan=entry["pan"],
+            width=entry["width"],
+            offset_s=entry["offset_s"],
+            rate=entry["rate"],
+        )
+        for entry in entries
+    ]
+    plan = MixPlan(tracks=tracks, fps=_bounded_int(cp.data.get("fps"), 30, 1, 240))
+    try:
+        graph = plan.ffmpeg_filter()
+    except ValueError as exc:
+        errors.append(str(exc))
+        graph = MixPlan(tracks=[track for track in tracks if track.duck_under is None]).ffmpeg_filter()
+    platform = _text(cp.data.get("platform"), "youtube")
+    profile = get_profile(_LOUDNESS_ALIASES.get(platform, platform)) or get_profile("youtube")
+    loudness: dict[str, Any] = {}
+    if profile is not None:
+        loudness = {
+            "profile": profile.name,
+            "target_lufs": profile.target_lufs,
+            "filter": loudnorm_filter(profile),
+            "errors": validate_profile(profile),
+        }
+    cp.data["audio_mix"] = {"filter": graph, "tracks": len(plan.tracks), "loudness": loudness, "errors": errors}
     return StageResult(stage="audio_mix", ok=True, data=cp.data)
 
 
 def silence_cut_handler(cp: Checkpoint) -> StageResult:
-    """Detect silence and record a cut plan for the edit stage."""
-    from vicp.core.silence_cutter import cut_plan, detect_silence
+    """Detect silence, invert it into keep ranges, and plan what survives the cut.
 
-    source = cp.data.get("source")
-    duration = float(cp.data.get("duration_s", 0.0))
-    intervals = detect_silence(source) if source else cp.data.get("silence_intervals", [])
+    Intervals come from ``silence_intervals`` or, when the source is a readable file, from
+    :func:`vicp.core.silence_cutter.detect_silence`; ``duration_s`` bounds the clip (a
+    missing duration means no kept ranges). ``silence_cut`` keeps ``intervals`` and
+    ``kept_ranges`` and adds the kept/removed seconds, the caption preset with its ASS
+    header and the word timings remapped onto the cut, a poster frame chosen inside a kept
+    range and the slideshow-risk score of the result.
+    """
+    from vicp.core import qc
+    from vicp.core.caption_styles import STYLES, get_style, list_styles, to_ass_header
+    from vicp.core.silence_cutter import cut_plan, detect_silence
+    from vicp.core.thumbnails import plan_thumbnail
+
+    intervals: list[dict[str, float]] = []
+    for item in _items(cp.data.get("silence_intervals")):
+        span = _talk_span(item)
+        if span is not None:
+            intervals.append({"start": round(span[0], 3), "end": round(span[1], 3)})
+    source = _media_source(cp.data.get("source"))
+    if not intervals and source:
+        try:
+            detected = detect_silence(source)
+        except (OSError, RuntimeError, TypeError, ValueError):
+            detected = []
+        for item in detected:
+            if isinstance(item, dict):
+                start = max(0.0, _finite_float(item.get("start")))
+                end = max(start, _finite_float(item.get("end")))
+                if end > start:
+                    intervals.append({"start": round(start, 3), "end": round(end, 3)})
+    duration = _finite_float(cp.data.get("duration_s"))
+    if duration <= 0:
+        duration = max((interval["end"] for interval in intervals), default=0.0)
+    kept = cut_plan(intervals, duration)
+    kept_s = sum(end - start for start, end in kept)
+    platform = _text(cp.data.get("platform"), "youtube_shorts")
+    requested = _text(cp.data.get("caption_style"), _CAPTION_BY_PLATFORM.get(platform, "clean"))
+    style = get_style(requested) or STYLES["clean"]
+    width = _talk_dimension(cp.data.get("width"), 1920)
+    height = _talk_dimension(cp.data.get("height"), 1080)
+    try:
+        ass_header = to_ass_header(style, width, height)
+    except ValueError:
+        ass_header = ""
+    words = _talk_words(cp, _talk_cues(cp))
+    kept_words = _talk_remap_words(words, kept) if kept and words else []
+    poster = plan_thumbnail(duration, kept or None)
+    risk = qc.slideshow_risk_score(
+        repetition=min(1.0, len(kept) / 10.0),
+        weak_motion=0.0 if len(kept) > 1 else 0.5,
+        shot_intent=0.6 if kept else 0.0,
+    )
     cp.data["silence_cut"] = {
         "intervals": intervals,
-        "kept_ranges": cut_plan(intervals, duration) if duration else [],
+        "kept_ranges": kept,
+        "kept_s": round(kept_s, 3),
+        "removed_s": round(max(0.0, duration - kept_s), 3),
+        "cuts": len(intervals),
+        "captions": {
+            "style": style.name,
+            "available": list_styles(),
+            "ass_header": ass_header,
+            "words_total": len(words),
+            "words_kept": len(kept_words),
+            "first_kept_s": kept_words[0]["start"] if kept_words else 0.0,
+            "last_kept_s": kept_words[-1]["end"] if kept_words else 0.0,
+        },
+        "thumbnail": {
+            "chosen_s": poster.chosen_s,
+            "score": round(poster.score, 4),
+            "reason": poster.reason,
+            "candidates": poster.candidate_times,
+        },
+        "qc": {"score": risk.score, "level": risk.level, "dimensions": risk.dimensions},
     }
     return StageResult(stage="silence_cut", ok=True, data=cp.data)
 
 
 def reframe_handler(cp: Checkpoint) -> StageResult:
-    """Plan an auto-reframe crop to the target aspect."""
+    """Plan the crop to the target aspect plus the colour finish for the frame.
+
+    Sizes are clamped to valid even Timeline dimensions (16..7680) and default to
+    1920x1080 in and 1080x1920 out. ``reframe`` keeps ``src``/``dst``/``crop`` and
+    ``ffmpeg_crop`` and adds the grade (look, LUT and the validated HDR input transfer)
+    and, when both ``source_stats`` and ``reference_stats`` are supplied, the matched
+    per-channel gains with their ffmpeg filter and one-line summary.
+    """
+    from vicp.core import color_grade, color_match
     from vicp.core.reframe import plan_reframe
 
-    sw, sh = int(cp.data.get("src_width", 1920)), int(cp.data.get("src_height", 1080))
-    dw, dh = int(cp.data.get("dst_width", 1080)), int(cp.data.get("dst_height", 1920))
-    plan = plan_reframe(sw, sh, dw, dh)
+    src_w = _talk_dimension(cp.data.get("src_width"), 1920)
+    src_h = _talk_dimension(cp.data.get("src_height"), 1080)
+    dst_w = _talk_dimension(cp.data.get("dst_width"), 1080)
+    dst_h = _talk_dimension(cp.data.get("dst_height"), 1920)
+    plan = plan_reframe(src_w, src_h, dst_w, dst_h)
+    look = _text(cp.data.get("grade_look"), "cinematic")
+    raw_lut = cp.data.get("lut")
+    lut = raw_lut if isinstance(raw_lut, str) and raw_lut else ("beach.ctf" if look == "cinematic" else None)
+    transfer = _text(cp.data.get("input_transfer"), "sdr")
+    color: dict[str, Any] = {
+        "look": look,
+        "lut": lut,
+        "input_transfer": transfer if transfer in color_grade.INPUT_TRANSFERS else "sdr",
+        "match": None,
+        "filter": "",
+        "summary": "",
+    }
+    source_stats = cp.data.get("source_stats")
+    reference_stats = cp.data.get("reference_stats")
+    if isinstance(source_stats, dict) and isinstance(reference_stats, dict):
+
+        def to_stats(value: dict[str, Any]) -> color_match.ColorStats:
+            return color_match.ColorStats(
+                mean_r=_finite_float(value.get("mean_r")),
+                mean_g=_finite_float(value.get("mean_g")),
+                mean_b=_finite_float(value.get("mean_b")),
+                mean_luma=_finite_float(value.get("mean_luma")),
+                std_luma=_finite_float(value.get("std_luma")),
+            )
+
+        gains = color_match.match_gains(to_stats(source_stats), to_stats(reference_stats))
+        color["match"] = gains
+        color["filter"] = color_match.ffmpeg_colorbalance(gains)
+        color["summary"] = color_match.summarize(gains)
     cp.data["reframe"] = {
-        "src": [sw, sh],
-        "dst": [dw, dh],
+        "src": [src_w, src_h],
+        "dst": [dst_w, dst_h],
         "crop": [plan.crop_w, plan.crop_h, plan.crop_x, plan.crop_y],
         "ffmpeg_crop": plan.ffmpeg_crop(),
+        "color": color,
     }
     return StageResult(stage="reframe", ok=True, data=cp.data)
 
@@ -3571,47 +4433,102 @@ POLISH_HANDLERS: dict[str, Any] = {
 
 # --- Analysis pipeline: scene detect, audio analysis, pacing, image metrics ---
 def analyze_scenes_handler(cp: Checkpoint) -> StageResult:
+    """Detect the source's scene cuts, or keep the supplied plan when there is no source.
+
+    The source comes from ``source`` (strings and Paths only) and runs through
+    :func:`vicp.core.scene_detect.detect_scenes`. Documented defaults: with no source the
+    checkpoint's ``scenes`` mapping is kept (``{"count": 0, "scenes": []}`` when there is
+    none), and a source ffmpeg cannot read yields the empty detection instead of an error.
+    """
     from vicp.core.scene_detect import detect_scenes
 
-    source = cp.data.get("source")
-    existing = cp.data.get("scenes", {})
-    if source:
+    source = _media_source(cp.data.get("source"))
+    existing = _mapping(cp.data.get("scenes"))
+    if not source:
+        spans = [item for item in _items(existing.get("scenes")) if isinstance(item, dict)]
+        cp.data["scenes"] = {"count": _as_int(existing.get("count"), len(spans)), "scenes": spans}
+        return StageResult(stage="scenes", ok=True, data=cp.data)
+    try:
         detection = detect_scenes(source)
+    except (OSError, TypeError, ValueError, RuntimeError):
+        detection = None
+    if detection is None:
+        cp.data["scenes"] = {"count": 0, "scenes": [], "source": source}
+    else:
         cp.data["scenes"] = {
             "count": detection.count,
-            "scenes": [{"start": s.start_s, "end": s.end_s} for s in detection.scenes],
+            "scenes": [{"start": round(scene.start_s, 3), "end": round(scene.end_s, 3)} for scene in detection.scenes],
+            "threshold": detection.threshold,
+            "source": source,
         }
-    else:
-        cp.data["scenes"] = existing or {"count": 0, "scenes": []}
     return StageResult(stage="scenes", ok=True, data=cp.data)
 
 
 def analyze_audio_handler(cp: Checkpoint) -> StageResult:
+    """Measure the source's loudness, true peak, clipping and silence when a source is given.
+
+    Runs :func:`vicp.core.audio_analysis.analyze_audio`. Documented defaults: without a
+    source (or when ffmpeg is unavailable) the stage records ``ok=False`` with ``None``
+    levels and a zero silence ratio; a failed measurement keeps its errors in ``errors``
+    and never raises. NaN measurements are reported as ``None``.
+    """
     from vicp.core.audio_analysis import analyze_audio
 
-    source = cp.data.get("source")
-    r = analyze_audio(source) if source else None
+    source = _media_source(cp.data.get("source"))
+    result = None
+    errors: list[str] = []
+    if source:
+        try:
+            result = analyze_audio(source)
+        except (OSError, TypeError, ValueError, RuntimeError) as exc:
+            errors = [str(exc)]
+    else:
+        errors = ["no source"]
     cp.data["audio_analysis"] = {
-        "ok": r.ok if r else False,
-        "lufs": r.lufs if r else None,
-        "true_peak_db": r.true_peak_db if r else None,
-        "clipping": r.clipping if r else False,
-        "silence_ratio": r.silence_ratio if r else 0.0,
+        "ok": bool(result.ok) if result is not None else False,
+        "lufs": _optional_finite(result.lufs) if result is not None else None,
+        "true_peak_db": _optional_finite(result.true_peak_db) if result is not None else None,
+        "clipping": bool(result.clipping) if result is not None else False,
+        "silence_ratio": _finite_float(result.silence_ratio) if result is not None else 0.0,
+        "errors": [*(result.errors if result is not None else []), *errors],
+        "source": source or None,
     }
     return StageResult(stage="audio_analysis", ok=True, data=cp.data)
 
 
 def analyze_pacing_handler(cp: Checkpoint) -> StageResult:
+    """Summarise shot lengths from the scene plan, or from directly supplied durations.
+
+    Spans come from ``scenes.scenes`` (``start``/``end`` or ``start_s``/``end_s``) or
+    from ``shot_durations``. Documented defaults: no usable spans means no shots, which
+    :func:`vicp.core.pacing.analyze_pacing` reports as rhythm ``"unknown"`` with the
+    ``"no shots"`` issue.
+    """
     from vicp.core.pacing import analyze_pacing
 
-    scenes = cp.data.get("scenes", {}).get("scenes", [])
-    durations = [float(s.get("end", 0)) - float(s.get("start", 0)) for s in scenes]
+    durations: list[float] = []
+    for scene in _items(_mapping(cp.data.get("scenes")).get("scenes")):
+        if not isinstance(scene, dict):
+            continue
+        start = _finite_float(scene.get("start", scene.get("start_s")))
+        end = _finite_float(scene.get("end", scene.get("end_s")))
+        if end > start:
+            durations.append(end - start)
+    if not durations:
+        for item in _items(cp.data.get("shot_durations")):
+            span = _finite_float(item)
+            if span > 0:
+                durations.append(span)
     report = analyze_pacing(durations)
     cp.data["pacing"] = {
         "shots": report.shots,
         "avg_shot_s": report.avg_shot_s,
         "rhythm": report.rhythm,
         "issues": report.issues,
+        "total_s": report.total_s,
+        "min_shot_s": report.min_shot_s,
+        "max_shot_s": report.max_shot_s,
+        "cuts_per_minute": report.cuts_per_minute,
     }
     return StageResult(stage="pacing", ok=True, data=cp.data)
 
@@ -3625,108 +4542,58 @@ ANALYSIS_HANDLERS: dict[str, Any] = {
 
 # --- Avatar pipeline: select avatar, voice, lip-sync, compose ---
 def avatar_select_handler2(cp: Checkpoint) -> StageResult:
-    from vicp.core.avatar import Avatar
-
-    avatar = Avatar(id=cp.data.get("avatar_id", "avatar-1"), provider=cp.data.get("provider", "heygen"))
-    errors = avatar.validate()
-    cp.data["avatar"] = {**avatar.__dict__, "valid": not errors, "errors": errors}
-    return StageResult(stage="avatar_select", ok=not errors, message="; ".join(errors), data=cp.data)
+    """Validate the selected avatar against the Avatar model."""
+    return _select_avatar(cp, "avatar_select")
 
 
 def avatar_voice_handler2(cp: Checkpoint) -> StageResult:
-    lines = cp.data.get("script", {}).get("lines", [])
-    cp.data["voice"] = {"clips": [f"vo_{i}.wav" for i in range(len(lines))], "language": "en"}
-    return StageResult(stage="voice", ok=True, data=cp.data)
+    """Derive one voice clip per script line."""
+    return _voice_plan(cp, "voice")
 
 
 def avatar_lipsync_handler2(cp: Checkpoint) -> StageResult:
-    from vicp.core.avatar import LipSyncPlan, estimate_duration_s
-
-    fps = int(cp.data.get("fps", 30))
-    clips = cp.data.get("voice", {}).get("clips") or ["vo.wav"]
-    plan = LipSyncPlan(
-        avatar_id=cp.data.get("avatar", {}).get("id", "avatar-1"),
-        audio_asset=clips[0],
-        start_f=0,
-        end_f=int(cp.data.get("duration_f", fps * 5)),
-    )
-    errors = plan.validate()
-    cp.data["lip_sync"] = {**plan.__dict__, "duration_s": estimate_duration_s(plan, fps), "valid": not errors}
-    return StageResult(stage="lip_sync", ok=not errors, message="; ".join(errors), data=cp.data)
+    """Validate the lip-sync plan for the avatar and voice."""
+    return _lipsync_plan(cp, "lip_sync")
 
 
 def avatar_compose_handler2(cp: Checkpoint) -> StageResult:
-    cp.data["compose"] = {"output": "avatar_final.mp4", "qc": "passed"}
-    return StageResult(stage="compose", ok=True, data=cp.data)
+    """Build the avatar Timeline and render it only when media exists."""
+    return _compose_avatar(cp, "compose")
 
 
-# --- Character animation pipeline: design, rig, poses, actions, QA ---
+# --- Character pipeline: design, rig, poses, actions, QA ---
 def character_design_handler(cp: Checkpoint) -> StageResult:
-    from vicp.core.character import CharacterDesign
-
-    design = CharacterDesign(
-        id=cp.data.get("character_id", "c1"),
-        name=cp.data.get("character_name", "Hero"),
-        palette=cp.data.get("palette", ["#ffffff", "#111111"]),
-    )
-    errors = design.validate()
-    cp.data["character_design"] = {**design.__dict__, "valid": not errors, "errors": errors}
+    """Build and validate the design artifact (identity, palette, proportions)."""
+    payload, errors = _character_design(cp)
+    cp.data["character_design"] = payload
     return StageResult(stage="design", ok=not errors, message="; ".join(errors), data=cp.data)
 
 
 def character_rig_handler(cp: Checkpoint) -> StageResult:
-    from vicp.core.character import RigPart, RigPlan
-
-    parts = [RigPart(name=n) for n in cp.data.get("rig_parts", ["root", "torso", "head", "arm_l", "arm_r"])]
-    rig = RigPlan(character_id=cp.data.get("character_design", {}).get("id", "c1"), parts=parts)
-    errors = rig.validate()
-    cp.data["rig"] = {
-        "character_id": rig.character_id,
-        "parts": [p.__dict__ for p in rig.parts],
-        "valid": not errors,
-        "errors": errors,
-    }
+    """Build and validate the rig plan artifact (parts, pivots, parents, views)."""
+    payload, errors = _character_rig(cp)
+    cp.data["rig"] = payload
     return StageResult(stage="rig", ok=not errors, message="; ".join(errors), data=cp.data)
 
 
 def character_poses_handler(cp: Checkpoint) -> StageResult:
-    from vicp.core.character import Pose, PoseLibrary
-
-    names = cp.data.get("pose_names", ["idle", "walk", "wave"])
-    poses = PoseLibrary(
-        character_id=cp.data.get("character_design", {}).get("id", "c1"),
-        poses=[Pose(name=n) for n in names],
-    )
-    cp.data["poses"] = {
-        "character_id": poses.character_id,
-        "poses": [p.__dict__ for p in poses.poses],
-    }
-    return StageResult(stage="poses", ok=True, data=cp.data)
+    """Build and validate the pose library artifact (named poses with joints)."""
+    payload, errors = _character_poses(cp)
+    cp.data["poses"] = payload
+    return StageResult(stage="poses", ok=not errors, message="; ".join(errors), data=cp.data)
 
 
 def character_actions_handler(cp: Checkpoint) -> StageResult:
-    from vicp.core.character import Action, ActionTimeline
-
-    pose_names = [p["name"] for p in cp.data.get("poses", {}).get("poses", [])] or ["idle"]
-    fps = int(cp.data.get("fps", 30))
-    actions = [Action(pose=name, start_f=i * fps, end_f=(i + 1) * fps) for i, name in enumerate(pose_names)]
-    timeline = ActionTimeline(character_id=cp.data.get("character_design", {}).get("id", "c1"), actions=actions)
-    errors = timeline.validate()
-    cp.data["actions"] = {
-        "character_id": timeline.character_id,
-        "actions": [a.__dict__ for a in timeline.actions],
-        "valid": not errors,
-        "errors": errors,
-    }
+    """Build and validate the action timeline artifact (pose segments in frames)."""
+    payload, errors = _character_actions(cp)
+    cp.data["actions"] = payload
     return StageResult(stage="actions", ok=not errors, message="; ".join(errors), data=cp.data)
 
 
 def character_qa_handler(cp: Checkpoint) -> StageResult:
-    from vicp.core.character import CharacterQA
-
-    qa = CharacterQA(character_id=cp.data.get("character_design", {}).get("id", "c1"), verdict="pass")
-    errors = qa.validate()
-    cp.data["character_qa"] = {**qa.__dict__, "valid": not errors, "errors": errors}
+    """Build the QA report artifact from the design, rig, poses and actions."""
+    payload, errors = _character_qa(cp)
+    cp.data["character_qa"] = payload
     return StageResult(stage="qa", ok=not errors, message="; ".join(errors), data=cp.data)
 
 

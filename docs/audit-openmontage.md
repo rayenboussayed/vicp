@@ -1,6 +1,6 @@
 # Audit: OpenMontage feature matrix → vicp
 
-Refreshed at v0.4.98 against the codebase; rows verified individually.
+Refreshed at v0.5.1 against the codebase; rows verified individually.
 
 Scope: every row (1-103) of [`docs/feature-matrix-openmontage.md`](feature-matrix-openmontage.md), checked against the actual code in `vicp/core/`, `vicp/server/`, `pipeline_defs/` and `tests/`. Read-only audit: no code was changed.
 

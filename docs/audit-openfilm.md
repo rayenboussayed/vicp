@@ -1,6 +1,6 @@
 # Audit: OpenFilm feature matrix against the vicp codebase
 
-Refreshed at v0.4.98 against the codebase; rows verified individually.
+Refreshed at v0.5.1 against the codebase; rows verified individually.
 
 Scope: every row of [`feature-matrix-openfilm.md`](feature-matrix-openfilm.md) (50 features), checked one by one against
 `vicp/core/` and `vicp/server/` at commit `a27427c` (v0.4.87). Read-only audit; no code changes.

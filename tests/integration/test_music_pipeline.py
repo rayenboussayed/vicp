@@ -27,7 +27,8 @@ def test_music_pipeline_runs(tmp_path: Path) -> None:
     assert all(r.ok for r in results)
     saved = store.load("cut_plan")
     assert saved is not None
-    assert saved.data["cut_plan"]["shots"] == 4
+    # Four beat gaps plus the tail from the last beat to the 10 s duration.
+    assert saved.data["cut_plan"]["shots"] == 5
 
 
 def test_pipeline_editor_lists_music() -> None:

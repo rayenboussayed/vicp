@@ -167,3 +167,59 @@ async def test_tts_tool_generates_through_a_provider(svc: Service, monkeypatch: 
     assert job["result"]["dry_run"] is False
     assert str(sent[0].url) == "https://api.elevenlabs.io/v1/text-to-speech"
     assert sent[0].headers["xi-api-key"] == "sk-test"
+
+
+async def test_sfx_tool_provider_path_is_a_dry_run_without_keys(svc: Service, monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_provider_keys(monkeypatch)
+    async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
+        sid = (await call(c, "session_create"))["id"]
+        job = await call(c, "sfx", session_id=sid, name="pop", provider="elevenlabs", wait_s=120)
+
+    assert job["status"] == "done"
+    result = job["result"]
+    assert result["provider"] == "elevenlabs" and result["ok"] is True and result["dry_run"] is True
+    assert result["meta"]["request"]["path"] == "/v1/sound-generation"
+    assert result["meta"]["request"]["payload"] == {"text": "pop"}
+    assert result["audio_url"] is None
+
+
+async def test_image_generate_tool_is_a_dry_run_without_keys(svc: Service, monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_provider_keys(monkeypatch)
+    async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
+        result = await call(c, "image_generate", prompt="a cat", provider="openai")
+
+    assert result["provider"] == "openai" and result["ok"] is True and result["dry_run"] is True
+    template = result["meta"]["request"]
+    assert template["path"] == "/v1/images/generations"
+    assert template["payload"] == {"prompt": "a cat"}
+    assert template["headers"] == {"Authorization": "Bearer <redacted>"}
+    assert result["asset_url"] is None
+
+
+async def test_image_generate_needs_confirmation_over_the_threshold(
+    svc: Service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_provider_keys(monkeypatch)
+    monkeypatch.setattr(
+        mcp_server, "APPROVAL_THRESHOLD", mcp_server.ApprovalThreshold(threshold_usd=0.0, require_approval_above=True)
+    )
+    async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
+        refused = await c.call_tool("image_generate", {"prompt": "a cat"})
+        assert refused.is_error
+        assert "image_generate" in refused.content[0].text and "confirmed=True" in refused.content[0].text  # type: ignore[union-attr]
+        result = await call(c, "image_generate", prompt="a cat", provider="openai", confirmed=True)
+
+    assert result["dry_run"] is True and result["asset_url"] is None
+
+
+async def test_provider_engine_status_tool_lists_keys_but_never_the_key(
+    svc: Service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_provider_keys(monkeypatch)
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "sk-env-secret")
+    async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
+        status = await call(c, "provider_engine_status")
+
+    assert status["providers"]["elevenlabs"] == {"key_env": "ELEVENLABS_API_KEY", "configured": True}
+    assert status["providers"]["fal"] == {"key_env": "FAL_KEY", "configured": False}
+    assert "sk-env-secret" not in json.dumps(status)

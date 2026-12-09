@@ -13,6 +13,7 @@ import functools
 import json
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import asdict
 from typing import Annotated, Any, Literal, ParamSpec, TypeVar
 
 from mcp.server import MCPServer
@@ -70,6 +71,7 @@ LOG_SUMMARY_PREVIEW_CHARS = 2000
 APPROVAL_THRESHOLD = ApprovalThreshold(threshold_usd=0.50, require_approval_above=True)
 TTS_CALL_USD = 0.03  # highest TTS list price in vicp/core/providers/adapters.py (elevenlabs, cartesia)
 SFX_CALL_USD = 0.05  # highest music list price there (suno)
+IMAGE_CALL_USD = 0.04  # highest image list price there (openai_gpt_image, fal_flux_pro, nano_banana, bfl_flux)
 
 
 def _confirmed(
@@ -342,11 +344,21 @@ def build_server(svc: Service) -> MCPServer:
         ctx: Context,
         params: dict[str, Any] | None = None,
         output: str | None = None,
+        provider: Annotated[
+            str | None, Field(description="Cloud provider to generate with instead of the local synth")
+        ] = None,
         confirmed: Annotated[bool, Field(description="The person agreed to the cost of this call")] = False,
         wait_s: WaitS = 30,
     ) -> Job:
-        """Synthesize a sound effect or music bed from the catalog (whoosh, pop, impact, riser, pad, ...)."""
+        """Synthesize a sound effect or music bed from the catalog (whoosh, pop, impact, riser, pad, ...).
+
+        Name a ``provider`` (elevenlabs, ...) to generate through the provider catalog instead: the job's
+        result carries the GenerationResult - provider, ok, audio_url, meta, dry_run and error - and a dry
+        run is returned when that provider has no key configured."""
         _confirmed("sfx", SFX_CALL_USD, confirmed)
+        if provider is not None:
+            prompt = name if not params else f"{name} ({json.dumps(params, sort_keys=True)})"
+            return await follow(svc.provider_generate(session_id, "sfx", {"text": prompt}, provider), wait_s, ctx)
         return await follow(svc.sfx(session_id, name, params or {}, output), wait_s, ctx)
 
     @tool
@@ -1955,6 +1967,33 @@ def build_server(svc: Service) -> MCPServer:
             "payload": req.payload,
             "headers": dict.fromkeys(req.headers, "<redacted>"),
         }
+
+    @tool
+    async def image_generate(
+        prompt: Annotated[str, Field(min_length=1, max_length=4000)],
+        provider: Annotated[
+            str | None, Field(description="Cloud provider to generate with (the best available is routed when omitted)")
+        ] = None,
+        confirmed: Annotated[bool, Field(description="The person agreed to the cost of this call")] = False,
+    ) -> dict[str, Any]:
+        """Generate one image through the provider catalog from a text prompt.
+
+        The result is the GenerationResult - provider, ok, asset_url, meta, dry_run and error. With no key
+        configured for the routed provider nothing is sent: a dry run describes the request (method, URL,
+        payload) instead, so there is never a placeholder image."""
+        _confirmed("image_generate", IMAGE_CALL_USD, confirmed)
+        from ..core.provider_engine import generate
+
+        result = await asyncio.to_thread(generate, "image_gen", {"prompt": prompt}, user_pref=provider)
+        return _jsonable(asdict(result))  # type: ignore[no-any-return]
+
+    @tool
+    async def provider_engine_status() -> dict[str, Any]:
+        """What can generate right now: providers with a key configured (names only, never the keys) and
+        the keyless local engines available on this device."""
+        from ..core.provider_engine import engine_status
+
+        return _jsonable(await asyncio.to_thread(engine_status))  # type: ignore[no-any-return]
 
     @tool
     async def determinism_compare(hashes_a: list[str], hashes_b: list[str]) -> dict[str, Any]:

@@ -1,6 +1,6 @@
 # Audit: `docs/feature-matrix-fframes.md` against the vicp code
 
-Refreshed at v0.4.98 against the codebase; rows verified individually.
+Refreshed at v0.5.1 against the codebase; rows verified individually.
 
 Systematic, row-by-row audit of the fframes feature matrix (79 rows) against `vicp/core/`,
 `vicp/server/` and the web editor assets. Every claim below was checked with `grep`/`ls`/file reads;
@@ -21,14 +21,14 @@ the example itself, **out-of-scope** when the example depends on an out-of-scope
 **missing** otherwise.
 
 Verification at audit time: `ruff check vicp tests` -> all checks passed;
-`mypy vicp tests` -> success, no issues in 339 source files.
+`mypy vicp tests` -> success, no issues in 410 source files.
 
 ## Summary
 
 | Status | Count |
 |---|---|
-| implemented | 47 |
-| partial | 12 |
+| implemented | 56 |
+| partial | 3 |
 | out-of-scope | 12 |
 | missing | 8 |
 | **Total rows** | **79** |
@@ -39,15 +39,15 @@ By section:
 |---|---|---|---|---|---|
 | Core rendering model | 1-7 | 7 | 0 | 0 | 0 |
 | Animation & text | 8-12 | 5 | 0 | 0 | 0 |
-| Media & assets | 13-21 | 8 | 1 | 0 | 0 |
+| Media & assets | 13-21 | 9 | 0 | 0 | 0 |
 | Shaders, 3D, GPU | 22-27 | 1 | 1 | 3 | 1 |
-| Audio | 28-33 | 5 | 1 | 0 | 0 |
-| Preview, scrubbing, UX | 34-39 | 2 | 2 | 2 | 0 |
-| CLI & inspection | 40-49 | 5 | 5 | 0 | 0 |
-| Batch render & scaffolding | 50-53 | 2 | 1 | 1 | 0 |
-| Captions & subtitles | 54-56 | 1 | 2 | 0 | 0 |
-| Audio visualization & Lottie | 57-59 | 1 | 1 | 0 | 1 |
-| Examples | 60-73 | 1 | 4 | 4 | 5 |
+| Audio | 28-33 | 6 | 0 | 0 | 0 |
+| Preview, scrubbing, UX | 34-39 | 3 | 1 | 2 | 0 |
+| CLI & inspection | 40-49 | 10 | 0 | 0 | 0 |
+| Batch render & scaffolding | 50-53 | 3 | 0 | 1 | 0 |
+| Captions & subtitles | 54-56 | 3 | 0 | 0 | 0 |
+| Audio visualization & Lottie | 57-59 | 2 | 0 | 0 | 1 |
+| Examples | 60-73 | 5 | 0 | 4 | 5 |
 | Preview UX details | 74-79 | 2 | 1 | 2 | 1 |
 
 The pattern: the pure-data / contract layer of fframes has been ported well (SVG tree, keyframes and
@@ -88,7 +88,7 @@ the native GPU player, shaders, in-process 3D or a browser runtime.
 | 14 | `MediaDirectory` (runtime folder) | implemented | `vicp/core/media_dir.py`: `MediaDirectory` (L65) with `scan()` (L99), `get()` (L104), `by_kind()` (L117), `manifest()` (L121); path-escape guards | Runtime folder that re-reads on every lookup; `process_media_source()` is replaced by `get()` + `EXT_KINDS` classification. |
 | 15 | Image media (`ctx.get_image`) | implemented | `vicp/core/video_spec.py`: `FrameContext.get_image` (L76); `vicp/core/media/compositor.py`: `source()` ImageSource branch (L306) opens and caches the image | PNG/JPG/WebP by extension allow-list. |
 | 16 | Audio media (`ctx.get_audio`) | implemented | `vicp/core/video_spec.py`: `get_audio` (L80); `vicp/core/media/audio.py`: `mix()` (L664), `render_timeline_track` (L632); `vicp/core/media/ffmpeg.py`: `decode_audio` | WAV/MP3/M4A; multiformat decoding is delegated to ffmpeg. |
-| 17 | Subtitles (`ctx.get_subtitles` + `get_subtitle_phrase`) | partial | `vicp/core/video_spec.py`: `get_subtitles` (L84); `vicp/core/film/vtt.py`: `parse_vtt()` (L24); `vicp/core/media/captions.py`: `to_srt`/`to_vtt`/`to_ass`/`CaptionTrack` | Missing: `get_subtitle_phrase` - no current-cue lookup for a frame from parsed VTT cues (`CaptionTrack.active` works from word timings, not VTT cues). |
+| 17 | Subtitles (`ctx.get_subtitles` + `get_subtitle_phrase`) | implemented | `vicp/core/video_spec.py`: `get_subtitles` (L97), `get_subtitle_phrase` (L101), `_parse_subtitle_cues` (L335); `vicp/core/subtitle_sync.py`: `parse_vtt` (L69), `cue_at` (L96), `subtitle_phrase` (L117); `vicp/core/transcript.py::parse_transcript` parses SRT; `vicp/core/media/captions.py`: `to_srt`/`to_vtt`/`to_ass`/`CaptionTrack` | The current subtitle line for a frame is looked up from parsed VTT/SRT cues, with a lookahead window; a missing, unreadable or empty file reads as ``None``. |
 | 18 | Video sources (`get_synced_video_frame`, `Clip`, `video_frame_at`) | implemented | `vicp/core/schemas.py`: `VideoSource` (L131: start_s, end_s, speed 0.1-100, reverse, loop, audio, volume_db); `vicp/core/media/compositor.py`: `_video_frame()` (L336), `_source_time()` reverse branch (L645), `VideoDecoder`; `vicp/core/video_spec.py`: `FrameContext.get_video_synced` (L99), `reversed_source_frames` (L356) | Reverse playback works in picture and in the layer's soundtrack, and the context exposes a per-frame synced video reference. |
 | 19 | Audio visualization (`visualize_audio_frame`) | implemented | `vicp/core/spectrum.py`: `SpectrumFrame` (L20), `spectrum_bands()` (L36), `frames()` (L88), `to_svg()` (L113); `examples/spectrum.py` renders a synthesized chord | Per-frame spectrum bars with windowing are implemented and drawn as SVG. |
 | 20 | Lottie (feature `lottie`) | implemented | `vicp/core/lottie.py`: `LottieAnimation` (L60), `parse_lottie()` (L226), `layer_transform()` (L197), `render_frame()` (L419), `duration_s()` (L448); `examples/lottie_frame.py` | A pure-Python evaluator renders shape/solid/null layers with transforms, ellipses, rectangles and paths into `SvgNode` trees. Documented limits: linear keyframes only (hold honoured), no masks/mattes/expressions/parenting, no path morphing. |
@@ -146,7 +146,7 @@ the native GPU player, shaders, in-process 3D or a browser runtime.
 
 | # | Feature | Status | Evidence | Notes |
 |---|---|---|---|---|
-| 50 | Batch render example (conference-splash-screen) | partial | `vicp/core/batch_render.py`: `RenderJob` (L12), `BatchPlan` (L24), `plan_batch()` (L72), `partition()` (L102); `vicp/core/render_queue.py`: `RenderQueue` (L22), `plan_queue()` (L56) | Planning and partitioning exist; no batch execution path (neither module is used outside tests) and no example film. |
+| 50 | Batch render example (conference-splash-screen) | implemented | `examples/splash.py`: one `vicp/core/batch_render.py::RenderJob` per screen size, planned with `plan_batch()`, split with `partition()`, rendered by `execute()` (L164) and summarised by `summarize()` (L202); `vicp/core/render_queue.py::RenderQueue` (L22), `plan_queue()` (L56); MCP `batch_render_execute` (`vicp/server/mcp_server.py`) | The conference-splash example ships and batch execution is reachable as an MCP tool, not only a planner. |
 | 51 | `cargo fframes new` scaffolding | implemented | `vicp/core/project_scaffold.py`: `create_project()` (L146), `available_pipelines()` (L55), `load_pipeline()` (L61), `frame_size()` (L70), `list_projects()` (L184); CLI `vicp new [--pipeline]` and `vicp projects` | A ready-to-run video project is scaffolded from a pipeline manifest instead of a timeline-slot template. |
 | 52 | `scripts/new-video.sh` bootstrap | implemented | `vicp/core/project_scaffold.py::create_project` (L146) behind the CLI `vicp new` (`vicp/server/__main__.py::_new`) | The shell bootstrap is replaced by a first-class CLI subcommand; no shell script exists. |
 | 53 | Nightly/release publishing | out-of-scope | upstream CI/crates publishing, not a runtime feature | Not applicable to the Python port; vicp has its own `.github` workflows. |
@@ -155,8 +155,8 @@ the native GPU player, shaders, in-process 3D or a browser runtime.
 
 | # | Feature | Status | Evidence | Notes |
 |---|---|---|---|---|
-| 54 | Captions example | partial | `vicp/core/media/captions.py`: `to_srt` (L40), `to_vtt` (L48), `to_ass` (L61), `CaptionTrack` (L86); `vicp/core/caption_styles.py`: `STYLES`, `to_ass_header` (L108); `vicp/core/caption_edit.py`; MCP `captions_export` (L307), `library_caption_styles` (L891) | The Captions module effects and word highlights exist, but no showcase film ships. |
-| 55 | WebVTT parser (`webvtt-parser`) | partial | `vicp/core/film/vtt.py`: `parse_vtt()` (L24) with `<ts>word` word timings; `vicp/core/film/models.py`: `WebVTT`/`WebVTTCue` (L95-L105); `vicp/core/media/captions.py`: `to_vtt()` (L48) | Parsing and writing are implemented; missing the "current cue for frame" lookup (no `get_subtitle_phrase` equivalent).|
+| 54 | Captions example | implemented | `examples/captions.py`: two `vicp/core/caption_styles.py::CaptionStyle` presets drawn per sampled frame with `vicp/core/media/captions.py::CaptionTrack.active` (active-word highlight), SVG frames written, and the same words exported with `to_srt`/`to_vtt`/`to_ass` plus every preset's `to_ass_header`; MCP `captions_export`, `library_caption_styles` | The showcase example ships and is exercised by `tests/unit/test_examples.py`. |
+| 55 | WebVTT parser (`webvtt-parser`) | implemented | `vicp/core/film/vtt.py`: `parse_vtt()` (L24) with `<ts>word` word timings; `vicp/core/film/models.py`: `WebVTTCue` (L104), `WebVTT` (L114); `vicp/core/media/captions.py`: `to_vtt()`; current-cue lookup: `vicp/core/subtitle_sync.py::parse_vtt` (L69), `cue_at` (L96), `subtitle_phrase` (L117), consumed by `FrameContext.get_subtitle_phrase` | Parsing, writing and cue-at-time lookup are implemented; the lookup works on `subtitle_sync.Cue` lists rather than as a method on the film `WebVTT` model. |
 | 56 | Caption rendering in SVG | implemented | `vicp/core/media/compositor.py`: `caption_image()` (L583), `frame()` caption placement (L617-L627); `vicp/core/media/captions.py`: `CaptionTrack.active()` (L93) | Captions are drawn as part of the frame (not burned post-hoc) with active-word highlighting. They are rasterised with Pillow rather than emitted as `SvgNode`s - the frame-level contract is met, the SVG-node detail is not.|
 
 ## Audio visualization & Lottie
@@ -164,7 +164,7 @@ the native GPU player, shaders, in-process 3D or a browser runtime.
 | # | Feature | Status | Evidence | Notes |
 |---|---|---|---|---|
 | 57 | Lottie support (feature `lottie`) | implemented | `vicp/core/lottie.py`: `parse_lottie` (L226), `render_frame` (L419); `vicp/core/video_spec.py`: `FrameContext.get_lottie` (L116); `examples/lottie_frame.py` | A pure-Python Lottie evaluator renders frames to SVG. |
-| 58 | Audio announce example | partial | `vicp/core/spectrum.py` + `examples/spectrum.py` draw a synthesized chord as per-frame spectrum bars | The audio-visualisation capability and one spectrum example exist; the announce/podcast-style example does not. |
+| 58 | Audio announce example | implemented | `examples/audio_announce.py`: a vowel-formant announce written with `vicp/core/media/ffmpeg.py::write_wav`, drawn as a waveform (`vicp/core/waveform.py::from_samples`/`to_svg`) and as spectrum bars (`vicp/core/spectrum.py::frames`/`to_svg`) | The announce-style audio-visualisation example ships; it draws the audio but does not add subtitles. |
 | 59 | Podcast/teej-podcast examples | missing | none | No podcast visualisation example.|
 
 ## Examples (ecosystem)
@@ -172,18 +172,18 @@ the native GPU player, shaders, in-process 3D or a browser runtime.
 | # | Feature | Status | Evidence | Notes |
 |---|---|---|---|---|
 | 60 | hello-world | missing | none - `vicp/core/templates.py` is a timeline-slot template library, not a starter video | No minimal starter example ships. |
-| 61 | fframes-intro | partial | `vicp/core/beats.py`: `detect_beats()` (L40), `nearest_beat()` (L75); `vicp/core/music_sync.py` | Beat-grid analysis exists; no launch-video example. |
+| 61 | fframes-intro | implemented | `examples/intro.py`: a 120 BPM click track, `vicp/core/beats.py::detect_beats`, `vicp/core/music_sync.py::snap_cuts_to_beats` and a `vicp/core/keyframes.py::TimelineBuilder` logo intro sampled per frame | The beat-grid launch intro example ships (four seconds, not the upstream 128 s film). |
 | 62 | made-of-motion | out-of-scope | depends on shaders (#22) | Needs SkSL/Shadertoy layers. |
 | 63 | arm | out-of-scope | depends on 3D (#23); substitute Blender engine | Third-party 3D example. |
-| 64 | signal-lab | partial | `vicp/server/mcp_server.py`: `explainer_video` prompt | An explainer prompt exists; no example film. |
+| 64 | signal-lab | implemented | `examples/signal_lab.py`: a sine-wave explainer whose axes, travelling curve and labels come from `vicp/core/keyframes.py::TimelineBuilder` tracks read with `interpolate`, rendered with `vicp/core/svg_scene.py::render`; `vicp/server/mcp_server.py`: `explainer_video` prompt | The example film ships beside the explainer prompt. |
 | 65 | beta | missing | none | No multi-scene example.|
 | 66 | marketing | missing | none | No marketing example.|
 | 67 | shaders / neon-triangle / shader-mode | out-of-scope | depends on shaders (#22) | GPU shader examples. |
 | 68 | svg-in-3d | out-of-scope | depends on 3D (#23) | Nested SVG inside a 3D monitor. |
-| 69 | captions | partial | `vicp/core/media/captions.py`, `vicp/core/caption_styles.py` (see #54) | Caption presets and highlights exist; the example film does not. |
+| 69 | captions | implemented | `examples/captions.py` (see #54): word-highlight captions from two presets plus SRT/VTT/ASS exports | The example film ships. |
 | 70 | audio-announce / podcast / teej-podcast / tiktok | missing | none | Depends on audio visualisation (#19). |
 | 71 | lottie | implemented | `examples/lottie_frame.py`: a tiny inline Lottie document parsed with `parse_lottie` and drawn frame by frame with `render_frame` | The example now ships (see #20/#57). |
-| 72 | conference-splash-screen | partial | `vicp/core/batch_render.py`: `plan_batch()` (L72), `partition()` (L102) | Batch planning exists; no splash-screen example. |
+| 72 | conference-splash-screen | implemented | `examples/splash.py` (see #50): one splash per screen size, planned, partitioned and batch-rendered through `vicp/core/batch_render.py::execute` | The splash-screen example ships. |
 | 73 | low-poly-art / pixel-memory / anamorphic-video | missing | none | Renderer stress-test and memorial examples do not exist. |
 
 ## Preview UX details (from README)

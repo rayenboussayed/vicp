@@ -17,7 +17,12 @@ import pytest
 
 from vicp.core.pipelines.checkpoint import Checkpoint
 from vicp.core.pipelines.handlers import (
+    ANALYSIS_HANDLERS,
     ANIMATION_HANDLERS,
+    AVATAR_ARTIFACT_HANDLERS,
+    AVATAR_HANDLERS,
+    CHARACTER_ANIMATION_HANDLERS,
+    CHARACTER_HANDLERS,
     CINEMATIC_HANDLERS,
     CLIP_FACTORY_HANDLERS,
     HANDLERS,
@@ -25,10 +30,34 @@ from vicp.core.pipelines.handlers import (
     LOCALIZATION_HANDLERS,
     MUSIC_HANDLERS,
     PODCAST_HANDLERS,
+    POLISH_HANDLERS,
     SCREEN_DEMO_HANDLERS,
+    analyze_audio_handler,
+    analyze_pacing_handler,
+    analyze_scenes_handler,
     animation_asset_gen_handler,
     animation_compose_handler,
     assets_handler,
+    audio_mix_handler,
+    avatar_compose_handler,
+    avatar_compose_handler2,
+    avatar_lipsync_handler,
+    avatar_lipsync_handler2,
+    avatar_script_handler,
+    avatar_select_handler,
+    avatar_select_handler2,
+    avatar_voice_handler,
+    avatar_voice_handler2,
+    character_actions_handler,
+    character_animation_assets_handler,
+    character_animation_compose_handler,
+    character_animation_design_handler,
+    character_animation_rig_handler,
+    character_animation_scene_handler,
+    character_design_handler,
+    character_poses_handler,
+    character_qa_handler,
+    character_rig_handler,
     cinematic_asset_gen_handler,
     cinematic_compose_handler,
     cinematic_concept_handler,
@@ -54,11 +83,13 @@ from vicp.core.pipelines.handlers import (
     podcast_highlights_handler,
     podcast_selects_handler,
     podcast_transcribe_handler,
+    reframe_handler,
     screen_demo_captions_handler,
     screen_demo_capture_handler,
     screen_demo_compose_handler,
     screen_demo_cut_handler,
     screen_demo_zoom_handler,
+    silence_cut_handler,
 )
 from vicp.core.pipelines.manifest import load_manifest
 from vicp.core.pipelines.runner import StageResult
@@ -975,3 +1006,468 @@ def test_hybrid_compose_renders_when_footage_exists(tmp_path: Path) -> None:
     assert compose["files"] == [compose["output_path"]]
     assert Path(compose["files"][0]).is_file()
     assert compose["timeline"]["layers"][0]["source"]["kind"] == "video"
+
+
+# --- Round three: ANALYSIS, POLISH, AVATAR, CHARACTER and CHARACTER_ANIMATION ---
+
+ROUND_THREE: list[tuple[Handler, str]] = [
+    (analyze_scenes_handler, "scenes"),
+    (analyze_audio_handler, "audio_analysis"),
+    (analyze_pacing_handler, "pacing"),
+    (audio_mix_handler, "audio_mix"),
+    (silence_cut_handler, "silence_cut"),
+    (reframe_handler, "reframe"),
+    (avatar_select_handler2, "avatar"),
+    (avatar_voice_handler2, "voice"),
+    (avatar_lipsync_handler2, "lip_sync"),
+    (avatar_compose_handler2, "compose"),
+    (avatar_script_handler, "script"),
+    (avatar_select_handler, "avatar"),
+    (avatar_voice_handler, "voice"),
+    (avatar_lipsync_handler, "lip_sync"),
+    (avatar_compose_handler, "compose"),
+    (character_design_handler, "character_design"),
+    (character_rig_handler, "rig"),
+    (character_poses_handler, "poses"),
+    (character_actions_handler, "actions"),
+    (character_qa_handler, "character_qa"),
+    (character_animation_design_handler, "character_design"),
+    (character_animation_rig_handler, "rig_plan"),
+    (character_animation_scene_handler, "scene_plan"),
+    (character_animation_assets_handler, "assets"),
+    (character_animation_compose_handler, "compose"),
+]
+ROUND_THREE_IDS = [handler.__name__ for handler, _ in ROUND_THREE]
+
+GARBAGE_ROUND_THREE: dict[str, Any] = {
+    "source": 42,
+    "scenes": [1, 2],
+    "shot_durations": ["x", None, float("nan")],
+    "audio_tracks": [None, {"path": 5, "gain_db": "loud", "duck_under": 7}, {"gain_db": float("inf")}],
+    "silence_intervals": ["x", {"start": "a", "end": None}, {"start": float("nan"), "end": float("inf")}],
+    "duration_s": float("inf"),
+    "width": "wide",
+    "height": -5,
+    "src_width": None,
+    "src_height": "tall",
+    "dst_width": float("nan"),
+    "dst_height": 0,
+    "source_stats": {"mean_r": "x"},
+    "reference_stats": [1, 2],
+    "lut": 5,
+    "input_transfer": None,
+    "caption_style": None,
+    "platform": 12,
+    "script": "not-a-dict",
+    "avatar_id": None,
+    "provider": 5,
+    "voice_id": [],
+    "avatar": "nope",
+    "voice": 7,
+    "lip_sync": "nope",
+    "voice_clips": [None, 3],
+    "fps": "fast",
+    "character_id": None,
+    "character_name": 3,
+    "palette": "red",
+    "proportions": {"head": "big"},
+    "rig_parts": [None, 3, {"name": None}, "root"],
+    "rig_views": "front",
+    "pose_names": [None, 5],
+    "poses": "nope",
+    "actions": 7,
+    "scene_plan": [1, 2],
+    "assets": "nope",
+    "out_dir": 5,
+}
+
+
+@pytest.mark.parametrize(
+    ("manifest_name", "registry"),
+    [
+        ("analysis", ANALYSIS_HANDLERS),
+        ("polish", POLISH_HANDLERS),
+        ("avatar", AVATAR_ARTIFACT_HANDLERS),
+        ("avatar_spokesperson", AVATAR_HANDLERS),
+        ("character", CHARACTER_HANDLERS),
+        ("character_animation", CHARACTER_ANIMATION_HANDLERS),
+    ],
+)
+def test_round_three_pipeline_registry_covers_manifest_stages(manifest_name: str, registry: dict[str, Any]) -> None:
+    manifest = load_manifest(ROOT / "pipeline_defs" / f"{manifest_name}.yaml")
+    assert [stage.name for stage in manifest.stages] == list(registry)
+
+
+@pytest.mark.parametrize(("handler", "key"), ROUND_THREE, ids=ROUND_THREE_IDS)
+def test_round_three_handler_on_empty_checkpoint(handler: Handler, key: str) -> None:
+    res = handler(Checkpoint(stage="empty"))
+    assert isinstance(res, StageResult), handler.__name__
+    assert res.data is not None and key in res.data, handler.__name__
+
+
+@pytest.mark.parametrize(("handler", "key"), ROUND_THREE, ids=ROUND_THREE_IDS)
+def test_round_three_handler_survives_garbage(handler: Handler, key: str) -> None:
+    res = handler(Checkpoint(stage="garbage", data=dict(GARBAGE_ROUND_THREE)))
+    assert isinstance(res, StageResult), handler.__name__
+    assert res.data is not None and key in res.data, handler.__name__
+
+
+# --- ANALYSIS ---
+
+
+def test_analysis_handler_scenes_detects_real_media(media: dict[str, Path]) -> None:
+    cp = Checkpoint(stage="scenes", data={"source": str(media["clip"])})
+    res = analyze_scenes_handler(cp)
+    assert res.ok
+    scenes = cp.data["scenes"]
+    assert scenes["source"] == str(media["clip"])
+    assert scenes["count"] == len(scenes["scenes"])
+    assert scenes["threshold"] == 0.3
+
+
+def test_analysis_handler_scenes_keeps_the_supplied_plan_without_a_source() -> None:
+    cp = Checkpoint(stage="scenes", data={"scenes": {"scenes": [{"start": 0.0, "end": 2.0}]}})
+    res = analyze_scenes_handler(cp)
+    assert res.ok
+    assert cp.data["scenes"] == {"count": 1, "scenes": [{"start": 0.0, "end": 2.0}]}
+
+
+def test_analysis_handler_audio_measures_real_media(media: dict[str, Path]) -> None:
+    cp = Checkpoint(stage="audio_analysis", data={"source": str(media["tone"])})
+    res = analyze_audio_handler(cp)
+    assert res.ok
+    audio = cp.data["audio_analysis"]
+    assert audio["ok"] is True and audio["lufs"] is not None and audio["lufs"] < 0
+    assert audio["silence_ratio"] >= 0.0 and audio["source"] == str(media["tone"])
+
+
+def test_analysis_handler_audio_defaults_without_a_source() -> None:
+    cp = Checkpoint(stage="audio_analysis", data={"source": 42})
+    res = analyze_audio_handler(cp)
+    assert res.ok
+    audio = cp.data["audio_analysis"]
+    assert audio["ok"] is False and audio["lufs"] is None and audio["source"] is None
+    assert audio["errors"] == ["no source"]
+
+
+def test_analysis_handler_pacing_reads_scene_spans() -> None:
+    cp = Checkpoint(
+        stage="pacing",
+        data={"scenes": {"scenes": [{"start": 0.0, "end": 2.0}, {"start": 2.0, "end": 5.0}]}},
+    )
+    res = analyze_pacing_handler(cp)
+    assert res.ok
+    pacing = cp.data["pacing"]
+    assert pacing["shots"] == 2 and pacing["avg_shot_s"] == 2.5 and pacing["rhythm"] == "medium"
+    assert pacing["issues"] == []
+
+
+def test_analysis_handler_pacing_defaults_to_no_shots() -> None:
+    res = analyze_pacing_handler(Checkpoint(stage="pacing"))
+    assert res.ok and res.data is not None
+    assert res.data["pacing"]["shots"] == 0 and res.data["pacing"]["rhythm"] == "unknown"
+    assert res.data["pacing"]["issues"] == ["no shots"]
+
+
+# --- POLISH ---
+
+
+def test_polish_handler_audio_mix_uses_loudness_and_ducking() -> None:
+    cp = Checkpoint(
+        stage="audio_mix",
+        data={
+            "platform": "tiktok",
+            "audio_tracks": [{"path": "vo.wav"}, {"path": "music.wav", "duck_under": "vo", "gain_db": -6}],
+        },
+    )
+    res = audio_mix_handler(cp)
+    assert res.ok
+    mix = cp.data["audio_mix"]
+    assert mix["tracks"] == 2 and "sidechaincompress" in mix["filter"]
+    assert mix["loudness"]["profile"] == "tiktok"
+    assert mix["loudness"]["filter"].startswith("loudnorm=")
+    assert mix["loudness"]["errors"] == [] and mix["errors"] == []
+
+
+def test_polish_handler_audio_mix_survives_bad_tracks() -> None:
+    cp = Checkpoint(
+        stage="audio_mix",
+        data={"audio_tracks": [None, {"path": 5, "gain_db": "loud", "duck_under": 7}]},
+    )
+    res = audio_mix_handler(cp)
+    assert res.ok
+    mix = cp.data["audio_mix"]
+    assert mix["tracks"] == 1 and mix["errors"] == ["track 0: not a mapping"]
+    assert "amix" in mix["filter"]
+
+
+def test_polish_handler_silence_cut_plans_captions_poster_and_qc() -> None:
+    cp = Checkpoint(
+        stage="silence_cut",
+        data={"duration_s": 6.0, "silence_intervals": [{"start": 1.0, "end": 2.0}]},
+    )
+    res = silence_cut_handler(cp)
+    assert res.ok
+    section = cp.data["silence_cut"]
+    assert section["kept_ranges"] == [(0.0, 1.0), (2.0, 6.0)]
+    assert section["kept_s"] == 5.0 and section["removed_s"] == 1.0 and section["cuts"] == 1
+    assert section["captions"]["style"] == "karaoke"
+    assert section["captions"]["ass_header"].startswith("Style: karaoke,")
+    assert section["thumbnail"]["candidates"]
+    assert section["qc"]["level"] in {"low", "medium", "high", "critical"}
+
+
+def test_polish_handler_reframe_matches_colour() -> None:
+    cp = Checkpoint(
+        stage="reframe",
+        data={
+            "src_width": 1920,
+            "src_height": 1080,
+            "dst_width": 1080,
+            "dst_height": 1920,
+            "source_stats": {"mean_r": 90, "mean_g": 80, "mean_b": 70, "mean_luma": 82, "std_luma": 10},
+            "reference_stats": {"mean_r": 100, "mean_g": 90, "mean_b": 80, "mean_luma": 92, "std_luma": 12},
+        },
+    )
+    res = reframe_handler(cp)
+    assert res.ok
+    section = cp.data["reframe"]
+    assert section["src"] == [1920, 1080] and section["dst"] == [1080, 1920]
+    assert section["ffmpeg_crop"].startswith("crop=")
+    assert section["color"]["match"]["r"] > 1.0
+    assert section["color"]["filter"].startswith("colorbalance=")
+    assert section["color"]["summary"].startswith("color match:")
+
+
+def test_polish_handler_silence_cut_detects_from_real_media(media: dict[str, Path]) -> None:
+    cp = Checkpoint(stage="silence_cut", data={"source": str(media["clip"]), "duration_s": 1.0})
+    res = silence_cut_handler(cp)
+    assert res.ok
+    section = cp.data["silence_cut"]
+    assert all(item["end"] > item["start"] for item in section["intervals"])
+    assert section["kept_ranges"]
+
+
+# --- AVATAR ---
+
+
+def test_avatar_handler_select_validates_the_model() -> None:
+    cp = Checkpoint(stage="avatar_select", data={"avatar_id": "a1", "provider": "heygen", "voice_id": "v1"})
+    res = avatar_select_handler(cp)
+    assert res.ok
+    avatar = cp.data["avatar"]
+    assert avatar["id"] == "a1" and avatar["provider"] == "heygen" and avatar["voice_id"] == "v1"
+    assert avatar["valid"] is True and avatar["errors"] == []
+
+
+def test_avatar_handler_script_uses_supplied_lines() -> None:
+    cp = Checkpoint(stage="script", data={"script": {"lines": ["one", "two"]}})
+    res = avatar_script_handler(cp)
+    assert res.ok
+    assert cp.data["script"]["lines"] == ["one", "two"]
+    assert cp.data["script"]["word_count"] == 2 and cp.data["script"]["source"] == "checkpoint"
+
+
+def test_avatar_handler_voice_derives_clips_from_script_lines() -> None:
+    cp = Checkpoint(stage="voice", data={"script": {"lines": ["hello world", "bye"]}, "avatar": {"voice_id": "v1"}})
+    res = avatar_voice_handler(cp)
+    assert res.ok
+    voice = cp.data["voice"]
+    assert voice["clips"] == ["vo_0.wav", "vo_1.wav"]
+    assert [segment["text"] for segment in voice["segments"]] == ["hello world", "bye"]
+    assert voice["voice_id"] == "v1" and voice["words"] == 3 and voice["dry_run"] is True
+
+
+def test_avatar_handler_lipsync_validates_the_plan() -> None:
+    cp = Checkpoint(
+        stage="lip_sync",
+        data={"avatar": {"id": "a1"}, "voice": {"clips": ["vo_0.wav"], "words": 2}, "fps": 25},
+    )
+    res = avatar_lipsync_handler(cp)
+    assert res.ok
+    plan = cp.data["lip_sync"]
+    assert plan["avatar_id"] == "a1" and plan["audio_asset"] == "vo_0.wav"
+    assert plan["end_f"] == 25 and plan["duration_s"] == 1.0
+    assert plan["valid"] is True and plan["errors"] == []
+
+
+def test_avatar_handler_compose_dry_runs_without_media() -> None:
+    cp = Checkpoint(
+        stage="compose",
+        data={"script": {"lines": ["hello world"]}, "avatar": {"id": "a1"}, "lip_sync": {"duration_s": 1.0}},
+    )
+    res = avatar_compose_handler(cp)
+    assert res.ok and "no media rendered" in res.message
+    compose = cp.data["compose"]
+    assert compose["rendered"] is False and compose["files"] == []
+    assert compose["dry_run"] is True and compose["reason"] == "no avatar or voice media"
+    assert compose["timeline"]["layers"][1]["source"]["kind"] == "text"
+
+
+def test_avatar_handler_compose_renders_when_voice_exists(media: dict[str, Path], tmp_path: Path) -> None:
+    cp = Checkpoint(
+        stage="compose",
+        data={
+            "script": {"lines": ["hello world"]},
+            "avatar": {"id": "a1"},
+            "voice": {"clips": [str(media["tone"])]},
+            "lip_sync": {"duration_s": 1.0},
+            "fps": 10,
+            "width": 320,
+            "height": 180,
+            "out_dir": str(tmp_path),
+        },
+    )
+    res = avatar_compose_handler(cp)
+    assert res.ok, res.message
+    compose = cp.data["compose"]
+    assert compose["rendered"] is True and compose["dry_run"] is False
+    assert Path(compose["output_path"]).is_file()
+    assert compose["timeline"]["audio"][0]["role"] == "voice"
+
+
+def test_avatar_handler_artifact_registry_substitutes_real_handlers() -> None:
+    cp = Checkpoint(stage="avatar_select", data={"avatar_id": "a1", "provider": "heygen"})
+    res = avatar_select_handler2(cp)
+    assert res.ok and cp.data["avatar"]["valid"] is True
+    cp = Checkpoint(stage="voice", data={"script": {"lines": ["hi"]}})
+    avatar_voice_handler2(cp)
+    assert cp.data["voice"]["clips"] == ["vo_0.wav"]
+    cp = Checkpoint(stage="lip_sync", data={"avatar": {"id": "a1"}, "voice": {"clips": ["vo.wav"]}})
+    assert avatar_lipsync_handler2(cp).ok
+    cp = Checkpoint(stage="compose")
+    assert avatar_compose_handler2(cp).ok
+
+
+def test_avatar_handler_compose_renders_a_presenter_image(media: dict[str, Path], tmp_path: Path) -> None:
+    cp = Checkpoint(
+        stage="compose",
+        data={
+            "avatar": {"id": "a1", "image_asset": str(media["head"])},
+            "lip_sync": {"duration_s": 0.5},
+            "fps": 10,
+            "width": 320,
+            "height": 180,
+            "out_dir": str(tmp_path / "avatar_image"),
+        },
+    )
+    res = avatar_compose_handler(cp)
+    assert res.ok, res.message
+    compose = cp.data["compose"]
+    assert compose["rendered"] is True and compose["dry_run"] is False
+    assert compose["timeline"]["layers"][1]["source"]["kind"] == "image"
+
+
+# --- CHARACTER ---
+
+
+def test_character_handler_design_artifact() -> None:
+    cp = Checkpoint(
+        stage="design",
+        data={
+            "character_id": "c1",
+            "character_name": "Hero",
+            "palette": ["#fff000"],
+            "proportions": {"head": 1.2, "arm": -1},
+        },
+    )
+    res = character_design_handler(cp)
+    assert res.ok
+    design = cp.data["character_design"]
+    assert design["id"] == "c1" and design["name"] == "Hero"
+    assert design["palette"] == ["#fff000"] and design["proportions"] == {"head": 1.2}
+    assert design["valid"] is True and design["errors"] == []
+    assert design["height_px"] == 512 and design["sheet"] == "c1_sheet.svg"
+
+
+def test_character_handler_rig_poses_actions_and_qa() -> None:
+    cp = Checkpoint(stage="design", data={"character_id": "c1", "fps": 24})
+    assert character_design_handler(cp).ok
+    assert character_rig_handler(cp).ok
+    assert character_poses_handler(cp).ok
+    assert character_actions_handler(cp).ok
+    assert character_qa_handler(cp).ok
+    rig = cp.data["rig"]
+    assert [part["name"] for part in rig["parts"]] == ["root", "torso", "head", "arm_l", "arm_r"]
+    assert rig["views"] == ["front"] and rig["errors"] == []
+    assert [pose["name"] for pose in cp.data["poses"]["poses"]] == ["idle", "walk", "wave"]
+    assert cp.data["actions"]["total_duration_f"] == 3 * 24
+    assert cp.data["character_qa"]["verdict"] == "pass"
+
+
+def test_character_handler_qa_reports_missing_artifacts() -> None:
+    res = character_qa_handler(Checkpoint(stage="qa"))
+    assert res.ok is False and res.data is not None
+    qa = res.data["character_qa"]
+    assert qa["verdict"] == "fail" and "no character artifacts to review" in qa["issues"]
+
+
+def test_character_handler_bad_rig_parts_validate_honestly() -> None:
+    cp = Checkpoint(stage="rig", data={"rig_parts": [{"name": "arm", "parent": "missing"}]})
+    res = character_rig_handler(cp)
+    assert res.ok is False
+    assert cp.data["rig"]["errors"] == ["unknown parent 'missing' for part 'arm'"]
+
+
+# --- CHARACTER_ANIMATION ---
+
+
+def test_character_animation_handler_design_and_rig_artifacts() -> None:
+    cp = Checkpoint(stage="character_design", data={"character": "hero"})
+    assert character_animation_design_handler(cp).ok
+    assert cp.data["character_design"]["name"] == "hero"
+    assert cp.data["character_design"]["sheet"] == "c1_sheet.svg"
+    assert character_animation_rig_handler(cp).ok
+    assert cp.data["rig_plan"]["rig"] == "svg_rig" and cp.data["rig_plan"]["bones"] == 5
+    assert cp.data["rig_plan"]["valid"] is True
+
+
+def test_character_animation_handler_scene_plan_and_assets() -> None:
+    cp = Checkpoint(
+        stage="scene_plan",
+        data={
+            "fps": 10,
+            "scene_plan": {"scenes": [{"id": 1, "action": "wave", "start_f": 0, "end_f": 20}]},
+        },
+    )
+    assert character_animation_design_handler(cp).ok
+    assert character_animation_rig_handler(cp).ok
+    assert character_animation_scene_handler(cp).ok
+    assert cp.data["scene_plan"]["scenes"] == [
+        {"id": 1, "action": "wave", "start_f": 0, "end_f": 20, "duration_s": 2.0}
+    ]
+    assert character_animation_assets_handler(cp).ok
+    asset = cp.data["assets"][0]
+    assert asset["scene"] == 1 and asset["pose"] == "wave" and asset["rig"] == "c1_rig.svg"
+    assert asset["joints"]["arm_r"] == [0.73, 0.5]
+
+
+def test_character_animation_handler_compose_builds_transform_tracks_and_dry_runs() -> None:
+    cp = Checkpoint(stage="compose", data={"fps": 10, "width": 320, "height": 180})
+    character_animation_design_handler(cp)
+    character_animation_rig_handler(cp)
+    character_animation_scene_handler(cp)
+    character_animation_assets_handler(cp)
+    res = character_animation_compose_handler(cp)
+    assert res.ok and "no media rendered" in res.message
+    compose = cp.data["compose"]
+    assert compose["rendered"] is False and compose["dry_run"] is True
+    assert compose["reason"] == "no out_dir"
+    assert [track["errors"] for track in compose["tracks"]] == [[], []]
+    first = compose["tracks"][0]
+    assert set(first["track"]) == {"opacity", "y", "rotation"}
+    assert first["track"]["opacity"][-1]["value"] == 1.0
+    assert compose["timeline"]["layers"][1]["keyframes"]
+
+
+def test_character_animation_handler_compose_renders_with_out_dir(tmp_path: Path) -> None:
+    cp = Checkpoint(stage="compose", data={"fps": 10, "width": 320, "height": 180, "out_dir": str(tmp_path)})
+    character_animation_design_handler(cp)
+    character_animation_rig_handler(cp)
+    character_animation_scene_handler(cp)
+    character_animation_assets_handler(cp)
+    res = character_animation_compose_handler(cp)
+    assert res.ok, res.message
+    compose = cp.data["compose"]
+    assert compose["rendered"] is True and compose["dry_run"] is False
+    assert Path(compose["output_path"]).is_file()

@@ -59,6 +59,7 @@ REMAINING_TOOL_NAMES = frozenset(
         "finish_silence_cut",
         "frame_protocol_parse",
         "gpu_info",
+        "image_generate",
         "interchange_edl",
         "interchange_fcpxml",
         "keyframes_evaluate",
@@ -82,6 +83,7 @@ REMAINING_TOOL_NAMES = frozenset(
         "plugin_discover",
         "profile_get",
         "provider_contracts",
+        "provider_engine_status",
         "proxy_media_plan",
         "proxy_plan",
         "publish_chapters",
@@ -133,7 +135,7 @@ async def call(c: Client, tool: str, **args: Any) -> Any:
 async def test_tools_end_to_end(svc: Service, media: dict[str, Path]) -> None:
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         names = {t.name for t in (await c.list_tools()).tools}
-        assert len(names) == 151
+        assert len(names) == 153
         assert {"render", "tts", "function_run", "catalog_get", "film_parse", "profile_list", "corpus_search"} <= names
         assert {"stage_skill_parse", "library_scan", "action_timeline", "checkpoint_status"} <= names
         assert names >= REMAINING_TOOL_NAMES
