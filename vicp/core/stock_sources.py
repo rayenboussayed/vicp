@@ -1,4 +1,13 @@
-"""Stock sources (OpenMontage): 17 free archives metadata."""
+"""Stock sources (OpenMontage): 17 free archives metadata.
+
+Verified 2026-12-09: NOAA's Digital Photo Library (noaa.gov/digital-collections)
+is behind AWS WAF and refuses scripted requests, so ``stock_fetch.noaa_search``
+reads NOAA Ocean Exploration's keyless WordPress media API
+(oceanexplorer.noaa.gov/wp-json/wp/v2/media) instead. JAXA keeps its catalog
+entry only: the JAXA Digital Archives is HTML-only, and G-Portal's CSW GET
+returns JSON but has no free-text parameter (the filter-capable POST is
+WAF-blocked), so there is no ``jaxa_search`` client.
+"""
 
 from __future__ import annotations
 

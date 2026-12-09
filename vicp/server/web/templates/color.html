@@ -73,6 +73,41 @@
       <ul id="lut-list" class="flex flex-col gap-1" aria-label="Available LUTs"></ul>
       <p id="lut-empty" class="text-sm opacity-60" hidden>No LUT files found.</p>
     </section>
+    <section class="rounded border border-base-300 p-2 space-y-2" aria-labelledby="wheels-title">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 id="wheels-title" class="text-xs uppercase opacity-60">Colour wheels</h2>
+        <button type="button" id="wheels-apply" class="btn btn-xs btn-primary">Apply wheels</button>
+      </div>
+      <p class="text-xs opacity-70">Drag a wheel, or focus one and use the arrow keys, to tint each tonal band. Applies to the image path above.</p>
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div class="space-y-1" role="group" aria-labelledby="wheel-lift-label">
+          <span id="wheel-lift-label" class="label">Lift</span>
+          <canvas id="wheel-lift" class="aspect-square w-full max-w-40 cursor-crosshair touch-none rounded-full border border-base-300" width="200" height="200" tabindex="0" role="slider" aria-labelledby="wheel-lift-label" aria-valuemin="0" aria-valuemax="360" aria-valuenow="0" aria-valuetext="hue 0 degrees, saturation 0 percent"></canvas>
+          <p class="flex items-center gap-1 text-xs opacity-70" aria-hidden="true">
+            <span id="wheel-lift-swatch" class="inline-block h-3 w-3 rounded-full border border-base-300 bg-white"></span>
+            <span id="wheel-lift-value">hue 0° · sat 0%</span>
+          </p>
+        </div>
+        <div class="space-y-1" role="group" aria-labelledby="wheel-gamma-label">
+          <span id="wheel-gamma-label" class="label">Gamma</span>
+          <canvas id="wheel-gamma" class="aspect-square w-full max-w-40 cursor-crosshair touch-none rounded-full border border-base-300" width="200" height="200" tabindex="0" role="slider" aria-labelledby="wheel-gamma-label" aria-valuemin="0" aria-valuemax="360" aria-valuenow="0" aria-valuetext="hue 0 degrees, saturation 0 percent"></canvas>
+          <p class="flex items-center gap-1 text-xs opacity-70" aria-hidden="true">
+            <span id="wheel-gamma-swatch" class="inline-block h-3 w-3 rounded-full border border-base-300 bg-white"></span>
+            <span id="wheel-gamma-value">hue 0° · sat 0%</span>
+          </p>
+        </div>
+        <div class="space-y-1" role="group" aria-labelledby="wheel-gain-label">
+          <span id="wheel-gain-label" class="label">Gain</span>
+          <canvas id="wheel-gain" class="aspect-square w-full max-w-40 cursor-crosshair touch-none rounded-full border border-base-300" width="200" height="200" tabindex="0" role="slider" aria-labelledby="wheel-gain-label" aria-valuemin="0" aria-valuemax="360" aria-valuenow="0" aria-valuetext="hue 0 degrees, saturation 0 percent"></canvas>
+          <p class="flex items-center gap-1 text-xs opacity-70" aria-hidden="true">
+            <span id="wheel-gain-swatch" class="inline-block h-3 w-3 rounded-full border border-base-300 bg-white"></span>
+            <span id="wheel-gain-value">hue 0° · sat 0%</span>
+          </p>
+        </div>
+      </div>
+      <p id="wheels-status" class="min-h-4 text-xs" role="status" aria-live="polite">Wheels are neutral. Pick a tint and apply.</p>
+      <img id="wheels-result" class="max-h-80 rounded border border-base-300" alt="Image graded with the colour wheels" hidden />
+    </section>
   </div>
   <pre id="out" class="text-xs bg-base-200 p-2 rounded mt-2"></pre>
 </section>
@@ -142,4 +177,5 @@ async function applyCurve() {
 async function loadImage() { await runScopes(); }
 </script>
 <script src="/static/color_compare.js" defer></script>
+<script src="/static/color_wheels.js" defer></script>
 {% endblock %}

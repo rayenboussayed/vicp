@@ -1,6 +1,6 @@
 """Stock fetching (OpenMontage #47/#49) for NASA, Wikimedia Commons, Openverse,
-Internet Archive, LOC, the Met, ESA, Dareful, Coverr, Pond5, NARA, Pexels, Pixabay
-and Unsplash.
+Internet Archive, LOC, the Met, ESA, NOAA, Dareful, Coverr, Pond5, NARA, Pexels,
+Pixabay and Unsplash.
 
 HTTP goes through httpx with a short timeout, a User-Agent and a hard size cap on
 downloads. Real network access is opt-in via ``VICP_STOCK_LIVE=1`` so tests and
@@ -55,6 +55,8 @@ _ESA_SEARCH = "https://www.esa.int/api/search"
 _ESA_KINDS = {"image": "images", "video": "videos", "audio": "audios"}
 # Dareful runs on WordPress, whose public REST media collection is keyless and allows search.
 _DAREFUL_API = "https://dareful.com/wp-json/wp/v2/media"
+# NOAA Ocean Exploration also runs on WordPress; NOAA's photo library (noaa.gov) is WAF-blocked.
+_NOAA_API = "https://oceanexplorer.noaa.gov/wp-json/wp/v2/media"
 # Coverr's Free Videos API: /videos for clips, /audios for royalty-free music.
 _COVERR_API = "https://api.coverr.co"
 _COVERR_ENDPOINTS = {"video": "videos", "audio": "audios"}
@@ -622,6 +624,56 @@ def dareful_fetch(
     return download(url, dest, max_bytes, transport=transport)
 
 
+def noaa_search(
+    query: str,
+    limit: int = 10,
+    media_type: str = "image",
+    *,
+    transport: httpx.BaseTransport | None = None,
+) -> list[StockHit]:
+    """Search NOAA Ocean Exploration's public media library (no key).
+
+    NOAA's Digital Photo Library (noaa.gov/digital-collections) sits behind AWS WAF
+    and refuses scripted requests, but NOAA Ocean Exploration runs on WordPress,
+    whose REST media collection is keyless and searchable. ``media_type`` is passed
+    through when it is ``image``, ``video`` or ``audio``.
+    """
+    params: dict[str, str] = {
+        "search": query,
+        "per_page": str(max(1, min(limit, 100))),
+        "_fields": "id,title,source_url,media_type,mime_type,filesize,media_details",
+    }
+    if media_type in {"image", "video", "audio"}:
+        params["media_type"] = media_type
+    data = _get_json(f"{_NOAA_API}?{urllib.parse.urlencode(params)}", transport)
+    if not isinstance(data, list):
+        return []
+    hits: list[StockHit] = []
+    for item in data[:limit]:
+        if not isinstance(item, dict) or not item.get("source_url"):
+            continue
+        details = item.get("media_details")
+        sizes = details.get("sizes") if isinstance(details, dict) else None
+        thumb = ""
+        for name in ("medium", "thumbnail"):
+            size = (sizes or {}).get(name) if isinstance(sizes, dict) else None
+            if isinstance(size, dict) and size.get("source_url"):
+                thumb = str(size["source_url"])
+                break
+        title = item.get("title")
+        hits.append(
+            StockHit(
+                source="noaa",
+                title=str((title.get("rendered") if isinstance(title, dict) else title) or ""),
+                url=str(item["source_url"]),
+                thumb=thumb or None,
+                license="Public Domain (NOAA; check credit)",
+                extra={"id": item.get("id"), "media_type": item.get("media_type"), "mime_type": item.get("mime_type")},
+            )
+        )
+    return hits
+
+
 def coverr_search(
     query: str,
     limit: int = 10,
@@ -988,6 +1040,7 @@ def search_all(query: str, limit: int = 10) -> list[StockHit]:
     hits += loc_search(query, limit)
     hits += met_search(query, limit)
     hits += esa_search(query, limit)
+    hits += noaa_search(query, limit)
     hits += dareful_search(query, limit)
     hits += coverr_search(query, limit)
     hits += pond5_search(query, limit)

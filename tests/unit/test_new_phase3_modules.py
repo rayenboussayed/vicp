@@ -653,8 +653,10 @@ def test_reframe_plan_with_faces_keeps_size_and_moves() -> None:
 
 
 def test_playback_transform() -> None:
-    ct = ClipTransform(speed=2.0, reverse=True)
-    assert "areverse" in ct.ffmpeg_atempo()
+    from vicp.core.schemas import VideoSource
+
+    ct = ClipTransform.from_source(VideoSource(asset="clip.mp4", speed=2.0, reverse=True))
+    assert ct.ffmpeg_atempo() == "areverse,atempo=2"
     assert ct.to_dict()["reverse"] is True
 
 
@@ -2723,6 +2725,74 @@ def test_stock_dareful_search_and_fetch(monkeypatch: pytest.MonkeyPatch, tmp_pat
     }
 
 
+def test_stock_noaa_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from vicp.core.stock_fetch import LIVE_ENV, noaa_search
+
+    monkeypatch.delenv(LIVE_ENV, raising=False)
+    calls: list[httpx.Request] = []
+    offline = httpx.MockTransport(lambda request: calls.append(request) or httpx.Response(200, json=[]))
+    assert noaa_search("coral", 2, transport=offline) == []
+    assert calls == []
+
+    monkeypatch.setenv(LIVE_ENV, "1")
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["ua"] = request.headers.get("user-agent", "")
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "id": 1,
+                    "title": {"rendered": "Coral Reef"},
+                    "source_url": "https://oceanexplorer.noaa.gov/uploads/coral.jpg",
+                    "media_type": "image",
+                    "mime_type": "image/jpeg",
+                    "media_details": {
+                        "sizes": {"medium": {"source_url": "https://oceanexplorer.noaa.gov/uploads/coral-800.jpg"}}
+                    },
+                },
+                {"id": 2, "title": "Plain", "source_url": "https://oceanexplorer.noaa.gov/uploads/plain.jpg"},
+                {"id": 3, "title": {"rendered": "No url"}},
+                "junk",
+            ],
+        )
+
+    transport = httpx.MockTransport(handler)
+    hits = noaa_search("coral reef", 3, transport=transport)
+    assert seen["url"].startswith("https://oceanexplorer.noaa.gov/wp-json/wp/v2/media?")
+    assert "search=coral+reef" in seen["url"]
+    assert "per_page=3" in seen["url"]
+    assert "media_type=image" in seen["url"]
+    assert seen["ua"].startswith("vicp/")
+    assert [h.title for h in hits] == ["Coral Reef", "Plain"]
+    assert hits[0].source == "noaa"
+    assert hits[0].url == "https://oceanexplorer.noaa.gov/uploads/coral.jpg"
+    assert hits[0].thumb == "https://oceanexplorer.noaa.gov/uploads/coral-800.jpg"
+    assert hits[0].license.startswith("Public Domain")
+    assert hits[0].extra["mime_type"] == "image/jpeg"
+    assert hits[1].thumb is None
+    noaa_search("dive", 1, "video", transport=transport)
+    assert "media_type=video" in seen["url"]
+
+
+def test_stock_noaa_empty_and_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from vicp.core.stock_fetch import LIVE_ENV, noaa_search
+
+    monkeypatch.setenv(LIVE_ENV, "1")
+    empty = httpx.MockTransport(lambda request: httpx.Response(200, json={}))
+    assert noaa_search("x", transport=empty) == []
+    failing = httpx.MockTransport(lambda request: httpx.Response(503, text="unavailable"))
+    assert noaa_search("x", transport=failing) == []
+    not_json = httpx.MockTransport(lambda request: httpx.Response(200, text="<html>"))
+    assert noaa_search("x", transport=not_json) == []
+
+
 def test_stock_nara_search(monkeypatch: pytest.MonkeyPatch) -> None:
     import httpx
 
@@ -3234,6 +3304,7 @@ def test_stock_search_all_registers_keyed_clients(monkeypatch: pytest.MonkeyPatc
     assert any(url.startswith("https://api.pexels.com/") for url in urls)
     assert any(url.startswith("https://pixabay.com/api/") for url in urls)
     assert any(url.startswith("https://api.unsplash.com/") for url in urls)
+    assert any(url.startswith("https://oceanexplorer.noaa.gov/") for url in urls)
 
 
 def test_provider_adapters_expanded() -> None:
@@ -6158,12 +6229,129 @@ def test_agent_skills() -> None:
     assert replaced in everything
     assert everything == sorted(everything, key=lambda s: (s.provider, s.name))
 
+    assert fal_skill.requires == []
     assert to_dict(replaced) == {
         "name": "video",
         "provider": provider,
         "description": "video helper v2",
         "path": "/skills/video/v2.md",
+        "requires": [],
     }
+
+
+def test_agent_skills_requires_resolution() -> None:
+    from vicp.core.agent_skills import (
+        AgentSkill,
+        list_all,
+        load_order,
+        register_skill,
+        resolve_requirements,
+        to_dict,
+    )
+
+    provider = "agent_skills_requires_provider"
+    base = register_skill("req_base", provider, "base", "/skills/base.md")
+    middle = register_skill(
+        "req_middle", provider, "middle", "/skills/middle.md", requires=["req_base", "req_base", "", 7]
+    )
+    top = register_skill("req_top", provider, "top", "/skills/top.md", requires=["req_middle", "req_base"])
+
+    # requires is parsed on registration, deduplicated, and malformed entries are dropped
+    assert base.requires == []
+    assert middle.requires == ["req_base"]
+    assert top.requires == ["req_middle", "req_base"]
+    assert to_dict(top)["requires"] == ["req_middle", "req_base"]
+
+    # dependencies come first, whatever the insertion order of the manifest
+    manifest = {(s.provider, s.name): s for s in (top, middle, base)}
+    ordered, errors = resolve_requirements(manifest)
+    assert errors == []
+    assert [s.name for s in ordered] == ["req_base", "req_middle", "req_top"]
+
+    # independent skills keep a stable name tie-break
+    tie_a = register_skill("tie_a", provider, "a", "/a")
+    tie_b = register_skill("tie_b", provider, "b", "/b")
+    tie_c = register_skill("tie_c", provider, "c", "/c", requires=["tie_b"])
+    ties = {(s.provider, s.name): s for s in (tie_c, tie_b, tie_a)}
+    assert [s.name for s in resolve_requirements(ties)[0]] == ["tie_a", "tie_b", "tie_c"]
+
+    # a missing dependency is reported, the skill itself is still returned
+    orphan = register_skill("req_orphan", provider, "orphan", "/o", requires=["req_ghost"])
+    ordered_orphan, orphan_errors = resolve_requirements({(orphan.provider, orphan.name): orphan})
+    assert [s.name for s in ordered_orphan] == ["req_orphan"]
+    assert orphan_errors == [f"missing dependency: {provider}/req_orphan requires req_ghost"]
+
+    # every cycle is named by its members (a one-skill cycle too), and a skill
+    # downstream of a cycle is returned without being blamed for it
+    cycle_a = register_skill("cycle_a", provider, "ca", "/ca", requires=["cycle_b"])
+    cycle_b = register_skill("cycle_b", provider, "cb", "/cb", requires=["cycle_a"])
+    self_cycle = register_skill("cycle_self", provider, "cs", "/cs", requires=["cycle_self"])
+    downstream = register_skill("cycle_downstream", provider, "cd", "/cd", requires=["cycle_a"])
+    cyclic = {(s.provider, s.name): s for s in (cycle_b, downstream, self_cycle, cycle_a)}
+    ordered_cycle, cycle_errors = resolve_requirements(cyclic)
+    assert sorted(s.name for s in ordered_cycle) == [
+        "cycle_a",
+        "cycle_b",
+        "cycle_downstream",
+        "cycle_self",
+    ]
+    assert len(cycle_errors) == 2
+    assert any("cycle_a" in e and "cycle_b" in e for e in cycle_errors)
+    assert any("cycle_self" in e and "cycle_downstream" not in e for e in cycle_errors)
+
+    # malformed manifest data is skipped, never raised
+    malformed = {
+        "not-a-tuple-key": base,
+        ("only-one",): base,
+        ("p", "not-a-skill"): "nope",
+        (1, "x"): base,
+        ("p", 2): base,
+        ("", "empty-provider"): base,
+        ("p", ""): base,
+        ("wrong", "key"): base,
+    }
+    assert resolve_requirements(malformed) == ([], [])
+    assert resolve_requirements([]) == ([], [])
+    weird = AgentSkill("req_weird", provider, "weird", "/w", requires=None)
+    assert resolve_requirements({(weird.provider, weird.name): weird}) == ([weird], [])
+
+    # the default registry resolves every skill exactly once
+    everything, _ = resolve_requirements()
+    assert len(everything) == len(list_all())
+    assert {(s.provider, s.name) for s in everything} == {(s.provider, s.name) for s in list_all()}
+
+    # load_order is per provider and puts dependencies first
+    order_provider = "agent_skills_load_order_provider"
+    register_skill("a_dependent", order_provider, "dependent", "/ad", requires=["z_dependency"])
+    register_skill("z_dependency", order_provider, "dependency", "/zd")
+    register_skill("m_solo", order_provider, "solo", "/ms")
+    register_skill("a_dependent", "agent_skills_load_order_other", "elsewhere", "/other")
+    assert load_order(order_provider) == ["m_solo", "z_dependency", "a_dependent"]
+    assert load_order("agent_skills_load_order_nobody") == []
+
+    # long chains stay iterative: no recursion limit
+    deep = {
+        ("deep", f"s{index:05d}"): AgentSkill(
+            f"s{index:05d}", "deep", "", "/d", requires=[f"s{index - 1:05d}"] if index else []
+        )
+        for index in range(2000)
+    }
+    ordered_deep, deep_errors = resolve_requirements(deep)
+    assert deep_errors == []
+    assert [s.name for s in ordered_deep] == [f"s{index:05d}" for index in range(2000)]
+
+    # a long ring is one cycle, still found without recursion
+    ring = {
+        ("ring", f"r{index:04d}"): AgentSkill(
+            f"r{index:04d}", "ring", "", "/r", requires=[f"r{(index - 1) % 1500:04d}"]
+        )
+        for index in range(1500)
+    }
+    ordered_ring, ring_errors = resolve_requirements(ring)
+    assert len(ordered_ring) == 1500
+    assert len(ring_errors) == 1
+    assert ring_errors[0].startswith("dependency cycle: ")
+    assert "ring/r0000" in ring_errors[0] and "ring/r1499" in ring_errors[0]
 
 
 def test_video_tags() -> None:

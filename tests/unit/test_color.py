@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import math
 
+import numpy as np
 import pytest
+from PIL import Image
 
 from vicp.core.color import Color, animated
+from vicp.core.color_scopes import ColorWheel, apply_wheels, wheel_to_rgb_offset
 from vicp.core.keyframes import Keyframe, track
 
 
@@ -170,3 +173,107 @@ def test_animated_requires_colors() -> None:
 def test_animated_rejects_non_finite_value() -> None:
     with pytest.raises(ValueError, match="finite"):
         animated([Color.black()], track("color", [Keyframe(0.0, math.nan)]))
+
+
+# ---------------------------------------------------------------------------
+# Colour wheels: ColorWheel, wheel_to_rgb_offset and the 3-wheel grade.
+# ---------------------------------------------------------------------------
+
+
+def test_neutral_wheel_has_no_offset() -> None:
+    assert wheel_to_rgb_offset(ColorWheel()) == (0.0, 0.0, 0.0)
+    assert wheel_to_rgb_offset(ColorWheel(hue=123.0, saturation=0.0)) == (0.0, 0.0, 0.0)
+
+
+@pytest.mark.parametrize("hue", [0.0, 60.0, 120.0, 180.0, 240.0, 300.0, 359.0, 360.0])
+def test_wheel_tint_is_zero_sum_and_bounded(hue: float) -> None:
+    offset = wheel_to_rgb_offset(ColorWheel(hue=hue, saturation=1.0))
+    assert sum(offset) == pytest.approx(0.0, abs=1e-9)
+    assert max(offset) <= 2 / 3 + 1e-9
+    assert min(offset) >= -2 / 3 - 1e-9
+
+
+def test_primary_hue_offsets() -> None:
+    red = wheel_to_rgb_offset(ColorWheel(hue=0.0, saturation=1.0))
+    assert red == pytest.approx((2 / 3, -1 / 3, -1 / 3))
+    assert wheel_to_rgb_offset(ColorWheel(hue=120.0, saturation=1.0)) == pytest.approx((-1 / 3, 2 / 3, -1 / 3))
+    assert wheel_to_rgb_offset(ColorWheel(hue=240.0, saturation=1.0)) == pytest.approx((-1 / 3, -1 / 3, 2 / 3))
+    # 360 is the same wheel as 0.
+    assert wheel_to_rgb_offset(ColorWheel(hue=360.0, saturation=1.0)) == pytest.approx(red)
+
+
+def test_saturation_scales_the_tint_and_lift_shifts_all_channels() -> None:
+    assert wheel_to_rgb_offset(ColorWheel(hue=0.0, saturation=0.5)) == pytest.approx((1 / 3, -1 / 6, -1 / 6))
+    assert wheel_to_rgb_offset(ColorWheel(hue=0.0, saturation=0.0, lift=0.25)) == pytest.approx((0.25, 0.25, 0.25))
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"hue": -1.0},
+        {"hue": 361.0},
+        {"saturation": 1.5},
+        {"saturation": -0.1},
+        {"lift": 1.5},
+        {"lift": -1.5},
+    ],
+)
+def test_wheel_range_validation(values: dict[str, float]) -> None:
+    with pytest.raises(ValueError, match=r"\["):
+        ColorWheel(**values)
+
+
+@pytest.mark.parametrize("values", [{"hue": math.nan}, {"saturation": math.inf}, {"lift": -math.inf}])
+def test_wheel_rejects_non_finite(values: dict[str, float]) -> None:
+    with pytest.raises(ValueError, match="finite"):
+        ColorWheel(**values)
+
+
+def test_apply_wheels_neutral_is_identity() -> None:
+    pixels = np.random.default_rng(7).integers(0, 256, size=(8, 6, 4), dtype=np.uint8)
+    image = Image.fromarray(pixels)
+    graded = apply_wheels(image, ColorWheel(), ColorWheel(), ColorWheel())
+    assert graded.mode == "RGBA"
+    assert graded.size == image.size
+    assert np.array_equal(np.asarray(graded), pixels)
+
+
+def test_apply_wheels_preserves_size_and_alpha() -> None:
+    image = Image.new("RGBA", (5, 3), (10, 20, 30, 77))
+    wheels = (ColorWheel(hue=0.0, saturation=1.0), ColorWheel(lift=0.2), ColorWheel(hue=200.0, saturation=0.5))
+    graded = apply_wheels(image, *wheels)
+    assert graded.mode == "RGBA"
+    assert graded.size == (5, 3)
+    assert np.asarray(graded)[..., 3].tolist() == [[77] * 5] * 3
+    assert graded.getpixel((0, 0))[:3] != (10, 20, 30)
+
+
+def test_apply_wheels_rgb_in_rgb_out() -> None:
+    graded = apply_wheels(Image.new("RGB", (2, 2), (40, 50, 60)), ColorWheel(), ColorWheel(), ColorWheel())
+    assert graded.mode == "RGB"
+    assert graded.size == (2, 2)
+
+
+def test_lift_wheel_shifts_shadows_more_than_highlights() -> None:
+    wheel = ColorWheel(hue=0.0, saturation=1.0)
+    dark = np.asarray(apply_wheels(Image.new("RGB", (1, 1), (0, 0, 0)), wheel, ColorWheel(), ColorWheel()))[0, 0]
+    white = np.asarray(apply_wheels(Image.new("RGB", (1, 1), (255, 255, 255)), wheel, ColorWheel(), ColorWheel()))[0, 0]
+    assert int(dark[0]) > 100  # red is added to black
+    assert int(dark[1]) == 0
+    assert int(dark[2]) == 0
+    assert tuple(int(v) for v in white) == (255, 255, 255)  # white does not move
+
+
+def test_gamma_wheel_brightens_its_hue_midtones() -> None:
+    mid = Image.new("RGB", (1, 1), (128, 128, 128))
+    graded = np.asarray(apply_wheels(mid, ColorWheel(), ColorWheel(hue=120.0, saturation=1.0), ColorWheel()))[0, 0]
+    assert int(graded[1]) > 128
+    assert int(graded[0]) < 128
+    assert int(graded[2]) < 128
+
+
+def test_gain_wheel_scales_its_hue_highlights() -> None:
+    light = Image.new("RGB", (1, 1), (200, 200, 200))
+    graded = np.asarray(apply_wheels(light, ColorWheel(), ColorWheel(), ColorWheel(hue=240.0, saturation=1.0)))[0, 0]
+    assert int(graded[2]) > 200
+    assert int(graded[0]) < 200

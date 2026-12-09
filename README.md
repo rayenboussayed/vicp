@@ -168,6 +168,21 @@ pytest --cov                   # 100% line and branch coverage, child processes 
 ruff check src tests && mypy src   # strict
 ```
 
+### `make help`
+
+The `Makefile` wraps the commands above; `make help` lists every target.
+
+```bash
+make install   # pip install -e ".[dev]"
+make lint      # ruff check vicp tests
+make check     # lint + typecheck + deadcode + deps + imports + test-unit
+make test      # pytest -m "not models"
+make cov       # pytest --cov (100% line and branch)
+make build     # python -m build (wheel and sdist in dist/)
+make serve     # vicp serve
+make docker-up # docker compose up -d
+```
+
 ## Compatibility notes (found while building this)
 
 - MoviePy 2.2.1 requires `pillow<12`; Pillow is pinned to 11.3 until MoviePy lifts the cap. The code already avoids

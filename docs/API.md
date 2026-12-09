@@ -141,6 +141,29 @@ Inspect Film
 | `200` | Successful Response | map<string, any> |
 | `422` | Validation Error | HTTPValidationError |
 
+### `POST /api/editors/canvas/to-timeline`
+
+Canvas To Timeline Endpoint
+
+Apply a canvas board to a Timeline; ``errors`` lists what the board had to repair.
+
+**Request body** (required, `application/json`) - `TimelineBoardBody`
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `nodes` | array<map<string, any>> | no | `[]` | - |
+| `wires` | array<map<string, any>> | no | `[]` | - |
+| `fps` | integer | no | `30` | - |
+| `width` | integer | no | `1920` | - |
+| `height` | integer | no | `1080` | - |
+
+**Responses**
+
+| Status | Description | Schema |
+| --- | --- | --- |
+| `200` | Successful Response | map<string, any> |
+| `422` | Validation Error | HTTPValidationError |
+
 ## color
 
 ### `POST /api/color/color/rgba`
@@ -175,6 +198,28 @@ Inspect Lut
 | Status | Description | Schema |
 | --- | --- | --- |
 | `200` | Successful Response | map<string, any> |
+| `422` | Validation Error | HTTPValidationError |
+
+### `POST /api/editors/color/wheels`
+
+Wheels Endpoint
+
+Grade the image at ``path`` with the three wheels and return it as a PNG.
+
+**Request body** (required, `application/json`) - `WheelsBody`
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `path` | string | yes | - | - |
+| `lift` | WheelBody | no | - | - |
+| `gamma` | WheelBody | no | - | - |
+| `gain` | WheelBody | no | - | - |
+
+**Responses**
+
+| Status | Description | Schema |
+| --- | --- | --- |
+| `200` | Successful Response | any |
 | `422` | Validation Error | HTTPValidationError |
 
 ## corpus

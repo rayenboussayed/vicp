@@ -1,7 +1,8 @@
-"""Color scopes: histogram, waveform, vectorscope, curves (OpenFilm #43)."""
+"""Color scopes: histogram, waveform, vectorscope, curves, wheels (OpenFilm #43)."""
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -105,3 +106,104 @@ def apply_curve(path: str, output: str, points: list[tuple[float, float]]) -> di
     out = np.stack([np.take(np.array(lut), arr[..., c]) for c in range(3)], axis=-1).astype(np.uint8)
     Image.fromarray(out).save(output)
     return {"ok": True, "output": output, "points": points}
+
+
+@dataclass
+class ColorWheel:
+    """One colour wheel: a hue angle, a saturation radius and a level offset.
+
+    Attributes:
+        hue: The tint direction in degrees, 0 = red, 120 = green, 240 = blue.
+        saturation: How far the puck sits from the centre, 0 (neutral) to 1.
+        lift: A level offset added to every channel, -1 to 1.
+
+    Raises:
+        ValueError: A value is out of range or not a finite number.
+    """
+
+    hue: float = 0.0
+    saturation: float = 0.0
+    lift: float = 0.0
+
+    def __post_init__(self) -> None:
+        self.hue = float(self.hue)
+        self.saturation = float(self.saturation)
+        self.lift = float(self.lift)
+        for name, value in (("hue", self.hue), ("saturation", self.saturation), ("lift", self.lift)):
+            if not math.isfinite(value):
+                raise ValueError(f"{name} must be a finite number, got {value!r}")
+        if not 0.0 <= self.hue <= 360.0:
+            raise ValueError(f"hue must be in [0, 360], got {self.hue!r}")
+        if not 0.0 <= self.saturation <= 1.0:
+            raise ValueError(f"saturation must be in [0, 1], got {self.saturation!r}")
+        if not -1.0 <= self.lift <= 1.0:
+            raise ValueError(f"lift must be in [-1, 1], got {self.lift!r}")
+
+
+def _hue_rgb(hue: float) -> tuple[float, float, float]:
+    """The fully saturated, fully bright RGB for a hue angle (HSV with s = v = 1)."""
+    sector = (hue % 360.0) / 60.0
+    x = 1.0 - abs(sector % 2.0 - 1.0)
+    return [
+        (1.0, x, 0.0),
+        (x, 1.0, 0.0),
+        (0.0, 1.0, x),
+        (0.0, x, 1.0),
+        (x, 0.0, 1.0),
+        (1.0, 0.0, x),
+    ][int(sector) % 6]
+
+
+def wheel_to_rgb_offset(wheel: ColorWheel) -> tuple[float, float, float]:
+    """The wheel's RGB offset: a zero-sum colour tint plus its lift on every channel.
+
+    Hue picks the tint direction and saturation scales it; the tint always sums
+    to zero, so it shifts colour without changing overall brightness. The
+    wheel's ``lift`` is then added to all three channels equally.
+    """
+    red, green, blue = _hue_rgb(wheel.hue)
+    mean = (red + green + blue) / 3.0
+    scale = wheel.saturation
+    return (
+        (red - mean) * scale + wheel.lift,
+        (green - mean) * scale + wheel.lift,
+        (blue - mean) * scale + wheel.lift,
+    )
+
+
+def apply_wheels(
+    image: Image.Image,
+    lift_wheel: ColorWheel,
+    gamma_wheel: ColorWheel,
+    gain_wheel: ColorWheel,
+) -> Image.Image:
+    """Grade an image with three colour wheels (lift / gamma / gain).
+
+    Each wheel becomes an RGB offset with :func:`wheel_to_rgb_offset` and acts on
+    its own tonal band:
+
+    * **lift** adds to the shadows: ``v + offset * (1 - v)``, so black moves the
+      most and white does not move;
+    * **gamma** is a per-channel power: ``v ** 2 ** -offset``, so a positive
+      offset brightens the midtones;
+    * **gain** multiplies: ``v * (1 + offset)``, so a positive offset brightens
+      the highlights.
+
+    Channels are clamped to 0..1 after every band, so the result never wraps.
+    The alpha channel and the image size are preserved; an image without alpha
+    comes back as RGB.
+    """
+    rgba = np.asarray(image.convert("RGBA"), dtype=np.float32) / 255.0
+    rgb = rgba[..., :3]
+    lift = np.asarray(wheel_to_rgb_offset(lift_wheel), dtype=np.float32)
+    gamma = np.asarray(wheel_to_rgb_offset(gamma_wheel), dtype=np.float32)
+    gain = np.asarray(wheel_to_rgb_offset(gain_wheel), dtype=np.float32)
+
+    lifted = np.clip(rgb + lift * (1.0 - rgb), 0.0, 1.0)
+    exponent = np.clip(2.0 ** (-gamma), 0.25, 4.0)
+    curved = lifted**exponent
+    gained = np.clip(curved * np.clip(1.0 + gain, 0.0, 4.0), 0.0, 1.0)
+
+    graded = np.concatenate([gained, rgba[..., 3:]], axis=-1)
+    result = Image.fromarray(np.round(graded * 255.0).astype(np.uint8))
+    return result if image.mode in ("RGBA", "LA", "PA") else result.convert("RGB")

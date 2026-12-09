@@ -340,6 +340,70 @@ def test_color_page_body_renders(client: TestClient) -> None:
     assert 'id="histogram"' in r.text or "Run scopes" in r.text
 
 
+def test_color_page_renders_wheels_and_script(client: TestClient) -> None:
+    r = client.get("/ui/color")
+    assert r.status_code == 200
+    html = r.text
+    for wheel in ("lift", "gamma", "gain"):
+        assert f'id="wheel-{wheel}"' in html, wheel
+        assert f'id="wheel-{wheel}-label"' in html, wheel
+        assert f'aria-labelledby="wheel-{wheel}-label"' in html, wheel
+    assert 'id="wheels-apply"' in html
+    assert 'id="wheels-status"' in html
+    assert 'role="status"' in html
+    assert 'id="wheels-result"' in html
+    assert 'src="/static/color_wheels.js"' in html
+    # Each wheel is a slider inside a labelled group, with a spoken value.
+    assert html.count('role="slider"') >= 3
+    assert html.count('role="group"') >= 3
+    assert html.count("aria-valuetext=") >= 3
+
+
+def test_color_wheels_script_is_served_as_javascript(client: TestClient) -> None:
+    r = client.get("/static/color_wheels.js")
+    assert r.status_code == 200
+    assert "javascript" in r.headers["content-type"].lower()
+    js = r.text
+    assert "/api/editors/color/wheels" in js
+    for key in ("ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"):
+        assert key in js, key
+    assert "aria-valuetext" in js
+    assert "createConicGradient" in js
+    # Results are built with safe DOM APIs, never by injecting server strings as HTML.
+    assert "textContent" in js
+    assert "innerHTML" not in js
+
+
+def test_color_wheels_route_round_trip(client: TestClient, tmp_path: Path) -> None:
+    source = tmp_path / "source.png"
+    Image.new("RGBA", (16, 12), (100, 120, 140, 200)).save(source)
+    body = {
+        "path": str(source),
+        "lift": {"hue": 0, "saturation": 1, "lift": 0},
+        "gamma": {"hue": 120, "saturation": 0.5, "lift": 0.1},
+        "gain": {"hue": 240, "saturation": 0.5, "lift": 0},
+    }
+    r = client.post("/api/editors/color/wheels", json=body)
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "image/png"
+    with Image.open(io.BytesIO(r.content)) as graded:
+        assert graded.format == "PNG"
+        assert graded.size == (16, 12)
+        assert graded.getchannel("A").getextrema() == (200, 200)
+        red, _, blue = graded.convert("RGB").getpixel((0, 0))
+        assert red > 100  # the red lift raises red
+        assert blue < 140
+
+    missing = client.post("/api/editors/color/wheels", json={"path": str(tmp_path / "missing.png")})
+    assert missing.status_code == 404
+
+
+def test_color_wheels_reject_an_out_of_range_body(client: TestClient) -> None:
+    for bad in ({"hue": 400}, {"saturation": 2}, {"lift": -2}):
+        body = {"path": "x.png", "lift": bad}
+        assert client.post("/api/editors/color/wheels", json=body).status_code == 422, bad
+
+
 # ---------------------------------------------------------------------------
 # The Backlot SSE stream (OpenMontage audit P1 #39): push instead of a 2 s poll.
 # ---------------------------------------------------------------------------
@@ -2356,3 +2420,66 @@ def test_screening_player_script_is_served_with_fetch_markers(client: TestClient
     # The frame is drawn from a fetched blob, and nothing is injected as HTML.
     assert "createObjectURL" in js
     assert "innerHTML" not in js
+
+
+# ---------------------------------------------------------------------------
+# Applying the canvas board to a timeline (OpenFilm audit rows #21/#44).
+# ---------------------------------------------------------------------------
+
+
+def test_canvas_to_timeline_route_composes_the_board(client: TestClient) -> None:
+    r = client.post(
+        "/api/editors/canvas/to-timeline",
+        json={
+            "fps": 30,
+            "width": 1920,
+            "height": 1080,
+            "nodes": [
+                {"id": "title", "kind": "text", "text": "Hello", "x": 192, "y": 108, "start": 0, "end": 45},
+                {"id": "still", "kind": "image", "asset": "cover.png", "x": 480, "y": 216, "start": 15, "end": 60},
+            ],
+            "wires": [{"source": "title", "target": "still"}],
+        },
+    )
+    assert r.status_code == 200
+    data = r.json()
+    assert data["errors"] == []
+    timeline = data["timeline"]
+    assert timeline["fps"] == 30
+    assert (timeline["width"], timeline["height"]) == (1920, 1080)
+    assert timeline["duration_f"] == 60
+    layers = timeline["layers"]
+    assert [layer["id"] for layer in layers] == ["title", "still"]
+    assert layers[0]["source"]["kind"] == "text"
+    assert layers[0]["source"]["text"] == "Hello"
+    assert layers[1]["source"] == {"kind": "image", "asset": "cover.png"}
+    assert layers[0]["enter"] is None
+    assert layers[1]["enter"]["type"] == "fade"
+    assert layers[1]["transform"]["x"] == pytest.approx(0.25)
+    assert layers[1]["transform"]["y"] == pytest.approx(0.2)
+
+
+def test_canvas_to_timeline_route_reports_board_errors(client: TestClient) -> None:
+    r = client.post(
+        "/api/editors/canvas/to-timeline",
+        json={
+            "nodes": [{"id": "a", "start": 30, "end": 10}, {"id": "a"}],
+            "wires": [{"source": "a", "target": "ghost"}],
+        },
+    )
+    assert r.status_code == 200
+    data = r.json()
+    assert len(data["timeline"]["layers"]) == 2
+    assert "duplicate node id 'a'" in data["errors"]
+    assert "node 'a' has inverted frames: end 10 <= start 30" in data["errors"]
+    assert "wire a -> ghost: target 'ghost' is not a node" in data["errors"]
+
+
+def test_canvas_page_has_the_apply_to_timeline_action(client: TestClient) -> None:
+    html = client.get("/ui/canvas").text
+    assert 'id="board-to-timeline"' in html
+    assert 'id="node-details-timeline"' in html
+    js = client.get("/static/canvas_board.js").text
+    assert "/canvas/to-timeline" in js
+    assert "applyToTimeline" in js
+    assert "node-details-timeline" in js

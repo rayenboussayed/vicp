@@ -1,12 +1,15 @@
 /* Canvas planning board: draggable nodes, port-to-port wires, a node palette,
-   composition validation, per-node version snapshots, groups and a generate
-   action that renders text/number/data nodes to a PNG. Vanilla JS, no build step.
+   composition validation, per-node version snapshots, groups, a generate
+   action that renders text/number/data nodes to a PNG and an apply action that
+   turns the board into a timeline. Vanilla JS, no build step.
 
    The board lives in localStorage (positions, wires, text, in/out frames) and the
    Save button also writes a snapshot through the editors autosave endpoint.
    Validate posts the board to POST /api/editors/canvas/validate and shows every
    issue inline on the node it belongs to. Versions, groups and generation call the
-   canvas endpoints in vicp/server/web/editors.py; that store is process-local. */
+   canvas endpoints in vicp/server/web/editors.py; that store is process-local.
+   Apply to timeline posts the board to POST /api/editors/canvas/to-timeline (the
+   canvas router in canvas_editor.py) and shows the resulting layer count. */
 (() => {
   "use strict";
 
@@ -25,6 +28,7 @@
   const statusEl = document.getElementById("board-status");
   const outputEl = document.getElementById("out");
   const validateBtn = document.getElementById("board-validate");
+  const timelineBtn = document.getElementById("board-to-timeline");
   const clearBtn = document.getElementById("board-clear");
   const saveBtn = document.getElementById("board-save");
   const groupsLayer = document.getElementById("groups");
@@ -38,6 +42,7 @@
   const detailsAsset = document.getElementById("node-details-asset");
   const detailsImage = document.getElementById("node-details-image");
   const detailsStatus = document.getElementById("node-details-status");
+  const detailsTimeline = document.getElementById("node-details-timeline");
   const versionsDrawer = document.getElementById("versions-drawer");
   const versionsClose = document.getElementById("versions-close");
   const versionsNodeEl = document.getElementById("versions-node");
@@ -736,6 +741,43 @@
     }
   }
 
+  // -------------------------------------------------------- board to timeline
+
+  function payloadForTimeline() {
+    const meta = boardMeta();
+    return {
+      width: meta.width,
+      height: meta.height,
+      fps: meta.fps,
+      nodes: nodes.map(nodeData),
+      wires: wires.map((wire) => ({ source: wire.source, target: wire.target })),
+    };
+  }
+
+  async function applyToTimeline() {
+    if (timelineBtn) timelineBtn.disabled = true;
+    setStatus("Applying the board to a timeline…");
+    try {
+      const result = await requestJSON(`${API_BASE}/canvas/to-timeline`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payloadForTimeline()),
+      });
+      const layers =
+        result && result.timeline && Array.isArray(result.timeline.layers) ? result.timeline.layers.length : 0;
+      const errors = result && Array.isArray(result.errors) ? result.errors : [];
+      const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+      const summary = `Timeline: ${count(layers, "layer")}${errors.length ? `, ${count(errors, "error")}` : ""}.`;
+      if (detailsTimeline) detailsTimeline.textContent = summary;
+      if (outputEl) outputEl.textContent = JSON.stringify(result, null, 2);
+      setStatus(errors.length ? `${summary} ${errors.join(" · ")}` : summary, errors.length ? "warning" : "success");
+    } catch (error) {
+      setStatus(`Applying the board to a timeline failed: ${messageOf(error)}`, "error");
+    } finally {
+      if (timelineBtn) timelineBtn.disabled = false;
+    }
+  }
+
   // -------------------------------------------------------------- validation
 
   function numberOrNull(value) {
@@ -823,6 +865,7 @@
     button.addEventListener("click", () => addNode(button.dataset.addNode).textInput.focus());
   }
   validateBtn?.addEventListener("click", validateBoard);
+  timelineBtn?.addEventListener("click", () => void applyToTimeline());
   clearBtn?.addEventListener("click", () => {
     if (nodes.length && !window.confirm("Clear every node and connection on the board?")) return;
     clearBoard();

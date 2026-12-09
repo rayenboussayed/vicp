@@ -144,25 +144,22 @@ def test_composition_validate_does_not_grow_memory() -> None:
 
 
 def test_playback_clip_transform_does_not_grow_memory() -> None:
-    from vicp.core.playback import ClipTransform, VolumePoint
+    from vicp.core.playback import ClipTransform
+    from vicp.core.schemas import VideoSource
 
-    transform = ClipTransform(speed=8.0, reverse=True, volume_points=[VolumePoint(0.0, -6.0)])
+    transform = ClipTransform.from_source(VideoSource(asset="clip.mp4", speed=8.0, reverse=True))
     assert transform.ffmpeg_atempo().startswith("areverse,")  # warm-up: atempo chaining
-    assert transform.to_dict()["volume_points"] == [{"t": 0.0, "gain_db": -6.0}]
+    assert transform.to_dict()["speed"] == 8.0
 
     # Nothing at module level may keep a transform alive once the caller drops it.
-    probe = ClipTransform(speed=2.0)
+    probe = ClipTransform.from_source(VideoSource(asset="clip.mp4", speed=2.0))
     transform_ref = weakref.ref(probe)
     del probe
     gc.collect()
 
     tracemalloc.start()
     for index in range(5000):
-        built = ClipTransform(
-            speed=0.5 + index % 10,
-            reverse=index % 2 == 0,
-            volume_points=[VolumePoint(float(index % 10), -3.0)],
-        )
+        built = ClipTransform.from_source(VideoSource(asset="clip.mp4", speed=0.5 + index % 10, reverse=index % 2 == 0))
         assert "atempo=" in built.ffmpeg_atempo()
         assert built.to_dict()["speed"] == 0.5 + index % 10
     _, peak = tracemalloc.get_traced_memory()

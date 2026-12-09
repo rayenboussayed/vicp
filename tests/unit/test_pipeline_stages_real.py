@@ -37,6 +37,7 @@ from vicp.core.pipelines.handlers import (
     analyze_scenes_handler,
     animation_asset_gen_handler,
     animation_compose_handler,
+    animation_storyboard_handler,
     assets_handler,
     audio_mix_handler,
     avatar_compose_handler,
@@ -1763,3 +1764,176 @@ def test_explainer_pipeline_runs_through_to_publish(tmp_path: Path) -> None:
     assert publish["platforms"] == ["youtube"]
     assert publish["chapters"]["count"] == 2
     assert Path(publish["log_path"]).is_file()
+
+
+# --- Closings: the animation storyboard, localized TTS and screen capture use the real tools ---
+
+
+def test_animation_storyboard_handler_uses_the_real_planner() -> None:
+    cp = Checkpoint(
+        stage="storyboard",
+        data={
+            "topic": "tides",
+            "duration_s": 10.0,
+            "lines": [
+                "the moon pulls the sea",
+                "twice a day it rises",
+                "and falls back again slowly",
+                "the shore never stays still",
+                "one long endless calm rhythm",
+            ],
+            "storyboard": {"approved": False},
+        },
+    )
+    res = animation_storyboard_handler(cp)
+    assert res.ok
+    board = cp.data["storyboard"]
+    assert board["approved"] is False  # keys already on the checkpoint survive
+    assert len(board["shots"]) == 5  # one real shot per line, not the fixed three
+    assert [shot["index"] for shot in board["shots"]] == [0, 1, 2, 3, 4]
+    assert all(shot["prompt"] and shot["duration_s"] > 0 for shot in board["shots"])
+    assert board["total_s"] == pytest.approx(10.0)  # duration_s drove the pace (25 words / 10 s)
+
+
+def test_localization_tts_handler_dry_runs_without_a_local_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+    import vicp.core.pipelines.handlers as handlers_module
+
+    monkeypatch.setattr(handlers_module, "_tts_engine", lambda: None)
+    cp = Checkpoint(
+        stage="tts",
+        data={"translate": {"target": "es"}, "transcribe": {"segments": 2}, "translated_lines": ["hola", "mundo"]},
+    )
+    res = localization_tts_handler(cp)
+    assert res.ok and "no media rendered" in res.message
+    tts = cp.data["tts"]
+    assert tts["engine"] is None and tts["clips"] == []
+    assert "no local TTS engine installed" in tts["reason"]
+    assert tts["dry_run"] is True
+
+
+def test_localization_tts_handler_synthesizes_segments_into_out_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import vicp.core.engines.models as models_module
+    import vicp.core.engines.speech as speech_module
+    import vicp.core.pipelines.handlers as handlers_module
+
+    calls: list[dict[str, Any]] = []
+
+    class FakeModelManager:
+        def __init__(self, root: Path) -> None:
+            self.root = root
+
+    def fake_synthesize(models: Any, cache: Any, **kwargs: Any) -> dict[str, Any]:
+        calls.append(kwargs)
+        if kwargs["text"] == "explodes":
+            raise RuntimeError("no voice for this text")
+        if kwargs["text"] == "silent":
+            return {"model": kwargs["model"]}
+        Path(kwargs["out"]).write_bytes(b"RIFF fake wav")
+        return {"model": kwargs["model"]}
+
+    monkeypatch.setattr(handlers_module, "_tts_engine", lambda: "coqui-tts")
+    monkeypatch.setattr(models_module, "ModelManager", FakeModelManager)
+    monkeypatch.setattr(speech_module, "synthesize", fake_synthesize)
+    cp = Checkpoint(
+        stage="tts",
+        data={
+            "out_dir": str(tmp_path),
+            "translate": {"target": "es"},
+            "transcribe": {"segments": 3},
+            "translated_lines": ["hola", "explodes", "silent"],
+        },
+    )
+    res = localization_tts_handler(cp)
+    assert res.ok
+    tts = cp.data["tts"]
+    assert [Path(clip).name for clip in tts["clips"]] == ["tts_es_000.wav"]
+    assert Path(tts["clips"][0]).read_bytes() == b"RIFF fake wav"
+    assert [call["text"] for call in calls] == ["hola", "explodes", "silent"]
+    assert all(call["language"] == "es" for call in calls)
+    assert "segment 1: no voice for this text" in tts["reason"]
+    assert "segment 2: no audio was written" in tts["reason"]
+    assert tts["dry_run"] is True  # no source media yet
+    # An engine with nowhere to write keeps the plan with an explicit reason.
+    no_dir = Checkpoint(stage="tts", data={"translate": {"target": "es"}, "translated_lines": ["hola"]})
+    localization_tts_handler(no_dir)
+    assert "no out_dir for synthesized audio" in no_dir.data["tts"]["reason"]
+    assert no_dir.data["tts"]["clips"] == []
+
+
+def test_screen_demo_capture_handler_refuses_to_record_without_confirmation(monkeypatch: pytest.MonkeyPatch) -> None:
+    from vicp.core import screen_recorder
+
+    monkeypatch.setattr(screen_recorder, "record_available", lambda _plan: (True, "mocked capture host"))
+    monkeypatch.setattr(screen_recorder, "record", lambda *args, **kwargs: pytest.fail("capture started"))
+    cp = Checkpoint(stage="capture", data={"fps": 24, "duration_s": 2.0, "capture_method": "ffmpeg_x11grab"})
+    res = screen_demo_capture_handler(cp)
+    assert res.ok
+    capture = cp.data["capture"]
+    assert capture["recordable"] is True
+    assert capture["record_result"] is None and capture["recording"] is None
+    assert capture["ffmpeg"] and capture["ffmpeg"][-1] == "capture_48.mp4"
+
+
+def test_screen_demo_capture_handler_records_when_confirmed_and_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vicp.core import screen_recorder
+
+    calls: list[dict[str, Any]] = []
+
+    def fake_record(
+        plan: Any, out: str, duration_s: float, *, timeout_s: float | None = None, ffmpeg: str = "ffmpeg"
+    ) -> dict[str, Any]:
+        calls.append({"out": out, "duration_s": duration_s, "timeout_s": timeout_s, "ffmpeg": ffmpeg})
+        Path(out).write_bytes(b"fake capture")
+        return {"ok": True, "out": out, "duration_s": duration_s, "error": None}
+
+    monkeypatch.setattr(screen_recorder, "record_available", lambda _plan: (True, "mocked capture host"))
+    monkeypatch.setattr(screen_recorder, "record", fake_record)
+    cp = Checkpoint(
+        stage="capture",
+        data={
+            "fps": 24,
+            "duration_s": 2.0,
+            "confirmed": True,
+            "out_dir": str(tmp_path),
+            "capture_method": "ffmpeg_x11grab",
+        },
+    )
+    res = screen_demo_capture_handler(cp)
+    assert res.ok
+    capture = cp.data["capture"]
+    assert capture["recording"] == str(tmp_path / "capture_48.mp4")
+    assert capture["record_result"]["ok"] is True
+    assert calls == [
+        {"out": str(tmp_path / "capture_48.mp4"), "duration_s": 2.0, "timeout_s": 32.0, "ffmpeg": "ffmpeg"}
+    ]
+
+
+GARBAGE_CLOSINGS: dict[str, Any] = {
+    **GARBAGE,
+    "lines": [None, 3, {"not": "a line"}, "kept"],
+    "confirmed": "yes",  # not the boolean the capture gate requires
+    "tts_model": 7,
+    "device": None,
+}
+
+
+@pytest.mark.parametrize(
+    ("handler", "key"),
+    [
+        (animation_storyboard_handler, "storyboard"),
+        (localization_tts_handler, "tts"),
+        (screen_demo_capture_handler, "capture"),
+    ],
+    ids=["animation_storyboard_handler", "localization_tts_handler", "screen_demo_capture_handler"],
+)
+def test_closings_handlers_survive_garbage(handler: Handler, key: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    from vicp.core import screen_recorder
+
+    monkeypatch.setattr(screen_recorder, "record", lambda *args, **kwargs: pytest.fail("capture started"))
+    res = handler(Checkpoint(stage="garbage", data=dict(GARBAGE_CLOSINGS)))
+    assert isinstance(res, StageResult), handler.__name__
+    assert res.data is not None and key in res.data, handler.__name__

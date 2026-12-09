@@ -463,9 +463,9 @@ Three layers use them:
 - **Search planning** (`stock_search.plan_search`) builds canonical search URLs per
   source with no network and no keys - deterministic and testable.
 - **Live search** (`stock_fetch.nasa_search`, `wikimedia_search`, `openverse_search`,
-  `archive_org_search`, `loc_search`, `met_search`, `esa_search`, `dareful_search`,
-  `coverr_search`, `pond5_search`, `nara_search`, `pexels_search`, `pixabay_search`,
-  `unsplash_search`, aggregated by `search_all`) calls public
+  `archive_org_search`, `loc_search`, `met_search`, `esa_search`, `noaa_search`,
+  `dareful_search`, `coverr_search`, `pond5_search`, `nara_search`, `pexels_search`,
+  `pixabay_search`, `unsplash_search`, aggregated by `search_all`) calls public
   APIs over httpx with a User-Agent and timeout and returns `StockHit`s (title, URL, thumb,
   license). Openverse covers images
   and audio (its API has no video); Internet Archive searches `advancedsearch.php` and
@@ -495,6 +495,20 @@ Three layers use them:
   header (Unsplash prefixed `Client-ID`), while `pixabay_search` passes `PIXABAY_API_KEY`
   as the documented `key` query parameter (Pixabay has no header auth). All three return
   nothing when their key is unset. Failures return an empty list, never raise.
+
+NOAA and JAXA were re-verified on 2026-12-09. NOAA's Digital Photo Library
+(`noaa.gov/digital-collections`) is behind an AWS WAF captcha and answers scripted
+requests with 403, so it has no usable keyless API; `noaa_search` instead reads the
+public WordPress media API of NOAA Ocean Exploration
+(`oceanexplorer.noaa.gov/wp-json/wp/v2/media`, no key, JSON) and filters by
+`media_type` (`image`, `video`, `audio`). The NESDIS site exposes no JSON media API
+either (its `/jsonapi` is not enabled). JAXA has no usable keyless search API: the
+JAXA Digital Archives (`jda.jaxa.jp`) is an HTML-only gallery with no documented API,
+and G-Portal's CSW endpoint (`csw.gportal.jaxa.jp/csw`) returns keyless GeoJSON but
+its GET interface has no free-text parameter (only structured filters such as `sat`,
+`sen`, `id`, `datasetId`, `bbox` and time), while the filter-capable CSW POST is
+refused with 403. `jaxa_search` is therefore not implemented; JAXA stays catalog
+metadata in `STOCK_SOURCES`.
 - **Download** (`stock_fetch.download`) streams an `http(s)` URL to disk with a hard size
   cap (default 200 MiB). Non-http(s) schemes and size overruns are rejected and a partial
   file is removed.

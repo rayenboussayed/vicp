@@ -2183,11 +2183,14 @@ def _capture_region(value: Any) -> tuple[int, int, int, int] | None:
 
 
 def screen_demo_capture_handler(cp: Checkpoint) -> StageResult:
-    """Plan the screen capture with the right backend for this host.
+    """Plan the screen capture with the right backend for this host, and record it when confirmed.
 
     :mod:`vicp.core.screen_capture` picks the highest-priority method for the
     platform; :mod:`vicp.core.screen_recorder` turns it into a validated plan and
-    its ffmpeg argv. Nothing is recorded here: the plan is what the stage delivers.
+    its ffmpeg argv. A real capture is a side effect, so :func:`screen_recorder.record`
+    runs only when the checkpoint carries ``confirmed: true`` and
+    :func:`screen_recorder.record_available` accepts the plan; otherwise the plan is
+    what the stage delivers.
     """
     from vicp.core import screen_capture, screen_recorder
 
@@ -2229,6 +2232,18 @@ def screen_demo_capture_handler(cp: Checkpoint) -> StageResult:
                     command = screen_recorder.ffmpeg_command(plan, f"capture_{frames}.mp4")
                 except ValueError as exc:
                     errors.append(str(exc))
+    recordable = False
+    record_reason = "no capture plan"
+    if plan is not None and not errors:
+        recordable, record_reason = screen_recorder.record_available(plan)
+    record_result: dict[str, Any] | None = None
+    recording: str | None = None
+    if plan is not None and not errors and recordable and cp.data.get("confirmed") is True:
+        out_dir = _asset_out_dir(cp)
+        out_path = out_dir / f"capture_{frames}.mp4" if out_dir is not None else Path(f"capture_{frames}.mp4")
+        record_result = screen_recorder.record(plan, str(out_path), duration, timeout_s=duration + 30.0)
+        if record_result.get("ok") and _existing_file(record_result.get("out")) is not None:
+            recording = str(record_result["out"])
     plan_data: dict[str, Any] | None = None
     if plan is not None:
         plan_data = {**screen_recorder.to_dict(plan), "region": list(plan.region) if plan.region else None}
@@ -2243,7 +2258,10 @@ def screen_demo_capture_handler(cp: Checkpoint) -> StageResult:
         "plan": plan_data,
         "errors": errors,
         "ffmpeg": command,
-        "recording": None,
+        "recordable": recordable,
+        "recordable_reason": record_reason,
+        "record_result": record_result,
+        "recording": recording,
     }
     return StageResult(stage="capture", ok=not errors, data=cp.data)
 
@@ -2459,13 +2477,28 @@ def animation_research_handler(cp: Checkpoint) -> StageResult:
 
 
 def animation_storyboard_handler(cp: Checkpoint) -> StageResult:
-    cp.data["storyboard"] = {
-        "shots": [
-            {"id": 1, "type": "title"},
-            {"id": 2, "type": "kinetic_text"},
-            {"id": 3, "type": "outro"},
-        ]
-    }
+    """Plan the animation shots with the shared storyboard planner.
+
+    The board comes from :func:`vicp.core.storyboard.generate_storyboard` -- the same
+    planner the explainer scene stage uses -- fed with the checkpoint's script lines
+    (``lines`` or ``script.lines``) or, when it carries none, its topic. A
+    ``duration_s`` sets the words per second so the planned total matches the
+    requested length. Any keys already on ``cp.data["storyboard"]`` are kept and
+    ``shots`` becomes the real shot list.
+    """
+    from vicp.core.storyboard import generate_storyboard, to_dict
+
+    topic = _text(cp.data.get("topic"), "topic")
+    raw_lines = [*_items(cp.data.get("lines")), *_items(_mapping(cp.data.get("script")).get("lines"))]
+    lines = [text for item in raw_lines if item is not None and (text := str(item).strip())]
+    if not lines:
+        lines = [topic]
+    duration = _as_float(cp.data.get("duration_s"), 0.0)
+    words = sum(max(1, len(line.split())) for line in lines)
+    words_per_second = words / duration if duration > 0 else 2.5
+    storyboard = _mapping(cp.data.get("storyboard"))
+    storyboard.update(to_dict(generate_storyboard(topic, lines, words_per_second)))
+    cp.data["storyboard"] = storyboard
     return StageResult(stage="storyboard", ok=True, data=cp.data)
 
 
@@ -3407,12 +3440,75 @@ def _tts_engine() -> str | None:
     return None
 
 
-def localization_tts_handler(cp: Checkpoint) -> StageResult:
-    """Plan the dubbed TTS track for the target locale and report the engine that can voice it.
+def _synthesize_tts_segments(
+    cp: Checkpoint,
+    texts: list[str],
+    supplied: set[int],
+    language: str,
+    out_dir: Path,
+    speaker_wav: Path | None,
+) -> tuple[list[str], list[str]]:
+    """Voice every segment without a supplied clip with the local coqui engine.
 
-    Real audio clips are reused when the checkpoint supplies them. With no TTS engine,
-    no translated text, no source media or no synthesized clips this is an explicit
-    dry-run plan -- it never invents an audio file.
+    Each wav is written to ``out_dir`` and only files that really exist (and are
+    non-empty) are reported as clips -- a failed synthesis is a reason, never a
+    fabricated audio file. Returns ``(clips, reasons)``.
+    """
+    from vicp.core.config import Settings
+    from vicp.core.engines import speech
+    from vicp.core.engines.models import ModelManager
+    from vicp.core.jobs import ModelCache
+
+    settings = Settings()
+    try:
+        models = ModelManager(settings.models_dir)
+    except OSError as exc:
+        return [], [f"model directory unavailable: {exc}"]
+    cache = ModelCache()
+    model = _text(cp.data.get("tts_model"), settings.tts_model)
+    device = _text(cp.data.get("device"), settings.device)
+    limit = max(1, _as_int(cp.data.get("tts_concurrency"), 1))
+    auto_install = cp.data.get("auto_install_models") is True
+    tos_agreed = cp.data.get("coqui_tos_agreed") is True
+    clips: list[str] = []
+    reasons: list[str] = []
+    for index, text in enumerate(texts):
+        if index in supplied or not text.strip():
+            continue
+        out = out_dir / f"tts_{_asset_name(language)}_{index:03d}.wav"
+        try:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            speech.synthesize(
+                models,
+                cache,
+                model=model,
+                text=text,
+                out=out,
+                device=device,
+                limit=limit,
+                auto_install=auto_install,
+                tos_agreed=tos_agreed,
+                speaker_wav=speaker_wav,
+                language=language,
+            )
+            written = out.is_file() and out.stat().st_size > 0
+        except (RuntimeError, ValueError, OSError, KeyError, IndexError, AssertionError) as exc:
+            reasons.append(f"segment {index}: {exc}")
+            continue
+        if written:
+            clips.append(str(out))
+        else:
+            reasons.append(f"segment {index}: no audio was written")
+    return clips, reasons
+
+
+def localization_tts_handler(cp: Checkpoint) -> StageResult:
+    """Plan the dubbed TTS track for the target locale and voice it when an engine exists.
+
+    With a local speech engine (coqui-tts) and an ``out_dir``, every segment that
+    has translated text and no supplied clip is synthesised into ``out_dir``.
+    Otherwise the plan stays a dry run with an explicit reason -- it never invents
+    an audio file.
     """
     from vicp.core.voices import check_consent, check_duration, check_extension
 
@@ -3443,13 +3539,28 @@ def localization_tts_handler(cp: Checkpoint) -> StageResult:
                 check_duration(duration)
         except ValueError as exc:
             voice_errors.append(str(exc))
-    clips = [
-        str(path) for i in range(len(planned)) if (path := _existing_file(cp.data.get(f"tts_clip_{i}"))) is not None
-    ]
+    supplied = {
+        i: str(path) for i in range(len(planned)) if (path := _existing_file(cp.data.get(f"tts_clip_{i}"))) is not None
+    }
+    clips = list(supplied.values())
     engine = _tts_engine()
+    out_dir = _asset_out_dir(cp)
     reasons: list[str] = []
     if engine is None:
         reasons.append("no local TTS engine installed")
+    elif out_dir is None:
+        reasons.append("no out_dir for synthesized audio")
+    else:
+        synthesized, synth_reasons = _synthesize_tts_segments(
+            cp,
+            texts,
+            set(supplied),
+            target,
+            out_dir,
+            sample if sample is not None and not voice_errors else None,
+        )
+        clips.extend(synthesized)
+        reasons.extend(synth_reasons)
     if _existing_file(_talk_source(cp)) is None:
         reasons.append("no source media")
     if not texts:
