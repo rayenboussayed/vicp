@@ -1,17 +1,27 @@
 """Analysis tools (OpenMontage feature #56).
 
-Pure helpers for transcript statistics, scene summaries, frame sampling plans
-and visual-QA result aggregation. No framework dependencies.
+Pure helpers for transcript statistics, scene summaries, frame sampling plans,
+visual-QA result aggregation and CLIP-style semantic frame understanding. No
+framework dependencies; torch/open_clip are only reached through the lazy
+:class:`~vicp.core.corpus.embedder.ClipEmbedder`, never imported here.
 """
 
 from __future__ import annotations
 
+import math
 import re
+from pathlib import Path
 from typing import Any
 
+from vicp.core.corpus.embedder import ClipEmbedder, Embedder, cosine
+
 __all__ = [
+    "LABELS",
+    "build_index",
+    "describe_frames",
     "frame_sampler_plan",
     "scene_summary",
+    "semantic_search",
     "transcript_stats",
     "visual_qa_summary",
 ]
@@ -19,6 +29,27 @@ __all__ = [
 _READING_WPM = 150
 
 _PASSED_STATUSES = {"pass", "passed", "ok", "success", "true"}
+
+#: Nearest-neighbour tag set for :func:`describe_frames`: label -> text prompt.
+#: Each prompt's embedding is computed lazily through the active embedder, never
+#: at import time, so the module works without torch/open_clip installed.
+LABELS: dict[str, str] = {
+    "action": "a video frame showing motion, sport or an action",
+    "animal": "a video frame showing an animal",
+    "city": "a video frame showing a city, buildings or a street",
+    "food": "a video frame showing food or a drink",
+    "indoor": "a video frame showing an indoor room or office",
+    "nature": "a video frame showing nature, plants or a landscape",
+    "person": "a video frame showing a person or people",
+    "text": "a video frame showing text, a document or a screen",
+}
+
+_MAX_TAGS = 3
+_TAG_THRESHOLD = 0.2
+_EMBEDDING_HINT = (
+    "semantic frame understanding needs CLIP embeddings: pip install torch open_clip_torch (or pip install -e '.[ai]')"
+)
+_FILENAME_TOKEN = re.compile(r"[a-z]{2,}")
 
 
 def transcript_stats(text: str) -> dict[str, Any]:
@@ -245,3 +276,110 @@ def visual_qa_summary(results: Any) -> dict[str, Any]:
         "issues": all_issues,
         "issue_counts": issue_counts,
     }
+
+
+def _resolve_embedder(embedder: Embedder | None) -> Embedder:
+    """Return ``embedder`` or a lazily constructed CLIP embedder.
+
+    Raises ``RuntimeError`` with an install hint when neither is available.
+    """
+    if embedder is not None:
+        return embedder
+    if ClipEmbedder.available():
+        return ClipEmbedder()
+    raise RuntimeError(_EMBEDDING_HINT)
+
+
+def _label_embeddings(embedder: Embedder) -> dict[str, list[float]]:
+    """Embed every :data:`LABELS` prompt with ``embedder`` (once per call)."""
+    return {label: embedder.embed_text(prompt) for label, prompt in LABELS.items()}
+
+
+def _tags_for(vector: list[float], label_vectors: dict[str, list[float]]) -> list[str]:
+    """Nearest labels above the threshold, capped, never empty for a non-empty set."""
+    scored = sorted(
+        ((cosine(vector, label_vector), label) for label, label_vector in label_vectors.items()),
+        key=lambda item: (-item[0], item[1]),
+    )
+    tags = [label for score, label in scored if score >= _TAG_THRESHOLD][:_MAX_TAGS]
+    if tags:
+        return tags
+    return [scored[0][1]] if scored else []
+
+
+def _vector_summary(vector: list[float]) -> dict[str, float | int]:
+    """Compact summary of an embedding: dimension, L2 norm and mean."""
+    dim = len(vector)
+    norm = math.sqrt(math.fsum(v * v for v in vector))
+    mean = math.fsum(vector) / dim if dim else 0.0
+    return {"dim": dim, "norm": round(norm, 6), "mean": round(mean, 6)}
+
+
+def _filename_tags(path: str) -> list[str]:
+    """Keyword-only fallback tags: lowercase words from the file stem, deduped."""
+    return list(dict.fromkeys(_FILENAME_TOKEN.findall(Path(path).stem.lower())))
+
+
+def semantic_search(
+    index: dict[str, list[list[float]]], query_vec: list[float], k: int = 10
+) -> list[tuple[str, float]]:
+    """Return the ``k`` best ``(name, cosine)`` matches for ``query_vec``.
+
+    ``index`` maps a name to one or more precomputed embeddings (a clip may
+    have several); a name keeps its best score. Every indexed vector must have
+    the query's dimension and no vector may be empty or zero, otherwise
+    ``ValueError`` is raised. Hits are ordered by descending similarity, ties
+    by name. ``k <= 0`` or an empty index returns ``[]``.
+    """
+    if k <= 0 or not index:
+        return []
+    if not query_vec:
+        raise ValueError("query vector must not be empty")
+    best: dict[str, float] = {}
+    for name, vectors in index.items():
+        for vector in vectors:
+            if len(vector) != len(query_vec):
+                raise ValueError(f"embedding dimension mismatch for {name!r}: {len(vector)} != {len(query_vec)}")
+            score = cosine(query_vec, vector)
+            if name not in best or score > best[name]:
+                best[name] = score
+    return sorted(best.items(), key=lambda item: (-item[1], item[0]))[:k]
+
+
+def build_index(paths: list[str], embedder: Embedder | None = None) -> dict[str, list[list[float]]]:
+    """Embed every frame at ``paths`` into ``{path: [vector]}`` for :func:`semantic_search`.
+
+    Without an ``embedder``, CLIP is resolved lazily (``RuntimeError`` with an
+    install hint when torch/open_clip are missing). Repeated paths collapse
+    onto one key holding the last embedding.
+    """
+    active = _resolve_embedder(embedder)
+    return {path: [active.embed_image(path)] for path in paths}
+
+
+def describe_frames(paths: list[str], embedder: Embedder | None = None) -> list[dict[str, Any]]:
+    """Describe frames semantically as ``{path, tags, vector_summary}``.
+
+    Tags are the nearest neighbours from :data:`LABELS` (cosine, at most three
+    above ``0.2``, always at least the best one); ``vector_summary`` holds the
+    embedding's ``dim``, ``norm`` and ``mean``. Without an ``embedder``, CLIP is
+    resolved lazily and a ``RuntimeError`` with an install hint is raised when
+    torch/open_clip are missing.
+
+    Fallback: when a frame cannot be embedded (unreadable file, ``OSError``),
+    that frame gets keyword-only tags from its filename and a zero summary
+    instead of failing the whole batch.
+    """
+    active = _resolve_embedder(embedder)
+    label_vectors = _label_embeddings(active)
+    described: list[dict[str, Any]] = []
+    for path in paths:
+        try:
+            vector = active.embed_image(path)
+        except OSError:
+            described.append({"path": path, "tags": _filename_tags(path), "vector_summary": _vector_summary([])})
+            continue
+        described.append(
+            {"path": path, "tags": _tags_for(vector, label_vectors), "vector_summary": _vector_summary(vector)}
+        )
+    return described

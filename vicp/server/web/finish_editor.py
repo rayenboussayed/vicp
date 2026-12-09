@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from ...core.face_tracking import detections_to_boxes
 from ...core.media.finish import apply_audio_mix, apply_reframe, apply_silence_cut
 from ...core.reframe import plan_reframe
 from ...core.silence_cutter import cut_plan
@@ -21,12 +22,23 @@ class ReframeBody(BaseModel):
     src_height: int = 1080
     dst_width: int = 1080
     dst_height: int = 1920
+    face_detections: list[list[dict[str, float]]] | None = None
 
 
 @router.post("/reframe")
 def reframe(body: ReframeBody) -> dict[str, Any]:
-    plan = plan_reframe(body.src_width, body.src_height, body.dst_width, body.dst_height)
-    return apply_reframe(body.input_path, body.output_path, plan.ffmpeg_crop())
+    boxes = None
+    if body.face_detections is not None:
+        try:
+            boxes = detections_to_boxes(body.face_detections)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    plan = plan_reframe(body.src_width, body.src_height, body.dst_width, body.dst_height, face_detections=boxes)
+    result = apply_reframe(body.input_path, body.output_path, plan.ffmpeg_crop())
+    if boxes is not None:
+        result["frames"] = [list(f) for f in plan.frames or []]
+        result["ffmpeg_crop"] = plan.ffmpeg_crop()
+    return result
 
 
 class SilenceBody(BaseModel):

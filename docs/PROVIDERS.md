@@ -280,7 +280,14 @@ Models and unit prices as declared:
 | local_wan | `wan-2.2` | video_gen | 0.0 | second | 5 | 720p | local GPU |
 
 Helper functions: `list_contracts()`, `get_contract(name)`, `contracts_for(capability)`,
-`cheapest(capability)` and `to_dict(contract)`.
+`cheapest(capability)` and `to_dict(contract)`. The table is data, not code: `refresh(source)`
+merges a catalog document (`{"providers": {name: {"models": {model_id: {"unit_price_usd":
+1.0, "capabilities": ["video_gen"]}}}}}`, read from disk with `load_catalog(path)`) into it
+and returns a report of `providers`, `models_added`, `models_updated` and `errors`. The
+source wins per model (price and primary capability), models absent from the source are
+kept, prices must be finite and `>= 0`, and capabilities must be one of the known strings;
+invalid entries are reported and skipped. `to_catalog()` serialises the current contracts
+back into the same shape, so `refresh(to_catalog())` is a no-op.
 
 ## 4. Routing (fallback chains)
 

@@ -72,6 +72,79 @@ def test_finish_endpoints_missing_input() -> None:
     assert m["ok"] is False
 
 
+def test_finish_reframe_with_face_detections(tmp_path: Path, media: dict[str, Path]) -> None:
+    from vicp.server.web.finish_editor import ReframeBody, reframe
+
+    detections = [
+        [{"x": 60.0, "y": 30.0, "w": 20.0, "h": 20.0}],
+        [{"x": 62.0, "y": 30.0, "w": 20.0, "h": 20.0}],
+    ]
+    out = tmp_path / "tracked.mp4"
+    r = reframe(
+        ReframeBody(
+            input_path=str(media["clip"]),
+            output_path=str(out),
+            src_width=160,
+            src_height=90,
+            dst_width=90,
+            dst_height=160,
+            face_detections=detections,
+        )
+    )
+    assert r["ok"] is True and out.exists()
+    assert len(r["frames"]) == 2 and r["frames"][0] != r["frames"][1]
+    assert "crop=" in r["ffmpeg_crop"]
+
+
+def test_finish_reframe_route_validates_face_detections(media: dict[str, Path], tmp_path: Path) -> None:
+    from vicp.server.web.finish_editor import router as finish_router
+
+    app = FastAPI()
+    app.include_router(finish_router)
+    base = {"input_path": str(media["clip"]), "output_path": str(tmp_path / "out.mp4")}
+    with TestClient(app) as c:
+        ok = c.post(
+            "/api/finish/reframe",
+            json={
+                **base,
+                "src_width": 160,
+                "src_height": 90,
+                "dst_width": 90,
+                "dst_height": 160,
+                "face_detections": [
+                    [{"x": 60.0, "y": 30.0, "w": 20.0, "h": 20.0}],
+                    [{"x": 62.0, "y": 30.0, "w": 20.0, "h": 20.0}],
+                ],
+            },
+        )
+        assert ok.status_code == 200
+        body = ok.json()
+        assert body["ok"] is True and len(body["frames"]) == 2 and "crop=" in body["ffmpeg_crop"]
+        missing = c.post("/api/finish/reframe", json={**base, "face_detections": [[{"x": 1.0, "y": 2.0, "w": 3.0}]]})
+        assert missing.status_code == 400
+        assert "face_detections[0][0]" in missing.json()["detail"] and "h" in missing.json()["detail"]
+        flat = c.post(
+            "/api/finish/reframe",
+            json={**base, "face_detections": [[{"x": 1.0, "y": 2.0, "w": 0.0, "h": 4.0}]]},
+        )
+        assert flat.status_code == 400
+        assert "positive" in flat.json()["detail"]
+
+
+def test_face_detection_validation() -> None:
+    from vicp.core.face_tracking import detections_to_boxes
+
+    for bad in (
+        {"x": float("nan"), "y": 0.0, "w": 1.0, "h": 1.0},
+        {"x": True, "y": 0.0, "w": 1.0, "h": 1.0},
+        {"x": "nope", "y": 0.0, "w": 1.0, "h": 1.0},
+    ):
+        with pytest.raises(ValueError, match="finite number"):
+            detections_to_boxes([[bad]])
+    with pytest.raises(ValueError, match="missing 'y'"):
+        detections_to_boxes([[{"x": 0.0, "w": 1.0, "h": 1.0}]])
+
+
 def test_analysis_endpoints_missing() -> None:
     from vicp.server.web.editors import AudioBody, DetectBody, audio_endpoint, scenes_endpoint
 

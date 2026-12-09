@@ -242,6 +242,34 @@ async def test_core_module_tools(svc: Service, tmp_path: Path) -> None:
         assert actions["total_duration_f"] == 30 and actions["errors"] == []
 
 
+async def test_reframe_plan_tool_follows_faces(svc: Service) -> None:
+    async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
+        static = await call(c, "reframe_plan", src_w=1920, src_h=1080, dst_w=1080, dst_h=1920)
+        assert static["crop_w"] == 607 and "frames" not in static
+        detections = [
+            [{"x": 900.0, "y": 400.0, "w": 100.0, "h": 100.0}],
+            [{"x": 920.0, "y": 400.0, "w": 100.0, "h": 100.0}],
+        ]
+        tracked = await call(
+            c, "reframe_plan", src_w=1920, src_h=1080, dst_w=1080, dst_h=1920, face_detections=detections
+        )
+        assert len(tracked["frames"]) == 2
+        assert tracked["frames"][0] != tracked["frames"][1]
+        assert "crop=" in tracked["ffmpeg_crop"]
+        bad = await c.call_tool(
+            "reframe_plan",
+            {
+                "src_w": 1920,
+                "src_h": 1080,
+                "dst_w": 1080,
+                "dst_h": 1920,
+                "face_detections": [[{"x": 1.0, "y": 2.0, "w": 3.0}]],
+            },
+        )
+        assert bad.is_error
+        assert "face_detections[0][0]" in bad.content[0].text and "h" in bad.content[0].text  # type: ignore[union-attr]
+
+
 async def test_plugin_runtime_tools(svc: Service, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import json
 

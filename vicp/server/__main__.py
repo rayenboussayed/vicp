@@ -25,7 +25,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ..core.config import Settings
+from ..core.config import Settings, YamlConfig, apply_yaml_config, load_yaml_config
 
 if TYPE_CHECKING:
     from ..core.service import Service
@@ -49,6 +49,12 @@ def main(argv: list[str] | None = None) -> None:
         choices=("auto", "skia", "pillow"),
         default="auto",
         help="2D graphics backend for this process (auto keeps VICP_GRAPHICS_BACKEND, Pillow by default)",
+    )
+    serve.add_argument(
+        "--config",
+        metavar="PATH",
+        help="YAML config file with server, paths, models, llm, budget or checkpoint sections; its values "
+        "override the environment defaults and explicit flags override both",
     )
     serve.add_argument("--json", action="store_true", help="print the startup info as one JSON document")
     sub.add_parser("stdio", help="MCP over stdio, for clients that launch the server themselves")
@@ -143,6 +149,14 @@ def main(argv: list[str] | None = None) -> None:
         return
     if args.command == "serve" and args.renderer != "auto":
         os.environ["VICP_GRAPHICS_BACKEND"] = args.renderer
+    settings = Settings()
+    if getattr(args, "config", None):
+        try:
+            yaml_cfg = YamlConfig.model_validate(load_yaml_config(args.config))
+        except (OSError, ValueError) as exc:
+            print(f"vicp serve: {exc}", file=sys.stderr)
+            raise SystemExit(2) from exc
+        settings = apply_yaml_config(settings, yaml_cfg)
     overrides = {
         key: value
         for key, value in (
@@ -152,7 +166,8 @@ def main(argv: list[str] | None = None) -> None:
         )
         if value
     }
-    settings = Settings(**overrides)
+    if overrides:  # explicit flags win over the YAML file, which won over the environment
+        settings = settings.model_copy(update=overrides)
 
     log_file_raw = os.environ.get("VICP_LOG_FILE", "").strip()
     if log_file_raw:  # opt-in file logging; lazily imported so `--token` stays light

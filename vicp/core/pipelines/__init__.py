@@ -18,6 +18,7 @@ from vicp.core.pipelines.handlers import (
     PODCAST_HANDLERS,
     POLISH_HANDLERS,
     SCREEN_DEMO_HANDLERS,
+    SMOKE_HANDLERS,
     TALKING_HEAD_HANDLERS,
     VLOG_HANDLERS,
 )
@@ -41,6 +42,7 @@ __all__ = [
     "PODCAST_HANDLERS",
     "POLISH_HANDLERS",
     "SCREEN_DEMO_HANDLERS",
+    "SMOKE_HANDLERS",
     "TALKING_HEAD_HANDLERS",
     "VLOG_HANDLERS",
     "Checkpoint",

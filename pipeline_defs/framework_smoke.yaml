@@ -1,0 +1,18 @@
+name: framework_smoke
+description: "Framework smoke pipeline: the smallest real run of the framework end to end (research -> script -> compose)"
+render_runtime: ffmpeg
+platform_profiles:
+  - youtube_shorts
+stages:
+  - name: research
+    director_skill: pipelines/framework_smoke/research
+    tools: [web_search]
+    human_gate: false
+  - name: script
+    director_skill: pipelines/framework_smoke/script
+    tools: [script_check]
+    human_gate: false
+  - name: compose
+    director_skill: pipelines/framework_smoke/compose
+    tools: [render, quality_check]
+    human_gate: false

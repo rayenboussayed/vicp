@@ -56,7 +56,7 @@ The `vicp/` package is split into a framework-free core and a framework-bound se
 ```
 vicp/
 ├── core/                  pure logic: no FastAPI/MCP/uvicorn/jinja imports
-│   ├── config.py          Settings (VICP_* env) + RuntimeConfig (SQLite)
+│   ├── config.py          Settings (VICP_* env + config.yaml) + RuntimeConfig (SQLite)
 │   ├── db.py              SQLite store (sessions, actions, blobs, assets, ...)
 │   ├── assets.py          content-addressed blob store (SHA-256)
 │   ├── uploads.py         large plain-file uploads, confined resolution, GC

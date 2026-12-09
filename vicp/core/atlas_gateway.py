@@ -4,14 +4,25 @@ Atlas Cloud fronts several media model families behind one API. This module
 models that surface as a :class:`Gateway` holding a catalog of :class:`Route`
 entries - one per model - so callers can look a model up by name, list what a
 capability offers, or pick the cheapest route, and can validate a catalog
-before shipping it.
+before shipping it. :func:`request_for` turns the cheapest route of a
+capability into a JSON POST, and :class:`AtlasClient` sends it over httpx.
 
-Pure data and lookups: no network access, no framework dependencies.
+The catalog and its lookups are pure data; only :class:`AtlasClient` touches the
+network, and it takes an ``httpx`` transport so every path runs offline in
+tests. API keys live only in request headers: they are never logged, and error
+messages redact them from response bodies.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
+
+import httpx
+
+ATLAS_BASE_URL = "https://api.atlascloud.ai"
+_MAX_ERROR_BODY = 2000
+_REDACTED = "[redacted]"
 
 
 @dataclass
@@ -87,3 +98,86 @@ def validate_gateway(gateway: Gateway) -> list[str]:
         if not route.family.strip():
             errors.append(f"empty family for {route.model}")
     return errors
+
+
+def request_for(
+    gateway: Gateway,
+    capability: str,
+    payload: dict[str, Any],
+    *,
+    api_key: str | None = None,
+) -> dict[str, Any]:
+    """Build the JSON POST for the cheapest route serving ``capability``.
+
+    Returns ``{"url", "method", "headers", "json"}``: the Atlas base URL plus
+    the route's endpoint, ``POST``, an ``Authorization: Bearer`` header only
+    when ``api_key`` is given, and a copy of ``payload``. ``ValueError`` when
+    the gateway has no route for ``capability``.
+    """
+    route = cheapest(gateway, capability)
+    if route is None:
+        raise ValueError(f"gateway {gateway.name!r} has no route for capability {capability!r}")
+    headers: dict[str, str] = {}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    return {
+        "url": ATLAS_BASE_URL + route.endpoint,
+        "method": "POST",
+        "headers": headers,
+        "json": dict(payload),
+    }
+
+
+def _redact(text: str, api_key: str | None) -> str:
+    """Remove ``api_key`` from ``text`` (a response body may echo the credential)."""
+    if not api_key:
+        return text
+    return text.replace(api_key, _REDACTED)
+
+
+@dataclass
+class AtlasClient:
+    """Synchronous JSON client over one Atlas gateway catalog.
+
+    ``transport`` injects an ``httpx`` transport (tests use
+    ``httpx.MockTransport``) so no test needs a key or the network; ``timeout``
+    is the per-request timeout in seconds. HTTP errors raise ``RuntimeError``
+    with the status and (redacted) body; transport failures such as
+    ``httpx.TimeoutException`` propagate unchanged.
+    """
+
+    gateway: Gateway
+    transport: httpx.BaseTransport | None = None
+    timeout: float = 30.0
+
+    def post(
+        self,
+        capability: str,
+        payload: dict[str, Any],
+        api_key: str | None = None,
+    ) -> dict[str, Any]:
+        """POST ``payload`` to the cheapest route for ``capability`` and return the parsed JSON."""
+        request = request_for(self.gateway, capability, payload, api_key=api_key)
+        headers: dict[str, str] = request["headers"]
+        with httpx.Client(transport=self.transport, timeout=self.timeout) as http:
+            response = http.post(request["url"], json=request["json"], headers=headers)
+        if response.is_error:
+            body = _redact(response.text, api_key)[:_MAX_ERROR_BODY]
+            raise RuntimeError(f"HTTP {response.status_code} from {self.gateway.name} ({capability}): {body}")
+        try:
+            raw: Any = response.json()
+        except ValueError as exc:
+            raise RuntimeError(
+                f"HTTP {response.status_code} from {self.gateway.name} ({capability}): response is not JSON"
+            ) from exc
+        return {str(key): value for key, value in raw.items()} if isinstance(raw, dict) else {"data": raw}
+
+
+def client(
+    gateway: Gateway,
+    *,
+    transport: httpx.BaseTransport | None = None,
+    timeout: float = 30.0,
+) -> AtlasClient:
+    """Return an :class:`AtlasClient` for ``gateway`` with an injectable transport."""
+    return AtlasClient(gateway=gateway, transport=transport, timeout=timeout)

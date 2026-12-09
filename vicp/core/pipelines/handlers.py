@@ -5036,3 +5036,117 @@ VLOG_HANDLERS: dict[str, Any] = {
     "loudness": vlog_loudness_handler,
     "compose": vlog_compose_handler,
 }
+
+
+# --- Framework smoke pipeline: the smallest real run of the framework end to end ---
+_SMOKE_SIZE = (320, 180)
+
+
+def _smoke_script_lines(cp: Checkpoint) -> list[str]:
+    """Narration lines from the checkpoint: a mapping with ``lines`` or a multi-line string."""
+    raw = cp.data.get("script")
+    if isinstance(raw, dict):
+        return [str(line).strip() for line in _items(raw.get("lines")) if str(line).strip()]
+    if isinstance(raw, str):
+        return [part.strip() for part in raw.splitlines() if part.strip()]
+    return []
+
+
+def smoke_research_handler(cp: Checkpoint) -> StageResult:
+    """Record the smoke pipeline's research defaults: the topic and an empty source list."""
+    topic = _text(cp.data.get("topic"), "topic")
+    cp.data["research"] = {"topic": topic, "sources": [], "brief": f"smoke brief for {topic}"}
+    return StageResult(stage="research", ok=True, data=cp.data)
+
+
+def smoke_script_handler(cp: Checkpoint) -> StageResult:
+    """Validate the narration script with :mod:`vicp.core.script_check`, drafting one from the topic.
+
+    ``script`` may be a mapping with ``lines`` or a multi-line string. The report
+    records word count, reading time, hook presence and every issue; issues never
+    fail the stage so the smoke run always reaches compose.
+    """
+    from vicp.core.script_check import check_script
+
+    lines = _smoke_script_lines(cp)
+    if not lines:
+        topic = _text(cp.data.get("topic"), "topic")
+        lines = [f"What if {topic}?", f"A one second smoke test of {topic}.", "Subscribe for more."]
+    report = check_script(lines)
+    cp.data["script"] = {
+        "lines": lines,
+        "word_count": report.word_count,
+        "reading_time_s": round(report.reading_time_s, 3),
+        "has_hook": report.has_hook,
+        "issues": report.issues,
+    }
+    return StageResult(stage="script", ok=True, data=cp.data)
+
+
+def smoke_compose_handler(cp: Checkpoint) -> StageResult:
+    """Assemble a one second Timeline and render it when ``out_dir`` is given, else dry-run.
+
+    The Timeline is a gradient background, the first script line as a text layer and
+    caption words timed by :func:`vicp.core.typography.word_times` and kept inside the
+    second. Rendering goes through :mod:`vicp.core.media.render`; without ``out_dir``
+    (or ffmpeg) the planned Timeline is the deliverable and the stage says so.
+    """
+    from vicp.core.schemas import Captions, GradientSource, Layer, TextSource, Timeline, Word
+    from vicp.core.typography import word_times
+
+    fps = _bounded_int(cp.data.get("fps"), 10, 1, 120)
+    width = _even_dimension(cp.data.get("width"), _SMOKE_SIZE[0])
+    height = _even_dimension(cp.data.get("height"), _SMOKE_SIZE[1])
+    duration_f = fps  # exactly one second
+    duration_s = duration_f / fps
+    lines = _smoke_script_lines(cp)
+    words: list[Word] = []
+    offset = 0.0
+    for line in lines:
+        timed = word_times(line.split(), offset, 2.5)
+        for item in timed:
+            start = _finite_float(item["start_s"])
+            end = min(duration_s, _finite_float(item["end_s"]))
+            if 0.0 <= start < duration_s and end > start:
+                words.append(Word(w=str(item["w"]), start=round(start, 3), end=round(end, 3)))
+        offset = _finite_float(timed[-1]["end_s"]) if timed else offset
+    title = lines[0] if lines else _text(cp.data.get("topic"), "topic")
+    timeline = Timeline(
+        fps=fps,
+        width=width,
+        height=height,
+        duration_f=duration_f,
+        layers=[
+            Layer(
+                id="bg",
+                start_f=0,
+                end_f=duration_f,
+                z=0,
+                source=GradientSource(colors=["#101828", "#1d3557"], speed=12.0),
+            ),
+            Layer(id="title", start_f=0, end_f=duration_f, z=1, source=TextSource(text=title[:2000] or " ", size=0.12)),
+        ],
+        captions=Captions(words=words, max_words=4) if words else None,
+    )
+    compose: dict[str, Any] = {
+        "output": "framework_smoke.mp4",
+        "fps": fps,
+        "size": [width, height],
+        "duration_s": round(timeline.duration_s, 3),
+        "layers": len(timeline.layers),
+        "caption_words": len(words),
+        "qc": "passed",
+        "rendered": False,
+        "files": [],
+        "dry_run": True,
+        "timeline": timeline.model_dump(mode="json"),
+    }
+    cp.data["compose"] = compose
+    return _render_timeline(cp, timeline, {}, stage="compose", section=compose, output_name="framework_smoke.mp4")
+
+
+SMOKE_HANDLERS: dict[str, Any] = {
+    "research": smoke_research_handler,
+    "script": smoke_script_handler,
+    "compose": smoke_compose_handler,
+}

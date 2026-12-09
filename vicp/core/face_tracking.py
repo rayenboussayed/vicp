@@ -10,6 +10,8 @@ no framework dependencies.
 
 from __future__ import annotations
 
+import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -160,3 +162,39 @@ def to_dict(tracks: list[Track]) -> list[dict[str, Any]]:
         }
         for track in tracks
     ]
+
+
+def detections_to_boxes(detections: list[list[dict[str, float]]], *, field: str = "face_detections") -> list[list[Box]]:
+    """Convert per-frame ``{"x", "y", "w", "h"}`` dicts into :class:`Box` lists.
+
+    ``score`` is optional (default 1.0). Raises ``ValueError`` naming the frame
+    and box when a required key is missing, a value is not a finite number, or
+    the box has no positive area.
+    """
+    frames: list[list[Box]] = []
+    for frame_index, frame in enumerate(detections):
+        boxes: list[Box] = []
+        for box_index, det in enumerate(frame):
+            where = f"{field}[{frame_index}][{box_index}]"
+            x = _detection_value(det, "x", where)
+            y = _detection_value(det, "y", where)
+            w = _detection_value(det, "w", where)
+            h = _detection_value(det, "h", where)
+            score = _detection_value(det, "score", where, default=1.0)
+            if w <= 0.0 or h <= 0.0:
+                raise ValueError(f"{where}: w and h must be positive, got w={w}, h={h}")
+            boxes.append(Box(x=x, y=y, w=w, h=h, score=score))
+        frames.append(boxes)
+    return frames
+
+
+def _detection_value(det: Mapping[str, object], key: str, where: str, default: float | None = None) -> float:
+    """One validated numeric field of a detection dict, with a located error."""
+    if key not in det:
+        if default is not None:
+            return default
+        raise ValueError(f"{where}: missing {key!r}")
+    value = det[key]
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"{where}: {key!r} must be a finite number, got {value!r}")
+    return float(value)

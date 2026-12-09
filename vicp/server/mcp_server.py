@@ -603,20 +603,39 @@ def build_server(svc: Service) -> MCPServer:
         return _jsonable(await asyncio.to_thread(detect_silence, path, noise_db=noise_db, min_silence_s=min_silence_s))  # type: ignore[no-any-return]
 
     @tool
-    async def reframe_plan(src_w: int, src_h: int, dst_w: int, dst_h: int) -> dict[str, Any]:
-        """Plan an auto-reframe crop for a source to a destination aspect."""
+    async def reframe_plan(
+        src_w: int,
+        src_h: int,
+        dst_w: int,
+        dst_h: int,
+        face_detections: list[list[dict[str, float]]] | None = None,
+    ) -> dict[str, Any]:
+        """Plan an auto-reframe crop for a source to a destination aspect.
+
+        ``face_detections`` holds one list per frame of ``{"x", "y", "w", "h"}``
+        face boxes in source pixels; the crop then follows the primary face and
+        the response adds the per-frame ``frames`` crops.
+        """
+        from ..core.face_tracking import detections_to_boxes
         from ..core.reframe import plan_reframe
 
-        p = await asyncio.to_thread(plan_reframe, src_w, src_h, dst_w, dst_h)
-        return _jsonable(  # type: ignore[no-any-return]
-            {
-                "crop_w": p.crop_w,
-                "crop_h": p.crop_h,
-                "crop_x": p.crop_x,
-                "crop_y": p.crop_y,
-                "ffmpeg_crop": p.ffmpeg_crop(),
-            }
-        )
+        boxes = None
+        if face_detections is not None:
+            try:
+                boxes = detections_to_boxes(face_detections)
+            except ValueError as exc:
+                raise ToolError(str(exc)) from None
+        p = await asyncio.to_thread(plan_reframe, src_w, src_h, dst_w, dst_h, face_detections=boxes)
+        result: dict[str, Any] = {
+            "crop_w": p.crop_w,
+            "crop_h": p.crop_h,
+            "crop_x": p.crop_x,
+            "crop_y": p.crop_y,
+            "ffmpeg_crop": p.ffmpeg_crop(),
+        }
+        if face_detections is not None:
+            result["frames"] = [list(f) for f in p.frames or []]
+        return result
 
     @tool
     async def enhance_upscale(path: str, scale: int = 2, output: str | None = None) -> dict[str, Any]:

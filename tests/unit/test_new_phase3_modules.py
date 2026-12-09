@@ -5,6 +5,7 @@ from __future__ import annotations
 import itertools
 import json
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 import numpy as np
@@ -72,6 +73,8 @@ from vicp.core.screen_capture import (
 )
 from vicp.core.screen_recorder import (
     ffmpeg_command,
+    record,
+    record_available,
 )
 from vicp.core.screen_recorder import (
     plan as plan_screen,
@@ -1443,6 +1446,130 @@ def test_analysis_tools_branches() -> None:
     assert visual_qa_summary("passed")["passed"] == 1
 
 
+class _SemanticFakeEmbedder:
+    """Deterministic embedder: LABELS prompts map to one-hot axes, images to fixed vectors."""
+
+    def __init__(self, image_vectors: dict[str, list[float]] | None = None) -> None:
+        from vicp.core.analysis_tools import LABELS
+
+        labels = list(LABELS)
+        self._label_vectors = {
+            LABELS[label]: [1.0 if i == j else 0.0 for i in range(len(labels))] for j, label in enumerate(labels)
+        }
+        self._image_vectors = image_vectors or {}
+        self.text_calls: list[str] = []
+
+    def embed_text(self, text: str) -> list[float]:
+        self.text_calls.append(text)
+        return list(self._label_vectors[text])
+
+    def embed_image(self, path: str) -> list[float]:
+        if path not in self._image_vectors:
+            raise OSError(f"cannot read {path}")
+        return list(self._image_vectors[path])
+
+
+def test_analysis_semantic_search_ranking_and_validation() -> None:
+    from vicp.core.analysis_tools import semantic_search
+
+    index = {
+        "sunset": [[1.0, 0.0, 0.0]],
+        "ocean": [[0.0, 1.0, 0.0]],
+        # The second vector scores lower, so "mixed" keeps the first as its best.
+        "mixed": [[0.6, 0.8, 0.0], [0.0, 1.0, 0.0]],
+    }
+    hits = semantic_search(index, [1.0, 0.0, 0.0], k=2)
+    # "mixed" keeps its best vector (0.6), "ocean" scores 0.
+    assert [name for name, _score in hits] == ["sunset", "mixed"]
+    assert hits[0][1] == pytest.approx(1.0)
+    assert hits[1][1] == pytest.approx(0.6)
+    assert semantic_search(index, [1.0, 0.0, 0.0], k=0) == []
+    assert semantic_search({}, [1.0, 0.0, 0.0]) == []
+
+    with pytest.raises(ValueError, match="dimension mismatch"):
+        semantic_search({"bad": [[1.0, 0.0]]}, [1.0, 0.0, 0.0])
+    with pytest.raises(ValueError, match="must not be empty"):
+        semantic_search({"ok": [[1.0, 0.0, 0.0]]}, [])
+    with pytest.raises(ValueError, match="zero"):
+        semantic_search({"zero": [[0.0, 0.0, 0.0]]}, [1.0, 0.0, 0.0])
+
+
+def test_analysis_build_index_shape_and_search() -> None:
+    from vicp.core.analysis_tools import build_index, semantic_search
+
+    embedder = _SemanticFakeEmbedder({"a.jpg": [1.0, 0.0, 0.0], "b.jpg": [0.0, 1.0, 0.0]})
+    index = build_index(["a.jpg", "b.jpg"], embedder)
+    assert index == {"a.jpg": [[1.0, 0.0, 0.0]], "b.jpg": [[0.0, 1.0, 0.0]]}
+    assert build_index([], embedder) == {}
+    assert semantic_search(index, [0.9, 0.1, 0.0], k=1)[0][0] == "a.jpg"
+
+
+def test_analysis_describe_frames_with_embedder() -> None:
+    from vicp.core.analysis_tools import LABELS, describe_frames
+
+    labels = list(LABELS)
+    person_axis = [1.0 if label == "person" else 0.0 for label in labels]
+    near_person = [0.9 if label == "person" else 0.4 if label == "nature" else 0.0 for label in labels]
+    mixed = [0.5 if label in ("person", "nature", "city", "food") else 0.0 for label in labels]
+    embedder = _SemanticFakeEmbedder(
+        {
+            "person.jpg": person_axis,
+            "near.jpg": near_person,
+            "mixed.jpg": mixed,
+            "negative.jpg": [-1.0] * len(labels),
+        }
+    )
+    frames = describe_frames(["person.jpg", "near.jpg", "mixed.jpg", "negative.jpg", "sunset_beach_001.jpg"], embedder)
+    by_path = {frame["path"]: frame for frame in frames}
+
+    assert by_path["person.jpg"]["tags"] == ["person"]
+    assert by_path["near.jpg"]["tags"] == ["person", "nature"]
+    mixed_tags = by_path["mixed.jpg"]["tags"]
+    assert len(mixed_tags) == 3  # capped at _MAX_TAGS
+    assert set(mixed_tags) <= {"city", "food", "nature", "person"}
+    assert mixed_tags == sorted(mixed_tags)  # equal scores tie-break by label
+    assert len(by_path["negative.jpg"]["tags"]) == 1  # all below threshold: best label kept
+    assert by_path["sunset_beach_001.jpg"]["tags"] == ["sunset", "beach"]  # filename fallback
+    assert by_path["sunset_beach_001.jpg"]["vector_summary"] == {"dim": 0, "norm": 0.0, "mean": 0.0}
+
+    summary = by_path["person.jpg"]["vector_summary"]
+    assert summary["dim"] == len(labels)
+    assert summary["norm"] == pytest.approx(1.0)
+    assert summary["mean"] == pytest.approx(1.0 / len(labels))
+    # Label prompts are embedded lazily through the embedder, once per call.
+    assert embedder.text_calls == list(LABELS.values())
+
+
+def test_analysis_describe_frames_resolves_clip_lazily(monkeypatch: pytest.MonkeyPatch) -> None:
+    from vicp.core import analysis_tools
+
+    labels = list(analysis_tools.LABELS)
+
+    class _AvailableClip(_SemanticFakeEmbedder):
+        def __init__(self) -> None:
+            super().__init__({"person.jpg": [1.0 if label == "person" else 0.0 for label in labels]})
+
+        @staticmethod
+        def available() -> bool:
+            return True
+
+    monkeypatch.setattr(analysis_tools, "ClipEmbedder", _AvailableClip)
+    frames = analysis_tools.describe_frames(["person.jpg"])
+    assert frames[0]["tags"] == ["person"]
+
+
+def test_analysis_describe_frames_without_embedder(monkeypatch: pytest.MonkeyPatch) -> None:
+    from vicp.core.analysis_tools import build_index, describe_frames
+    from vicp.core.corpus import embedder as embedder_mod
+
+    monkeypatch.setattr(embedder_mod, "_module_available", lambda name: False)
+    monkeypatch.setattr(embedder_mod, "transformers_available", lambda: False)
+    with pytest.raises(RuntimeError, match="open_clip"):
+        describe_frames(["frame.jpg"])
+    with pytest.raises(RuntimeError, match="open_clip"):
+        build_index(["frame.jpg"])
+
+
 def test_color_scopes() -> None:
     import tempfile
     from pathlib import Path
@@ -1737,6 +1864,122 @@ def test_provider_contracts() -> None:
     assert free is not None and free.requires_key is False
     d = to_dict(get_contract("fal"))
     assert d["provider"] == "fal" and d["models"]
+
+
+@pytest.fixture
+def contract_catalog() -> Iterator[None]:
+    """Restore the module-level contract table after a test mutates it with refresh()."""
+    from vicp.core.provider_contracts import CONTRACTS
+
+    saved = dict(CONTRACTS)
+    try:
+        yield
+    finally:
+        CONTRACTS.clear()
+        CONTRACTS.update(saved)
+
+
+def test_provider_contracts_refresh_merges_catalog(contract_catalog: None) -> None:
+    assert contract_catalog is None  # fixture restores CONTRACTS afterwards
+    from vicp.core.provider_contracts import get_contract, refresh
+
+    source = {
+        "providers": {
+            "fal": {
+                "models": {
+                    "fal-ai/kling-video": {"unit_price_usd": 0.07, "capabilities": ["video_gen"]},
+                    "fal-ai/new-model": {"unit_price_usd": 0.5, "capabilities": ["tts"]},
+                }
+            },
+            "brand-new": {"models": {"bn-tts": {"unit_price_usd": 0.02, "capabilities": ["tts"]}}},
+        }
+    }
+    report = refresh(source)
+    assert report == {"providers": 2, "models_added": 2, "models_updated": 1, "errors": []}
+
+    fal = get_contract("fal")
+    assert fal is not None
+    prices = {m.id: m.cost_per_unit for m in fal.models}
+    assert prices["fal-ai/kling-video"] == 0.07  # existing price updated
+    assert prices["fal-ai/flux/schnell"] == 0.003  # absent from source, kept
+    assert prices["fal-ai/new-model"] == 0.5
+    assert fal.display_name == "fal.ai" and fal.base_url == "https://fal.run"  # metadata untouched
+
+    new = get_contract("brand-new")
+    assert new is not None
+    assert new.display_name == "brand-new" and new.requires_key is False
+    assert new.capabilities == ("tts",)
+    assert [m.id for m in new.models] == ["bn-tts"]
+
+
+def test_provider_contracts_refresh_rejects_invalid_entries(contract_catalog: None) -> None:
+    assert contract_catalog is None  # fixture restores CONTRACTS afterwards
+    from vicp.core.provider_contracts import get_contract, refresh
+
+    before = get_contract("fal")
+    report = refresh(
+        {
+            "providers": {
+                "fal": {
+                    "models": {
+                        "negative": {"unit_price_usd": -0.01, "capabilities": ["video_gen"]},
+                        "not-finite": {"unit_price_usd": float("nan"), "capabilities": ["video_gen"]},
+                        "unknown-cap": {"unit_price_usd": 1.0, "capabilities": ["teleport"]},
+                        "no-caps": {"unit_price_usd": 1.0, "capabilities": []},
+                        "text-price": {"unit_price_usd": "1.0", "capabilities": ["video_gen"]},
+                        "bool-price": {"unit_price_usd": True, "capabilities": ["video_gen"]},
+                    }
+                }
+            }
+        }
+    )
+    assert report["providers"] == 1
+    assert report["models_added"] == 0 and report["models_updated"] == 0
+    assert len(report["errors"]) == 6
+    assert any("finite" in error for error in report["errors"])
+    assert any("unknown capability" in error for error in report["errors"])
+    assert get_contract("fal") == before  # nothing invalid was applied
+
+    bad_shape = refresh({"providers": {"fal": {"models": []}}})
+    assert bad_shape["providers"] == 0 and bad_shape["errors"]
+    assert refresh({})["errors"] == ["catalog: 'providers' must be an object"]
+
+
+def test_provider_contracts_catalog_round_trip(contract_catalog: None) -> None:
+    assert contract_catalog is None  # fixture restores CONTRACTS afterwards
+    from vicp.core.provider_contracts import CONTRACTS, refresh, to_catalog
+
+    catalog = to_catalog()
+    assert set(catalog["providers"]) == set(CONTRACTS)
+    report = refresh(catalog)
+    assert report == {"providers": len(CONTRACTS), "models_added": 0, "models_updated": 0, "errors": []}
+    assert to_catalog() == catalog
+
+
+def test_provider_contracts_load_catalog(tmp_path: Path) -> None:
+    from vicp.core.provider_contracts import load_catalog
+
+    good = tmp_path / "catalog.json"
+    good.write_text(json.dumps({"providers": {"fal": {"models": {}}}}), encoding="utf-8")
+    assert load_catalog(str(good))["providers"] == {"fal": {"models": {}}}
+
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_text("{not json", encoding="utf-8")
+    with pytest.raises(ValueError, match="not valid JSON"):
+        load_catalog(str(bad_json))
+
+    not_object = tmp_path / "list.json"
+    not_object.write_text("[1, 2]", encoding="utf-8")
+    with pytest.raises(ValueError, match="JSON object"):
+        load_catalog(str(not_object))
+
+    no_providers = tmp_path / "empty.json"
+    no_providers.write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="providers"):
+        load_catalog(str(no_providers))
+
+    with pytest.raises(ValueError, match="cannot read"):
+        load_catalog(str(tmp_path / "missing.json"))
 
 
 def test_gpu_detection() -> None:
@@ -4988,6 +5231,171 @@ def test_screen_recorder() -> None:
     d = to_dict_screen(plan_screen())
     assert d["method"] == "ffmpeg_x11grab"
     assert isinstance(d, dict)
+
+
+def test_screen_record_success(tmp_path: Path, monkeypatch) -> None:
+    import subprocess
+
+    from vicp.core import screen_recorder as sr
+
+    calls: list[tuple[list[str], dict]] = []
+
+    def fake_run(args, **kwargs):
+        calls.append((args, kwargs))
+        Path(args[-1]).write_bytes(b"fake capture")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(sr.subprocess, "run", fake_run)
+    out = str(tmp_path / "capture.mp4")
+    result = record(plan_screen(region=(10, 20, 320, 240), fps=15), out, 5.0)
+    assert result == {"ok": True, "out": out, "duration_s": 5.0, "error": None}
+    assert Path(out).read_bytes() == b"fake capture"
+
+    argv, kwargs = calls[0]
+    assert argv[0] == "ffmpeg"
+    # the planned argv is kept, with -t inserted right before the output
+    assert argv[:-3] == ffmpeg_command(plan_screen(region=(10, 20, 320, 240), fps=15), out)[:-1]
+    assert argv[-3:] == ["-t", "5.0", out]
+    assert kwargs["timeout"] == 35.0  # default: duration + 30 s
+    assert kwargs["check"] is False
+
+    # custom binary and timeout win
+    result = record(plan_screen(), str(tmp_path / "b.mp4"), 1, timeout_s=2.5, ffmpeg="/opt/ff")
+    assert result["ok"] is True
+    argv, kwargs = calls[1]
+    assert argv[0] == "/opt/ff"
+    assert "-t" in argv
+    assert kwargs["timeout"] == 2.5
+
+
+def test_screen_record_failures(monkeypatch) -> None:
+    import subprocess
+
+    from vicp.core import screen_recorder as sr
+
+    def fake_timeout(args, **kwargs):
+        raise subprocess.TimeoutExpired(args, kwargs.get("timeout"))
+
+    monkeypatch.setattr(sr.subprocess, "run", fake_timeout)
+    result = record(plan_screen(), "out.mp4", 2.0)
+    assert result == {"ok": False, "out": "out.mp4", "duration_s": 2.0, "error": "capture timed out after 32 s"}
+
+    def fake_failure(args, **kwargs):
+        return subprocess.CompletedProcess(args, 1, "", "Cannot open display :0.0")
+
+    monkeypatch.setattr(sr.subprocess, "run", fake_failure)
+    result = record(plan_screen(), "out.mp4", 1.0)
+    assert result["ok"] is False
+    assert "Cannot open display" in result["error"]
+
+    # an ffmpeg that fails without saying anything still explains itself
+    def fake_silent_failure(args, **kwargs):
+        return subprocess.CompletedProcess(args, 2, "", "")
+
+    monkeypatch.setattr(sr.subprocess, "run", fake_silent_failure)
+    result = record(plan_screen(), "out.mp4", 1.0)
+    assert result["ok"] is False
+    assert "code 2" in result["error"]
+
+    def fake_oserror(args, **kwargs):
+        raise FileNotFoundError("ffmpeg")
+
+    monkeypatch.setattr(sr.subprocess, "run", fake_oserror)
+    result = record(plan_screen(), "out.mp4", 1.0)
+    assert result["ok"] is False
+    assert "ffmpeg" in result["error"]
+
+
+def test_screen_record_never_raises(monkeypatch) -> None:
+    from vicp.core import screen_recorder as sr
+
+    def fail_run(args, **kwargs):
+        raise AssertionError("a recording must never start")
+
+    monkeypatch.setattr(sr.subprocess, "run", fail_run)
+    for bad in (0, -1.0, float("nan"), True, "5"):
+        result = record(plan_screen(), "out.mp4", bad)
+        assert result["ok"] is False
+        assert "duration_s" in result["error"]
+    result = record(plan_screen(), "out.mp4", 1.0, timeout_s=0)
+    assert result["ok"] is False
+    assert "timeout_s" in result["error"]
+
+    # an invalid plan is reported, not raised
+    bad_plan = plan_screen()
+    bad_plan.fps = 0
+    result = record(bad_plan, "out.mp4", 1.0)
+    assert result["ok"] is False
+    assert "fps" in result["error"]
+
+    # playwright plans have no ffmpeg argv to run
+    result = record(plan_screen(method="playwright"), "out.mp4", 1.0)
+    assert result["ok"] is False
+    assert "playwright" in result["error"]
+
+
+def test_screen_record_available(monkeypatch) -> None:
+    from vicp.core import screen_recorder as sr
+
+    # the module probe is a plain importlib lookup
+    assert sr._module_available("json") is True
+    assert sr._module_available("definitely-not-a-module-xyz") is False
+
+    # playwright depends on the module, not on the platform
+    monkeypatch.setattr(sr, "_module_available", lambda name: False)
+    ok, reason = record_available(plan_screen(method="playwright"))
+    assert ok is False
+    assert "playwright" in reason
+    monkeypatch.setattr(sr, "_module_available", lambda name: True)
+    ok, reason = record_available(plan_screen(method="playwright"))
+    assert ok is True
+    assert "playwright" in reason
+
+    # an invalid plan is reported before any host check
+    bad = plan_screen()
+    bad.fps = 0
+    ok, reason = record_available(bad)
+    assert ok is False
+    assert "fps" in reason
+
+    # x11grab: linux + DISPLAY + ffmpeg
+    monkeypatch.setattr(sr.sys, "platform", "linux")
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setattr(sr.shutil, "which", lambda name: "/usr/bin/ffmpeg")
+    ok, reason = record_available(plan_screen())
+    assert ok is True
+    assert "x11grab" in reason
+
+    monkeypatch.delenv("DISPLAY")
+    ok, reason = record_available(plan_screen())
+    assert ok is False
+    assert "DISPLAY" in reason
+
+    # the method must match the platform
+    monkeypatch.setattr(sr.sys, "platform", "darwin")
+    ok, reason = record_available(plan_screen())
+    assert ok is False
+    assert "linux" in reason
+    ok, reason = record_available(plan_screen(method="ffmpeg_avfoundation"))
+    assert ok is True
+    monkeypatch.setattr(sr.sys, "platform", "linux")
+    ok, reason = record_available(plan_screen(method="ffmpeg_avfoundation"))
+    assert ok is False
+    assert "macos" in reason
+    monkeypatch.setattr(sr.sys, "platform", "win32")
+    ok, reason = record_available(plan_screen(method="ffmpeg_gdigrab"))
+    assert ok is True
+    monkeypatch.setattr(sr.sys, "platform", "linux")
+    ok, reason = record_available(plan_screen(method="ffmpeg_gdigrab"))
+    assert ok is False
+    assert "windows" in reason
+
+    # ffmpeg must be on PATH
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setattr(sr.shutil, "which", lambda name: None)
+    ok, reason = record_available(plan_screen())
+    assert ok is False
+    assert "ffmpeg" in reason
 
 
 def test_checkpoint() -> None:

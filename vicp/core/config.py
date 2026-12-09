@@ -6,6 +6,10 @@ Two layers, on purpose:
   (``VICP_*`` variables or a ``.env`` file): paths, network binding, secrets, binaries.
 * :class:`RuntimeConfig` is live. It is stored in SQLite, edited from the dashboard and re-read by every
   process that shares the data directory (an HTTP server and a stdio server can run side by side).
+
+An optional ``config.yaml`` file (:class:`YamlConfig`, loaded by :func:`load_yaml_config` and applied with
+:func:`apply_yaml_config`, ``vicp serve --config PATH``) overlays the environment defaults of ``Settings``.
+Secrets are never read from it: API keys and tokens stay in the environment.
 """
 
 from __future__ import annotations
@@ -15,8 +19,9 @@ import os
 import shutil
 from enum import StrEnum
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
+import yaml  # type: ignore[import-untyped]
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -70,6 +75,20 @@ class Settings(BaseSettings):
     preview_scale: float = Field(
         default=1.0, gt=0, le=1, description="Scale of preview frames when the caller asks for no width (1 = native)"
     )
+    # config.yaml sections (`vicp serve --config`): process defaults for the runtime models, the LLM,
+    # the budget and checkpoints. The live copies of the model settings are in RuntimeConfig.
+    stt_model: str = "small"
+    tts_model: str = "tts_models/en/ljspeech/vits"
+    device: Literal["auto", "cpu", "cuda"] = "auto"
+    llm_provider: str | None = None
+    llm_model: str | None = None
+    llm_base_url: str | None = Field(default=None, description="OpenAI-compatible endpoint; no secrets")
+    budget_mode: Literal["observe", "warn", "cap"] = Field(default="warn", description="How a budget is enforced")
+    budget_total_usd: float = Field(default=10.0, ge=0)
+    budget_reserve_ratio: float = Field(default=0.10, ge=0, le=1)
+    budget_approval_threshold_usd: float = Field(default=0.50, ge=0)
+    checkpoint_policy: str = Field(default="stage", description="When pipeline stages write checkpoints")
+    checkpoint_dir: Path | None = Field(default=None, description="Checkpoint root; unset = the project directory")
 
     @field_validator("data_dir", mode="after")
     @classmethod
@@ -131,6 +150,157 @@ class Settings(BaseSettings):
         )
         for path in paths:
             path.mkdir(parents=True, exist_ok=True)
+
+
+class ServerSection(BaseModel):
+    """``server`` section: network binding."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    host: str | None = None
+    port: int | None = Field(default=None, ge=1, le=65535)
+    allowed_hosts: list[str] | None = None
+
+
+class PathsSection(BaseModel):
+    """``paths`` section: the data directory and the external binaries."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    data_dir: Path | None = None
+    ffmpeg: str | None = None
+    ffprobe: str | None = None
+
+
+class ModelsSection(BaseModel):
+    """``models`` section: start-up defaults for the speech models and the device."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    stt_model: str | None = None
+    tts_model: str | None = None
+    device: Literal["auto", "cpu", "cuda"] | None = None
+
+
+class LlmSection(BaseModel):
+    """``llm`` section: which model to talk to. API keys stay in the environment."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider: str | None = None
+    model: str | None = None
+    base_url: str | None = None
+
+
+class BudgetSection(BaseModel):
+    """``budget`` section: defaults for :class:`vicp.core.cost_tracker.CostTracker`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["observe", "warn", "cap"] | None = None
+    total_usd: float | None = Field(default=None, ge=0)
+    reserve_ratio: float | None = Field(default=None, ge=0, le=1)
+    approval_threshold_usd: float | None = Field(default=None, ge=0)
+
+
+class CheckpointSection(BaseModel):
+    """``checkpoint`` section: where and when pipeline stages checkpoint."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    policy: str | None = None
+    dir: Path | None = None
+
+
+class YamlConfig(BaseModel):
+    """The optional ``config.yaml`` source: one validated section per configuration area.
+
+    Every field defaults to unset, which means "keep the environment value": a YAML value overrides
+    the ``.env``/environment default only when the file sets it, and an explicit CLI flag wins over both.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    server: ServerSection = Field(default_factory=ServerSection)
+    paths: PathsSection = Field(default_factory=PathsSection)
+    models: ModelsSection = Field(default_factory=ModelsSection)
+    llm: LlmSection = Field(default_factory=LlmSection)
+    budget: BudgetSection = Field(default_factory=BudgetSection)
+    checkpoint: CheckpointSection = Field(default_factory=CheckpointSection)
+
+
+_SECTIONS = frozenset(YamlConfig.model_fields)
+_SECRET_MARKERS = ("apikey", "token", "secret", "password")
+
+
+def _looks_secret(name: object) -> bool:
+    """True for an obvious secret key: ``api_key``, ``apiKey``, ``access_token``, ``client_secret``..."""
+    compact = str(name).strip().lower().replace("-", "").replace("_", "")
+    return any(marker in compact for marker in _SECRET_MARKERS)
+
+
+def _reject_secrets(value: object, where: str) -> None:
+    """Refuse secret-looking keys anywhere in the document: secrets are environment-only."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if _looks_secret(key):
+                raise ValueError(
+                    f"{where}: {key!r} looks like a secret; API keys, tokens and passwords are "
+                    "environment-only (VICP_* variables or provider keys), never config.yaml"
+                )
+            _reject_secrets(item, f"{where}.{key}")
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            _reject_secrets(item, f"{where}[{index}]")
+
+
+def load_yaml_config(path: str | Path) -> dict[str, Any]:
+    """Read and validate a ``config.yaml``, returning the sections it sets as a plain mapping.
+
+    The document is a mapping of the known sections (``server``, ``paths``, ``models``, ``llm``,
+    ``budget``, ``checkpoint``); unknown sections and unknown fields are rejected. Secret-looking
+    keys are rejected anywhere in the document - API keys and tokens stay in the environment.
+    Raises :class:`FileNotFoundError` for a missing file and :class:`ValueError` for unreadable
+    YAML or invalid values.
+    """
+    p = Path(path).expanduser()
+    if not p.is_file():
+        raise FileNotFoundError(str(p))
+    try:
+        raw = yaml.safe_load(p.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise ValueError(f"{p}: malformed YAML: {exc}") from exc
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"{p}: config must be a mapping of sections, got {type(raw).__name__}")
+    _reject_secrets(raw, str(p))
+    unknown = sorted(str(key) for key in raw if key not in _SECTIONS)
+    if unknown:
+        allowed = ", ".join(sorted(_SECTIONS))
+        raise ValueError(f"{p}: unknown section(s) {', '.join(unknown)}; allowed sections: {allowed}")
+    return YamlConfig.model_validate(raw).model_dump(exclude_unset=True)
+
+
+def apply_yaml_config(settings: Settings, cfg: YamlConfig) -> Settings:
+    """Return a new :class:`Settings` with ``cfg`` applied over the environment defaults.
+
+    Precedence: a field the YAML file sets wins over the environment / ``.env`` value, and an explicit
+    CLI flag wins over both (``vicp serve`` applies the file first, then its own flags). Fields the file
+    does not set keep their environment value. Secrets never come from YAML, so ``token`` is untouched.
+    """
+    updates: dict[str, Any] = {}
+    for plain in (cfg.server, cfg.paths, cfg.models):
+        updates |= plain.model_dump(exclude_unset=True, exclude_none=True)
+    prefixed = ((cfg.llm, "llm_"), (cfg.budget, "budget_"), (cfg.checkpoint, "checkpoint_"))
+    for section, prefix in prefixed:
+        updates |= {
+            f"{prefix}{key}": value for key, value in section.model_dump(exclude_unset=True, exclude_none=True).items()
+        }
+    if not updates:
+        return settings
+    values = {name: getattr(settings, name) for name in type(settings).model_fields} | updates
+    return Settings(**values)
 
 
 def _default_concurrency() -> dict[PoolName, int]:

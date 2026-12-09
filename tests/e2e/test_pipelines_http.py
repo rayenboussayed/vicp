@@ -92,7 +92,7 @@ def test_list_pipelines_over_http(api: httpx.Client) -> None:
     assert response.status_code == 200, response.text
     body = response.json()
     expected = sorted(p.stem for p in DEFS_DIR.glob("*.yaml"))
-    assert len(expected) == 18
+    assert len(expected) == 19
     assert body["pipelines"] == expected
     assert {"vlog", "talking_head", "music"} <= set(body["handlers"])
 
