@@ -53,7 +53,6 @@ REMAINING_TOOL_NAMES = frozenset(
         "film_html_overrides",
         "film_html_parse",
         "film_overrides_apply",
-        "film_to_timeline",
         "finish_audio_mix",
         "finish_reframe",
         "finish_silence_cut",
@@ -355,6 +354,25 @@ async def test_plugin_runtime_tools(svc: Service, tmp_path: Path, monkeypatch: p
         assert unloaded["plugins"] == []
         assert (await call(c, "plugin_services")) == {"services": []}
         assert (await call(c, "plugin_connectors")) == {"connectors": []}
+
+
+async def test_film_import_tool(svc: Service) -> None:
+    from vicp.core.film_html import timeline_to_film_html
+    from vicp.core.schemas import Timeline
+
+    tl = {
+        "width": 64,
+        "height": 36,
+        "duration_f": 30,
+        "layers": [
+            {"id": "a", "start_f": 0, "end_f": 15, "source": {"kind": "text", "text": "hello"}},
+            {"id": "b", "start_f": 15, "end_f": 30, "source": {"kind": "image", "asset": "head.png"}},
+        ],
+    }
+    film = timeline_to_film_html(Timeline.model_validate(tl))
+    async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
+        imported = await call(c, "film_import", html=film, fps=30)
+    assert imported == {"layers": 2, "duration_f": 30, "width": 64, "height": 36, "errors": []}
 
 
 async def test_film_override_and_editor_tools(svc: Service) -> None:

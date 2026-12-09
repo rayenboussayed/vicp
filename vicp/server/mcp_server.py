@@ -2107,8 +2107,8 @@ def build_server(svc: Service) -> MCPServer:
         return await asyncio.to_thread(run)
 
     @tool
-    async def film_to_timeline(html: str, fps: int = 30) -> dict[str, Any]:
-        """Import a film.html into a Timeline and summarise it: frame size, duration, layer count and
+    async def film_import(html: str, fps: int = 30) -> dict[str, Any]:
+        """Import a film.html into a Timeline and summarise it: layer count, frame size, duration and
         the import errors worth fixing."""
         from ..core.film_html import film_to_timeline as import_film
         from ..core.film_html import validate_timeline_import
@@ -2116,11 +2116,10 @@ def build_server(svc: Service) -> MCPServer:
         def run() -> dict[str, Any]:
             tl = import_film(html, fps=fps)
             return {
-                "fps": tl.fps,
+                "layers": len(tl.layers),
+                "duration_f": tl.duration_f,
                 "width": tl.width,
                 "height": tl.height,
-                "duration_f": tl.duration_f,
-                "layers": len(tl.layers),
                 "errors": validate_timeline_import(tl),
             }
 

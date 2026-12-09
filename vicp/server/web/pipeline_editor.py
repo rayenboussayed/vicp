@@ -5,8 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import yaml  # type: ignore[import-untyped]
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from ...core.budget import Budget, BudgetMode
 from ...core.pipelines import (
@@ -86,7 +87,11 @@ def run_pipeline(body: RunBody) -> dict[str, Any]:
     path = Path(body.manifest_path)
     if not path.is_file():
         raise HTTPException(status_code=404, detail="manifest not found")
-    manifest = load_manifest(path)
+    try:
+        manifest = load_manifest(path)
+    except (ValueError, KeyError, yaml.YAMLError, ValidationError) as exc:
+        # A malformed YAML manifest is a client error, not a server crash.
+        raise HTTPException(status_code=422, detail=f"invalid manifest: {exc}") from exc
     handlers = PIPELINE_HANDLERS.get(body.pipeline or manifest.name, HANDLERS)
     store = CheckpointStore(Path(body.project_dir))
     budget = Budget(cap_usd=10.0, mode=BudgetMode.CAP)

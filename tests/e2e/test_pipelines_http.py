@@ -159,3 +159,17 @@ def test_run_twice_reuses_checkpoints_without_corrupting_state(api: httpx.Client
     final = checkpoint(project, stages[-1])
     assert final["data"]["compose"]["output"] == "vlog_final.mp4"
     assert final["data"]["compose"]["qc"] == "passed"
+
+
+def test_run_pipeline_with_malformed_manifest_is_422(api: httpx.Client, tmp_path: Path) -> None:
+    """A YAML manifest that cannot be loaded is a client error, not a 500."""
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("name: [unclosed\nstages: ::\n", encoding="utf-8")
+    project = tmp_path / "bad_project"
+    response = api.post(
+        "/api/pipeline/run",
+        json={"manifest_path": str(bad), "project_dir": str(project)},
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"].startswith("invalid manifest:")
+    assert not project.exists()

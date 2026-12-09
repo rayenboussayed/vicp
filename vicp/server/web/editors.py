@@ -1189,6 +1189,26 @@ class FilmHtmlBody(BaseModel):
     html: str
 
 
+class FilmImportBody(BaseModel):
+    html: str
+    fps: int = 30
+
+
+@router.post("/film/html/import")
+def film_html_import_endpoint(body: FilmImportBody) -> dict[str, Any]:
+    """Import a film.html into a Timeline: layer count, frame size, duration and the import errors."""
+    from ...core.film_html import film_to_timeline, validate_timeline_import
+
+    timeline = film_to_timeline(body.html, fps=body.fps)
+    return {
+        "layers": len(timeline.layers),
+        "duration_f": timeline.duration_f,
+        "width": timeline.width,
+        "height": timeline.height,
+        "errors": validate_timeline_import(timeline),
+    }
+
+
 @router.post("/film/html/parse")
 def film_html_parse_endpoint(body: FilmHtmlBody) -> dict[str, Any]:
     from ...core.film_html import parse_film_html

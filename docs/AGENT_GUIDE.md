@@ -169,7 +169,7 @@ dashboard POSTs need htmx's `HX-Request` header. Backlot also exposes
 
 ### Core module adapters
 `spectrum_svg`, `lottie_render`, `batch_render_execute`, `scene_render_info`, `audio_dsp_shelf`,
-`provider_request`, `determinism_compare`, `film_to_timeline`
+`provider_request`, `determinism_compare`, `film_import`
 
 ### Server
 `server_status`

@@ -1550,6 +1550,26 @@ Face Track Endpoint
 | `200` | Successful Response | map<string, any> |
 | `422` | Validation Error | HTTPValidationError |
 
+### `POST /api/editors/film/html/import`
+
+Film Html Import Endpoint
+
+Import a film.html into a Timeline: layer count, frame size, duration and the import errors.
+
+**Request body** (required, `application/json`) - `FilmImportBody`
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `html` | string | yes | - | - |
+| `fps` | integer | no | `30` | - |
+
+**Responses**
+
+| Status | Description | Schema |
+| --- | --- | --- |
+| `200` | Successful Response | map<string, any> |
+| `422` | Validation Error | HTTPValidationError |
+
 ### `POST /api/editors/film/html/overrides`
 
 Film Html Overrides Endpoint
@@ -2190,6 +2210,28 @@ The models a declared service offers, in declaration order.
 | Status | Description | Schema |
 | --- | --- | --- |
 | `200` | Successful Response | map<string, any> |
+| `422` | Validation Error | HTTPValidationError |
+
+### `GET /api/editors/preview/frame`
+
+Preview Frame Endpoint
+
+One PNG frame of a stored timeline, for the Screening page's preview player. Same bounds as the MCP ``preview_frame`` tool (frame >= 0, width 64..3840); an unknown session or timeline is a 404 through the app's NotFoundError handler.
+
+**Parameters**
+
+| Name | In | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- | --- |
+| `session_id` | query | string | yes | - | - |
+| `frame` | query | integer | no | `0` | - |
+| `width` | query | integer | no | `640` | - |
+| `timeline` | query | string | no | `main` | - |
+
+**Responses**
+
+| Status | Description | Schema |
+| --- | --- | --- |
+| `200` | Successful Response | any |
 | `422` | Validation Error | HTTPValidationError |
 
 ### `GET /api/editors/preview/stats`

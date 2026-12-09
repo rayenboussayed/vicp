@@ -768,6 +768,29 @@ def test_bundle_film_html_and_interchange_routes_over_http(editors_client: TestC
     assert xml["fcpxml"].startswith("<?xml") and xml["errors"] == []
 
 
+def test_film_html_import_route_over_http(editors_client: TestClient) -> None:
+    from vicp.core.film_html import timeline_to_film_html
+    from vicp.core.schemas import ImageSource, Layer, TextSource, Timeline, VideoSource
+
+    timeline = Timeline(
+        width=320,
+        height=180,
+        duration_f=90,
+        layers=[
+            Layer(id="vid", start_f=0, end_f=45, source=VideoSource(asset="v.mp4")),
+            Layer(id="img", start_f=30, end_f=60, source=ImageSource(asset="i.png")),
+            Layer(id="txt", start_f=45, end_f=90, source=TextSource(text="Hello")),
+        ],
+    )
+    html = timeline_to_film_html(timeline)
+    response = editors_client.post("/api/editors/film/html/import", json={"html": html, "fps": 30})
+    assert response.status_code == 200
+    imported = response.json()
+    assert imported["layers"] == 3
+    assert imported["errors"] == []
+    assert (imported["width"], imported["height"], imported["duration_f"]) == (320, 180, 90)
+
+
 def test_stateful_routes_over_http(editors_client: TestClient) -> None:
     c = editors_client
     locked = c.post("/api/editors/runtime/lock", json={"runtime": "blender", "locked_by": "me"}).json()
