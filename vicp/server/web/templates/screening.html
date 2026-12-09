@@ -23,6 +23,40 @@
     <canvas id="stage" width="640" height="360" class="w-full max-w-2xl bg-black rounded cursor-crosshair"></canvas>
   </div>
 
+  <section
+    id="preview-player"
+    class="rounded border border-base-300 p-3"
+    data-api-base="/api/editors"
+    data-fps="30"
+    data-width="640"
+    aria-labelledby="player-title"
+  >
+    <div class="flex items-center justify-between mb-2">
+      <h2 id="player-title" class="text-xs uppercase opacity-60">Preview player</h2>
+      <span id="player-buffering" class="badge badge-sm badge-warning" role="status" aria-live="polite" hidden>Buffering…</span>
+    </div>
+    <div class="flex flex-wrap items-end gap-2 mb-2">
+      <label class="text-xs flex flex-col gap-1">Session
+        <input id="player-session" class="input input-xs input-bordered w-64" placeholder="session id" autocomplete="off" />
+      </label>
+      <label class="text-xs flex flex-col gap-1">Timeline
+        <input id="player-timeline" class="input input-xs input-bordered w-32" value="main" autocomplete="off" />
+      </label>
+      <button id="player-play" type="button" class="btn btn-sm btn-primary" aria-label="Play preview" aria-pressed="false">Play</button>
+    </div>
+    <canvas
+      id="player-canvas"
+      width="640"
+      height="360"
+      tabindex="0"
+      role="img"
+      aria-label="Preview frame. Space plays or pauses, arrow keys step frames."
+      aria-describedby="player-status"
+      class="w-full max-w-2xl bg-black rounded"
+    ></canvas>
+    <p id="player-status" role="status" aria-live="polite" class="text-xs opacity-70 mt-1">Frame 0</p>
+  </section>
+
   <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
     <section class="rounded border border-base-300 p-3" aria-labelledby="scenes-title">
       <div class="flex items-center justify-between mb-2">
@@ -144,5 +178,6 @@ document.getElementById('stage').addEventListener('click', async (e) => {
 });
 </script>
 <script src="/static/screening.js" defer></script>
+<script src="/static/screening_player.js" defer></script>
 {% endblock %}
 {% block transport %}{% include "partials/_transport.html" %}{% endblock %}

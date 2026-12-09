@@ -25,7 +25,7 @@ def _f(v: str | None) -> float | None:
         return None
 
 
-def _css_px(v: str | None) -> float | None:
+def css_px(v: str | None) -> float | None:
     """A CSS length in px as a float (``'64px'`` -> 64); a bare number is accepted too."""
     if v is None:
         return None
@@ -165,11 +165,11 @@ class _FilmParser(HTMLParser):
                 if ":" in part:
                     k, v = part.split(":", 1)
                     style[k.strip()] = v.strip()
-            left = _css_px(style.get("left"))
-            top = _css_px(style.get("top"))
-            width = _css_px(style.get("width"))
-            height = _css_px(style.get("height"))
-            rotate = _css_px(style.get("rotate")) or 0.0
+            left = css_px(style.get("left"))
+            top = css_px(style.get("top"))
+            width = css_px(style.get("width"))
+            height = css_px(style.get("height"))
+            rotate = css_px(style.get("rotate")) or 0.0
             clip = Clip(
                 tag=tag,
                 src=base,

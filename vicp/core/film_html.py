@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import json
 import math
+import re
+from dataclasses import dataclass
 from html import escape
 from pathlib import Path
 from typing import Any
 
 from vicp.core.film.models import Clip, Film
-from vicp.core.film.parser import parse_film
+from vicp.core.film.parser import css_px, parse_film
 from vicp.core.film.vtt import parse_vtt
 from vicp.core.overrides import apply_overrides as _apply_timeline_overrides
 from vicp.core.schemas import (
@@ -206,21 +208,249 @@ def _clip_source(clip: Clip) -> Source:
     return TextSource(text=text[:_TEXT_MAX]) if text else ColorSource(color="#00000000")
 
 
-def _clip_transform(clip: Clip, width: int, height: int) -> Transform:
-    """Map a clip's CSS box into the Timeline's fraction geometry.
+# --- CSS subset (OpenFilm audit #1) ------------------------------------------------------
+# A film's <style> block is interpreted with a deliberately small CSS subset: simple
+# compound selectors and the placement/look declarations the Timeline can represent.
+# Only these declarations are kept; everything else in the stylesheet is dropped.
+_SUPPORTED_CSS = frozenset({"left", "top", "width", "height", "transform", "opacity", "display"})
+_SIMPLE_SELECTOR_RE = re.compile(r"[.#]?[A-Za-z_-][\w-]*|\*")
+_TRANSFORM_FN_RE = re.compile(r"(translate[XY]?|rotate|scale[XY]?)\s*\(([^)]*)\)", re.I)
+_ANGLE_RE = re.compile(r"^(-?\d+(?:\.\d+)?)(deg|rad|turn)?$", re.I)
+_IMPORTANT_RE = re.compile(r"!\s*important\s*$", re.I)
+_CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
 
-    CSS ``left``/``top`` place the clip's top-left corner, so the layer's anchor is ``(0, 0)``.
-    ``rotation`` is negated because CSS turns clockwise and the compositor counter-clockwise.
+
+@dataclass
+class CssRule:
+    """One parsed CSS rule: a compound selector, its declarations and its specificity.
+
+    ``specificity`` is the classic ``(ids, classes, tags)`` tuple compared left to right;
+    ``properties`` holds only the declarations the importer interprets.
     """
-    box_w = clip.width if clip.width is not None and clip.width > 0 else None
-    box_h = clip.height if clip.height is not None and clip.height > 0 else None
+
+    selector: str
+    properties: dict[str, str]
+    specificity: tuple[int, int, int]
+
+
+def _css_blocks(css: str) -> list[tuple[str, str]]:
+    """Top-level ``(prelude, body)`` pairs of a stylesheet; at-rules are skipped with their contents."""
+    blocks: list[tuple[str, str]] = []
+    pos = 0
+    while True:
+        brace = css.find("{", pos)
+        if brace < 0:
+            return blocks
+        prelude = css[pos:brace].strip()
+        depth = 0
+        end = brace
+        while end < len(css):
+            if css[end] == "{":
+                depth += 1
+            elif css[end] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            end += 1
+        if depth:
+            return blocks  # unclosed block: the rest of the sheet is malformed
+        if prelude and not prelude.startswith("@"):
+            blocks.append((prelude, css[brace + 1 : end]))
+        pos = end + 1
+
+
+def _css_declarations(body: str) -> dict[str, str]:
+    """The supported declarations of a rule body; unknown properties and junk are dropped."""
+    declarations: dict[str, str] = {}
+    for part in body.split(";"):
+        name, sep, value = part.partition(":")
+        if not sep:
+            continue
+        prop = name.strip().lower()
+        val = _IMPORTANT_RE.sub("", value.strip()).strip()
+        if prop in _SUPPORTED_CSS and val:
+            declarations[prop] = val
+    return declarations
+
+
+def _selector_parts(selector: str) -> list[tuple[str, str]] | None:
+    """A compound selector as (kind, name) pairs (kind: tag/class/id), or None if unsupported.
+
+    Only tag names, ``.class``, ``#id`` and their combinations are part of the subset;
+    descendant combinators, pseudo-classes, attribute selectors and at-rules are not.
+    """
+    pieces = _SIMPLE_SELECTOR_RE.findall(selector)
+    if not pieces or "".join(pieces) != selector:
+        return None
+    parts: list[tuple[str, str]] = []
+    for piece in pieces:
+        if piece == "*":
+            continue
+        if piece.startswith("."):
+            parts.append(("class", piece[1:]))
+        elif piece.startswith("#"):
+            parts.append(("id", piece[1:]))
+        else:
+            parts.append(("tag", piece.lower()))
+    return parts
+
+
+def _specificity(parts: list[tuple[str, str]]) -> tuple[int, int, int]:
+    """(ids, classes, tags) counts - the simple CSS specificity ordering."""
+    return (
+        sum(kind == "id" for kind, _ in parts),
+        sum(kind == "class" for kind, _ in parts),
+        sum(kind == "tag" for kind, _ in parts),
+    )
+
+
+def parse_css_rules(css: str) -> list[CssRule]:
+    """Parse the simple CSS rules of a film's ``<style>`` block.
+
+    Supported selectors are compound selectors built from tag names, ``.class`` and
+    ``#id`` (``.clip``, ``#hero``, ``video``, ``.clip.text``); descendant combinators,
+    pseudo-classes, attribute selectors and at-rules are not interpreted and are
+    skipped. Supported declarations are ``left``/``top``/``width``/``height``,
+    ``transform`` (translate/rotate/scale functions only), ``opacity`` and ``display``
+    (only ``display:none`` changes anything); every other declaration is dropped.
+    ``!important`` is stripped and ignored, and malformed CSS is skipped, never raised.
+    """
+    rules: list[CssRule] = []
+    for prelude, body in _css_blocks(_CSS_COMMENT_RE.sub("", css)):
+        properties = _css_declarations(body)
+        if not properties:
+            continue
+        for raw_selector in prelude.split(","):
+            selector = raw_selector.strip()
+            parts = _selector_parts(selector)
+            if parts is None:
+                continue
+            rules.append(CssRule(selector=selector, properties=dict(properties), specificity=_specificity(parts)))
+    return rules
+
+
+def _rule_matches(rule: CssRule, clip: Clip) -> bool:
+    """Whether a rule's compound selector matches a clip's tag, id and classes."""
+    parts = _selector_parts(rule.selector)
+    if parts is None:
+        return False
+    for kind, name in parts:
+        if kind == "tag" and clip.tag.lower() != name:
+            return False
+        if kind == "class" and name not in clip.classes:
+            return False
+        if kind == "id" and clip.clip_id != name:
+            return False
+    return True
+
+
+def _clip_declarations(clip: Clip, rules: list[CssRule]) -> dict[str, str]:
+    """The supported declarations that win the cascade for one clip.
+
+    Rules apply from the lowest specificity to the highest, in source order among
+    equals (id > class > tag, later wins), and the clip's inline style applies last so
+    it always wins.
+    """
+    matched = [(rule.specificity, order, rule) for order, rule in enumerate(rules) if _rule_matches(rule, clip)]
+    matched.sort(key=lambda entry: (entry[0], entry[1]))
+    declarations: dict[str, str] = {}
+    for _, _, rule in matched:
+        declarations.update(rule.properties)
+    for name, value in clip.style.items():
+        prop = name.strip().lower()
+        val = _IMPORTANT_RE.sub("", value.strip()).strip()
+        if prop in _SUPPORTED_CSS and val:
+            declarations[prop] = val
+    return declarations
+
+
+def _css_number(raw: str | None) -> float | None:
+    """A bare CSS number, or None when it is missing, malformed or not finite."""
+    if raw is None:
+        return None
+    try:
+        value = float(raw.strip())
+    except ValueError:
+        return None
+    return value if math.isfinite(value) else None
+
+
+def _angle_deg(raw: str) -> float | None:
+    """A CSS angle in degrees (``45``, ``45deg``, ``0.5turn``, ``1rad``)."""
+    match = _ANGLE_RE.match(raw.strip())
+    if not match:
+        return None
+    value = float(match.group(1))
+    unit = (match.group(2) or "deg").lower()
+    if unit == "rad":
+        return math.degrees(value)
+    if unit == "turn":
+        return value * 360.0
+    return value
+
+
+def _css_transform(raw: str | None) -> tuple[float, float, float, float]:
+    """(translate_x px, translate_y px, rotate deg, scale) of a CSS ``transform`` value.
+
+    Only ``translate``/``translateX``/``translateY``, ``rotate`` and ``scale`` functions
+    are interpreted; ``matrix``, ``skew`` and 3D variants are ignored. Functions combine
+    additively for translation and rotation and multiplicatively for scale, which
+    approximates CSS's ordered composition for the single transform we store.
+    """
+    translate_x = translate_y = rotation = 0.0
+    scale = 1.0
+    for match in _TRANSFORM_FN_RE.finditer(raw or ""):
+        name = match.group(1).lower()
+        args = [arg.strip() for arg in match.group(2).split(",")]
+        if name == "translate":
+            translate_x += css_px(args[0]) or 0.0
+            translate_y += (css_px(args[1]) if len(args) > 1 else None) or 0.0
+        elif name == "translatex":
+            translate_x += css_px(args[0]) or 0.0
+        elif name == "translatey":
+            translate_y += css_px(args[0]) or 0.0
+        elif name == "rotate":
+            rotation += _angle_deg(args[0]) or 0.0
+        else:  # scale / scaleX / scaleY: one uniform scale is stored, so keep the magnitude
+            factor = _css_number(args[0])
+            if factor is not None:
+                scale *= abs(factor)
+    return translate_x, translate_y, rotation, scale
+
+
+def _css_opacity(raw: str | None) -> float:
+    """A CSS opacity clamped to 0..1 (1 when absent); it multiplies the layer's own opacity."""
+    value = _css_number(raw)
+    return 1.0 if value is None else max(0.0, min(1.0, value))
+
+
+def _css_hidden(declarations: dict[str, str]) -> bool:
+    """Whether the cascaded declarations hide the clip (``display:none``)."""
+    return declarations.get("display", "").split("!", 1)[0].strip().lower() == "none"
+
+
+def _clip_transform(clip: Clip, width: int, height: int, declarations: dict[str, str]) -> Transform:
+    """Map a clip's cascaded CSS box and transform into the Timeline's fraction geometry.
+
+    ``left``/``top`` place the clip's top-left corner (a ``translate`` shifts it), so the
+    layer's anchor is ``(0, 0)``. ``scale`` lands on the layer scale, ``opacity`` on the
+    layer opacity, and ``rotate`` is negated because CSS turns clockwise and the
+    compositor counter-clockwise.
+    """
+    left = css_px(declarations.get("left")) or 0.0
+    top = css_px(declarations.get("top")) or 0.0
+    box_w = css_px(declarations.get("width"))
+    box_h = css_px(declarations.get("height"))
+    dx, dy, rotation, scale = _css_transform(declarations.get("transform"))
     return Transform(
-        x=(clip.left or 0.0) / width,
-        y=(clip.top or 0.0) / height,
+        x=(left + dx) / width,
+        y=(top + dy) / height,
         anchor=(0.0, 0.0),
-        width=box_w / width if box_w is not None else None,
-        height=box_h / height if box_h is not None else None,
-        rotation=-clip.rotate,
+        width=box_w / width if box_w is not None and box_w > 0 else None,
+        height=box_h / height if box_h is not None and box_h > 0 else None,
+        scale=scale,
+        rotation=-(clip.rotate + rotation),
+        opacity=_css_opacity(declarations.get("opacity")),
     )
 
 
@@ -288,6 +518,12 @@ def film_to_timeline(html: str, *, fps: int = 30) -> Timeline:
     (iframe) or text (a timed div). The CSS box becomes the layer transform as fractions of the
     film's viewport; the anchor is the box's top-left corner.
 
+    The document's ``<style>`` block is interpreted with the subset of
+    :func:`parse_css_rules`: matching rules cascade onto every clip (inline style beats class
+    rules beats tag rules, later rules win among equals), ``left``/``top``/``width``/``height``
+    place it, ``transform`` maps translate/rotate/scale, ``opacity`` multiplies the layer
+    opacity, and a clip whose winning ``display`` is ``none`` is skipped.
+
     Caption tracks (``<track kind="captions">``, inside a clip or standalone) add one text
     layer per VTT cue, on top of the clip layers; a missing or unreadable VTT file is skipped.
     The document's ``overrides`` block is applied to the imported layers last (text, transform,
@@ -306,11 +542,19 @@ def film_to_timeline(html: str, *, fps: int = 30) -> Timeline:
     film = parse_film(html)
     width, height = _frame_size(film.width), _frame_size(film.height)
     film_end = film.duration()
+    rules = parse_css_rules(film.styles)
     layers: list[Layer] = []
     seen: dict[str, int] = {}
     for track in film.tracks:
-        for index, clip in enumerate(track.clips):
-            start_s, end_s = _clip_span(clip, track.clips[index + 1 :], film_end)
+        # Hidden clips are dropped before timing, so a visible clip's fallback end skips them.
+        visible: list[tuple[Clip, dict[str, str]]] = []
+        for clip in track.clips:
+            declarations = _clip_declarations(clip, rules)
+            if not _css_hidden(declarations):
+                visible.append((clip, declarations))
+        for index, (clip, declarations) in enumerate(visible):
+            later = [other for other, _ in visible[index + 1 :]]
+            start_s, end_s = _clip_span(clip, later, film_end)
             start_f = max(0, round(start_s * rate))
             end_f = max(start_f + 1, round(end_s * rate))
             layers.append(
@@ -320,7 +564,7 @@ def film_to_timeline(html: str, *, fps: int = 30) -> Timeline:
                     end_f=end_f,
                     z=len(layers),
                     source=_clip_source(clip),
-                    transform=_clip_transform(clip, width, height),
+                    transform=_clip_transform(clip, width, height, declarations),
                 )
             )
     layers.extend(_caption_layers(film, rate, seen, len(layers)))

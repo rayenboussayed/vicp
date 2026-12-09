@@ -2243,3 +2243,116 @@ def test_plugins_services_panel_offers_a_dom_safe_call_form(client: TestClient) 
     html = client.get("/ui/plugins").text
     assert 'id="plugins-services"' in html
     assert 'aria-label="Plugin services"' in html
+
+
+# ---------------------------------------------------------------------------
+# The Screening preview player: a PNG frame route and the page that steps it.
+# ---------------------------------------------------------------------------
+
+
+def _preview_session(client: TestClient) -> str:
+    """Create a session with one tiny text timeline, the pattern of the service tests."""
+    from vicp.schemas import Timeline
+
+    svc = client.app.state.service
+    session = svc.create_session("preview player")
+    svc.save_timeline(
+        session.id,
+        "main",
+        Timeline.model_validate(
+            {
+                "width": 64,
+                "height": 36,
+                "duration_f": 15,
+                "layers": [{"id": "t", "start_f": 0, "end_f": 15, "source": {"kind": "text", "text": "Hi"}}],
+            }
+        ),
+    )
+    return session.id
+
+
+def test_preview_frame_route_returns_a_png(client: TestClient) -> None:
+    svc = client.app.state.service
+    sid = _preview_session(client)
+    try:
+        r = client.get(
+            "/api/editors/preview/frame",
+            params={"session_id": sid, "frame": 0, "width": 64},
+        )
+        assert r.status_code == 200
+        assert r.headers["content-type"] == "image/png"
+        assert r.content.startswith(b"\x89PNG\r\n\x1a\n")
+        with Image.open(io.BytesIO(r.content)) as img:
+            assert img.format == "PNG"
+            assert img.width <= 64
+        # The width defaults to 640 and the timeline to "main"; past-the-end frames clamp.
+        default = client.get("/api/editors/preview/frame", params={"session_id": sid, "frame": 99})
+        assert default.status_code == 200
+        with Image.open(io.BytesIO(default.content)) as img:
+            assert img.width <= 64  # the 64x36 timeline cannot grow to the requested width
+    finally:
+        svc.delete_session(sid)
+
+
+def test_preview_frame_route_unknown_session_is_404(client: TestClient) -> None:
+    r = client.get(
+        "/api/editors/preview/frame",
+        params={"session_id": "00000000-0000-0000-0000-000000000000", "frame": 0},
+    )
+    assert r.status_code == 404
+    assert "not found" in r.json()["error"]
+
+
+def test_preview_frame_route_validates_its_params(client: TestClient) -> None:
+    for params in (
+        {"frame": 0},  # session_id is required
+        {"session_id": "x", "frame": -1},
+        {"session_id": "x", "frame": 0, "width": 1},
+        {"session_id": "x", "frame": 0, "width": 5000},
+        {"session_id": "x", "frame": "not-a-number"},
+    ):
+        assert client.get("/api/editors/preview/frame", params=params).status_code == 422, params
+
+
+def test_screening_page_renders_the_preview_player(client: TestClient) -> None:
+    html = client.get("/ui/screening").text
+    for element_id in (
+        "preview-player",
+        "player-session",
+        "player-timeline",
+        "player-canvas",
+        "player-play",
+        "player-buffering",
+        "player-status",
+    ):
+        assert f'id="{element_id}"' in html, element_id
+    assert 'src="/static/screening_player.js"' in html
+    assert 'placeholder="session id"' in html
+    assert 'value="main"' in html
+    assert 'aria-pressed="false"' in html
+    assert 'tabindex="0"' in html  # the canvas takes keyboard focus
+    assert 'id="player-status" role="status" aria-live="polite"' in html
+    assert 'id="player-buffering"' in html and "hidden" in html
+
+
+def test_screening_player_script_is_served_with_fetch_markers(client: TestClient) -> None:
+    r = client.get("/static/screening_player.js")
+    assert r.status_code == 200
+    assert "javascript" in r.headers["content-type"].lower()
+    js = r.text
+    for marker in (
+        "/preview/frame",
+        "session_id",
+        'searchParams.set("frame"',
+        'searchParams.set("width"',
+        "requestAnimationFrame",
+        "cancelAnimationFrame",
+        "setBuffering",
+        "No preview frame",
+        "ArrowRight",
+        "ArrowLeft",
+    ):
+        assert marker in js, marker
+    # The frame is drawn from a fetched blob, and nothing is injected as HTML.
+    assert "createObjectURL" in js
+    assert "innerHTML" not in js

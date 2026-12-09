@@ -130,7 +130,7 @@ vicp/
 │   ├── storyboard_diff.py semantic storyboard diff for version history
 │   ├── determinism.py     frame-level render determinism check
 │   ├── project_scaffold.py create and list ready-to-run video projects
-│   └── ...                176 top-level modules in total (film, qc, render, profiles,
+│   └── ...                175 top-level modules in total (film, qc, render, profiles,
 │                          plugins, corpus, reference, enhance, rig, character, ...)
 ├── server/                framework-bound: FastAPI, MCP SDK, uvicorn
 │   ├── __main__.py        `vicp serve` / `stdio` / `token` CLI

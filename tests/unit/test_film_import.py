@@ -8,7 +8,13 @@ import numpy as np
 import pytest
 
 from tests.conftest import FF, FP
-from vicp.core.film_html import film_to_timeline, parse_film_html, timeline_to_film_html, validate_timeline_import
+from vicp.core.film_html import (
+    film_to_timeline,
+    parse_css_rules,
+    parse_film_html,
+    timeline_to_film_html,
+    validate_timeline_import,
+)
 from vicp.core.media import audio
 from vicp.core.media.compositor import Compositor
 from vicp.core.schemas import (
@@ -359,3 +365,108 @@ def test_documents_without_overrides_import_unchanged() -> None:
     assert empty == plain
     assert unknown == plain
     assert malformed == plain
+
+
+# --- CSS interpretation (OpenFilm audit #1) -------------------------------------------------
+
+
+def _styled(css: str, body: str) -> str:
+    """A film document with a viewport, one style block and the given clip markup."""
+    return f'<meta name="viewport" content="width={W},height={H}"><style>{css}</style><section>{body}</section>'
+
+
+def test_parse_css_rules_reads_selector_lists_and_specificity() -> None:
+    rules = parse_css_rules("div, .a.b#c { left: 1px; color: red }")
+    assert [(rule.selector, rule.specificity, rule.properties) for rule in rules] == [
+        ("div", (0, 0, 1), {"left": "1px"}),
+        (".a.b#c", (1, 2, 0), {"left": "1px"}),
+    ]
+
+
+def test_class_rule_applies_placement() -> None:
+    html = _styled(
+        ".hero{left:64px;top:36px;width:320px;height:180px}",
+        '<img id="i" class="hero" src="i.png" data-at="0" data-end="2">',
+    )
+    tr = film_to_timeline(html).layers[0].transform
+    assert (tr.x, tr.y) == (pytest.approx(64 / W), pytest.approx(36 / H))
+    assert (tr.width, tr.height) == (pytest.approx(320 / W), pytest.approx(180 / H))
+
+
+def test_inline_style_wins_over_class_rules() -> None:
+    html = _styled(
+        ".hero{left:64px;width:320px}",
+        '<img id="i" class="hero" src="i.png" data-at="0" data-end="2" style="left: 128px; width: 160px">',
+    )
+    tr = film_to_timeline(html).layers[0].transform
+    assert tr.x == pytest.approx(128 / W)
+    assert tr.width == pytest.approx(160 / W)
+
+
+def test_specificity_orders_tag_then_class_then_id() -> None:
+    html = _styled(
+        "img{left:0px} .hero{left:160px} #i{left:320px}",
+        '<img id="i" class="hero" src="i.png" data-at="0" data-end="2">',
+    )
+    assert film_to_timeline(html).layers[0].transform.x == pytest.approx(320 / W)
+
+
+def test_compound_class_selector_needs_every_class() -> None:
+    html = _styled(
+        ".a.b{left:64px}",
+        '<img id="x" class="a b" src="x.png" data-at="0" data-end="1">'
+        '<img id="y" class="a" src="y.png" data-at="1" data-end="2">',
+    )
+    both, one = film_to_timeline(html).layers
+    assert both.transform.x == pytest.approx(64 / W)
+    assert one.transform.x == 0.0
+
+
+def test_later_rule_wins_at_equal_specificity() -> None:
+    html = _styled(
+        ".a{left:10px} .b{left:20px} .a{left:30px}",
+        '<img id="i" class="a b" src="i.png" data-at="0" data-end="2">',
+    )
+    assert film_to_timeline(html).layers[0].transform.x == pytest.approx(30 / W)
+
+
+def test_display_none_clips_are_skipped() -> None:
+    html = _styled(
+        ".gone{display:none}",
+        '<img id="a" src="a.png" data-at="0">'
+        '<img id="b" class="gone" src="b.png" data-at="1">'
+        '<img id="c" src="c.png" data-at="2" data-end="3" style="display: none">'
+        '<img id="d" src="d.png" data-at="3" data-end="4">',
+    )
+    imported = film_to_timeline(html)
+    assert [layer.id for layer in imported.layers] == ["a", "d"]
+    # a has no data-end: it ends where the next visible clip starts, not at hidden b
+    assert (imported.layers[0].start_f, imported.layers[0].end_f) == (0, 90)
+
+
+def test_opacity_and_transform_map_into_the_layer() -> None:
+    html = _styled(
+        ".fx{transform: translate(64px, 36px) rotate(45deg) scale(2); opacity: 0.5}",
+        '<img id="i" class="fx" src="i.png" data-at="0" data-end="2" style="left: 64px; top: 36px">',
+    )
+    tr = film_to_timeline(html).layers[0].transform
+    assert (tr.x, tr.y) == (pytest.approx(128 / W), pytest.approx(72 / H))
+    assert (tr.rotation, tr.scale, tr.opacity) == (pytest.approx(-45), pytest.approx(2), pytest.approx(0.5))
+
+
+def test_malformed_css_is_skipped() -> None:
+    html = _styled(
+        "not css at all .a{left:} .b{left:10px; bogus} "
+        "@media (max-width: 10px){.c{left:99px}} .d:hover{left:88px} .e{left:20px",
+        '<img id="i" class="a b c d" src="i.png" data-at="0" data-end="2">',
+    )
+    assert film_to_timeline(html).layers[0].transform.x == pytest.approx(10 / W)
+
+
+def test_document_without_style_rules_imports_unchanged() -> None:
+    body = '<section><video id="v" src="v.mp4" data-at="0" data-end="1" style="left: 32px"></video></section>'
+    plain = film_to_timeline(body)
+    assert film_to_timeline(f"<style></style>{body}") == plain
+    assert film_to_timeline(f"<style>not css at all</style>{body}") == plain
+    assert film_to_timeline(f"<style>}}</style>{body}") == plain
+    assert plain.layers[0].transform.x == pytest.approx(32 / 1920)

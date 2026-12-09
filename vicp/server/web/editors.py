@@ -24,8 +24,8 @@ from typing import Any
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 import httpx
-from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, ValidationError, field_validator
 
 from ...core.config import Settings
@@ -1414,6 +1414,23 @@ def preview_stats_endpoint(request: Request, session_id: str) -> dict[str, int]:
     """
     service: Service = request.app.state.service
     return service.preview_stats(session_id)
+
+
+@router.get("/preview/frame")
+def preview_frame_endpoint(
+    request: Request,
+    session_id: str,
+    frame: int = Query(0, ge=0),
+    width: int = Query(640, ge=64, le=3840),
+    timeline: str = "main",
+) -> Response:
+    """One PNG frame of a stored timeline, for the Screening page's preview player.
+
+    Same bounds as the MCP ``preview_frame`` tool (frame >= 0, width 64..3840);
+    an unknown session or timeline is a 404 through the app's NotFoundError handler.
+    """
+    service: Service = request.app.state.service
+    return Response(content=service.preview_frame(session_id, timeline, frame, width), media_type="image/png")
 
 
 class ChromaKeyBody(BaseModel):

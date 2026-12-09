@@ -8,7 +8,9 @@ Source: https://github.com/openfilm/openfilm (cloned at `/tmp/opencode/refs/open
 - **vicp mapping**: existing vicp capability or gap.
 - **Deps**: upstream/runtime dependencies.
 
-## Status update (v0.5.10)
+## Status update (v0.5.11)
+
+v0.5.11 added the MCP connector client (`mcp_client.py`, moved into `vicp/server/`), the preview stats surface (`preview_stats`), Lottie shapes and another perf/memory expansion.
 
 v0.5.10 added service previewer wiring, film track captions and override import, pitch-preserving audio speed, the Backlot replay scrubber and another perf/memory expansion.
 

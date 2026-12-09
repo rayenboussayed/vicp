@@ -1,5 +1,5 @@
 name: animated_explainer
-description: "Animated explainer pipeline (OpenMontage-style): research -> proposal -> script -> scene_plan -> assets -> edit -> compose"
+description: "Animated explainer pipeline (OpenMontage-style): research -> proposal -> script -> scene_plan -> assets -> edit -> compose -> publish"
 render_runtime: remotion
 platform_profiles:
   - youtube_1080p
@@ -34,3 +34,9 @@ stages:
     tools: [render, quality_check]
     human_gate: false
     success_gate: delivery_promise
+  - name: publish
+    director_skill: pipelines/animated_explainer/publish
+    tools: [metadata, chapters, thumbnail]
+    human_gate: false
+    produces: [publish]
+    artifact: publish_log

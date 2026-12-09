@@ -496,6 +496,160 @@ def compose_handler(cp: Checkpoint) -> StageResult:
     return _render_timeline(cp, timeline, {}, stage="compose", section=compose, output_name="final.mp4")
 
 
+# Platform names the publish metadata supports, matched against a checkpoint platform.
+_PUBLISH_PLATFORMS = ("youtube", "tiktok", "instagram", "linkedin")
+# Words per cue when only word-level caption timing is available.
+_PUBLISH_CUE_WORDS = 8
+
+
+def _publish_platform(value: Any) -> str:
+    """The metadata platform for a checkpoint platform name (``youtube_shorts`` -> ``youtube``)."""
+    name = str(value or "").lower()
+    for platform in _PUBLISH_PLATFORMS:
+        if platform in name:
+            return platform
+    return "youtube"
+
+
+def _cue_tuples(value: Any) -> list[tuple[float, float, str]]:
+    """``(start_s, end_s, text)`` cues from a list of cue mappings; anything else is skipped."""
+    cues: list[tuple[float, float, str]] = []
+    for item in _items(value):
+        if not isinstance(item, dict):
+            continue
+        start = _finite_float(item.get("start"))
+        end = max(start, _finite_float(item.get("end"), start))
+        text = _text(item.get("text"))
+        if text:
+            cues.append((start, end, text))
+    return cues
+
+
+def _word_cues(value: Any) -> list[tuple[float, float, str]]:
+    """Group word-level caption dicts into sentence-ish cues of at most ``_PUBLISH_CUE_WORDS``."""
+    cues: list[tuple[float, float, str]] = []
+    group: list[str] = []
+    start = end = 0.0
+    for item in _items(value):
+        if not isinstance(item, dict):
+            continue
+        text = _text(item.get("w"))
+        if not text:
+            continue
+        word_start = _finite_float(item.get("start"))
+        word_end = max(word_start, _finite_float(item.get("end"), word_start))
+        if not group:
+            start, end = word_start, word_end
+        else:
+            end = max(end, word_end)
+        group.append(text)
+        if len(group) >= _PUBLISH_CUE_WORDS or text.endswith((".", "!", "?")):
+            cues.append((start, end, " ".join(group)))
+            group = []
+    if group:
+        cues.append((start, end, " ".join(group)))
+    return cues
+
+
+def _publish_cues(cp: Checkpoint) -> list[tuple[float, float, str]]:
+    """Caption cues from wherever the checkpoint keeps them, for chapter markers.
+
+    An explicit ``publish_cues``/``cues`` list wins, then the podcast-style
+    ``transcribe.cues`` section; when only word-level captions exist (the
+    explainer's ``edit`` Timeline) its words are grouped into short cues.
+    """
+    for raw in (cp.data.get("publish_cues"), cp.data.get("cues"), _mapping(cp.data.get("transcribe")).get("cues")):
+        cues = _cue_tuples(raw)
+        if cues:
+            return cues
+    timeline = _mapping(_mapping(cp.data.get("edit")).get("timeline"))
+    return _word_cues(_mapping(timeline.get("captions")).get("words"))
+
+
+def _publish_summary(cp: Checkpoint, topic: str) -> str:
+    """The publish summary: ``summary``, else the script lines, else the topic itself."""
+    summary = _text(cp.data.get("summary"))
+    if not summary:
+        lines = _mapping(cp.data.get("script")).get("lines")
+        summary = " ".join(str(line).strip() for line in _items(lines) if str(line).strip())
+    return summary or topic
+
+
+def _publish_log_path(cp: Checkpoint) -> Path:
+    """``<project>/publish_log.json`` when the checkpoint names a project dir, else the data dir."""
+    for key in ("project_dir", "out_dir"):
+        raw = cp.data.get(key)
+        if isinstance(raw, (str, Path)) and str(raw).strip():
+            return Path(str(raw)) / "publish_log.json"
+    from vicp.core.config import Settings
+
+    return Settings().data_dir / "publish" / "publish_log.json"
+
+
+def publish_handler(cp: Checkpoint) -> StageResult:
+    """Plan the publish package: metadata, chapters, thumbnail and a queued log entry.
+
+    Nothing is sent anywhere: the stage derives the upload payload from the
+    checkpoint's topic/summary, turns the caption cues into chapter markers, plans
+    the poster frame from the composed duration and appends one ``queued`` entry to
+    the project's publish log (``<project_dir|out_dir>/publish_log.json``, or
+    ``<data_dir>/publish/publish_log.json`` when the checkpoint names neither).
+    The plan is recorded in ``cp.data["publish"]``; a log that cannot be written is
+    reported there, never raised.
+    """
+    from vicp.core.chapters import build_chapters, youtube_timestamps
+    from vicp.core.metadata import build_metadata, to_dict
+    from vicp.core.publish_log import PublishEntry, PublishLog
+    from vicp.core.thumbnails import plan_thumbnail
+
+    topic = _text(cp.data.get("topic"), "topic")
+    summary = _publish_summary(cp, topic)
+    platform = _publish_platform(cp.data.get("platform"))
+    try:
+        meta = build_metadata(topic, summary, platform)
+    except ValueError:
+        platform = "youtube"
+        meta = build_metadata(topic, summary, platform)
+    chapters = build_chapters(
+        _publish_cues(cp),
+        min_gap_s=max(0.0, _as_float(cp.data.get("chapter_min_gap_s"), 30.0)),
+    )
+    duration = (
+        _finite_float(_mapping(cp.data.get("compose")).get("duration_s"))
+        or _finite_float(_mapping(cp.data.get("edit")).get("duration_s"))
+        or _finite_float(cp.data.get("duration_s"))
+    )
+    poster = plan_thumbnail(duration)
+    log_path = _publish_log_path(cp)
+    errors: list[str] = []
+    try:
+        PublishLog(log_path).append(PublishEntry(platform=platform, title=meta.title, url="", status="queued"))
+    except (OSError, ValueError) as exc:
+        errors.append(f"publish log not written: {exc}")
+    cp.data["publish"] = {
+        "platforms": [platform],
+        "platform": platform,
+        "status": "queued",
+        "external": False,
+        "metadata": to_dict(meta),
+        "chapters": {
+            "count": len(chapters),
+            "markers": [{"start_s": chapter.start_s, "title": chapter.title} for chapter in chapters],
+            "timestamps": youtube_timestamps(chapters),
+        },
+        "thumbnail": {
+            "chosen_s": poster.chosen_s,
+            "score": round(poster.score, 4),
+            "reason": poster.reason,
+            "candidates": poster.candidate_times,
+        },
+        "log_path": str(log_path),
+        "logged": not errors,
+        "errors": errors,
+    }
+    return StageResult(stage="publish", ok=True, message="publish queued: nothing sent externally", data=cp.data)
+
+
 def _avatar_model(cp: Checkpoint) -> Any:
     """The :class:`vicp.core.avatar.Avatar` the checkpoint names, with documented defaults.
 
@@ -918,6 +1072,7 @@ HANDLERS: dict[str, Any] = {
     "assets": assets_handler,
     "edit": edit_handler,
     "compose": compose_handler,
+    "publish": publish_handler,
 }
 
 

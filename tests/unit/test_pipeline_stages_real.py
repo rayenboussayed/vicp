@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from vicp.core.pipelines.checkpoint import Checkpoint
+from vicp.core.pipelines.checkpoint import Checkpoint, CheckpointStore
 from vicp.core.pipelines.handlers import (
     ANALYSIS_HANDLERS,
     ANIMATION_HANDLERS,
@@ -83,6 +83,7 @@ from vicp.core.pipelines.handlers import (
     podcast_highlights_handler,
     podcast_selects_handler,
     podcast_transcribe_handler,
+    publish_handler,
     reframe_handler,
     screen_demo_captions_handler,
     screen_demo_capture_handler,
@@ -92,7 +93,7 @@ from vicp.core.pipelines.handlers import (
     silence_cut_handler,
 )
 from vicp.core.pipelines.manifest import load_manifest
-from vicp.core.pipelines.runner import StageResult
+from vicp.core.pipelines.runner import PipelineRunner, StageResult
 
 Handler = Callable[[Checkpoint], StageResult]
 
@@ -153,7 +154,7 @@ GARBAGE: dict[str, Any] = {
 }
 
 
-# --- registries match their manifests (and no publish stage is invented) ---
+# --- registries match their manifests ---
 
 
 @pytest.mark.parametrize(
@@ -172,9 +173,12 @@ def test_registry_covers_manifest_stages(manifest_name: str, registry: dict[str,
     assert [stage.name for stage in manifest.stages] == list(registry)
 
 
-def test_animated_explainer_has_no_publish_stage() -> None:
+def test_animated_explainer_publish_stage_follows_compose() -> None:
     manifest = load_manifest(ROOT / "pipeline_defs" / "animated_explainer.yaml")
-    assert "publish" not in [stage.name for stage in manifest.stages]
+    names = [stage.name for stage in manifest.stages]
+    assert "publish" in names and names.index("publish") == names.index("compose") + 1
+    publish = manifest.stage_by_name("publish")
+    assert publish is not None and publish.produces == ["publish"] and publish.artifact == "publish_log"
 
 
 # --- robustness contract: empty and garbage checkpoints never raise ---
@@ -1635,3 +1639,127 @@ def test_character_animation_handler_compose_renders_with_out_dir(tmp_path: Path
     compose = cp.data["compose"]
     assert compose["rendered"] is True and compose["dry_run"] is False
     assert Path(compose["output_path"]).is_file()
+
+
+# --- PUBLISH ---
+
+
+def _publish_cp(tmp_path: Path) -> Checkpoint:
+    """The animated-explainer checkpoint the publish stage sees after compose."""
+    return Checkpoint(
+        stage="publish",
+        data={
+            "topic": "How tides work",
+            "summary": "The moon pulls the ocean. Tides rise twice a day.",
+            "platform": "youtube_shorts",
+            "project_dir": str(tmp_path),
+            "compose": {"duration_s": 42.0},
+            "cues": [
+                {"start": 0.0, "end": 5.0, "text": "intro to tides"},
+                {"start": 35.0, "end": 40.0, "text": "the moon pulls"},
+                {"start": 70.0, "end": 75.0, "text": "twice a day"},
+            ],
+        },
+    )
+
+
+def test_publish_handler_plans_metadata_chapters_thumbnail_and_log(tmp_path: Path) -> None:
+    from vicp.core.publish_log import PublishLog
+
+    cp = _publish_cp(tmp_path)
+    res = publish_handler(cp)
+    assert res.ok and isinstance(res.data, dict)
+    section = cp.data["publish"]
+    for key in ("metadata", "chapters", "thumbnail", "log_path"):
+        assert key in section
+    assert section["platforms"] == ["youtube"] and section["external"] is False
+    assert section["metadata"]["title"] == "How tides work"
+    assert section["metadata"]["tags"]
+    assert section["chapters"]["count"] == 3
+    assert section["chapters"]["timestamps"].splitlines()[0].startswith("0:00")
+    assert section["thumbnail"]["chosen_s"] >= 0.0
+    log_path = Path(section["log_path"])
+    assert log_path == tmp_path / "publish_log.json"
+    entries = PublishLog(log_path).read()
+    assert len(entries) == 1
+    assert entries[0]["status"] == "queued" and entries[0]["platform"] == "youtube"
+    assert entries[0]["title"] == "How tides work"
+
+
+def test_publish_handler_on_empty_checkpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VICP_DATA_DIR", str(tmp_path / "data"))
+    cp = Checkpoint(stage="empty")
+    res = publish_handler(cp)
+    assert res.ok and isinstance(res.data, dict)
+    section = cp.data["publish"]
+    for key in ("metadata", "chapters", "thumbnail", "log_path"):
+        assert key in section
+    assert section["platforms"] == ["youtube"] and section["chapters"]["count"] == 0
+    assert Path(section["log_path"]) == tmp_path / "data" / "publish" / "publish_log.json"
+    assert Path(section["log_path"]).is_file()
+
+
+def test_publish_handler_survives_garbage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VICP_DATA_DIR", str(tmp_path / "data"))
+    cp = Checkpoint(stage="garbage", data=dict(GARBAGE))
+    res = publish_handler(cp)
+    assert res.ok and isinstance(res.data, dict)
+    section = cp.data["publish"]
+    for key in ("metadata", "chapters", "thumbnail", "log_path"):
+        assert key in section
+    assert section["chapters"]["count"] == 0
+
+
+def test_publish_handler_groups_word_level_captions(tmp_path: Path) -> None:
+    cp = Checkpoint(
+        stage="publish",
+        data={
+            "project_dir": str(tmp_path),
+            "edit": {
+                "timeline": {
+                    "captions": {
+                        "words": [
+                            {"w": "the", "start": 0.0, "end": 0.4},
+                            {"w": "moon.", "start": 0.4, "end": 0.8},
+                            {"w": "twice", "start": 40.0, "end": 40.4},
+                            {"w": "a", "start": 40.4, "end": 40.6},
+                            {"w": "day", "start": 40.6, "end": 41.0},
+                        ]
+                    }
+                }
+            },
+        },
+    )
+    publish_handler(cp)
+    chapters = cp.data["publish"]["chapters"]
+    assert chapters["count"] == 2
+    assert chapters["markers"][1] == {"start_s": 40.0, "title": "twice a day"}
+
+
+def test_explainer_pipeline_runs_through_to_publish(tmp_path: Path) -> None:
+    manifest = load_manifest(ROOT / "pipeline_defs" / "animated_explainer.yaml")
+    store = CheckpointStore(tmp_path / "explainer")
+    store.save(
+        Checkpoint(
+            stage="research",
+            data={
+                "topic": "tides",
+                "platform": "youtube_shorts",
+                "project_dir": str(tmp_path),
+                "cues": [
+                    {"start": 0.0, "end": 3.0, "text": "tides intro"},
+                    {"start": 40.0, "end": 44.0, "text": "twice a day"},
+                ],
+            },
+        )
+    )
+    runner = PipelineRunner(manifest, store)
+    results = runner.run(HANDLERS, stop_on_gate=False)
+    assert [result.stage for result in results] == [stage.name for stage in manifest.stages]
+    assert all(result.ok for result in results), [(r.stage, r.message) for r in results if not r.ok]
+    saved = store.load("publish")
+    assert saved is not None and saved.status == "completed"
+    publish = saved.data["publish"]
+    assert publish["platforms"] == ["youtube"]
+    assert publish["chapters"]["count"] == 2
+    assert Path(publish["log_path"]).is_file()
