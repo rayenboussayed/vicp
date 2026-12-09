@@ -283,6 +283,14 @@ def test_disabled_layer_is_skipped_for_picture() -> None:
     assert Compositor(tl([square()]), no_assets).frame(0).any()
 
 
+def test_chroma_effect_keys_a_green_layer_transparent() -> None:
+    green = {"id": "green", "start_f": 0, "end_f": 30, "source": {"kind": "color", "color": "#00ff00"}}
+    plain = Compositor(tl([green]), no_assets).frame(0)
+    keyed = Compositor(tl([green | {"effects": [{"name": "chroma", "params": {"color": "#00ff00"}}]}]), no_assets)
+    assert plain[..., 1].max() == 255
+    assert not keyed.frame(0).any()  # the keyed layer is fully transparent over the black background
+
+
 # --------------------------------------------------------------------------------- buffer and idle release
 
 

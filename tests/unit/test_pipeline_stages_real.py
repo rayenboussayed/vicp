@@ -1937,3 +1937,155 @@ def test_closings_handlers_survive_garbage(handler: Handler, key: str, monkeypat
     res = handler(Checkpoint(stage="garbage", data=dict(GARBAGE_CLOSINGS)))
     assert isinstance(res, StageResult), handler.__name__
     assert res.data is not None and key in res.data, handler.__name__
+
+
+# --- Animated explainer voiceover: synthesized only when an engine and out_dir exist ---
+
+
+def _fake_voice_engine(
+    monkeypatch: pytest.MonkeyPatch, *, fail_on: str | None = None, silent_on: str | None = None
+) -> list[dict[str, Any]]:
+    """A fake local TTS: writes ``out`` unless the text is scripted to fail or stay silent."""
+    import vicp.core.engines.models as models_module
+    import vicp.core.engines.speech as speech_module
+    import vicp.core.pipelines.handlers as handlers_module
+
+    calls: list[dict[str, Any]] = []
+
+    class FakeModelManager:
+        def __init__(self, root: Path) -> None:
+            self.root = root
+
+    def fake_synthesize(models: Any, cache: Any, **kwargs: Any) -> dict[str, Any]:
+        calls.append(kwargs)
+        if kwargs["text"] == fail_on:
+            raise RuntimeError("no voice for this text")
+        if kwargs["text"] == silent_on:
+            return {"model": kwargs["model"]}
+        Path(kwargs["out"]).write_bytes(b"RIFF fake wav")
+        return {"model": kwargs["model"]}
+
+    monkeypatch.setattr(handlers_module, "_tts_engine", lambda: "coqui-tts")
+    monkeypatch.setattr(models_module, "ModelManager", FakeModelManager)
+    monkeypatch.setattr(speech_module, "synthesize", fake_synthesize)
+    return calls
+
+
+def test_explainer_edit_records_why_nothing_was_voiced(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import vicp.core.engines.speech as speech_module
+    import vicp.core.pipelines.handlers as handlers_module
+
+    monkeypatch.setattr(handlers_module, "_tts_engine", lambda: None)
+    monkeypatch.setattr(speech_module, "synthesize", lambda *args, **kwargs: pytest.fail("synthesis started"))
+    cp = _explainer_cp()
+    cp.data["out_dir"] = str(tmp_path)
+    assets_handler(cp)
+    edit_handler(cp)
+    vo = cp.data["vo"]
+    assert vo["engine"] is None and vo["vo_files"] == [] and vo["dry_run"] is True
+    assert "no local TTS engine installed" in vo["reasons"]
+    assert cp.data["edit"]["timeline"]["audio"] == []
+
+    monkeypatch.setattr(handlers_module, "_tts_engine", lambda: "coqui-tts")
+    no_dir = _explainer_cp()
+    edit_handler(no_dir)
+    assert "no out_dir for synthesized audio" in no_dir.data["vo"]["reasons"]
+    assert no_dir.data["vo"]["vo_files"] == [] and no_dir.data["edit"]["timeline"]["audio"] == []
+
+
+def test_explainer_edit_synthesizes_voiceover_per_shot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _fake_voice_engine(monkeypatch)
+    cp = _explainer_cp()
+    cp.data["out_dir"] = str(tmp_path)
+    assets_handler(cp)
+    edit_handler(cp)
+    vo = cp.data["vo"]
+    assert vo["engine"] == "coqui-tts" and vo["dry_run"] is False and vo["reasons"] == []
+    assert [Path(path).name for path in vo["vo_files"]] == ["vo_0.wav", "vo_1.wav"]
+    assert Path(vo["vo_files"][0]).parent == tmp_path / "vo"
+    assert Path(vo["vo_files"][0]).read_bytes() == b"RIFF fake wav"
+    assert [call["text"] for call in calls] == ["The moon pulls the sea", "Twice a day"]
+    assert all(call["language"] == "en" for call in calls)
+    tracks = cp.data["edit"]["timeline"]["audio"]
+    assert [(track["asset"], track["start_f"], track["role"]) for track in tracks] == [
+        ("vo_0", 0, "voice"),
+        ("vo_1", 75, "voice"),
+    ]
+    assert cp.data["edit"]["audio_tracks"] == 2
+    assert [(entry["shot"], entry["frames"]) for entry in vo["tracks"]] == [("0", 75), ("1", 60)]
+
+
+@pytest.mark.parametrize(
+    ("mode", "reason"),
+    [("fail", "shot 1: no voice for this text"), ("silent", "shot 1: no audio was written")],
+)
+def test_explainer_edit_records_voiceover_failures_per_shot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, reason: str
+) -> None:
+    _fake_voice_engine(
+        monkeypatch,
+        fail_on="Twice a day" if mode == "fail" else None,
+        silent_on="Twice a day" if mode == "silent" else None,
+    )
+    cp = _explainer_cp()
+    cp.data["out_dir"] = str(tmp_path)
+    edit_handler(cp)
+    vo = cp.data["vo"]
+    assert [Path(path).name for path in vo["vo_files"]] == ["vo_0.wav"]
+    assert reason in vo["reasons"]
+    assert [track["asset"] for track in cp.data["edit"]["timeline"]["audio"]] == ["vo_0"]
+
+
+def test_explainer_edit_without_engine_keeps_the_timeline_voiceless(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import vicp.core.engines.speech as speech_module
+    import vicp.core.pipelines.handlers as handlers_module
+
+    monkeypatch.setattr(handlers_module, "_tts_engine", lambda: None)
+    monkeypatch.setattr(speech_module, "synthesize", lambda *args, **kwargs: pytest.fail("synthesis started"))
+    cp = _explainer_cp()
+    cp.data["out_dir"] = str(tmp_path)
+    res = edit_handler(cp)
+    assert res.ok
+    vo = cp.data["vo"]
+    assert vo["engine"] is None and vo["vo_files"] == [] and vo["tracks"] == []
+    assert vo["dry_run"] is True and "no local TTS engine installed" in vo["reasons"]
+    assert cp.data["edit"]["timeline"]["audio"] == [] and cp.data["edit"]["audio_tracks"] == 0
+    assert not (tmp_path / "vo").exists()
+
+
+def test_explainer_edit_skips_shots_without_lines_and_resolves_vo_assets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vicp.core.pipelines.handlers import _synthesize_tts_clips, _vo_assets
+
+    _fake_voice_engine(monkeypatch)
+    cp = Checkpoint(
+        stage="edit",
+        data={
+            "out_dir": str(tmp_path),
+            "scene_plan": {
+                "shots": [
+                    {"index": 0, "line": "hello", "duration_s": 1.0},
+                    {"index": 1, "duration_s": 1.0},  # no line: nothing to voice
+                ]
+            },
+        },
+    )
+    edit_handler(cp)
+    vo = cp.data["vo"]
+    assert [Path(path).name for path in vo["vo_files"]] == ["vo_0.wav"]
+    assert "shot 1: no line to voice" in vo["reasons"]
+    assert _vo_assets(cp) == {"vo_0": vo["vo_files"][0]}
+    # A stale or malformed track contributes no asset to the renderer.
+    vo["tracks"].extend([{"asset": "vo_9", "path": str(tmp_path / "missing.wav")}, 5])
+    assert _vo_assets(cp) == {"vo_0": vo["vo_files"][0]}
+    # An empty plan has nothing to voice, and an empty request writes nothing.
+    empty = Checkpoint(stage="edit", data={"out_dir": str(tmp_path / "empty")})
+    edit_handler(empty)
+    assert "no shots to voice" in empty.data["vo"]["reasons"]
+    clips, reasons = _synthesize_tts_clips(
+        cp, [{"label": "blank", "file": "blank.wav", "text": "  "}], "en", tmp_path, None
+    )
+    assert clips == [] and reasons == [] and not (tmp_path / "blank.wav").exists()

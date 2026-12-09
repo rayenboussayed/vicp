@@ -219,7 +219,7 @@ redacted from error bodies.
 | `seedance` | `https://ark.cn-beijing.volces.com` | `Authorization: Bearer <key>` | video_gen, image_gen |
 | `runway` | `https://api.dev.runwayml.com` | `Authorization: Bearer <key>` (+ `X-Runway-Version: 2024-11-06`) | video_gen |
 | `veo` | `https://generativelanguage.googleapis.com` | `x-goog-api-key: <key>` | video_gen |
-| `grok` | `https://api.x.ai` | `Authorization: Bearer <key>` | image_gen |
+| `grok` | `https://api.x.ai` | `Authorization: Bearer <key>` | image_gen, video_gen |
 | `heygen` | `https://api.heygen.com` | `X-Api-Key: <key>` | video_gen, tts |
 | `mureka` | `https://api.mureka.ai` | `Authorization: Bearer <key>` | music |
 | `luma` | `https://api.lumalabs.ai` | `Authorization: Bearer <key>` | video_gen |
@@ -231,30 +231,46 @@ redacted from error bodies.
 | `vidu` | `https://api.vidu.com` | `Authorization: Token <key>` | video_gen |
 | `cogvideo` | `https://open.bigmodel.cn` | `Authorization: Bearer <key>` | video_gen |
 | `wan` | `https://dashscope.aliyuncs.com` | `Authorization: Bearer <key>` (+ `X-DashScope-Async: enable`) | video_gen |
+| `hunyuan` | `https://tokenhub-intl.tencentcloudmaas.com` | `Authorization: Bearer <key>` | video_gen |
+| `higgsfield` | `https://api.higgsfield.ai` | `Authorization: Key <key id>:<secret>` | video_gen |
+| `ltx` | `https://api.ltx.io` | `Authorization: Bearer <key>` | video_gen |
 
 The base URLs are exported as `FAL_BASE_URL`, `ELEVENLABS_BASE_URL`,
 `OPENAI_BASE_URL`, `KLING_BASE_URL`, `ARK_BASE_URL` (Seedance), `RUNWAY_BASE_URL`,
 `GEMINI_BASE_URL` (Veo), `XAI_BASE_URL` (Grok), `HEYGEN_BASE_URL`,
 `MUREKA_BASE_URL`, `LUMA_BASE_URL`, `PIKA_BASE_URL`, `IDEOGRAM_BASE_URL`,
-`DASHSCOPE_BASE_URL`, `ASSEMBLYAI_BASE_URL`, `VIDU_BASE_URL` and
-`BIGMODEL_BASE_URL` (CogVideo); Sora reuses `OPENAI_BASE_URL` and hosted Wan
+`DASHSCOPE_BASE_URL`, `ASSEMBLYAI_BASE_URL`, `VIDU_BASE_URL`,
+`BIGMODEL_BASE_URL` (CogVideo), `HUNYUAN_BASE_URL` (Tencent Cloud TokenHub),
+`HIGGSFIELD_BASE_URL` and `LTX_BASE_URL`; Sora reuses `OPENAI_BASE_URL` and hosted Wan
 reuses `DASHSCOPE_BASE_URL`. `ProviderClient(base_urls=...)` overrides them per
 run. The endpoint pairs live in `PROVIDER_ENDPOINTS` and the key environment
 variables in `routing.PROVIDER_ENV_KEYS` (`FAL_KEY`, `ELEVENLABS_API_KEY`,
 `OPENAI_API_KEY`, `KLING_API_KEY`, `ARK_API_KEY`, `RUNWAY_API_KEY`,
 `GEMINI_API_KEY`, `XAI_API_KEY`, `HEYGEN_API_KEY`, `MUREKA_API_KEY`,
 `LUMA_API_KEY`, `PIKA_API_KEY`, `IDEOGRAM_API_KEY`, `DASHSCOPE_API_KEY`,
-`ASSEMBLYAI_API_KEY`, `VIDU_API_KEY`, `ZHIPU_API_KEY`; Sora reads
-`OPENAI_API_KEY` and hosted Wan reads `DASHSCOPE_API_KEY`).
+`ASSEMBLYAI_API_KEY`, `VIDU_API_KEY`, `ZHIPU_API_KEY`, `HUNYUAN_API_KEY`,
+`LTX_API_KEY`, `HF_API_KEY`; Sora reads `OPENAI_API_KEY` and hosted Wan reads
+`DASHSCOPE_API_KEY`). `HF_API_KEY` holds Higgsfield's two parts joined as
+`<key id>:<secret>`, because the API takes them as one `Authorization: Key` credential.
 
-Some video descriptors stay descriptor-only on purpose: `hunyuan` (Tencent
-Cloud signs requests with TC3 rather than a bearer key), `ltx` and `mochi` have
-no endpoint in the client until their documented API path is pinned down, and
-the existing `minimax`/`higgsfield` descriptors also have no HTTP endpoint yet.
-Routing still scores them; `route_provider` reports `path: null` for them. Sora
-is a two-step API: `POST /v1/videos` creates a job (id and status, no URL), and
-the file is fetched from `/v1/videos/{id}/content` afterwards, so its response
-parses to metadata only.
+Two video descriptors stay descriptor-only because their API is not public or not
+HTTP: `mochi` - Genmo publishes Mochi only as open weights (Hugging Face, GitHub) and
+documents no hosted public API, so it runs through third-party hosts or a local
+install; and `local_wan` - the local GPU path (`local_gpu.py`, `local_video_gen.py`),
+which has no HTTP API by design. Three more descriptors have a documented API but are
+not wired into this client: `ark` is the same Volcengine Ark platform as `seedance`
+(whose endpoint already covers it), `atlas` is served by the dedicated Atlas gateway
+(`atlas_gateway.py`, `AtlasClient`), and `minimax` documents
+`POST https://api.minimax.io/v1/video_generation` (Bearer) but is not wired yet.
+Routing still scores them; `route_provider` reports `path: null` for them.
+
+Several of the wired APIs are asynchronous: the POST only opens a job. Grok's
+`video.url`, Hunyuan's `videos[].url`, LTX's `result.video_url` and Higgsfield's
+`video.url` come from the status endpoint. Sora is a two-step API:
+`POST /v1/videos` creates a job (id and status, no URL), and the file is fetched from
+`/v1/videos/{id}/content` afterwards, so its response parses to metadata only. The
+parse paths accept both the submit and the status envelopes, so a submit response
+yields `{meta}` with the job id rather than an error.
 
 The client covers the pairs in the table above, which can be fewer than an adapter
 declares: a provider that returns inline audio bytes rather than a URL (for example
@@ -264,9 +280,10 @@ parsed with explicit per-provider paths first (Kling's `data.task_result.videos[
 Ark's `content.video_url`, Runway's `output[]`, Veo's
 `response.generatedVideos[].video.uri`, Luma's `assets.video`, Pika's
 `output.video.url`, Ideogram's `data[].url`, DashScope's `output.audio.url`, Vidu's
-`creations[].url`, CogVideo's `video_result[].url`, hosted Wan's `output.video_url`, and so
-on) and then with generic `video`/`audio`/`url` keys, so a missing field yields
-`{meta}` instead of an error. Speech-to-text responses carry no media URL, so `stt`
+`creations[].url`, CogVideo's `video_result[].url`, hosted Wan's `output.video_url`,
+Grok's `video.url`, Hunyuan's `videos[].url`, LTX's `result.video_url`, Higgsfield's
+`video.url`, and so on) and then with generic `video`/`audio`/`url` keys, so a missing
+field yields `{meta}` instead of an error. Speech-to-text responses carry no media URL, so `stt`
 normalises to `text` (AssemblyAI's `text`; its input `audio_url` is never returned as
 an output).
 

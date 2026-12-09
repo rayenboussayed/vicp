@@ -46,6 +46,11 @@ ASSEMBLYAI_BASE_URL = "https://api.assemblyai.com"
 VIDU_BASE_URL = "https://api.vidu.com"
 # Zhipu's open platform serves the CogVideo models.
 BIGMODEL_BASE_URL = "https://open.bigmodel.cn"
+# Tencent Cloud TokenHub serves Hunyuan video with a plain bearer key (the legacy
+# hunyuan.tencentcloudapi.com API signs every request with TC3 instead).
+HUNYUAN_BASE_URL = "https://tokenhub-intl.tencentcloudmaas.com"
+HIGGSFIELD_BASE_URL = "https://api.higgsfield.ai"
+LTX_BASE_URL = "https://api.ltx.io"
 
 PROVIDER_BASE_URLS: dict[str, str] = {
     "fal": FAL_BASE_URL,
@@ -69,6 +74,9 @@ PROVIDER_BASE_URLS: dict[str, str] = {
     "cogvideo": BIGMODEL_BASE_URL,
     # Hosted Wan runs on DashScope, next to its TTS.
     "wan": DASHSCOPE_BASE_URL,
+    "hunyuan": HUNYUAN_BASE_URL,
+    "higgsfield": HIGGSFIELD_BASE_URL,
+    "ltx": LTX_BASE_URL,
 }
 
 # Endpoint path per (provider, capability); the same pairs the adapters declare.
@@ -100,6 +108,14 @@ PROVIDER_ENDPOINTS: dict[tuple[str, str], str] = {
     ("vidu", "video_gen"): "/ent/v2/text2video",
     ("cogvideo", "video_gen"): "/api/paas/v4/videos/generations",
     ("wan", "video_gen"): "/api/v1/services/aigc/video-generation/video-synthesis",
+    # Grok starts a video job; the finished clip is at GET /v1/videos/{request_id}.
+    ("grok", "video_gen"): "/v1/videos/generations",
+    # Tencent Cloud TokenHub's Hunyuan video endpoint; poll /tasks/{task_id} for the result.
+    ("hunyuan", "video_gen"): "/v1/wand/hunyuan-video/generation",
+    # Lightricks' own API; the job is polled at /v2/text-to-video/{id}.
+    ("ltx", "video_gen"): "/v2/text-to-video",
+    # Higgsfield's default Cinema Studio workflow (one of many model endpoints under the same API).
+    ("higgsfield", "video_gen"): "/higgsfield/cinema-studio/4.0",
 }
 
 # Header name and value prefix carrying the key, per provider.
@@ -126,6 +142,10 @@ _AUTH_HEADERS: dict[str, tuple[str, str]] = {
     "vidu": ("Authorization", "Token "),
     "cogvideo": ("Authorization", "Bearer "),
     "wan": ("Authorization", "Bearer "),
+    "hunyuan": ("Authorization", "Bearer "),
+    # Higgsfield sends one credential, "<key id>:<secret>", in the Key scheme.
+    "higgsfield": ("Authorization", "Key "),
+    "ltx": ("Authorization", "Bearer "),
 }
 
 # Non-secret headers every request to a provider carries (API version pins).
@@ -173,6 +193,12 @@ _RESPONSE_PATHS: dict[tuple[str, str], tuple[tuple[str, ...], ...]] = {
     ("vidu", "video_gen"): (("creations", _WILDCARD, "url"),),
     ("cogvideo", "video_gen"): (("video_result", _WILDCARD, "url"),),
     ("wan", "video_gen"): (("output", "video_url"),),
+    # Polled shapes: the submit call returns only an id for these providers, so the URL
+    # paths match the status response (GET /v1/videos/{id}, the Hunyuan task, the LTX job).
+    ("grok", "video_gen"): (("video", "url"),),
+    ("hunyuan", "video_gen"): (("videos", _WILDCARD, "url"),),
+    ("ltx", "video_gen"): (("result", "video_url"),),
+    ("higgsfield", "video_gen"): (("video", "url"),),
 }
 
 # Scalar response fields copied into meta when present (booleans are skipped).

@@ -9,7 +9,9 @@ Source: GitHub upstream https://github.com/dmtrKovalenko/fframes (crates.io `ffr
 - **Deps**: upstream/runtime dependencies.
 - **Python-only note**: fframes is originally Rust, but vicp replicates its contract in pure Python + Skia (`skia-python`) so no Rust toolchain is required. GPU acceleration comes from Skia's GL backend (optional `graphics` extra).
 
-## Status update (v0.5.15)
+## Status update (v0.5.16)
+
+v0.5.16 added the SVG rig player (`rig_player.py`), CSS keyframes on clip time, the rendered grade LUT, a color_grade ingest fix and another perf/memory expansion.
 
 v0.5.13-0.5.15 added film import tools, a NOAA stock client, deeper pipeline stages, canvas-to-timeline and colour wheels, then the actions framework (`actions.py`), plugin tool dispatch (`plugin_tools`, `plugin_tool_call`), overrides on render, screening interactions, edit crop/grade/captions/voice-over and another perf/memory expansion.
 

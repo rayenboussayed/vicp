@@ -117,6 +117,7 @@ vicp/
 │   ├── stock_fetch.py     keyless stock clients (NASA, Wikimedia, Openverse, LOC, Met, ...)
 │   ├── local_video_gen.py local text-to-video planning, availability probe, frame encoding
 │   ├── lipsync_render.py  deterministic mouth animation over a still portrait + ffmpeg mux args
+│   ├── rig_player.py      SVG rig player: action timeline over a rig plan per frame -> SVG scene
 │   ├── screen_capture.py  screen capture backend selection by platform and availability
 │   ├── screen_recorder.py screen capture plan (backend, region, fps) and bounded recording
 │   ├── atlas_gateway.py   Atlas Cloud gateway: route catalog and model-family selection
@@ -133,7 +134,7 @@ vicp/
 │   ├── storyboard_diff.py semantic storyboard diff for version history
 │   ├── determinism.py     frame-level render determinism check
 │   ├── project_scaffold.py create and list ready-to-run video projects
-│   └── ...                177 top-level modules in total (film, qc, render, profiles,
+│   └── ...                178 top-level modules in total (film, qc, render, profiles,
 │                          plugins, corpus, reference, enhance, rig, character, ...)
 ├── server/                framework-bound: FastAPI, MCP SDK, uvicorn
 │   ├── __main__.py        `vicp serve` / `stdio` / `token` CLI

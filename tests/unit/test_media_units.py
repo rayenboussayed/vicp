@@ -69,6 +69,11 @@ def test_effect_semantics() -> None:
     green[..., 1] = green[..., 3] = 255
     keyed = EFFECTS.entries["chroma_key"].fn(green, fx.Key(), FT)
     assert (keyed[..., 3] == 0).all()
+    chroma = EFFECTS.entries["chroma"]
+    assert (chroma.fn(green, chroma.params(), FT)[..., 3] == 0).all()  # the real pixel key
+    assert (chroma.fn(green, chroma.params(color="#ff0000"), FT)[..., 3] == 255).all()
+    with pytest.raises(ValidationError):
+        EFFECTS.parse("chroma", {"similarity": 2})
     assert (run("film_grain") != run("film_grain", seed=1)).any()  # seeded
 
 

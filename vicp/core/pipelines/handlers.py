@@ -321,11 +321,88 @@ def assets_handler(cp: Checkpoint) -> StageResult:
     return StageResult(stage="assets", ok=True, data=cp.data)
 
 
+def _vo_assets(cp: Checkpoint) -> dict[str, str]:
+    """Asset ref -> synthesized voiceover file for the tracks the edit stage attached."""
+    assets: dict[str, str] = {}
+    for track in _items(_mapping(cp.data.get("vo")).get("tracks")):
+        if not isinstance(track, dict):
+            continue
+        path = _existing_file(track.get("path"))
+        if path is not None:
+            assets[str(track.get("asset"))] = str(path)
+    return assets
+
+
+def _explainer_voiceover(cp: Checkpoint, spans: list[dict[str, Any]]) -> tuple[dict[str, Any], list[Any]]:
+    """Synthesise each shot's line to ``<out_dir>/vo/vo_<shot_id>.wav``; return its record and audio tracks.
+
+    ``spans`` are the shots the Timeline laid out (``id``/``line``/``start_f``/``frames``).
+    Without a local TTS engine or an ``out_dir`` nothing is synthesized and the record
+    says why; a shot whose synthesis fails is a recorded reason, never a fabricated
+    audio file. ``vo_files`` lists the files really written and ``tracks`` maps each
+    one back to its shot and start frame.
+    """
+    from vicp.core.schemas import AudioTrack
+
+    out_dir = _asset_out_dir(cp)
+    engine = _tts_engine()
+    section: dict[str, Any] = {
+        "engine": engine,
+        "out_dir": str(out_dir) if out_dir is not None else None,
+        "vo_files": [],
+        "tracks": [],
+        "reasons": [],
+    }
+    if engine is None:
+        section["reasons"].append("no local TTS engine installed")
+    elif out_dir is None:
+        section["reasons"].append("no out_dir for synthesized audio")
+    else:
+        language = _text(cp.data.get("language"), "en")
+        sample = _existing_file(cp.data.get("voice_sample"))
+        requests: list[dict[str, str]] = []
+        span_by_label: dict[str, dict[str, Any]] = {}
+        if not spans:
+            section["reasons"].append("no shots to voice")
+        for span in spans:
+            sid = str(span.get("id"))
+            label = f"shot {sid}"
+            line = str(span.get("line") or "").strip()
+            if not line:
+                section["reasons"].append(f"{label}: no line to voice")
+                continue
+            requests.append({"label": label, "file": f"vo_{_asset_name(sid)}.wav", "text": line})
+            span_by_label[label] = span
+        clips, reasons = _synthesize_tts_clips(cp, requests, language, out_dir / "vo", sample)
+        section["reasons"].extend(reasons)
+        for clip in clips:
+            span = span_by_label.get(clip["label"], {})
+            section["vo_files"].append(clip["file"])
+            section["tracks"].append(
+                {
+                    "shot": span.get("id"),
+                    "asset": f"vo_{_asset_name(span.get('id'))}",
+                    "start_f": _as_int(span.get("start_f")),
+                    "frames": _as_int(span.get("frames")),
+                    "path": clip["file"],
+                }
+            )
+    section["dry_run"] = not section["vo_files"]
+    audio = [
+        AudioTrack(asset=str(track["asset"]), role="voice", start_f=_as_int(track.get("start_f")))
+        for track in section["tracks"]
+    ]
+    return section, audio
+
+
 def edit_handler(cp: Checkpoint) -> StageResult:
     """Assemble the explainer Timeline: a moving background plus one styled text layer per shot.
 
     The delivery profile sets fps and frame size; each shot's text sits in the middle of
     its planned layout region, styled by the caption preset chosen in the asset stage.
+    With ``out_dir`` and a local TTS engine each shot's line is also voiced to
+    ``<out_dir>/vo/vo_<shot_id>.wav`` and attached as a voice audio track at its shot's
+    start; otherwise the record under ``vo`` says why nothing was synthesized.
     """
     from vicp.core.caption_styles import get_style
     from vicp.core.profiles import get_profile
@@ -352,6 +429,7 @@ def edit_handler(cp: Checkpoint) -> StageResult:
     style_name = _mapping(cp.data.get("asset_style")).get("caption_style") or cp.data.get("caption_style") or "clean"
     caption_style = get_style(str(style_name)) or get_style("clean")
     layers: list[Layer] = []
+    spans: list[dict[str, Any]] = []
     cursor = 0
     for i, shot in enumerate(shots):
         duration = _as_float(shot.get("duration_s"), 0.0)
@@ -361,7 +439,8 @@ def edit_handler(cp: Checkpoint) -> StageResult:
         frames = max(1, round(duration * fps))
         asset = assets[i] if i < len(assets) else {}
         text_data = _mapping(asset.get("text"))
-        line = str(text_data.get("line") or shot.get("line") or shot.get("prompt") or f"Shot {i + 1}")
+        spoken = str(text_data.get("line") or shot.get("line") or shot.get("prompt") or "")
+        line = spoken or f"Shot {i + 1}"
         regions = _mapping(asset.get("layout_boxes"))
         region = _mapping(regions.get(str(asset.get("layout_region") or "frame")))
         center_y = 0.5
@@ -386,6 +465,7 @@ def edit_handler(cp: Checkpoint) -> StageResult:
                 idle=Idle(type="float", amount=0.5),
             )
         )
+        spans.append({"id": _shot_key(shot, i), "line": spoken, "start_f": cursor, "frames": frames})
         cursor += frames
     duration_f = max(1, cursor)
     layers.insert(
@@ -420,12 +500,15 @@ def edit_handler(cp: Checkpoint) -> StageResult:
             max_words=caption_style.max_words,
             y={"bottom": 0.86, "center": 0.5, "top": 0.12}[caption_style.position],
         )
+    vo_section, voice_tracks = _explainer_voiceover(cp, spans)
+    cp.data["vo"] = vo_section
     timeline = Timeline(
         fps=fps,
         width=width,
         height=height,
         duration_f=duration_f,
         layers=layers,
+        audio=voice_tracks,
         captions=captions,
     )
     cp.data["edit"] = {
@@ -438,6 +521,7 @@ def edit_handler(cp: Checkpoint) -> StageResult:
         "layers": len(timeline.layers),
         "shots": len(shots),
         "caption_words": len(words),
+        "audio_tracks": len(voice_tracks),
     }
     return StageResult(stage="edit", ok=True, data=cp.data)
 
@@ -493,7 +577,7 @@ def compose_handler(cp: Checkpoint) -> StageResult:
         return StageResult(
             stage="compose", ok=True, message=f"delivery gate blocked: {'; '.join(gate.blockers)}", data=cp.data
         )
-    return _render_timeline(cp, timeline, {}, stage="compose", section=compose, output_name="final.mp4")
+    return _render_timeline(cp, timeline, _vo_assets(cp), stage="compose", section=compose, output_name="final.mp4")
 
 
 # Platform names the publish metadata supports, matched against a checkpoint platform.
@@ -3526,19 +3610,19 @@ def _tts_engine() -> str | None:
     return None
 
 
-def _synthesize_tts_segments(
+def _synthesize_tts_clips(
     cp: Checkpoint,
-    texts: list[str],
-    supplied: set[int],
+    requests: list[dict[str, str]],
     language: str,
     out_dir: Path,
     speaker_wav: Path | None,
-) -> tuple[list[str], list[str]]:
-    """Voice every segment without a supplied clip with the local coqui engine.
+) -> tuple[list[dict[str, str]], list[str]]:
+    """Voice ``requests`` (``label``/``file``/``text``) with the local coqui engine.
 
-    Each wav is written to ``out_dir`` and only files that really exist (and are
-    non-empty) are reported as clips -- a failed synthesis is a reason, never a
-    fabricated audio file. Returns ``(clips, reasons)``.
+    Each text is written to ``out_dir/file`` and only files that really exist (and are
+    non-empty) are reported as clips -- a failed synthesis is a ``label``-prefixed
+    reason, never a fabricated audio file. Requests with empty text are skipped.
+    Returns ``(clips, reasons)`` where each clip is ``{"label": ..., "file": ...}``.
     """
     from vicp.core.config import Settings
     from vicp.core.engines import speech
@@ -3556,12 +3640,14 @@ def _synthesize_tts_segments(
     limit = max(1, _as_int(cp.data.get("tts_concurrency"), 1))
     auto_install = cp.data.get("auto_install_models") is True
     tos_agreed = cp.data.get("coqui_tos_agreed") is True
-    clips: list[str] = []
+    clips: list[dict[str, str]] = []
     reasons: list[str] = []
-    for index, text in enumerate(texts):
-        if index in supplied or not text.strip():
+    for request in requests:
+        label = request["label"]
+        text = request["text"]
+        if not text.strip():
             continue
-        out = out_dir / f"tts_{_asset_name(language)}_{index:03d}.wav"
+        out = out_dir / request["file"]
         try:
             out_dir.mkdir(parents=True, exist_ok=True)
             speech.synthesize(
@@ -3579,13 +3665,36 @@ def _synthesize_tts_segments(
             )
             written = out.is_file() and out.stat().st_size > 0
         except (RuntimeError, ValueError, OSError, KeyError, IndexError, AssertionError) as exc:
-            reasons.append(f"segment {index}: {exc}")
+            reasons.append(f"{label}: {exc}")
             continue
         if written:
-            clips.append(str(out))
+            clips.append({"label": label, "file": str(out)})
         else:
-            reasons.append(f"segment {index}: no audio was written")
+            reasons.append(f"{label}: no audio was written")
     return clips, reasons
+
+
+def _synthesize_tts_segments(
+    cp: Checkpoint,
+    texts: list[str],
+    supplied: set[int],
+    language: str,
+    out_dir: Path,
+    speaker_wav: Path | None,
+) -> tuple[list[str], list[str]]:
+    """Voice every segment without a supplied clip with the local coqui engine.
+
+    Each wav is written to ``out_dir`` and only files that really exist (and are
+    non-empty) are reported as clips -- a failed synthesis is a reason, never a
+    fabricated audio file. Returns ``(clips, reasons)``.
+    """
+    requests = [
+        {"label": f"segment {index}", "file": f"tts_{_asset_name(language)}_{index:03d}.wav", "text": text}
+        for index, text in enumerate(texts)
+        if index not in supplied
+    ]
+    clips, reasons = _synthesize_tts_clips(cp, requests, language, out_dir, speaker_wav)
+    return [clip["file"] for clip in clips], reasons
 
 
 def localization_tts_handler(cp: Checkpoint) -> StageResult:

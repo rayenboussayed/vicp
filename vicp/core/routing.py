@@ -179,6 +179,10 @@ PROVIDER_ENV_KEYS: dict[str, str] = {
     "vidu": "VIDU_API_KEY",
     "cogvideo": "ZHIPU_API_KEY",
     "wan": "DASHSCOPE_API_KEY",
+    "hunyuan": "HUNYUAN_API_KEY",
+    "ltx": "LTX_API_KEY",
+    # Higgsfield sends "<key id>:<secret>" as one credential, so one variable holds both.
+    "higgsfield": "HF_API_KEY",
 }
 
 # Small default JSON bodies per capability, used when a caller has no payload yet. They are

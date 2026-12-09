@@ -13,6 +13,8 @@ from numpy.typing import NDArray
 from PIL import Image, ImageFilter
 from pydantic import Field
 
+from ..chroma_key import apply_key
+from ..chroma_key import plan as key_plan
 from ..schemas import Color, Strict
 from .colors import rgba
 from .registry import Registry
@@ -423,3 +425,18 @@ def chroma_key(img: Arr, p: Key, ft: FxTime) -> Arr:
     out = img.copy()
     out[..., 3] = (img[..., 3] * keep).astype(np.uint8)
     return out
+
+
+class Chroma(Strict):
+    color: Color = "#00ff00"
+    similarity: float = Field(0.1, ge=0, le=1, description="Colour distance from the key colour removed fully")
+    blend: float = Field(0.1, ge=0, le=1, description="Soft edge width beyond the similarity")
+    despill: float = Field(0.5, ge=0, le=1, description="Fraction of the key channel's excess over the others removed")
+
+
+@fx
+def chroma(img: Arr, p: Chroma, ft: FxTime) -> Arr:
+    """Key and despill a flat backdrop on the pixels (the compositor path of ``chroma_key.apply_key``)."""
+    red, green, blue, _ = rgba(p.color)
+    key = key_plan(color=(red, green, blue), similarity=p.similarity, blend=p.blend, despill=p.despill)
+    return np.asarray(apply_key(Image.fromarray(img), key), dtype=np.uint8)

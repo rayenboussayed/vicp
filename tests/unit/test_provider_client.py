@@ -333,6 +333,10 @@ _HTTP_CASES: list[tuple[str, str, str, str, str, dict[str, str]]] = [
         "Bearer ",
         {"X-DashScope-Async": "enable"},
     ),
+    ("grok", "video_gen", "/v1/videos/generations", "Authorization", "Bearer ", {}),
+    ("hunyuan", "video_gen", "/v1/wand/hunyuan-video/generation", "Authorization", "Bearer ", {}),
+    ("higgsfield", "video_gen", "/higgsfield/cinema-studio/4.0", "Authorization", "Key ", {}),
+    ("ltx", "video_gen", "/v2/text-to-video", "Authorization", "Bearer ", {}),
 ]
 
 
@@ -505,6 +509,42 @@ _PARSE_CASES: list[tuple[str, str, dict[str, object], str, str]] = [
         "asset_url",
         "https://cdn.example/w.mp4",
     ),
+    (
+        "grok",
+        "video_gen",
+        {
+            "status": "done",
+            "model": "grok-imagine-video-1.5",
+            "video": {"url": "https://cdn.example/gr.mp4", "duration": 8},
+        },
+        "asset_url",
+        "https://cdn.example/gr.mp4",
+    ),
+    (
+        "hunyuan",
+        "video_gen",
+        {
+            "task_id": "251435731-WandVideo",
+            "status": "succeeded",
+            "videos": [{"url": "https://cdn.example/hy.mp4", "audio_url": ""}],
+        },
+        "asset_url",
+        "https://cdn.example/hy.mp4",
+    ),
+    (
+        "higgsfield",
+        "video_gen",
+        {"status": "completed", "request_id": "req-1", "video": {"url": "https://cdn.example/hf.mp4"}},
+        "asset_url",
+        "https://cdn.example/hf.mp4",
+    ),
+    (
+        "ltx",
+        "video_gen",
+        {"id": "job-1", "status": "completed", "result": {"video_url": "https://cdn.example/ltx.mp4"}},
+        "asset_url",
+        "https://cdn.example/ltx.mp4",
+    ),
 ]
 
 
@@ -526,12 +566,41 @@ def test_new_provider_unsupported_capability_raises() -> None:
         parse_response("runway", "tts", {})
 
 
-@pytest.mark.parametrize(("provider", "capability"), [("luma", "tts"), ("assemblyai", "video_gen")])
+@pytest.mark.parametrize(
+    ("provider", "capability"),
+    [
+        ("luma", "tts"),
+        ("assemblyai", "video_gen"),
+        ("grok", "tts"),
+        ("hunyuan", "tts"),
+        ("higgsfield", "image_gen"),
+        ("ltx", "image_gen"),
+    ],
+)
 def test_added_provider_unsupported_capability_raises(provider: str, capability: str) -> None:
     with pytest.raises(ValueError, match="does not support"):
         build_request(provider, capability, {})
     with pytest.raises(ValueError, match="does not support"):
         parse_response(provider, capability, {})
+
+
+@pytest.mark.parametrize(
+    ("provider", "data", "meta"),
+    [
+        ("grok", {"request_id": "req-1"}, {"request_id": "req-1"}),
+        ("hunyuan", {"task_id": "t-1", "created": 1}, {"task_id": "t-1", "created": 1}),
+        ("higgsfield", {"status": "queued", "request_id": "req-1"}, {"status": "queued", "request_id": "req-1"}),
+        ("ltx", {"id": "job-1", "created_at": "2026-01-15T10:00:00Z"}, {"id": "job-1"}),
+    ],
+)
+def test_new_video_submit_envelopes_keep_metadata_without_a_url(
+    provider: str, data: dict[str, object], meta: dict[str, object]
+) -> None:
+    """Each async video API answers the submit call with an id/status, not the finished clip."""
+    out = parse_response(provider, "video_gen", data)
+
+    assert "asset_url" not in out
+    assert out["meta"] == {"provider": provider, "capability": "video_gen", **meta}
 
 
 def test_provider_static_header_without_a_key() -> None:
@@ -616,7 +685,10 @@ def test_sora_parse_keeps_job_metadata_without_a_url() -> None:
 def test_new_video_endpoints_have_provider_env_keys() -> None:
     from vicp.core.routing import PROVIDER_ENV_KEYS
 
-    for provider in ("luma", "pika", "sora", "vidu", "cogvideo", "wan"):
+    for provider in ("luma", "pika", "sora", "vidu", "cogvideo", "wan", "hunyuan", "ltx", "higgsfield"):
         assert provider in PROVIDER_ENV_KEYS
     assert PROVIDER_ENV_KEYS["sora"] == "OPENAI_API_KEY"
     assert PROVIDER_ENV_KEYS["wan"] == "DASHSCOPE_API_KEY"
+    assert PROVIDER_ENV_KEYS["hunyuan"] == "HUNYUAN_API_KEY"
+    assert PROVIDER_ENV_KEYS["ltx"] == "LTX_API_KEY"
+    assert PROVIDER_ENV_KEYS["higgsfield"] == "HF_API_KEY"
