@@ -2434,6 +2434,152 @@ def test_stock_nara_search(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "typeOfMaterials=Moving+Images" in seen["url"]
 
 
+def test_stock_coverr_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from vicp.core.stock_fetch import COVERR_ENV, LIVE_ENV, coverr_search
+
+    monkeypatch.setenv(LIVE_ENV, "1")
+    monkeypatch.delenv(COVERR_ENV, raising=False)
+    calls: list[httpx.Request] = []
+    offline = httpx.MockTransport(lambda request: calls.append(request) or httpx.Response(200, json={}))
+    assert coverr_search("city", 2, transport=offline) == []
+    assert calls == []
+
+    monkeypatch.setenv(COVERR_ENV, "coverr-key")
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["key"] = request.headers.get("x-api-key", "")
+        seen["ua"] = request.headers.get("user-agent", "")
+        return httpx.Response(
+            200,
+            json={
+                "hits": [
+                    {
+                        "id": "abc",
+                        "title": "City Sunset",
+                        "thumbnail": "https://storage.coverr.co/t/abc",
+                        "poster": "https://storage.coverr.co/p/abc",
+                        "duration": 12.5,
+                        "aspect_ratio": "16:9",
+                        "urls": {
+                            "mp4": "https://storage.coverr.co/videos/abc",
+                            "mp4_download": "https://storage.coverr.co/videos/abc/download",
+                        },
+                    },
+                    {"id": "no-urls"},
+                    "junk",
+                ]
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    hits = coverr_search("city sunset", 3, transport=transport)
+    assert seen["url"].startswith("https://api.coverr.co/videos?")
+    assert "query=city+sunset" in seen["url"]
+    assert "page_size=3" in seen["url"]
+    assert "urls=true" in seen["url"]
+    assert seen["key"] == "coverr-key"
+    assert "coverr-key" not in seen["url"]
+    assert seen["ua"].startswith("vicp/")
+    assert [h.title for h in hits] == ["City Sunset", ""]
+    assert hits[0].source == "coverr"
+    assert hits[0].url == "https://storage.coverr.co/videos/abc/download"
+    assert hits[0].thumb == "https://storage.coverr.co/t/abc"
+    assert hits[0].license == "Coverr License"
+    assert hits[0].extra["aspect_ratio"] == "16:9"
+    assert hits[1].url == ""
+    assert hits[1].thumb is None
+    coverr_search("lofi", 2, "audio", transport=transport)
+    assert "/audios?" in seen["url"]
+    assert "urls=true" not in seen["url"]
+    assert coverr_search("x", 2, "image", transport=transport) == []
+
+
+def test_stock_pond5_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from vicp.core.stock_fetch import LIVE_ENV, POND5_ENV, pond5_search
+
+    monkeypatch.setenv(LIVE_ENV, "1")
+    monkeypatch.delenv(POND5_ENV, raising=False)
+    calls: list[httpx.Request] = []
+    offline = httpx.MockTransport(lambda request: calls.append(request) or httpx.Response(200, json={}))
+    assert pond5_search("ocean", 2, transport=offline) == []
+    assert calls == []
+
+    monkeypatch.setenv(POND5_ENV, "pond5-key")
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers.get("authorization", "")
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {
+                        "id": "123",
+                        "t": "Ocean Waves",
+                        "v": "https://videos.pond5.com/ocean_main_l.mp4",
+                        "ic": "https://images.pond5.com/ocean_iconm.jpeg",
+                        "dur": 5200,
+                        "kw": "ocean waves",
+                        "an": "Artist",
+                    },
+                    {"id": "", "t": "No id"},
+                    {"id": "456", "n": "Legacy shape"},
+                    "junk",
+                ]
+            },
+        )
+
+    hits = pond5_search("ocean", 3, transport=httpx.MockTransport(handler))
+    assert seen["url"].startswith("https://www.pond5.com/api/v2/search?")
+    assert "kw=ocean" in seen["url"]
+    assert "mt=footage" in seen["url"]
+    assert "ps=3" in seen["url"]
+    assert seen["auth"] == "Bearer pond5-key"
+    assert "pond5-key" not in seen["url"]
+    assert [h.title for h in hits] == ["Ocean Waves", "Legacy shape"]
+    assert hits[0].source == "pond5"
+    assert hits[0].url == "https://videos.pond5.com/ocean_main_l.mp4"
+    assert hits[0].thumb == "https://images.pond5.com/ocean_iconm.jpeg"
+    assert hits[0].license == "Pond5 License"
+    assert hits[0].extra["page_url"] == "https://www.pond5.com/stock-footage/123"
+    assert hits[0].extra["duration"] == 5200
+    assert hits[0].extra["artist"] == "Artist"
+    assert hits[1].url == ""
+    assert hits[1].thumb is None
+
+
+def test_stock_coverr_pond5_empty_and_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from vicp.core.stock_fetch import COVERR_ENV, LIVE_ENV, POND5_ENV, coverr_search, pond5_search
+
+    monkeypatch.setenv(LIVE_ENV, "1")
+    monkeypatch.setenv(COVERR_ENV, "k")
+    monkeypatch.setenv(POND5_ENV, "k")
+    empty = httpx.MockTransport(lambda request: httpx.Response(200, json={}))
+    assert coverr_search("x", transport=empty) == []
+    assert pond5_search("x", transport=empty) == []
+    failing = httpx.MockTransport(lambda request: httpx.Response(503, text="unavailable"))
+    assert coverr_search("x", transport=failing) == []
+    assert pond5_search("x", transport=failing) == []
+    not_json = httpx.MockTransport(lambda request: httpx.Response(200, text="<html>"))
+    assert coverr_search("x", transport=not_json) == []
+    assert pond5_search("x", transport=not_json) == []
+    monkeypatch.delenv(LIVE_ENV, raising=False)
+    calls: list[httpx.Request] = []
+    gated = httpx.MockTransport(lambda request: calls.append(request) or httpx.Response(200, json={}))
+    assert coverr_search("x", transport=gated) == []
+    assert pond5_search("x", transport=gated) == []
+    assert calls == []
+
+
 def test_stock_esa_dareful_nara_empty_and_error(monkeypatch: pytest.MonkeyPatch) -> None:
     import httpx
 

@@ -20,11 +20,13 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from ...core.backlot_board import derive_state, to_dict
+from ...core.events import EventLog
 
 router = APIRouter(prefix="/api/backlot", tags=["backlot"])
 
 BOARD_FILE = "board.json"
 EVENTS_FILE = "events.json"
+EVENTS_LIMIT = 200
 STREAM_POLL_S = 0.5
 STREAM_HEARTBEAT_S = 15.0
 STREAM_MAX_S = 120.0
@@ -98,6 +100,35 @@ def state_endpoint(root: str) -> dict[str, Any]:
     if not root.strip() or not path.is_dir():
         raise HTTPException(status_code=404, detail="project root not found")
     return _board_payload(path)
+
+
+def _event_time(entry: dict[str, Any]) -> float:
+    """Sort key of a log entry: its timestamp, or 0 when missing or not a number."""
+    try:
+        return float(entry.get("timestamp") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+@router.get("/log")
+def log_endpoint(root: str, since: float = 0.0) -> list[dict[str, Any]]:
+    """Event log of a project folder, newest first and capped at ``EVENTS_LIMIT``.
+
+    Reads ``<root>/events.json`` through :class:`EventLog`; ``since`` keeps only
+    entries at or after that epoch timestamp. A missing log file yields an empty
+    list instead of an error (and is never created by a read).
+    """
+    path = Path(root)
+    if not root.strip() or not path.is_dir():
+        raise HTTPException(status_code=404, detail="project root not found")
+    events = path / EVENTS_FILE
+    if not events.is_file():
+        return []
+    log = EventLog(events)
+    entries = log.since(since) if since > 0 else log.read()
+    items = [entry for entry in entries if isinstance(entry, dict)]
+    items.sort(key=_event_time, reverse=True)
+    return items[:EVENTS_LIMIT]
 
 
 @router.get("/events")

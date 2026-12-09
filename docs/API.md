@@ -46,6 +46,26 @@ Server-sent events for one project board: an initial ``state`` event with the bo
 | `200` | Successful Response | any |
 | `422` | Validation Error | HTTPValidationError |
 
+### `GET /api/backlot/log`
+
+Log Endpoint
+
+Event log of a project folder, newest first and capped at ``EVENTS_LIMIT``. Reads ``<root>/events.json`` through :class:`EventLog`; ``since`` keeps only entries at or after that epoch timestamp. A missing log file yields an empty list instead of an error (and is never created by a read).
+
+**Parameters**
+
+| Name | In | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- | --- |
+| `root` | query | string | yes | - | - |
+| `since` | query | number | no | `0.0` | - |
+
+**Responses**
+
+| Status | Description | Schema |
+| --- | --- | --- |
+| `200` | Successful Response | array<map<string, any>> |
+| `422` | Validation Error | HTTPValidationError |
+
 ### `GET /api/backlot/state`
 
 State Endpoint
@@ -2992,6 +3012,39 @@ Run Pipeline
 | --- | --- | --- |
 | `200` | Successful Response | map<string, any> |
 | `422` | Validation Error | HTTPValidationError |
+
+## plugins
+
+### `GET /plugins/workbench`
+
+Workbench Page Endpoint
+
+A loaded workbench's entry page, sandboxed so it cannot script the dashboard origin. An HTML entry is served as written. A Python entry gets a minimal generated page: its module docstring, the ``run`` signature, and a form that posts parameters to :func:`workbench_run_endpoint` and shows the JSON result.
+
+**Parameters**
+
+| Name | In | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- | --- |
+| `name` | query | string | no | `""` | - |
+
+**Responses**
+
+| Status | Description | Schema |
+| --- | --- | --- |
+| `200` | Successful Response | string |
+| `422` | Validation Error | HTTPValidationError |
+
+### `POST /plugins/workbench/run`
+
+Workbench Run Endpoint
+
+Run one loaded workbench entry in the sandbox with the posted params. Returns the entry's JSON result. An unknown workbench is 404; a workbench that is a page instead of code, or whose entry fails, is 400.
+
+**Responses**
+
+| Status | Description | Schema |
+| --- | --- | --- |
+| `200` | Successful Response | any |
 
 ## screening
 

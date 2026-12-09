@@ -198,11 +198,22 @@
     }
 
     const actionsCell = element("td", "align-top text-right");
+    const actions = element("div", "flex flex-wrap justify-end gap-1");
+    for (const workbench of asList(plugin.workbenches)) {
+      // The workbench page runs in its own sandboxed tab: opener access is cut with noopener.
+      const open = element("a", "btn btn-xs btn-outline", "Open");
+      open.href = `/plugins/workbench?name=${encodeURIComponent(workbench)}`;
+      open.target = "_blank";
+      open.rel = "noopener";
+      open.setAttribute("aria-label", `Open workbench ${workbench}`);
+      actions.append(open);
+    }
     const unload = element("button", "btn btn-xs btn-ghost", "Unload");
     unload.type = "button";
     unload.setAttribute("aria-label", `Unload ${name} from the runtime`);
     unload.addEventListener("click", () => void runtimeUnload(name));
-    actionsCell.append(unload);
+    actions.append(unload);
+    actionsCell.append(actions);
 
     row.append(nameCell, kindsCell, errorsCell, actionsCell);
     return row;

@@ -21,9 +21,17 @@ from __future__ import annotations
 import builtins
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
-from vicp.core.plugin_manifest import PluginManifest, discover_entries, load_entry
+from vicp.core import sandbox
+from vicp.core.plugin_manifest import (
+    SANDBOX_MEMORY_MB,
+    SANDBOX_TIMEOUT_S,
+    PluginManifest,
+    discover_entries,
+    load_entry,
+)
 
 #: Entry kinds the runtime registry holds.
 RUNTIME_KINDS: tuple[str, ...] = ("workbench", "service", "connector")
@@ -41,6 +49,7 @@ class LoadedPlugin:
         services: Loaded service entries by declared name.
         connectors: Loaded connector entries by declared name.
         errors: Human-readable failures; the plugin stays listed even when some entries failed.
+        entry_path: The resolved entry file the entries were loaded from, when discovery found it.
     """
 
     manifest: PluginManifest
@@ -48,6 +57,7 @@ class LoadedPlugin:
     services: dict[str, Any] = field(default_factory=dict)
     connectors: dict[str, Any] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
+    entry_path: Path | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass
@@ -204,9 +214,9 @@ class PluginRegistry:
         """
         loaded: list[LoadedPlugin] = []
         sandboxed = self._sandboxed if sandboxed is None else sandboxed
-        for manifest, _entry_path in discover_entries(directory):
+        for manifest, entry_path in discover_entries(directory):
             self._forget_plugin(manifest.name)
-            plugin = LoadedPlugin(manifest=manifest)
+            plugin = LoadedPlugin(manifest=manifest, entry_path=entry_path)
             declared = _declared(manifest, plugin.errors)
             if declared:
                 try:
@@ -237,6 +247,25 @@ class PluginRegistry:
             ValueError: when ``kind`` is not a runtime kind.
         """
         return sorted(self._entries[_check_kind(kind)])
+
+    def entry_path(self, kind: str, name: str) -> Path | None:
+        """Return the entry file behind the loaded ``kind`` entry ``name``, or ``None``.
+
+        The path is the one discovery resolved inside the owning plugin's
+        directory, so a host surface can read the entry source without trusting
+        a client-supplied path.
+
+        Raises:
+            ValueError: when ``kind`` is not a runtime kind.
+        """
+        _check_kind(kind)
+        entry = self._entries[kind].get(name, _MISSING)
+        if entry is _MISSING:
+            return None
+        for plugin in self._plugins.values():
+            if _entries_by_kind(plugin)[kind].get(name, _MISSING) is entry:
+                return plugin.entry_path
+        return None
 
     def unload(self, name: str) -> bool:
         """Forget a registered entry or a whole loaded plugin.
@@ -300,6 +329,32 @@ class PluginRegistry:
                 if self._entries[kind].get(entry_name) is value:
                     del self._entries[kind][entry_name]
         return True
+
+
+def run_entry(entry: Path, params: dict[str, Any]) -> Any:
+    """Run a Python plugin entry's ``run(params)`` in the sandbox and return its JSON result.
+
+    ``entry`` is the resolved entry file of a loaded plugin (see
+    :meth:`PluginRegistry.entry_path`). The source is validated and executed in
+    a resource-limited child process, exactly like the sandboxed load in
+    :func:`vicp.core.plugin_manifest.load_entry`.
+
+    Raises:
+        OSError: when the entry cannot be read.
+        ValueError: when the source fails the sandbox's static checks.
+        RuntimeError: when the entry fails.
+        TimeoutError: when it exceeds the sandbox's wall-clock limit.
+    """
+    return sandbox.execute(
+        "data",
+        entry.read_text(encoding="utf-8"),
+        params,
+        input_path=None,
+        output_path=None,
+        ffmpeg="",
+        timeout_s=SANDBOX_TIMEOUT_S,
+        memory_mb=SANDBOX_MEMORY_MB,
+    )
 
 
 def service_status(descriptor: ServiceDescriptor) -> dict[str, Any]:

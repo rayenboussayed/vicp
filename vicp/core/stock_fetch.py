@@ -1,12 +1,14 @@
-"""Keyless stock fetching (OpenMontage #47/#49) for NASA, Wikimedia Commons, Openverse,
-Internet Archive, LOC, the Met, ESA, Dareful and NARA.
+"""Stock fetching (OpenMontage #47/#49) for NASA, Wikimedia Commons, Openverse,
+Internet Archive, LOC, the Met, ESA, Dareful, Coverr, Pond5 and NARA.
 
 HTTP goes through httpx with a short timeout, a User-Agent and a hard size cap on
 downloads. Real network access is opt-in via ``VICP_STOCK_LIVE=1`` so tests and
 offline runs never reach the network; failures return empty searches or
-structured errors instead of raising. ``NARA_API_KEY`` is the one key any client
-reads: the National Archives Catalog API refuses anonymous requests, so its
-search stays empty until the key is set.
+structured errors instead of raising. Three clients read a provider key from the
+environment and make no request without it: ``NARA_API_KEY`` (National Archives
+Catalog, ``x-api-key``), ``COVERR_API_KEY`` (Coverr Free Videos API,
+``x-api-key``) and ``POND5_API_KEY`` (Pond5 partner API, ``Authorization: Bearer``).
+Their searches stay empty until the key is set.
 """
 
 from __future__ import annotations
@@ -49,6 +51,15 @@ _ESA_SEARCH = "https://www.esa.int/api/search"
 _ESA_KINDS = {"image": "images", "video": "videos", "audio": "audios"}
 # Dareful runs on WordPress, whose public REST media collection is keyless and allows search.
 _DAREFUL_API = "https://dareful.com/wp-json/wp/v2/media"
+# Coverr's Free Videos API: /videos for clips, /audios for royalty-free music.
+_COVERR_API = "https://api.coverr.co"
+_COVERR_ENDPOINTS = {"video": "videos", "audio": "audios"}
+COVERR_ENV = "COVERR_API_KEY"
+# Pond5's API is issued to partners; this is the search endpoint its adapters use.
+_POND5_SEARCH = "https://www.pond5.com/api/v2/search"
+_POND5_MEDIA = {"video": "footage", "image": "photos", "audio": "music"}
+_POND5_PAGES = {"video": "stock-footage", "image": "stock-images", "audio": "royalty-free-music"}
+POND5_ENV = "POND5_API_KEY"
 _NARA_SEARCH = "https://catalog.archives.gov/api/v2/records/search"
 _NARA_MATERIALS = {
     "image": "Photographs and other Graphic Materials",
@@ -596,6 +607,117 @@ def dareful_fetch(
     return download(url, dest, max_bytes, transport=transport)
 
 
+def coverr_search(
+    query: str,
+    limit: int = 10,
+    media_type: str = "video",
+    *,
+    transport: httpx.BaseTransport | None = None,
+) -> list[StockHit]:
+    """Search Coverr's free media API (key: ``COVERR_API_KEY``; empty without it).
+
+    The key travels in the ``x-api-key`` header, never the URL. ``media_type`` picks the
+    documented endpoint: ``video`` -> ``/videos`` (with ``urls=true`` so each hit has a
+    playable file) and ``audio`` -> ``/audios`` (royalty-free music); other media types
+    return nothing. No request is made when the key is unset.
+    """
+    key = _api_key(COVERR_ENV)
+    endpoint = _COVERR_ENDPOINTS.get(media_type)
+    if not key or endpoint is None:
+        return []
+    params = {"query": query, "page_size": str(max(1, min(limit, 100)))}
+    if media_type == "video":
+        params["urls"] = "true"
+    data = _get_json(f"{_COVERR_API}/{endpoint}?{urllib.parse.urlencode(params)}", transport, {"x-api-key": key})
+    if not isinstance(data, dict):
+        return []
+    entries = data.get("hits")
+    if not isinstance(entries, list):
+        return []
+    hits: list[StockHit] = []
+    for item in entries[:limit]:
+        if not isinstance(item, dict):
+            continue
+        urls = item.get("urls")
+        urls = urls if isinstance(urls, dict) else {}
+        thumb = str(item.get("thumbnail") or item.get("poster") or "")
+        hits.append(
+            StockHit(
+                source="coverr",
+                title=str(item.get("title") or item.get("name") or ""),
+                url=str(urls.get("mp4_download") or urls.get("mp4") or urls.get("masterDownload") or ""),
+                thumb=thumb or None,
+                license="Coverr License",
+                extra={
+                    "id": item.get("id"),
+                    "duration": item.get("duration"),
+                    "aspect_ratio": item.get("aspect_ratio"),
+                    "poster": item.get("poster"),
+                    "description": item.get("description"),
+                },
+            )
+        )
+    return hits
+
+
+def pond5_search(
+    query: str,
+    limit: int = 10,
+    media_type: str = "video",
+    *,
+    transport: httpx.BaseTransport | None = None,
+) -> list[StockHit]:
+    """Search Pond5's partner API (key: ``POND5_API_KEY``; empty without it).
+
+    Pond5 only issues API credentials to partners, and the key travels in the
+    ``Authorization: Bearer`` header, never the URL. No request is made when the key is
+    unset. ``media_type`` maps to Pond5's media scope (``footage``, ``photos``, ``music``);
+    each hit keeps the item id, a marketplace page URL and the metadata the API returned
+    under ``extra``.
+    """
+    key = _api_key(POND5_ENV)
+    if not key:
+        return []
+    params = {
+        "kw": query,
+        "mt": _POND5_MEDIA.get(media_type, "footage"),
+        "ps": str(max(1, min(limit, 50))),
+    }
+    headers = {"Authorization": f"Bearer {key}"}
+    data = _get_json(f"{_POND5_SEARCH}?{urllib.parse.urlencode(params)}", transport, headers)
+    if not isinstance(data, dict):
+        return []
+    entries = data.get("results") or data.get("items")
+    if not isinstance(entries, list):
+        return []
+    section = _POND5_PAGES.get(media_type, "stock-footage")
+    hits: list[StockHit] = []
+    for item in entries[:limit]:
+        if not isinstance(item, dict):
+            continue
+        item_id = str(item.get("id") or "")
+        if not item_id:
+            continue
+        thumb = str(item.get("ic") or item.get("thumbnail_url") or item.get("thumbnail") or "")
+        hits.append(
+            StockHit(
+                source="pond5",
+                title=str(item.get("t") or item.get("title") or item.get("n") or ""),
+                url=str(item.get("v") or item.get("preview_url") or item.get("previewUrl") or ""),
+                thumb=thumb or None,
+                license="Pond5 License",
+                extra={
+                    "id": item_id,
+                    "page_url": f"https://www.pond5.com/{section}/{item_id}",
+                    "duration": item.get("dur") or item.get("duration"),
+                    "keywords": item.get("kw") or item.get("keywords"),
+                    "artist": item.get("an") or item.get("artist_name"),
+                },
+            )
+        )
+    return hits
+
+
 def nara_search(
     query: str,
     limit: int = 10,
@@ -650,7 +772,7 @@ def nara_search(
 
 
 def search_all(query: str, limit: int = 10) -> list[StockHit]:
-    """Search every archive with a real client, in source order (live access only)."""
+    """Search every archive and keyed provider with a real client, in source order (live access only)."""
     hits = nasa_search(query, limit)
     hits += wikimedia_search(query, limit)
     hits += openverse_search(query, limit)
@@ -659,5 +781,7 @@ def search_all(query: str, limit: int = 10) -> list[StockHit]:
     hits += met_search(query, limit)
     hits += esa_search(query, limit)
     hits += dareful_search(query, limit)
+    hits += coverr_search(query, limit)
+    hits += pond5_search(query, limit)
     hits += nara_search(query, limit)
     return hits

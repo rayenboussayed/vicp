@@ -17,7 +17,7 @@ plus content-addressed blobs.
 ```
                        ┌───────────────────────────────┐
    AI agent ──MCP─────▶│ vicp/server/mcp_server.py     │─┐
-                       │ 151 MCP tools + 1 prompt      │ │
+                       │ 155 MCP tools + 1 prompt      │ │
                        └───────────────────────────────┘ │
                                                          │
                        ┌───────────────────────────────┐ │
@@ -63,6 +63,7 @@ vicp/
 │   ├── cache.py           two-tier function-result cache (memory LRU + SQLite)
 │   ├── jobs.py            async job pools, live concurrency, model reuse
 │   ├── schemas.py         pydantic timeline / layer / effect / source models
+│   ├── artifact_schema.py named schemas for pipeline stage artifacts
 │   ├── catalog.py         effects, sounds, transitions, motions, style guide
 │   ├── service.py         the single implementation of every operation
 │   ├── media/             compositor, ffmpeg, render, qc, captions, audio, fx
@@ -74,6 +75,7 @@ vicp/
 │   ├── scoring.py         7-dimension provider scoring
 │   ├── selectors.py       fallback-chain selection
 │   ├── provider_engine.py generation path: route, dispatch, normalise into a GenerationResult
+│   ├── provider_client.py typed HTTP transport behind the provider adapters (offline-testable)
 │   ├── checkpoint.py      generic JSON checkpoint store
 │   ├── decision_log.py    append-only decision audit trail
 │   ├── audit/             decision records (kind, chosen, alternatives)
@@ -88,7 +90,9 @@ vicp/
 │   ├── interchange.py     timeline export: CMX3600 EDL and FCPXML 1.10
 │   ├── waveform.py        audio waveform peaks for the editor timeline
 │   ├── timeline_waveform.py waveform overlays per audio track on the editor timeline
+│   ├── timeline_edit.py   trim, split, reorder, disable, gain, speed, fades (pure Timeline -> Timeline)
 │   ├── spectrum.py        audio spectrum bars for visualisers (FFT bands to SVG frames)
+│   ├── audio_dsp.py       shelving EQ, LUFS normalisation, stereo width, tape rate, limiter
 │   ├── keyframes.py       keyframed property overrides for page-clip elements
 │   ├── transform_anim.py  keyframed Transform properties over time (sample, merge, serialise)
 │   ├── color.py           sRGB colour value, linear-light conversion, keyframed palette
@@ -101,12 +105,15 @@ vicp/
 │   ├── beauty.py          beauty / skin-smoothing filter planning
 │   ├── proxy_media.py     proxy media plan: resolution, ffmpeg command, validation
 │   ├── face_tracking.py   face box tracking across frames
+│   ├── reframe.py         face-following reframe to any aspect (crop path to ffmpeg)
 │   ├── compound.py        compound clips / nested films
 │   ├── css_transform.py   CSS-driven placement for film.html clips
 │   ├── frame_protocol.py  deterministic frame(t) page protocol (host side)
 │   ├── editor_commands.py command palette registry for the editor panels
 │   ├── plugin_manifest.py plugin.json manifest parsing, validation and discovery
 │   ├── plugin_runtime.py  plugin runtime registry: workbenches, services, connectors
+│   ├── library_view.py    library view: every production on disk, live-first
+│   ├── stock_fetch.py     keyless stock clients (NASA, Wikimedia, Openverse, LOC, Met, ...)
 │   └── ...                172 top-level modules in total (film, qc, render, profiles,
 │                          plugins, corpus, reference, enhance, rig, character, ...)
 ├── server/                framework-bound: FastAPI, MCP SDK, uvicorn
@@ -118,7 +125,7 @@ vicp/
 │       ├── screening_editor.py, edit_editor.py, canvas_editor.py,
 │       │   color_editor.py, corpus_editor.py, finish_editor.py,
 │       │   backlot.py, pipeline_editor.py
-│       └── templates/     Jinja templates (dashboard + 6 editor pages + plugins page)
+│       └── templates/     Jinja templates (10: base, dashboard, login, 6 editor pages, plugins)
 ├── media/ engines/ web/    backward-compat shims (remove in v0.5.0)
 └── *.py                   backward-compat shims (remove in v0.5.0)
 ```
@@ -182,7 +189,7 @@ Key mechanics:
 
 ## 5. MCP server
 
-`vicp/server/mcp_server.py` builds an `MCPServer("vicp", ...)` and declares **151
+`vicp/server/mcp_server.py` builds an `MCPServer("vicp", ...)` and declares **155
 tools** plus **one prompt** (`explainer_video`). Every tool is wrapped by one adapter that:
 
 1. refreshes the runtime config and refuses to run when the dashboard switch
@@ -211,7 +218,8 @@ Tool areas (see `docs/AGENT_GUIDE.md` for the full list):
 | Stock | `stock_search_plan`, `stock_search_live`, `stock_download` |
 | Libraries | `library_*` |
 | Publish and packaging | `publish_*`, `bundle_build`, `thumbnails_plan`, `watermark_args`, ... |
-| Providers, scoring, budget | `provider_contracts`, `score_provider`, `select_provider`, `budget_mode_decide`, `cost_log_entry` |
+| Providers, scoring, budget | `provider_contracts`, `provider_engine_status`, `score_provider`, `select_provider`, `budget_mode_decide`, `cost_log_entry` |
+| Generation | `image_generate`, `video_generate`, `music_generate` |
 | Server | `server_status` |
 
 Transports: `vicp serve` serves MCP over streamable HTTP at `/mcp` (bearer token),

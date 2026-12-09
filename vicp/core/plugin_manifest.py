@@ -26,6 +26,9 @@ from vicp.core import sandbox
 #: Plugin kinds the ecosystem understands.
 KINDS: frozenset[str] = frozenset({"editor", "connector", "effect"})
 
+#: Entry suffixes that are workbench pages: served to the browser, never executed.
+PAGE_SUFFIXES: frozenset[str] = frozenset({".html", ".htm"})
+
 #: Wall-clock limit for one sandboxed entry run.
 SANDBOX_TIMEOUT_S = 30.0
 
@@ -246,11 +249,13 @@ def load_entry(manifest: PluginManifest, sandboxed: bool = True) -> Any:
     """Load the plugin's entry from its directory, sandboxed by default.
 
     The manifest must carry a :attr:`PluginManifest.root`, as returned by
-    :func:`discover_entries`. With ``sandboxed`` (the default) the entry source
-    runs through :mod:`vicp.core.sandbox` in a resource-limited subprocess: the
-    entry must define a top-level ``run(params)`` and the returned value is
-    ``run({})``'s JSON result. With ``sandboxed=False`` the entry is imported
-    with importlib and the module is returned.
+    :func:`discover_entries`. A page entry (:data:`PAGE_SUFFIXES`, e.g. an HTML
+    workbench) is not code: its text is returned as-is and never executed. With
+    ``sandboxed`` (the default) the entry source runs through
+    :mod:`vicp.core.sandbox` in a resource-limited subprocess: the entry must
+    define a top-level ``run(params)`` and the returned value is ``run({})``'s
+    JSON result. With ``sandboxed=False`` the entry is imported with importlib
+    and the module is returned.
 
     Raises:
         ValueError: when the manifest has no root directory.
@@ -262,6 +267,8 @@ def load_entry(manifest: PluginManifest, sandboxed: bool = True) -> Any:
     entry_path = _entry_path(root, manifest.entry)
     if entry_path is None:
         raise FileNotFoundError(f"plugin entry {manifest.entry!r} not found under {root}")
+    if entry_path.suffix.lower() in PAGE_SUFFIXES:
+        return entry_path.read_text(encoding="utf-8")
     if sandboxed:
         return sandbox.execute(
             "data",

@@ -42,6 +42,15 @@
       <dd id="backlot-total-duration" class="text-xl font-semibold">0s</dd>
     </div>
   </dl>
+
+  <section class="rounded-lg border border-base-300 bg-base-100 p-3 space-y-2" aria-labelledby="backlot-events-heading">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h2 id="backlot-events-heading" class="text-sm font-semibold">Events</h2>
+      <button type="button" id="backlot-events-clear" class="btn btn-xs">Clear view</button>
+    </div>
+    <ul id="backlot-events" class="space-y-1 text-xs" aria-label="Event log" aria-live="off"></ul>
+    <p id="backlot-events-empty" class="text-xs opacity-60">No events logged for this project yet.</p>
+  </section>
 </section>
 <script src="/static/backlot.js" defer></script>
 {% endblock %}

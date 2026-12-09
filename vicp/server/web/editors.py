@@ -7,8 +7,12 @@ core/media and is invoked via the job queue.
 
 from __future__ import annotations
 
+import ast
+import asyncio
 import base64
+import html
 import io
+import json
 import os
 import tempfile
 import time
@@ -17,20 +21,25 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
 from ...core.config import Settings
 from ...core.film.parser import parse_film
 from ...core.film.vtt import parse_vtt
 from ...core.media.lut import LUT_EXTENSIONS, load_cube
-from ...core.plugin_runtime import registry_state, shared_registry
+from ...core.plugin_manifest import PAGE_SUFFIXES
+from ...core.plugin_runtime import registry_state, run_entry, shared_registry
 from ...core.profiles import PROFILES, get_profile
 from ...core.qc import inspect_media, slideshow_risk_score
 from ...core.storyboard_gate import GateStatus, GateStore, StoryboardGate, approve, gate_blocks, reject
 
 router = APIRouter(prefix="/api/editors", tags=["editors"])
+
+# Host routes outside the /api/editors namespace: workbench pages are opened directly
+# in a browser tab, not called as dashboard JSON.
+plugin_router = APIRouter(tags=["plugins"])
 
 
 class FilmBody(BaseModel):
@@ -1544,6 +1553,126 @@ def plugin_runtime_unload_endpoint(body: PluginRuntimeUnloadBody) -> dict[str, A
     """Unload one entry name or a whole plugin and return the updated registry."""
     removed = _PLUGIN_REGISTRY.unload(body.name)
     return {"name": body.name, "removed": removed, **_plugin_runtime_state()}
+
+
+#: CSP for workbench pages: their own scripts may run, but in an opaque origin that
+#: cannot read the dashboard's cookies, DOM or same-origin storage.
+WORKBENCH_CSP = "sandbox allow-scripts; default-src 'self' data:"
+
+
+def _workbench_entry_path(name: str) -> Path:
+    """Resolve a loaded workbench name to its entry file, or raise 404."""
+    if name not in _PLUGIN_REGISTRY.list("workbench"):
+        raise HTTPException(status_code=404, detail=f"unknown workbench {name!r}")
+    path = _PLUGIN_REGISTRY.entry_path("workbench", name)
+    if path is None:
+        raise HTTPException(status_code=404, detail=f"workbench {name!r} has no entry file")
+    return path
+
+
+def _read_entry(path: Path) -> str:
+    """The entry file's text, or 404 when it vanished or is unreadable."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise HTTPException(status_code=404, detail=f"workbench entry is not readable: {exc}") from None
+
+
+def _python_entry_summary(source: str) -> tuple[str, str]:
+    """The module docstring and the ``run`` signature of a workbench entry source, best effort."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return "", "run(params)"
+    docstring = ast.get_docstring(tree) or ""
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name == "run":
+            return docstring, f"run({ast.unparse(node.args)})"
+    return docstring, "run(params)"
+
+
+def _workbench_page(name: str, docstring: str, signature: str) -> str:
+    """A minimal standalone page for a Python workbench entry, safe under :data:`WORKBENCH_CSP`.
+
+    No inline script or style: the CSP allows neither, so the form posts to the run
+    endpoint and the browser shows its JSON answer in place of the page.
+    """
+    safe_name = html.escape(name)
+    doc_block = f"<pre>{html.escape(docstring)}</pre>\n" if docstring else ""
+    return (
+        "<!doctype html>\n"
+        '<html lang="en">\n<head><meta charset="utf-8">'
+        f"<title>{safe_name} · workbench</title></head>\n<body>\n"
+        f"<h1>{safe_name}</h1>\n"
+        f"<p><code>{html.escape(signature)}</code></p>\n"
+        f"{doc_block}"
+        '<form method="post" action="/plugins/workbench/run">\n'
+        f'  <input type="hidden" name="name" value="{safe_name}">\n'
+        '  <label for="params">Parameters (JSON object)</label><br>\n'
+        '  <textarea id="params" name="params" rows="6" cols="60">{}</textarea><br>\n'
+        '  <button type="submit">Run</button>\n'
+        "</form>\n"
+        "<p>The JSON result replaces this page.</p>\n"
+        "</body>\n</html>\n"
+    )
+
+
+@plugin_router.get("/plugins/workbench", response_class=HTMLResponse)
+def workbench_page_endpoint(name: str = "") -> HTMLResponse:
+    """A loaded workbench's entry page, sandboxed so it cannot script the dashboard origin.
+
+    An HTML entry is served as written. A Python entry gets a minimal generated
+    page: its module docstring, the ``run`` signature, and a form that posts
+    parameters to :func:`workbench_run_endpoint` and shows the JSON result.
+    """
+    path = _workbench_entry_path(name)
+    source = _read_entry(path)
+    if path.suffix.lower() in PAGE_SUFFIXES:
+        content = source
+    else:
+        docstring, signature = _python_entry_summary(source)
+        content = _workbench_page(name, docstring, signature)
+    return HTMLResponse(content, headers={"Content-Security-Policy": WORKBENCH_CSP})
+
+
+async def _workbench_run_input(request: Request) -> tuple[str, dict[str, Any]]:
+    """The workbench name and params from the JSON or form-encoded POST body."""
+    if request.headers.get("content-type", "").startswith("application/json"):
+        payload = await request.json()
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=422, detail="expected a JSON object")
+        name = payload.get("name")
+        params = payload.get("params", {})
+    else:
+        form = await request.form()
+        name = form.get("name")
+        raw = form.get("params") or "{}"
+        try:
+            params = json.loads(str(raw))
+        except json.JSONDecodeError as exc:
+            raise HTTPException(status_code=400, detail=f"params is not JSON: {exc.msg}") from None
+    if not isinstance(name, str) or not name.strip():
+        raise HTTPException(status_code=400, detail="name is required")
+    if not isinstance(params, dict):
+        raise HTTPException(status_code=400, detail="params must be a JSON object")
+    return name, params
+
+
+@plugin_router.post("/plugins/workbench/run")
+async def workbench_run_endpoint(request: Request) -> Any:
+    """Run one loaded workbench entry in the sandbox with the posted params.
+
+    Returns the entry's JSON result. An unknown workbench is 404; a workbench
+    that is a page instead of code, or whose entry fails, is 400.
+    """
+    name, params = await _workbench_run_input(request)
+    path = _workbench_entry_path(name)
+    if path.suffix.lower() in PAGE_SUFFIXES:
+        raise HTTPException(status_code=400, detail=f"workbench {name!r} is a page, not a runnable entry")
+    try:
+        return await asyncio.to_thread(run_entry, path, params)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
 @router.get("/commands/search")

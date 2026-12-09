@@ -74,6 +74,8 @@ layer does not.
 | `VICP_ENHANCE_AUTO_DOWNLOAD` | `core/enhance/onnx_runner.py` | `1` allows downloading enhance models |
 | `VICP_STOCK_LIVE` | `core/stock_fetch.py` | `1/true/yes/on` allows real stock-archive HTTP (search and download); off by default |
 | `NARA_API_KEY` | `core/stock_fetch.py` | National Archives Catalog API key (sent as `x-api-key`); NARA search returns nothing when unset |
+| `COVERR_API_KEY` | `core/stock_fetch.py` | Coverr Free Videos API key (sent as `x-api-key`); Coverr search returns nothing when unset |
+| `POND5_API_KEY` | `core/stock_fetch.py` | Pond5 partner API key (sent as `Authorization: Bearer`); Pond5 search returns nothing when unset |
 | `VIDEO_GEN_LOCAL_ENABLED` | `core/local_gpu.py` | `1/true/yes/on` enables local GPU generation |
 | `VICP_GPU_DEVICE` | `core/local_gpu.py` | GPU device name for the local-generation gate |
 | `VICP_GPU_VRAM_GB` | `core/local_gpu.py` | VRAM in GB; unknown or too low blocks generation |
@@ -411,8 +413,10 @@ types:
 | mixkit | https://mixkit.co | Mixkit License | no | video, audio |
 | openverse | https://openverse.org | Various (CC) | no | video, image, audio |
 
-All 17 are keyless in the catalog metadata (`requires_key=False`); the live NARA
-Catalog API itself still asks for an API key (see below).
+All 17 are keyless in the catalog metadata (`requires_key=False`); the live APIs
+are another matter: the NARA Catalog API, Coverr's Free Videos API and Pond5's
+partner API all ask for an API key (`NARA_API_KEY`, `COVERR_API_KEY`,
+`POND5_API_KEY`, see below).
 
 Three layers use them:
 
@@ -420,8 +424,9 @@ Three layers use them:
   source with no network and no keys - deterministic and testable.
 - **Live search** (`stock_fetch.nasa_search`, `wikimedia_search`, `openverse_search`,
   `archive_org_search`, `loc_search`, `met_search`, `esa_search`, `dareful_search`,
-  `nara_search`, aggregated by `search_all`) calls public APIs over httpx with a User-Agent
-  and timeout and returns `StockHit`s (title, URL, thumb, license). Openverse covers images
+  `coverr_search`, `pond5_search`, `nara_search`, aggregated by `search_all`) calls public
+  APIs over httpx with a User-Agent and timeout and returns `StockHit`s (title, URL, thumb,
+  license). Openverse covers images
   and audio (its API has no video); Internet Archive searches `advancedsearch.php` and
   resolves real files through the metadata API (`archive_org_files`, `archive_org_fetch`).
   The Library of Congress uses its JSON API (`fo=json`): `/photos/` for images and
@@ -436,8 +441,13 @@ Three layers use them:
   `dareful_fetch` downloads an attachment by media id under the same size cap. NARA's
   National Archives Catalog API (`catalog.archives.gov/api/v2/records/search`) requires a
   key: `nara_search` reads `NARA_API_KEY` from the environment, sends it as the `x-api-key`
-  header (never in the URL) and returns nothing when it is unset. Failures return an empty
-  list, never raise.
+  header (never in the URL) and returns nothing when it is unset. Coverr's Free Videos API
+  (`api.coverr.co`, documented: `GET /videos?query=…` and `/audios` for music) also needs a
+  key: `coverr_search` reads `COVERR_API_KEY`, sends it as `x-api-key` and returns nothing
+  when it is unset (video hits request `urls=true` so each carries its mp4 links). Pond5's
+  API is only issued to partners: `pond5_search` reads `POND5_API_KEY`, sends it as
+  `Authorization: Bearer`, returns nothing when it is unset, and keeps the item id, page URL
+  and metadata under `extra`. Failures return an empty list, never raise.
 - **Download** (`stock_fetch.download`) streams an `http(s)` URL to disk with a hard size
   cap (default 200 MiB). Non-http(s) schemes and size overruns are rejected and a partial
   file is removed.

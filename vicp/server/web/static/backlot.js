@@ -19,7 +19,11 @@
     cost: document.getElementById("backlot-total-cost"),
     duration: document.getElementById("backlot-total-duration"),
   };
+  const eventsList = document.getElementById("backlot-events");
+  const eventsEmpty = document.getElementById("backlot-events-empty");
+  const eventsClear = document.getElementById("backlot-events-clear");
   const POLL_MS = 2000;
+  const EVENTS_LIMIT = 200;
   const STORAGE_KEY = "vicp_backlot_projects";
   const STATUS_STYLES = {
     completed: ["badge-success", "Completed"],
@@ -36,6 +40,10 @@
   let timer = 0;
   let stream = null;
   let paused = false;
+  let eventItems = [];
+  let eventsSince = 0; // newest server timestamp already fetched
+  let eventsFloor = 0; // after "Clear view", entries at or below this stay hidden
+  let eventsLoading = false;
 
   function setStatus(message, tone = "") {
     if (!statusEl) return;
@@ -66,6 +74,88 @@
     const seconds = Number(value);
     if (!Number.isFinite(seconds) || seconds <= 0) return "never";
     return new Date(seconds * 1000).toLocaleString();
+  }
+
+  function formatRelative(value) {
+    const seconds = Number(value);
+    if (!Number.isFinite(seconds) || seconds <= 0) return "unknown time";
+    const delta = Math.max(0, Date.now() / 1000 - seconds);
+    if (delta < 5) return "just now";
+    if (delta < 60) return `${Math.floor(delta)}s ago`;
+    if (delta < 3600) return `${Math.floor(delta / 60)}m ago`;
+    if (delta < 86400) return `${Math.floor(delta / 3600)}h ago`;
+    return `${Math.floor(delta / 86400)}d ago`;
+  }
+
+  function payloadSummary(payload) {
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) return "";
+    const text = Object.entries(payload)
+      .map(([key, value]) => `${key}=${typeof value === "string" ? value : JSON.stringify(value)}`)
+      .join(" · ");
+    return text.length > 90 ? `${text.slice(0, 89)}…` : text;
+  }
+
+  function eventKey(entry) {
+    return `${entry.timestamp}|${entry.kind}|${JSON.stringify(entry.payload ?? {})}`;
+  }
+
+  function eventRow(entry) {
+    const item = document.createElement("li");
+    item.className = "flex flex-wrap items-baseline gap-x-2";
+    const kind = document.createElement("span");
+    kind.className = "badge badge-sm badge-neutral";
+    kind.textContent = String(entry.kind || "event");
+    const when = document.createElement("time");
+    when.className = "opacity-60";
+    const seconds = Number(entry.timestamp);
+    if (Number.isFinite(seconds) && seconds > 0) when.dateTime = new Date(seconds * 1000).toISOString();
+    when.textContent = formatRelative(entry.timestamp);
+    const summary = document.createElement("span");
+    summary.className = "opacity-80 break-all";
+    summary.textContent = payloadSummary(entry.payload);
+    item.append(kind, when, summary);
+    return item;
+  }
+
+  function renderEvents() {
+    if (eventsList) eventsList.replaceChildren(...eventItems.map(eventRow));
+    if (eventsEmpty) eventsEmpty.hidden = eventItems.length > 0;
+  }
+
+  function resetEvents() {
+    eventItems = [];
+    eventsSince = 0;
+    eventsFloor = 0;
+    renderEvents();
+  }
+
+  async function loadEvents() {
+    if (!root || eventsLoading) return;
+    eventsLoading = true;
+    try {
+      const query = `root=${encodeURIComponent(root)}&since=${eventsSince}`;
+      const response = await fetch(`/api/backlot/log?${query}`);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const entries = await response.json();
+      if (!Array.isArray(entries) || entries.length === 0) return;
+      const seen = new Set(eventItems.map(eventKey));
+      for (const entry of entries) {
+        const timestamp = Number(entry.timestamp) || 0;
+        if (eventsFloor > 0 && timestamp <= eventsFloor) continue;
+        const key = eventKey(entry);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        eventItems.push(entry);
+        eventsSince = Math.max(eventsSince, timestamp);
+      }
+      eventItems.sort((a, b) => (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0));
+      eventItems = eventItems.slice(0, EVENTS_LIMIT);
+      renderEvents();
+    } catch {
+      /* a side panel: a failed refresh keeps the last good list */
+    } finally {
+      eventsLoading = false;
+    }
   }
 
   function remember(value) {
@@ -144,6 +234,7 @@
 
   async function load() {
     if (!root) return;
+    void loadEvents();
     if (board) board.setAttribute("aria-busy", "true");
     try {
       const response = await fetch(`/api/backlot/state?root=${encodeURIComponent(root)}`);
@@ -186,6 +277,7 @@
       return; /* a malformed event is skipped; the next one replaces it */
     }
     render(data);
+    void loadEvents();
     setStatus(`Board loaded from ${root} · ${new Date().toLocaleTimeString()}`, "success");
   }
 
@@ -218,7 +310,15 @@
       return;
     }
     remember(root);
+    resetEvents();
     startStream();
+  });
+
+  eventsClear?.addEventListener("click", () => {
+    // "Clear view" only hides what is shown; the log on disk is untouched.
+    eventsFloor = eventsSince;
+    eventItems = [];
+    renderEvents();
   });
 
   pauseBtn?.addEventListener("click", () => {

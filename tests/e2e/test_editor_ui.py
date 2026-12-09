@@ -375,12 +375,18 @@ def test_backlot_events_404s_on_a_missing_root(client: TestClient, tmp_path: Pat
 # ---------------------------------------------------------------------------
 
 
-def _write_plugin(root: Path, folder: str, manifest: dict[str, object], entry: str = "main.py") -> Path:
+def _write_plugin(
+    root: Path,
+    folder: str,
+    manifest: dict[str, object],
+    entry: str = "main.py",
+    source: str = "def run(params):\n    return {}\n",
+) -> Path:
     """Create one plugin directory with its plugin.json and entry file."""
     plugin_dir = root / folder
     plugin_dir.mkdir(parents=True)
     (plugin_dir / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
-    (plugin_dir / entry).write_text("def run(params):\n    return {}\n", encoding="utf-8")
+    (plugin_dir / entry).write_text(source, encoding="utf-8")
     return plugin_dir
 
 
@@ -1469,3 +1475,195 @@ def test_library_open_missing_film_is_404(client: TestClient, tmp_path: Path) ->
     missing_root = client.get("/api/editors/library/open", params={"root": str(tmp_path / "missing"), "name": "a"})
     assert missing_root.status_code == 404
     assert client.get("/api/editors/library/film", params={"root": str(root), "name": "alpha"}).status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# The Backlot events feed (OpenMontage audit rows #39/#42): the board shows the log.
+# ---------------------------------------------------------------------------
+
+
+def test_backlot_page_renders_events_panel_and_script(client: TestClient) -> None:
+    r = client.get("/ui/backlot")
+    assert r.status_code == 200
+    html = r.text
+    assert '<ul id="backlot-events"' in html
+    assert 'aria-label="Event log"' in html
+    assert 'aria-live="off"' in html  # the feed must not chatter at screen readers
+    assert 'id="backlot-events-clear"' in html
+    assert "Clear view" in html
+    assert 'id="backlot-events-empty"' in html
+    assert 'src="/static/backlot.js"' in html
+
+    js = client.get("/static/backlot.js")
+    assert js.status_code == 200
+    assert "javascript" in js.headers["content-type"].lower()
+    assert "/api/backlot/log" in js.text
+    assert "loadEvents" in js.text
+
+
+def test_backlot_log_is_empty_without_an_events_file(client: TestClient, tmp_path: Path) -> None:
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    r = client.get("/api/backlot/log", params={"root": str(proj)})
+    assert r.status_code == 200
+    assert r.json() == []
+    # The log stays read-only: a missing events.json is not created by the read.
+    assert not (proj / "events.json").exists()
+
+    # A missing or blank root is a 404, like the other backlot endpoints.
+    for bad_root in ("", str(tmp_path / "missing")):
+        assert client.get("/api/backlot/log", params={"root": bad_root}).status_code == 404
+
+
+def test_backlot_log_round_trips_entries_newest_first(client: TestClient, tmp_path: Path) -> None:
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    entries = [
+        {"kind": "stage_started", "payload": {"stage": "script"}, "timestamp": 100.0},
+        {"kind": "stage_done", "payload": {"stage": "script", "cost_usd": 1.5}, "timestamp": 300.0},
+        {"kind": "render_started", "payload": {"frames": 120}, "timestamp": 200.0},
+    ]
+    (proj / "events.json").write_text(json.dumps(entries), encoding="utf-8")
+
+    data = client.get("/api/backlot/log", params={"root": str(proj)}).json()
+    assert [entry["kind"] for entry in data] == ["stage_done", "render_started", "stage_started"]
+    assert data[0]["payload"] == {"stage": "script", "cost_usd": 1.5}
+    assert data[0]["timestamp"] == 300.0
+
+    # since keeps entries at or after the timestamp, still newest first.
+    filtered = client.get("/api/backlot/log", params={"root": str(proj), "since": 200}).json()
+    assert [entry["kind"] for entry in filtered] == ["stage_done", "render_started"]
+
+
+def test_backlot_log_keeps_the_newest_200_entries(client: TestClient, tmp_path: Path) -> None:
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    entries = [{"kind": f"tick-{i}", "payload": {"i": i}, "timestamp": float(i)} for i in range(250)]
+    (proj / "events.json").write_text(json.dumps(entries), encoding="utf-8")
+
+    data = client.get("/api/backlot/log", params={"root": str(proj)}).json()
+    assert len(data) == 200
+    assert data[0]["kind"] == "tick-249"
+    assert data[-1]["kind"] == "tick-50"
+
+
+# ---------------------------------------------------------------------------
+# The workbench host surface (OpenFilm audit rows #29-#31): serve and run.
+# ---------------------------------------------------------------------------
+
+
+WORKBENCH_CSP = "sandbox allow-scripts; default-src 'self' data:"
+
+
+@pytest.fixture
+def runtime_registry(client: TestClient) -> Iterator[None]:
+    """Leave the process-local plugin registry as the test found it."""
+    before = {p["name"] for p in client.get("/api/editors/plugins/runtime/list").json()["plugins"]}
+    yield
+    for plugin in client.get("/api/editors/plugins/runtime/list").json()["plugins"]:
+        if plugin["name"] not in before:
+            client.post("/api/editors/plugins/runtime/unload", json={"name": plugin["name"]})
+
+
+def _load_workbench_plugin(
+    client: TestClient, root: Path, folder: str, *, entry: str, source: str, workbench: str
+) -> None:
+    """Write one plugin declaring ``workbench`` and load it into the shared runtime registry."""
+    _write_plugin(
+        root,
+        folder,
+        {"name": folder, "version": "1.0.0", "kind": "editor", "entry": entry, "workbenches": [workbench]},
+        entry=entry,
+        source=source,
+    )
+    loaded = client.post("/api/editors/plugins/runtime/load", json={"directory": str(root), "sandboxed": False})
+    assert loaded.status_code == 200
+    assert loaded.json()["summary"]["workbench"] == 1
+
+
+@pytest.mark.usefixtures("runtime_registry")
+def test_workbench_page_serves_an_html_entry_with_a_strict_csp(client: TestClient, tmp_path: Path) -> None:
+    page_html = "<html><body><h1>Hello workbench</h1></body></html>"
+    _load_workbench_plugin(
+        client, tmp_path / "plugins", "htmlbench", entry="index.html", source=page_html, workbench="html-bench"
+    )
+
+    page = client.get("/plugins/workbench", params={"name": "html-bench"})
+    assert page.status_code == 200
+    assert "text/html" in page.headers["content-type"]
+    assert page.headers["content-security-policy"] == WORKBENCH_CSP
+    assert page.text == page_html
+
+    # A page is not runnable code.
+    ran = client.post("/plugins/workbench/run", json={"name": "html-bench", "params": {}})
+    assert ran.status_code == 400
+    assert "page" in ran.json()["detail"]
+
+
+PY_BENCH_ENTRY = '''"""Echo workbench."""
+
+
+def run(params):
+    """Echo the params back."""
+    return {"echo": params, "ok": True}
+'''
+
+
+@pytest.mark.usefixtures("runtime_registry")
+def test_workbench_page_renders_a_python_entry_and_run_returns_its_json(client: TestClient, tmp_path: Path) -> None:
+    _load_workbench_plugin(
+        client, tmp_path / "plugins", "pybench", entry="main.py", source=PY_BENCH_ENTRY, workbench="py-bench"
+    )
+
+    page = client.get("/plugins/workbench", params={"name": "py-bench"})
+    assert page.status_code == 200
+    assert page.headers["content-security-policy"] == WORKBENCH_CSP
+    assert "Echo workbench." in page.text  # the module docstring
+    assert "run(params)" in page.text  # the run signature
+    assert 'action="/plugins/workbench/run"' in page.text
+    assert 'name="name" value="py-bench"' in page.text
+    assert 'name="params"' in page.text
+
+    # The JSON body the API and the workbench page's fetch would send.
+    ran = client.post("/plugins/workbench/run", json={"name": "py-bench", "params": {"n": 2}})
+    assert ran.status_code == 200
+    assert ran.json() == {"echo": {"n": 2}, "ok": True}
+
+    # The generated page's form posts form-encoded params.
+    formatted = client.post("/plugins/workbench/run", data={"name": "py-bench", "params": '{"n": 3}'})
+    assert formatted.status_code == 200
+    assert formatted.json() == {"echo": {"n": 3}, "ok": True}
+
+    bad = client.post("/plugins/workbench/run", data={"name": "py-bench", "params": "not json"})
+    assert bad.status_code == 400
+    assert "params" in bad.json()["detail"]
+    assert client.post("/plugins/workbench/run", json={"name": "py-bench", "params": []}).status_code == 400
+    assert client.post("/plugins/workbench/run", json={"params": {}}).status_code == 400
+    assert client.post("/plugins/workbench/run", json=[]).status_code == 422
+
+
+def test_workbench_unknown_name_is_404(client: TestClient) -> None:
+    assert client.get("/plugins/workbench", params={"name": "nope"}).status_code == 404
+    assert client.post("/plugins/workbench/run", json={"name": "nope", "params": {}}).status_code == 404
+
+
+@pytest.mark.usefixtures("runtime_registry")
+def test_workbench_run_broken_entry_is_400(client: TestClient, tmp_path: Path) -> None:
+    _load_workbench_plugin(
+        client,
+        tmp_path / "plugins",
+        "brokenbench",
+        entry="main.py",
+        source="def run(params):\n    raise ValueError('boom')\n",
+        workbench="broken-bench",
+    )
+    ran = client.post("/plugins/workbench/run", json={"name": "broken-bench", "params": {}})
+    assert ran.status_code == 400
+    assert "boom" in ran.json()["detail"]
+
+
+def test_plugins_script_opens_each_loaded_workbench_in_a_sandboxed_tab(client: TestClient) -> None:
+    js = client.get("/static/plugins.js").text
+    assert "/plugins/workbench?name=" in js
+    assert '"_blank"' in js
+    assert "noopener" in js
