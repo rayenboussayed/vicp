@@ -2483,3 +2483,409 @@ def test_canvas_page_has_the_apply_to_timeline_action(client: TestClient) -> Non
     assert "/canvas/to-timeline" in js
     assert "applyToTimeline" in js
     assert "node-details-timeline" in js
+
+
+# ---------------------------------------------------------------------------
+# Screening interactions (OpenFilm audit row 19): stretch handles, zoom strip,
+# point / circle regions from the preview UI.
+# ---------------------------------------------------------------------------
+
+_FILM_HTML = (
+    '<html><head><meta name="viewport" content="width=100, height=100"></head>'
+    '<body><section data-at="0">'
+    '<img id="i" src="a.png" data-at="0" data-end="2" style="left: 10px; top: 10px; width: 20px; height: 20px"/>'
+    '<video id="v" src="b.mp4" data-at="3" data-end="5" '
+    'style="left: 40px; top: 10px; width: 30px; height: 20px"></video>'
+    "</section></body></html>"
+)
+
+
+def test_screening_trim_route_round_trip_from_a_dragged_handle(client: TestClient) -> None:
+    timeline = {
+        "fps": 30,
+        "width": 1920,
+        "height": 1080,
+        "duration_f": 300,
+        "layers": [{"id": "clip-a", "start_f": 0, "end_f": 90, "source": {"kind": "color", "color": "#101018"}}],
+    }
+    # What the strip's handles post after a drag: in point 0 -> 30, out point 90 -> 120.
+    r = client.post(
+        "/api/edit/timeline/trim",
+        json={"timeline": timeline, "layer_id": "clip-a", "start_f": 30, "end_f": 120},
+    )
+    assert r.status_code == 200
+    data = r.json()
+    assert [(layer["id"], layer["start_f"], layer["end_f"]) for layer in data["layers"]] == [("clip-a", 30, 120)]
+    assert data["timeline"]["layers"][0]["start_f"] == 30
+    assert data["timeline"]["layers"][0]["end_f"] == 120
+
+    # The trimmed timeline is a valid input for the next drag.
+    again = client.post(
+        "/api/edit/timeline/trim",
+        json={"timeline": data["timeline"], "layer_id": "clip-a", "start_f": 45, "end_f": 150},
+    )
+    assert again.status_code == 200
+    assert again.json()["layers"][0]["start_f"] == 45
+    assert again.json()["layers"][0]["end_f"] == 150
+
+
+def test_screening_timeline_route_returns_the_working_timeline(client: TestClient) -> None:
+    r = client.post("/api/screening/film/timeline", json={"html": _FILM_HTML})
+    assert r.status_code == 200
+    data = r.json()
+    assert [clip["clip_id"] for clip in data["clips"]] == ["i", "v"]
+    assert data["clips"][0]["duration"] == 2.0
+    # The strip's stretch handles trim this imported Timeline.
+    timeline = data["timeline"]
+    assert timeline["fps"] == 30
+    assert [layer["id"] for layer in timeline["layers"]] == ["i", "v"]
+    assert timeline["layers"][0]["start_f"] == 0
+    assert timeline["layers"][0]["end_f"] == 60
+
+
+def test_screening_point_route_returns_facts_for_a_region(client: TestClient) -> None:
+    r = client.post("/api/editors/screening/point", json={"html": _FILM_HTML, "x": 15, "y": 15, "r": 6})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["clip_id"] == "i"
+    facts = data["facts"]
+    assert facts["region"] == {"x": 15.0, "y": 15.0, "r": 6.0}
+    assert facts["hit"]["clip_id"] == "i"
+    assert facts["hit"]["tag"] == "img"
+    assert facts["hit"]["box"] == {"left": 10.0, "top": 10.0, "width": 20.0, "height": 20.0}
+    assert facts["count"] == 1
+    assert [clip["clip_id"] for clip in facts["overlapping"]] == ["i"]
+
+    # A wide circle reaches both clips; a point outside every box hits nothing.
+    wide = client.post("/api/editors/screening/point", json={"html": _FILM_HTML, "x": 35, "y": 20, "r": 30}).json()
+    assert [clip["clip_id"] for clip in wide["facts"]["overlapping"]] == ["i", "v"]
+    empty = client.post("/api/editors/screening/point", json={"html": _FILM_HTML, "x": 90, "y": 90}).json()
+    assert empty["clip_id"] is None
+    assert empty["facts"]["count"] == 0
+    assert empty["facts"]["region"] == {"x": 90.0, "y": 90.0, "r": None}
+
+
+def test_screening_point_route_rejects_an_invalid_region(client: TestClient) -> None:
+    for region in (
+        {"x": 15, "y": 15, "r": 0},
+        {"x": 15, "y": 15, "r": -2},
+        {"x": -1, "y": 15},
+        {"x": 15, "y": -1},
+    ):
+        r = client.post("/api/editors/screening/point", json={"html": _FILM_HTML, **region})
+        assert r.status_code == 422, region
+
+
+def test_screening_page_renders_zoom_point_and_circle_controls(client: TestClient) -> None:
+    html = client.get("/ui/screening").text
+    for element_id in (
+        "strip-zoom",
+        "strip-zoom-value",
+        "point-mode",
+        "circle-mode",
+        "circle-form",
+        "circle-x",
+        "circle-y",
+        "circle-r",
+        "circle-point",
+        "stage-overlay",
+        "screening-ui-status",
+        "inspector-point",
+    ):
+        assert f'id="{element_id}"' in html, element_id
+    assert 'id="strip-zoom" type="range" min="1" max="8"' in html
+    assert 'aria-label="Circle region"' in html
+    assert 'id="inspector-point" aria-live="polite"' in html
+    assert 'src="/static/screening_ui.js"' in html
+
+
+def test_screening_ui_script_is_served_with_interaction_markers(client: TestClient) -> None:
+    r = client.get("/static/screening_ui.js")
+    assert r.status_code == 200
+    assert "javascript" in r.headers["content-type"].lower()
+    js = r.text
+    for marker in (
+        "screening:timeline",
+        "strip-zoom",
+        "pxPerFrame",
+        "scrollLeft",
+        "/api/edit/timeline/trim",
+        "/api/editors/screening/point",
+        "altKey",
+        "circle-form",
+        "point-mode",
+        'role", "slider"',
+        "ArrowRight",
+        "pointerdown",
+        "aria-valuenow",
+        "inspector-point",
+    ):
+        assert marker in js, marker
+    # New behaviour stays in this file; the preview player and scenes panel are untouched.
+    assert "replaceChildren" in js
+
+
+# ---------------------------------------------------------------------------
+# Edit page crop / grade / captions / VO controls (OpenFilm audit row #20).
+# ---------------------------------------------------------------------------
+
+
+SRT_CAPTIONS = """1
+00:00:00,000 --> 00:00:02,000
+Hello world
+
+2
+00:00:02,500 --> 00:00:04,000
+Second line here
+"""
+
+
+def _write_cube(path: Path) -> Path:
+    """Write a tiny valid 2x2x2 .cube LUT."""
+    rows = "\n".join(f"{r} {g} {b}" for r in (0, 1) for g in (0, 1) for b in (0, 1))
+    path.write_text(f"LUT_3D_SIZE 2\n{rows}\n", encoding="utf-8")
+    return path
+
+
+def test_edit_page_renders_crop_grade_captions_and_vo_controls(client: TestClient) -> None:
+    r = client.get("/ui/edit")
+    assert r.status_code == 200
+    html = r.text
+    for element_id in (
+        "tl-crop-x",
+        "tl-crop-y",
+        "tl-crop-w",
+        "tl-crop-h",
+        "tl-apply-crop",
+        "tl-grade",
+        "tl-apply-grade",
+        "tl-captions",
+        "tl-captions-validate",
+        "tl-captions-apply",
+        "tl-captions-status",
+        "tl-vo-path",
+        "tl-vo-volume",
+        "tl-apply-vo",
+        "tl-vo-status",
+    ):
+        assert f'id="{element_id}"' in html, element_id
+    # Every control is labelled, and the caption / VO results are announced.
+    for label_for in (
+        "tl-crop-x",
+        "tl-crop-y",
+        "tl-crop-w",
+        "tl-crop-h",
+        "tl-grade",
+        "tl-captions",
+        "tl-vo-path",
+        "tl-vo-volume",
+    ):
+        assert f'for="{label_for}"' in html, label_for
+    assert '<select id="tl-grade"' in html
+    assert '<textarea id="tl-captions"' in html
+    assert 'id="tl-captions-status" class="text-xs opacity-70" role="status" aria-live="polite"' in html
+    assert 'id="tl-vo-status" class="text-xs opacity-70" role="status" aria-live="polite"' in html
+    # Crop and grade are clip actions in the existing toolbar.
+    toolbar = html.split('id="tl-toolbar"', 1)[1].split("</div>", 1)[0]
+    for element_id in (
+        "tl-crop-x",
+        "tl-crop-y",
+        "tl-crop-w",
+        "tl-crop-h",
+        "tl-apply-crop",
+        "tl-grade",
+        "tl-apply-grade",
+    ):
+        assert f'id="{element_id}"' in toolbar, element_id
+
+
+def test_edit_timeline_script_wires_crop_grade_captions_and_vo(client: TestClient) -> None:
+    r = client.get("/static/edit_timeline.js")
+    assert r.status_code == 200
+    js = r.text
+    for endpoint in (
+        "/api/edit/timeline/crop",
+        "/api/edit/timeline/grade",
+        "/api/edit/timeline/captions",
+        "/api/edit/timeline/vo",
+    ):
+        assert endpoint in js, endpoint
+    for hook in ('run("crop")', 'run("grade")', "runCaptions", "runVoiceover", "loadGrades", "/api/editors/color/luts"):
+        assert hook in js, hook
+
+
+def test_timeline_crop_action_sets_the_transform_box(client: TestClient) -> None:
+    tl = _edit_timeline()
+    r = client.post(
+        "/api/edit/timeline/crop",
+        json={"timeline": tl, "layer_id": "a", "x": 80, "y": 45, "w": 160, "h": 90},
+    )
+    assert r.status_code == 200
+    data = r.json()
+    transform = data["timeline"]["layers"][0]["transform"]
+    assert (transform["x"], transform["y"]) == (pytest.approx(0.5), pytest.approx(0.5))
+    assert (transform["width"], transform["height"]) == (pytest.approx(0.5), pytest.approx(0.5))
+    # Only the transform changes: the anchor rule and the rest of the layer survive.
+    assert transform["anchor"] == [0.5, 0.5]
+    assert transform["fit"] == "contain"
+    assert data["timeline"]["layers"][0]["start_f"] == 0
+    assert data["timeline"]["layers"][1]["source"]["text"] == "B"
+
+    # An off-centre box puts the anchor at the box's own centre.
+    corner = client.post(
+        "/api/edit/timeline/crop", json={"timeline": tl, "layer_id": "a", "x": 0, "y": 0, "w": 64, "h": 36}
+    ).json()
+    transform = corner["timeline"]["layers"][0]["transform"]
+    assert (transform["x"], transform["y"]) == (pytest.approx(0.1), pytest.approx(0.1))
+    assert (transform["width"], transform["height"]) == (pytest.approx(0.2), pytest.approx(0.2))
+
+
+def test_timeline_crop_rejects_bad_input(client: TestClient) -> None:
+    tl = _edit_timeline()
+    unknown = client.post(
+        "/api/edit/timeline/crop", json={"timeline": tl, "layer_id": "nope", "x": 0, "y": 0, "w": 10, "h": 10}
+    )
+    assert unknown.status_code == 404
+    assert "nope" in unknown.json()["detail"]
+    for rect in (
+        {"x": 0, "y": 0, "w": 0, "h": 10},
+        {"x": -1, "y": 0, "w": 10, "h": 10},
+        {"x": 0, "y": 0, "w": 10, "h": -5},
+    ):
+        assert client.post("/api/edit/timeline/crop", json={"timeline": tl, "layer_id": "a", **rect}).status_code == 422
+    outside = client.post(
+        "/api/edit/timeline/crop", json={"timeline": tl, "layer_id": "a", "x": 300, "y": 0, "w": 100, "h": 10}
+    )
+    assert outside.status_code == 422
+    assert "320x180" in outside.json()["detail"]
+    missing = client.post("/api/edit/timeline/crop", json={"timeline": tl, "layer_id": "a", "x": 0, "y": 0, "w": 10})
+    assert missing.status_code == 422
+    malformed = client.post(
+        "/api/edit/timeline/crop", json={"timeline": {"fps": 30}, "layer_id": "a", "x": 0, "y": 0, "w": 10, "h": 10}
+    )
+    assert malformed.status_code == 422
+    assert "duration_f" in malformed.json()["detail"]
+
+
+def test_timeline_grade_action_validates_the_lut_and_records_it(client: TestClient, tmp_path: Path) -> None:
+    tl = _edit_timeline()
+    lut = _write_cube(tmp_path / "warm.cube")
+    r = client.post(
+        "/api/edit/timeline/grade",
+        json={"timeline": tl, "layer_id": "a", "lut_path": str(lut), "brightness": 1.2, "contrast": 0.9},
+    )
+    assert r.status_code == 200
+    data = r.json()
+    assert data["grade"] == {
+        "lut_path": str(lut),
+        "lut_size": 2,
+        "brightness": 1.2,
+        "contrast": 0.9,
+        "layer_id": "a",
+        "stored": "checkpoint_timeline_meta",
+    }
+    # The timeline is returned unchanged: no schema field holds a grade.
+    assert [layer["id"] for layer in data["timeline"]["layers"]] == ["a", "b", "c"]
+    assert data["duration_f"] == 90
+
+
+def test_timeline_grade_rejects_bad_input(client: TestClient, tmp_path: Path) -> None:
+    tl = _edit_timeline()
+    lut = _write_cube(tmp_path / "ok.cube")
+    missing = client.post("/api/edit/timeline/grade", json={"timeline": tl, "lut_path": str(tmp_path / "no.cube")})
+    assert missing.status_code == 404
+    assert "invalid lut" in missing.json()["detail"]
+    garbage = tmp_path / "garbage.cube"
+    garbage.write_text("not a lut", encoding="utf-8")
+    assert client.post("/api/edit/timeline/grade", json={"timeline": tl, "lut_path": str(garbage)}).status_code == 404
+    unknown = client.post("/api/edit/timeline/grade", json={"timeline": tl, "layer_id": "nope", "lut_path": str(lut)})
+    assert unknown.status_code == 404
+    assert "nope" in unknown.json()["detail"]
+    assert client.post("/api/edit/timeline/grade", json={"timeline": tl}).status_code == 422
+    negative = client.post("/api/edit/timeline/grade", json={"timeline": tl, "lut_path": str(lut), "brightness": -1})
+    assert negative.status_code == 422
+
+
+def test_timeline_captions_action_replaces_the_caption_words(client: TestClient) -> None:
+    tl = _edit_timeline()
+    tl["captions"] = {"words": [], "max_words": 3, "y": 0.7}
+    r = client.post("/api/edit/timeline/captions", json={"timeline": tl, "text": SRT_CAPTIONS})
+    assert r.status_code == 200
+    data = r.json()
+    captions = data["timeline"]["captions"]
+    assert [word["w"] for word in captions["words"]] == ["Hello", "world", "Second", "line", "here"]
+    assert captions["words"][0] == {"w": "Hello", "start": 0.0, "end": 1.0}
+    assert captions["words"][1] == {"w": "world", "start": 1.0, "end": 2.0}
+    assert captions["words"][4] == {"w": "here", "start": 3.5, "end": 4.0}
+    # The existing caption style is kept; only the words are replaced.
+    assert captions["max_words"] == 3
+    assert captions["y"] == 0.7
+    assert data["captions"] == {"cue_count": 2, "word_count": 5, "applied": True}
+
+
+def test_timeline_captions_validate_only_leaves_the_timeline_alone(client: TestClient) -> None:
+    tl = _edit_timeline()
+    r = client.post("/api/edit/timeline/captions", json={"timeline": tl, "text": SRT_CAPTIONS, "apply": False})
+    assert r.status_code == 200
+    assert r.json()["timeline"]["captions"] is None
+    assert r.json()["captions"] == {"cue_count": 2, "word_count": 5, "applied": False}
+
+
+def test_timeline_captions_reject_bad_srt(client: TestClient) -> None:
+    tl = _edit_timeline()
+    no_cues = client.post("/api/edit/timeline/captions", json={"timeline": tl, "text": "just some words"})
+    assert no_cues.status_code == 422
+    assert "no SRT cues" in no_cues.json()["detail"]
+    inverted = client.post(
+        "/api/edit/timeline/captions",
+        json={"timeline": tl, "text": "1\n00:00:02,000 --> 00:00:01,000\nLate\n"},
+    )
+    assert inverted.status_code == 422
+    assert "cue 0" in inverted.json()["detail"]
+    assert "not after" in inverted.json()["detail"]
+    overlap = client.post(
+        "/api/edit/timeline/captions",
+        json={
+            "timeline": tl,
+            "text": "1\n00:00:00,000 --> 00:00:02,000\nA\n\n2\n00:00:01,000 --> 00:00:03,000\nB\n",
+        },
+    )
+    assert overlap.status_code == 422
+    assert "overlap" in overlap.json()["detail"]
+    assert client.post("/api/edit/timeline/captions", json={"timeline": tl, "text": "   "}).status_code == 422
+    assert client.post("/api/edit/timeline/captions", json={"timeline": tl, "text": ""}).status_code == 422
+
+
+def test_timeline_vo_action_attaches_a_voice_track(client: TestClient) -> None:
+    tl = _edit_timeline()
+    r = client.post(
+        "/api/edit/timeline/vo", json={"timeline": tl, "path": "voiceover.wav", "volume_db": -6, "start_f": 15}
+    )
+    assert r.status_code == 200
+    data = r.json()
+    assert len(data["timeline"]["audio"]) == 2
+    track = data["timeline"]["audio"][-1]
+    assert track["asset"] == "voiceover.wav"
+    assert track["role"] == "voice"
+    assert track["volume_db"] == -6
+    assert track["start_f"] == 15
+    # The existing track is kept, and the summary lists both.
+    assert data["timeline"]["audio"][0]["asset"] == "vo.wav"
+    assert [entry["asset"] for entry in data["audio"]] == ["vo.wav", "voiceover.wav"]
+
+    default = client.post("/api/edit/timeline/vo", json={"timeline": tl, "path": "vo2.wav"}).json()
+    track = default["timeline"]["audio"][-1]
+    assert (track["volume_db"], track["start_f"], track["role"]) == (0.0, 0, "voice")
+
+
+def test_timeline_vo_rejects_bad_input(client: TestClient) -> None:
+    tl = _edit_timeline()
+    for volume in (-61, 25):
+        r = client.post("/api/edit/timeline/vo", json={"timeline": tl, "path": "vo.wav", "volume_db": volume})
+        assert r.status_code == 422, volume
+    blank = client.post("/api/edit/timeline/vo", json={"timeline": tl, "path": "   "})
+    assert blank.status_code == 422
+    assert "path" in blank.json()["detail"]
+    assert client.post("/api/edit/timeline/vo", json={"timeline": tl}).status_code == 422
+    late = client.post("/api/edit/timeline/vo", json={"timeline": tl, "path": "vo.wav", "start_f": -1})
+    assert late.status_code == 422

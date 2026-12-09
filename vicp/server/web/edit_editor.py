@@ -219,3 +219,108 @@ def timeline_import(body: ImportBody) -> dict[str, Any]:
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return _edit_result(timeline)
+
+
+class CropBody(BaseModel):
+    timeline: dict[str, Any]
+    layer_id: str = Field(min_length=1, description="Layer to place inside the crop box")
+    x: float = Field(ge=0, allow_inf_nan=False, description="Left edge of the crop, pixels")
+    y: float = Field(ge=0, allow_inf_nan=False, description="Top edge of the crop, pixels")
+    w: float = Field(gt=0, allow_inf_nan=False, description="Crop width, pixels")
+    h: float = Field(gt=0, allow_inf_nan=False, description="Crop height, pixels")
+
+
+@router.post("/timeline/crop")
+def timeline_crop(body: CropBody) -> dict[str, Any]:
+    """Crop the selected layer into a pixel rectangle of the frame (its transform box)."""
+    from ...core.timeline_edit import crop_to_box
+
+    return _apply_timeline_edit(
+        body.timeline, lambda tl: crop_to_box(tl, body.layer_id, body.x, body.y, body.w, body.h)
+    )
+
+
+class GradeActionBody(BaseModel):
+    timeline: dict[str, Any]
+    lut_path: str = Field(min_length=1, max_length=400, description="LUT file (.cube/.ctf/.clf)")
+    layer_id: str | None = Field(None, description="Layer the grade targets; must exist when given")
+    brightness: float = Field(1.0, ge=0, allow_inf_nan=False)
+    contrast: float = Field(1.0, ge=0, allow_inf_nan=False)
+
+
+@router.post("/timeline/grade")
+def timeline_grade(body: GradeActionBody) -> dict[str, Any]:
+    """Validate a look/LUT and record it beside the timeline.
+
+    Neither :class:`~vicp.core.schemas.Layer` nor
+    :class:`~vicp.core.schemas.Timeline` has a metadata field, so the grade cannot be
+    stored on the timeline itself: it comes back as ``grade`` and is recorded on the
+    checkpoint timeline ``meta`` (the pipeline checkpoint's data) by the caller.
+    """
+    result = _apply_timeline_edit(body.timeline, lambda tl: tl)
+    if body.layer_id is not None and not any(layer["id"] == body.layer_id for layer in result["layers"]):
+        raise HTTPException(status_code=404, detail=f"layer {body.layer_id!r} not found")
+    try:
+        lut = load_cube(body.lut_path)
+    except (OSError, ValueError):  # an unreadable path or an embedded NUL byte is an invalid LUT too
+        lut = None
+    if lut is None:
+        raise HTTPException(status_code=404, detail=f"invalid lut {body.lut_path!r}")
+    result["grade"] = {
+        "lut_path": body.lut_path,
+        "lut_size": lut["size"],
+        "brightness": body.brightness,
+        "contrast": body.contrast,
+        "layer_id": body.layer_id,
+        "stored": "checkpoint_timeline_meta",
+    }
+    return result
+
+
+class CaptionsEditBody(BaseModel):
+    timeline: dict[str, Any]
+    text: str = Field(min_length=1, max_length=100_000, description="SRT (or WebVTT) caption text")
+    apply: bool = Field(True, description="Replace the timeline captions; false only validates")
+
+
+@router.post("/timeline/captions")
+def timeline_captions(body: CaptionsEditBody) -> dict[str, Any]:
+    """Parse and validate SRT text, then replace the timeline captions with its words."""
+    from ...core.caption_edit import from_srt, validate
+    from ...core.schemas import Word
+    from ...core.timeline_edit import replace_captions
+    from ...core.transcript_edit import words_from_cues
+
+    cues = from_srt(body.text)
+    if not cues:
+        raise HTTPException(status_code=422, detail="text: no SRT cues found")
+    problems = validate(cues)
+    if problems:
+        raise HTTPException(status_code=422, detail="text: " + "; ".join(problems))
+    words = [
+        Word(w=span.text, start=span.start_s, end=span.end_s)
+        for span in words_from_cues([(cue.start_s, cue.end_s, cue.text) for cue in cues])
+    ]
+    result = _apply_timeline_edit(body.timeline, lambda tl: replace_captions(tl, words) if body.apply else tl)
+    result["captions"] = {"cue_count": len(cues), "word_count": len(words), "applied": body.apply}
+    return result
+
+
+class VoiceoverBody(BaseModel):
+    timeline: dict[str, Any]
+    path: str = Field(min_length=1, max_length=200, description="Voiceover audio asset name or file path")
+    volume_db: float = Field(0.0, ge=-60, le=24, allow_inf_nan=False)
+    start_f: int = Field(0, ge=0)
+
+
+@router.post("/timeline/vo")
+def timeline_voiceover(body: VoiceoverBody) -> dict[str, Any]:
+    """Attach a voiceover audio path to the timeline as a voice :class:`AudioTrack`."""
+    from ...core.schemas import AudioTrack
+    from ...core.timeline_edit import append_audio
+
+    path = body.path.strip()
+    if not path:
+        raise HTTPException(status_code=422, detail="path: must not be blank")
+    track = AudioTrack(asset=path, start_f=body.start_f, role="voice", volume_db=body.volume_db)
+    return _apply_timeline_edit(body.timeline, lambda tl: append_audio(tl, track))

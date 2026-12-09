@@ -10,7 +10,16 @@ import math
 from typing import Any
 
 from vicp.core.overrides import apply_overrides
-from vicp.core.schemas import AudioSource, AudioTrack, Layer, Timeline, TimelineScene, VideoSource
+from vicp.core.schemas import (
+    AudioSource,
+    AudioTrack,
+    Captions,
+    Layer,
+    Timeline,
+    TimelineScene,
+    VideoSource,
+    Word,
+)
 
 
 def find_layer(tl: Timeline, layer_id: str) -> Layer:
@@ -152,6 +161,49 @@ def set_fades(tl: Timeline, layer_id: str, fade_in_s: float | None = None, fade_
 
 def append_audio(tl: Timeline, track: AudioTrack) -> Timeline:
     return tl.model_copy(update={"audio": [*tl.audio, track]})
+
+
+def crop_to_box(tl: Timeline, layer_id: str, x: float, y: float, w: float, h: float) -> Timeline:
+    """Place a layer inside a pixel rectangle of the frame - its crop box.
+
+    The rectangle becomes the layer's transform box: ``width``/``height`` are the
+    rectangle as fractions of the frame, and ``x``/``y`` put the layer's anchor at the
+    matching point inside it (the centre for the default 0.5 anchor). ``fit`` still
+    decides how the source fills that box, so the layer keeps its own aspect rule.
+
+    Raises:
+        ValueError: a non-positive size, or a rectangle outside the frame.
+    """
+    layer = find_layer(tl, layer_id)
+    if w <= 0 or h <= 0:
+        raise ValueError(f"crop: width and height must be positive, got {w:g}x{h:g}")
+    if x < 0 or y < 0 or x + w > tl.width or y + h > tl.height:
+        raise ValueError(
+            f"crop: rectangle x={x:g} y={y:g} w={w:g} h={h:g} does not fit the {tl.width}x{tl.height} frame"
+        )
+    anchor_x, anchor_y = layer.transform.anchor
+    transform = layer.transform.model_copy(
+        update={
+            "x": (x + w * anchor_x) / tl.width,
+            "y": (y + h * anchor_y) / tl.height,
+            "width": w / tl.width,
+            "height": h / tl.height,
+        }
+    )
+    updated = layer.model_copy(update={"transform": transform})
+    return _replace_layers(tl, [updated if item.id == layer_id else item for item in tl.layers])
+
+
+def replace_captions(tl: Timeline, words: list[Word]) -> Timeline:
+    """Replace the caption words, keeping the timeline's caption style when it has one.
+
+    Raises:
+        ValueError: no words - an empty caption track has nothing to show.
+    """
+    if not words:
+        raise ValueError("captions: no words parsed from the text")
+    style = tl.captions.model_dump(exclude={"words"}) if tl.captions is not None else {}
+    return tl.model_copy(update={"captions": Captions(words=words, **style)})
 
 
 def derived_scenes(tl: Timeline, gap_s: float = 1.0) -> list[TimelineScene]:

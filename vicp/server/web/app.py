@@ -385,6 +385,7 @@ def create_app(svc: Service) -> FastAPI:
     from .editors import router as editors_router
     from .finish_editor import router as finish_router
     from .pipeline_editor import router as pipeline_router
+    from .screening_editor import editors_router as screening_editors_router
     from .screening_editor import router as screening_router
 
     app.include_router(backlot_router)
@@ -399,6 +400,7 @@ def create_app(svc: Service) -> FastAPI:
     app.include_router(finish_router)
     app.include_router(pipeline_router)
     app.include_router(screening_router)
+    app.include_router(screening_editors_router)
 
     app.mount("/static", StaticFiles(directory=Path(__file__).with_name("static")), name="static")
     app.mount("/", mcp_app)  # serves /mcp; mounted last so the routes above win

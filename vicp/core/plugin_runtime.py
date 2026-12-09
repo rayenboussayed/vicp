@@ -19,7 +19,9 @@ Pure Python, standard library only.
 from __future__ import annotations
 
 import builtins
+import inspect
 import os
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -96,6 +98,23 @@ class ConnectorDescriptor:
     operations: list[str] = field(default_factory=list)
 
 
+@dataclass
+class PluginTool:
+    """One tool a loaded plugin entry exposes.
+
+    Attributes:
+        name: Tool name, as declared by the entry (see :func:`list_plugin_tools`).
+        plugin: Manifest name of the plugin whose entry exposes it.
+        kind: Runtime kind of the entry that exposes it: ``workbench``, ``service`` or ``connector``.
+        fn: The callable. Kept out of comparison and repr so tools stay plain data.
+    """
+
+    name: str
+    plugin: str
+    kind: str
+    fn: Callable[..., Any] = field(compare=False, repr=False)
+
+
 def _as_str(value: Any, default: str = "") -> str:
     """Return ``value`` when it is a string, otherwise ``default``."""
     return value if isinstance(value, str) else default
@@ -169,6 +188,30 @@ def _check_kind(kind: str) -> str:
 def _entries_by_kind(plugin: LoadedPlugin) -> dict[str, dict[str, Any]]:
     """Return ``plugin``'s entry mappings keyed by runtime kind."""
     return {"workbench": plugin.workbenches, "service": plugin.services, "connector": plugin.connectors}
+
+
+def _entry_tools(entry: Any) -> dict[str, Callable[..., Any]]:
+    """Return the tools one loaded entry exposes, by name.
+
+    Two conventions are read, in this order:
+
+    * a ``TOOLS`` mapping of tool name to callable, e.g. ``TOOLS = {"greet": greet}``;
+    * callables named ``tool_<name>``, e.g. ``def tool_greet(...)``, exposed under their
+      full attribute name (``tool_greet``).
+
+    ``TOOLS`` wins when both conventions name the same tool. Malformed declarations (a
+    non-mapping ``TOOLS``, a non-string key or a non-callable value) are skipped, never
+    raised. Entries loaded in the sandbox are ``run({})``'s JSON result rather than code,
+    so only directly imported entries expose tools.
+    """
+    found: dict[str, Callable[..., Any]] = {}
+    tools = getattr(entry, "TOOLS", None)
+    if isinstance(tools, dict):
+        found.update({name: fn for name, fn in tools.items() if isinstance(name, str) and callable(fn)})
+    for name, fn in inspect.getmembers(entry, callable):
+        if name.startswith("tool_"):
+            found.setdefault(name, fn)
+    return found
 
 
 def _declared(manifest: PluginManifest, errors: list[str]) -> list[tuple[str, str]]:
@@ -415,6 +458,80 @@ def services_state(registry: PluginRegistry) -> builtins.list[dict[str, Any]]:
 def connectors_state(registry: PluginRegistry) -> builtins.list[dict[str, Any]]:
     """Return every declared connector as JSON-ready data, in describe order."""
     return [connector_entry(descriptor) for descriptor in registry.describe_connectors()]
+
+
+def list_plugin_tools(registry: PluginRegistry) -> builtins.list[PluginTool]:
+    """Return every tool exposed by ``registry``'s loaded plugin entries.
+
+    Entries are read from each :class:`LoadedPlugin`'s workbench, service and connector
+    mappings (see :func:`_entry_tools` for the two ways an entry declares tools). A plugin
+    loads its entry once and registers it under every declared name, so one entry object
+    appearing under several kinds is introspected once and reported under the first kind it
+    appears as (workbench, service, connector). Plugins come in manifest-name order and
+    tools in declaration order: ``TOOLS`` mapping order first, then ``tool_*`` by name.
+    """
+    tools: builtins.list[PluginTool] = []
+    for plugin in registry.loaded():
+        seen: set[int] = set()
+        by_kind = _entries_by_kind(plugin)
+        for kind in RUNTIME_KINDS:
+            for entry_name in sorted(by_kind[kind]):
+                entry = by_kind[kind][entry_name]
+                if id(entry) in seen:
+                    continue
+                seen.add(id(entry))
+                for tool_name, fn in _entry_tools(entry).items():
+                    tools.append(PluginTool(name=tool_name, plugin=plugin.manifest.name, kind=kind, fn=fn))
+    return tools
+
+
+def find_plugin_tool(registry: PluginRegistry, name: str) -> PluginTool | None:
+    """Return the first tool named ``name`` in ``registry``, or ``None``.
+
+    Duplicate names across plugins resolve to the first in :func:`list_plugin_tools`
+    order (plugin manifest name), so a lookup is deterministic.
+    """
+    return next((tool for tool in list_plugin_tools(registry) if tool.name == name), None)
+
+
+def plugin_tool_entry(tool: PluginTool) -> dict[str, Any]:
+    """Return one plugin tool as JSON-ready data: its name, declaring plugin and runtime kind."""
+    return {"name": tool.name, "plugin": tool.plugin, "kind": tool.kind}
+
+
+def plugin_tools_state(registry: PluginRegistry) -> builtins.list[dict[str, Any]]:
+    """Return every plugin tool as JSON-ready data, in list order."""
+    return [plugin_tool_entry(tool) for tool in list_plugin_tools(registry)]
+
+
+def call_plugin_tool(registry: PluginRegistry, name: str, arguments: dict[str, Any] | None = None) -> Any:
+    """Call the plugin tool ``name`` with ``arguments`` as keyword arguments and return its result.
+
+    The registry is read on every call, so a tool appears or disappears as soon as its
+    plugin is loaded or unloaded - the dynamic half of plugin dispatch, since an MCP
+    server's advertised tool list is fixed when it is built. Arguments are checked
+    against the callable's signature before the call; a callable whose signature cannot
+    be read is called directly. The tool's own exceptions propagate and its result is
+    returned as-is.
+
+    Raises:
+        ValueError: when no loaded plugin exposes ``name``; the message lists what is available.
+        TypeError: when ``arguments`` does not fit the tool's signature.
+    """
+    tool = find_plugin_tool(registry, name)
+    if tool is None:
+        available = sorted({item.name for item in list_plugin_tools(registry)})
+        raise ValueError(f"unknown plugin tool {name!r}; available: {', '.join(available) or 'none'}")
+    kwargs = {} if arguments is None else dict(arguments)
+    try:
+        signature = inspect.signature(tool.fn)
+    except (TypeError, ValueError):
+        return tool.fn(**kwargs)
+    try:
+        bound = signature.bind(**kwargs)
+    except TypeError as exc:
+        raise TypeError(f"invalid arguments for plugin tool {name!r}: {exc}") from None
+    return tool.fn(*bound.args, **bound.kwargs)
 
 
 def to_dict(plugin: LoadedPlugin) -> dict[str, Any]:

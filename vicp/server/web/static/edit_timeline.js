@@ -21,8 +21,13 @@
     gain: "/api/edit/timeline/gain",
     speed: "/api/edit/timeline/speed",
     fade: "/api/edit/timeline/fade",
+    crop: "/api/edit/timeline/crop",
+    grade: "/api/edit/timeline/grade",
+    captions: "/api/edit/timeline/captions",
+    vo: "/api/edit/timeline/vo",
     importTimeline: "/api/edit/timeline/import",
     thumbnails: "/api/editors/timeline/thumbnails",
+    luts: "/api/editors/color/luts",
   };
   const LANE_H = 26;
   const SEEK_INTERVAL_MS = 100; // ~10 fps while dragging
@@ -38,6 +43,8 @@
     gain: "Applied gain",
     speed: "Set speed",
     fade: "Set fade",
+    crop: "Cropped",
+    grade: "Graded",
   };
 
   const el = (id) => document.getElementById(id);
@@ -68,6 +75,23 @@
     applyGain: el("tl-apply-gain"),
     applySpeed: el("tl-apply-speed"),
     applyFade: el("tl-apply-fade"),
+    cropX: el("tl-crop-x"),
+    cropY: el("tl-crop-y"),
+    cropW: el("tl-crop-w"),
+    cropH: el("tl-crop-h"),
+    applyCrop: el("tl-apply-crop"),
+    grade: el("tl-grade"),
+    applyGrade: el("tl-apply-grade"),
+    brightness: el("brightness"),
+    contrast: el("contrast"),
+    captions: el("tl-captions"),
+    captionsValidate: el("tl-captions-validate"),
+    captionsApply: el("tl-captions-apply"),
+    captionsStatus: el("tl-captions-status"),
+    voPath: el("tl-vo-path"),
+    voVolume: el("tl-vo-volume"),
+    applyVo: el("tl-apply-vo"),
+    voStatus: el("tl-vo-status"),
     importFile: el("tl-import-file"),
     importFormat: el("tl-import-format"),
     importRun: el("tl-import-run"),
@@ -117,6 +141,14 @@
 
   function setImportStatus(message) {
     if (ui.importStatus) ui.importStatus.textContent = message;
+  }
+
+  function setCaptionsStatus(message) {
+    if (ui.captionsStatus) ui.captionsStatus.textContent = message;
+  }
+
+  function setVoStatus(message) {
+    if (ui.voStatus) ui.voStatus.textContent = message;
   }
 
   function hasImportFile() {
@@ -485,6 +517,11 @@
     setDisabled(ui.applyGain, !ready);
     setDisabled(ui.applySpeed, !ready);
     setDisabled(ui.applyFade, !ready);
+    setDisabled(ui.applyCrop, !ready);
+    setDisabled(ui.applyGrade, !ready);
+    setDisabled(ui.captionsValidate, state.busy || !state.timeline);
+    setDisabled(ui.captionsApply, state.busy || !state.timeline);
+    setDisabled(ui.applyVo, state.busy || !state.timeline);
     setDisabled(ui.importRun, state.busy || !hasImportFile());
   }
 
@@ -584,6 +621,31 @@
       }
       url = ENDPOINTS.fade;
       body = { timeline: state.timeline, layer_id: clip.id, fade_in_s: fadeIn, fade_out_s: fadeOut };
+    } else if (action === "crop") {
+      const rect = [numberValue(ui.cropX), numberValue(ui.cropY), numberValue(ui.cropW), numberValue(ui.cropH)];
+      if (rect.some((value) => value === null)) {
+        setStatus("Crop needs x, y, width and height in pixels.");
+        return;
+      }
+      const [x, y, w, h] = rect;
+      url = ENDPOINTS.crop;
+      body = { timeline: state.timeline, layer_id: clip.id, x, y, w, h };
+    } else if (action === "grade") {
+      const lutPath = ui.grade ? ui.grade.value : "";
+      if (!lutPath) {
+        setStatus("Pick a LUT to grade with (the LUT library fills this list).");
+        return;
+      }
+      const brightness = numberValue(ui.brightness);
+      const contrast = numberValue(ui.contrast);
+      url = ENDPOINTS.grade;
+      body = {
+        timeline: state.timeline,
+        layer_id: clip.id,
+        lut_path: lutPath,
+        brightness: brightness === null ? 1 : brightness,
+        contrast: contrast === null ? 1 : contrast,
+      };
     } else {
       return;
     }
@@ -627,6 +689,77 @@
     }
   }
 
+  async function runCaptions(apply) {
+    if (!state.timeline || state.busy || !ui.captions) return;
+    const text = ui.captions.value;
+    if (!text.trim()) {
+      setCaptionsStatus("Paste SRT captions first.");
+      return;
+    }
+    state.busy = true;
+    syncActions();
+    setCaptionsStatus(apply ? "Applying captions…" : "Validating captions…");
+    try {
+      const data = await post(ENDPOINTS.captions, { timeline: state.timeline, text, apply });
+      if (data && data.timeline) adopt(data.timeline);
+      showJson(data);
+      const stats = data && data.captions ? data.captions : {};
+      setCaptionsStatus(`${apply ? "Applied" : "Validated"} ${stats.cue_count} cue(s), ${stats.word_count} word(s).`);
+    } catch (error) {
+      setCaptionsStatus(`Captions failed: ${error.message}`);
+    } finally {
+      state.busy = false;
+      syncActions();
+    }
+  }
+
+  async function runVoiceover() {
+    if (!state.timeline || state.busy || !ui.voPath) return;
+    const path = ui.voPath.value.trim();
+    if (!path) {
+      setVoStatus("Enter a voiceover audio path.");
+      return;
+    }
+    const volume = numberValue(ui.voVolume);
+    state.busy = true;
+    syncActions();
+    setVoStatus("Attaching voiceover…");
+    try {
+      const data = await post(ENDPOINTS.vo, {
+        timeline: state.timeline,
+        path,
+        volume_db: volume === null ? 0 : volume,
+      });
+      if (data && data.timeline) adopt(data.timeline);
+      showJson(data);
+      setVoStatus(`Attached ${path} as a voice track.`);
+    } catch (error) {
+      setVoStatus(`VO failed: ${error.message}`);
+    } finally {
+      state.busy = false;
+      syncActions();
+    }
+  }
+
+  async function loadGrades() {
+    if (!ui.grade) return;
+    try {
+      const response = await fetch(ENDPOINTS.luts, { headers: { "HX-Request": "true" } });
+      if (!response.ok) return;
+      const luts = await response.json();
+      if (!Array.isArray(luts)) return;
+      for (const lut of luts) {
+        if (!lut || typeof lut.name !== "string" || typeof lut.path !== "string") continue;
+        const option = document.createElement("option");
+        option.value = lut.path;
+        option.textContent = lut.name;
+        ui.grade.append(option);
+      }
+    } catch {
+      /* the select keeps its no-LUT option */
+    }
+  }
+
   ui.load?.addEventListener("click", () => void load());
   ui.trimIn?.addEventListener("click", () => void run("trim-in"));
   ui.trimOut?.addEventListener("click", () => void run("trim-out"));
@@ -636,6 +769,11 @@
   ui.applyGain?.addEventListener("click", () => void run("gain"));
   ui.applySpeed?.addEventListener("click", () => void run("speed"));
   ui.applyFade?.addEventListener("click", () => void run("fade"));
+  ui.applyCrop?.addEventListener("click", () => void run("crop"));
+  ui.applyGrade?.addEventListener("click", () => void run("grade"));
+  ui.captionsValidate?.addEventListener("click", () => void runCaptions(false));
+  ui.captionsApply?.addEventListener("click", () => void runCaptions(true));
+  ui.applyVo?.addEventListener("click", () => void runVoiceover());
   ui.importRun?.addEventListener("click", () => void runImport());
   ui.importFile?.addEventListener("change", () => {
     const file = ui.importFile.files && ui.importFile.files[0];
@@ -656,6 +794,10 @@
     [ui.speed, "speed"],
     [ui.fadeIn, "fade"],
     [ui.fadeOut, "fade"],
+    [ui.cropX, "crop"],
+    [ui.cropY, "crop"],
+    [ui.cropW, "crop"],
+    [ui.cropH, "crop"],
   ]) {
     input?.addEventListener("keydown", (event) => {
       if (event.key !== "Enter") return;
@@ -663,6 +805,11 @@
       void run(action);
     });
   }
+  ui.voPath?.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    void runVoiceover();
+  });
   ui.scrubber?.addEventListener("input", () => {
     state.frame = clamp(Number.parseInt(ui.scrubber.value, 10) || 0, 0, duration());
     updatePlayhead();
@@ -683,4 +830,5 @@
 
   render();
   updatePlayhead();
+  void loadGrades();
 })();

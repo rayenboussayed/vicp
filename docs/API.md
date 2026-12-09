@@ -752,6 +752,51 @@ Timeline Gain
 | `200` | Successful Response | map<string, any> |
 | `422` | Validation Error | HTTPValidationError |
 
+### `POST /api/edit/timeline/captions`
+
+Timeline Captions
+
+Parse and validate SRT text, then replace the timeline captions with its words.
+
+**Request body** (required, `application/json`) - `CaptionsEditBody`
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `timeline` | map<string, any> | yes | - | - |
+| `text` | string | yes | - | SRT (or WebVTT) caption text |
+| `apply` | boolean | no | `true` | Replace the timeline captions; false only validates |
+
+**Responses**
+
+| Status | Description | Schema |
+| --- | --- | --- |
+| `200` | Successful Response | map<string, any> |
+| `422` | Validation Error | HTTPValidationError |
+
+### `POST /api/edit/timeline/crop`
+
+Timeline Crop
+
+Crop the selected layer into a pixel rectangle of the frame (its transform box).
+
+**Request body** (required, `application/json`) - `CropBody`
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `timeline` | map<string, any> | yes | - | - |
+| `layer_id` | string | yes | - | Layer to place inside the crop box |
+| `x` | number | yes | - | Left edge of the crop, pixels |
+| `y` | number | yes | - | Top edge of the crop, pixels |
+| `w` | number | yes | - | Crop width, pixels |
+| `h` | number | yes | - | Crop height, pixels |
+
+**Responses**
+
+| Status | Description | Schema |
+| --- | --- | --- |
+| `200` | Successful Response | map<string, any> |
+| `422` | Validation Error | HTTPValidationError |
+
 ### `POST /api/edit/timeline/fade`
 
 Timeline Fade
@@ -783,6 +828,29 @@ Timeline Clip Gain
 | `timeline` | map<string, any> | yes | - | - |
 | `layer_id` | string | yes | - | - |
 | `gain` | number | yes | - | Linear source gain, clamped to 0..2 |
+
+**Responses**
+
+| Status | Description | Schema |
+| --- | --- | --- |
+| `200` | Successful Response | map<string, any> |
+| `422` | Validation Error | HTTPValidationError |
+
+### `POST /api/edit/timeline/grade`
+
+Timeline Grade
+
+Validate a look/LUT and record it beside the timeline. Neither :class:`~vicp.core.schemas.Layer` nor :class:`~vicp.core.schemas.Timeline` has a metadata field, so the grade cannot be stored on the timeline itself: it comes back as ``grade`` and is recorded on the checkpoint timeline ``meta`` (the pipeline checkpoint's data) by the caller.
+
+**Request body** (required, `application/json`) - `GradeActionBody`
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `timeline` | map<string, any> | yes | - | - |
+| `lut_path` | string | yes | - | LUT file (.cube/.ctf/.clf) |
+| `layer_id` | string \| null | no | - | Layer the grade targets; must exist when given |
+| `brightness` | number | no | `1.0` | - |
+| `contrast` | number | no | `1.0` | - |
 
 **Responses**
 
@@ -895,6 +963,28 @@ Timeline Trim
 | `layer_id` | string | yes | - | - |
 | `start_f` | integer | yes | - | - |
 | `end_f` | integer | yes | - | - |
+
+**Responses**
+
+| Status | Description | Schema |
+| --- | --- | --- |
+| `200` | Successful Response | map<string, any> |
+| `422` | Validation Error | HTTPValidationError |
+
+### `POST /api/edit/timeline/vo`
+
+Timeline Voiceover
+
+Attach a voiceover audio path to the timeline as a voice :class:`AudioTrack`.
+
+**Request body** (required, `application/json`) - `VoiceoverBody`
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `timeline` | map<string, any> | yes | - | - |
+| `path` | string | yes | - | Voiceover audio asset name or file path |
+| `volume_db` | number | no | `0.0` | - |
+| `start_f` | integer | no | `0` | - |
 
 **Responses**
 
@@ -3241,6 +3331,26 @@ Run one loaded workbench entry in the sandbox with the posted params. Returns th
 
 ## screening
 
+### `POST /api/editors/screening/point`
+
+Editors Point At Region
+
+**Request body** (required, `application/json`) - `PointBody`
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `html` | string | yes | - | - |
+| `x` | number | yes | - | Horizontal position on the film, pixels |
+| `y` | number | yes | - | Vertical position on the film, pixels |
+| `r` | number \| null | no | - | Optional circle radius in pixels; omit to point at a single spot |
+
+**Responses**
+
+| Status | Description | Schema |
+| --- | --- | --- |
+| `200` | Successful Response | map<string, any> |
+| `422` | Validation Error | HTTPValidationError |
+
 ### `POST /api/screening/film/inspect`
 
 Inspect Film
@@ -3262,7 +3372,7 @@ Inspect Film
 
 Film Timeline
 
-Return a flat timeline strip: every clip with its time range and box.
+Return a flat timeline strip: every clip with its time range and box, plus the working Timeline. ``timeline`` is the same film imported through :func:`film_to_timeline`, so the strip's stretch handles can post it straight to the timeline trim endpoint.
 
 **Request body** (required, `application/json`) - `FilmBody`
 
@@ -3279,15 +3389,16 @@ Return a flat timeline strip: every clip with its time range and box.
 
 ### `POST /api/screening/point`
 
-Point At Region
+Point At Region Endpoint
 
 **Request body** (required, `application/json`) - `PointBody`
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `html` | string | yes | - | - |
-| `x` | number | yes | - | - |
-| `y` | number | yes | - | - |
+| `x` | number | yes | - | Horizontal position on the film, pixels |
+| `y` | number | yes | - | Vertical position on the film, pixels |
+| `r` | number \| null | no | - | Optional circle radius in pixels; omit to point at a single spot |
 
 **Responses**
 

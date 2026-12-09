@@ -9,17 +9,47 @@ regenerated timeline keeps the person's tweaks.
 from __future__ import annotations
 
 import json
+import logging
 import math
 from pathlib import Path
 from typing import Any
 
 from vicp.core.schemas import Layer, Motion, TextSource, Timeline, Transform, VideoSource
 
+logger = logging.getLogger(__name__)
+
+#: Override store file name inside a project or session directory.
+STORE_NAME = "overrides.json"
+
 # Transform fields a ``transform`` override may touch; anchor, fit and scale stay as authored.
 _TRANSFORM_KEYS = frozenset({"x", "y", "width", "height", "rotation", "opacity"})
 # Every key the override contract knows. style, locked and disabled are known but have no Layer
 # field on this schema, so they are ignored rather than reported as unsupported.
 _KNOWN_KEYS = frozenset({"text", "style", "transform", "fade", "volume", "locked", "disabled", "split_at"})
+
+
+def store_path(directory: str | Path) -> Path:
+    """The override store file of a project or session directory: ``<directory>/overrides.json``."""
+    return Path(directory) / STORE_NAME
+
+
+def read_store(path: str | Path) -> dict[str, Any]:
+    """Read an override store without creating it: a missing file is an empty store.
+
+    A malformed document is logged and read as empty, so a broken hand-edited file can
+    never fail a render; callers apply it best-effort and skip what does not fit.
+    """
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.warning("ignoring unreadable override store %s: %s", path, exc)
+        return {}
+    if not isinstance(raw, dict):
+        logger.warning("ignoring override store %s: expected a JSON object", path)
+        return {}
+    return raw
 
 
 class OverrideStore:
@@ -43,11 +73,7 @@ class OverrideStore:
         self.path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
     def read(self) -> dict[str, Any]:
-        try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-            return raw if isinstance(raw, dict) else {}
-        except (OSError, json.JSONDecodeError):
-            return {}
+        return read_store(self.path)
 
     def apply(self, base: dict[str, Any]) -> dict[str, Any]:
         """Merge overrides into a base timeline dict (clip_id -> overrides)."""

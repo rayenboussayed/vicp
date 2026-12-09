@@ -6,7 +6,14 @@ from pathlib import Path
 
 import pytest
 
-from vicp.core.overrides import OverrideStore, apply_overrides, load_and_apply, unsupported_overrides
+from vicp.core.overrides import (
+    OverrideStore,
+    apply_overrides,
+    load_and_apply,
+    read_store,
+    store_path,
+    unsupported_overrides,
+)
 from vicp.core.schemas import Motion, TextSource, Timeline, VideoSource
 
 
@@ -172,3 +179,24 @@ def test_load_and_apply_ignores_non_dict_entries(tmp_path: Path) -> None:
     path = tmp_path / "ov.json"
     path.write_text('{"title": "junk"}', encoding="utf-8")
     assert load_and_apply(_timeline(), OverrideStore(path)) == _timeline()
+
+
+def test_store_path_is_the_directory_convention(tmp_path: Path) -> None:
+    assert store_path(tmp_path / "project") == tmp_path / "project" / "overrides.json"
+
+
+def test_read_store_never_creates_and_logs_malformed(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    path = store_path(tmp_path)
+    assert read_store(path) == {}
+    assert not path.exists()  # reading must not create a store
+
+    path.write_text("not json", encoding="utf-8")
+    with caplog.at_level("WARNING", logger="vicp.core.overrides"):
+        assert read_store(path) == {}
+    assert "override store" in caplog.text
+
+    path.write_text("[1, 2]", encoding="utf-8")  # valid JSON, wrong shape
+    assert read_store(path) == {}
+
+    path.write_text('{"title": {"text": "x"}}', encoding="utf-8")
+    assert read_store(path) == {"title": {"text": "x"}}

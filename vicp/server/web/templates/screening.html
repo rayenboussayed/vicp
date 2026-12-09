@@ -15,12 +15,45 @@
 
   <div class="rounded border border-base-300 p-3">
     <div class="flex justify-between text-xs uppercase opacity-60"><span>Timeline</span><span id="dur">–</span></div>
-    <div id="strip" class="relative h-16 mt-2 rounded bg-base-100 track-lane"></div>
+    <div id="strip" class="relative h-16 mt-2 rounded bg-base-100 track-lane overflow-x-auto"></div>
+    <div class="flex items-center gap-2 mt-2 text-xs">
+      <label for="strip-zoom">Zoom</label>
+      <input id="strip-zoom" type="range" min="1" max="8" step="0.5" value="1" class="range range-xs w-40" aria-describedby="strip-zoom-value" />
+      <output id="strip-zoom-value" for="strip-zoom" class="tabular-nums">1×</output>
+      <span class="opacity-60">Drag a clip edge to stretch it.</span>
+    </div>
   </div>
 
   <div class="rounded border border-base-300 p-3">
     <div class="text-xs uppercase opacity-60 mb-1">Stage (click to point)</div>
-    <canvas id="stage" width="640" height="360" class="w-full max-w-2xl bg-black rounded cursor-crosshair"></canvas>
+    <div class="relative w-full max-w-2xl">
+      <canvas id="stage" width="640" height="360" class="w-full bg-black rounded cursor-crosshair"></canvas>
+      <svg id="stage-overlay" class="absolute inset-0 w-full h-full pointer-events-none" viewBox="0 0 640 360" aria-hidden="true"></svg>
+    </div>
+    <div class="flex flex-wrap items-center gap-3 mt-2 text-xs">
+      <label class="flex items-center gap-1 cursor-pointer">
+        <input id="point-mode" type="checkbox" class="checkbox checkbox-xs" />
+        Point mode
+      </label>
+      <label class="flex items-center gap-1 cursor-pointer">
+        <input id="circle-mode" type="checkbox" class="checkbox checkbox-xs" />
+        Circle mode
+      </label>
+      <span class="opacity-60">Or alt-drag the stage to draw a circle.</span>
+    </div>
+    <form id="circle-form" class="flex flex-wrap items-end gap-2 mt-2" aria-label="Circle region">
+      <label class="text-xs flex flex-col gap-1">X
+        <input id="circle-x" type="number" min="0" step="1" value="0" class="input input-xs input-bordered w-20" />
+      </label>
+      <label class="text-xs flex flex-col gap-1">Y
+        <input id="circle-y" type="number" min="0" step="1" value="0" class="input input-xs input-bordered w-20" />
+      </label>
+      <label class="text-xs flex flex-col gap-1">Radius
+        <input id="circle-r" type="number" min="1" step="1" value="80" class="input input-xs input-bordered w-20" />
+      </label>
+      <button id="circle-point" type="submit" class="btn btn-xs">Point this region</button>
+    </form>
+    <p id="screening-ui-status" role="status" aria-live="polite" class="text-xs text-warning min-h-4 mt-1"></p>
   </div>
 
   <section
@@ -90,6 +123,8 @@
         <dd id="inspector-rate">1×</dd>
         <dt class="opacity-60">Playing</dt>
         <dd id="inspector-playing">no</dd>
+        <dt class="opacity-60">Point</dt>
+        <dd><output id="inspector-point" aria-live="polite">–</output></dd>
       </dl>
       <p class="text-xs opacity-60 mt-2">Pick a scene to fill in its ids; the position follows the transport.</p>
     </aside>
@@ -168,16 +203,9 @@ async function pointCenter() {
   const r = await post('/api/screening/point', {html, x: width / 2, y: height / 2});
   log(r);
 }
-document.getElementById('stage').addEventListener('click', async (e) => {
-  const c = e.target; const rect = c.getBoundingClientRect();
-  const x = (e.clientX - rect.left) * (width / rect.width);
-  const y = (e.clientY - rect.top) * (height / rect.height);
-  const html = document.getElementById('html').value;
-  const r = await post('/api/screening/point', {html, x, y});
-  log(r);
-});
 </script>
 <script src="/static/screening.js" defer></script>
 <script src="/static/screening_player.js" defer></script>
+<script src="/static/screening_ui.js" defer></script>
 {% endblock %}
 {% block transport %}{% include "partials/_transport.html" %}{% endblock %}

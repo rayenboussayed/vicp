@@ -14,9 +14,14 @@ from vicp.core.plugin_runtime import (
     ConnectorDescriptor,
     LoadedPlugin,
     PluginRegistry,
+    PluginTool,
     ServiceDescriptor,
+    call_plugin_tool,
     find_connector,
+    find_plugin_tool,
     find_service,
+    list_plugin_tools,
+    plugin_tools_state,
     service_status,
 )
 
@@ -27,6 +32,18 @@ def run(params):
 
 BROKEN_ENTRY = """\
 raise RuntimeError("boom")
+"""
+
+TOOL_ENTRY = """\
+def double(x):
+    return {"doubled": x * 2}
+
+
+def tool_ping():
+    return {"pong": True}
+
+
+TOOLS = {"double": double}
 """
 
 
@@ -287,3 +304,73 @@ def test_descriptors_on_an_empty_registry() -> None:
     assert registry.describe_connectors() == []
     assert find_service(registry, "tts") is None
     assert find_connector(registry, "github") is None
+
+
+def test_plugin_tools_lists_tools_and_reads_each_entry_once(tmp_path: Path) -> None:
+    _write_plugin(tmp_path, "demo", _manifest(), source=TOOL_ENTRY)
+    registry = PluginRegistry(sandboxed=False)
+    registry.load(str(tmp_path))
+    tools = list_plugin_tools(registry)
+    assert all(isinstance(tool, PluginTool) for tool in tools)
+    # One entry object registered under three kinds is read once, as the first kind.
+    assert [(tool.name, tool.plugin, tool.kind) for tool in tools] == [
+        ("double", "demo", "workbench"),
+        ("tool_ping", "demo", "workbench"),
+    ]
+    assert plugin_tools_state(registry) == [
+        {"name": "double", "plugin": "demo", "kind": "workbench"},
+        {"name": "tool_ping", "plugin": "demo", "kind": "workbench"},
+    ]
+
+
+def test_plugin_tools_skips_malformed_declarations(tmp_path: Path) -> None:
+    _write_plugin(tmp_path, "bad-mapping", _manifest(name="bad-mapping"), source='TOOLS = ["nope"]\n')
+    _write_plugin(
+        tmp_path,
+        "bad-items",
+        _manifest(name="bad-items"),
+        source="TOOLS = {7: lambda: 1, 'bad': 3, 'ok': lambda: 1}\ntool_bad = 3\n",
+    )
+    registry = PluginRegistry(sandboxed=False)
+    registry.load(str(tmp_path))
+    assert plugin_tools_state(registry) == [{"name": "ok", "plugin": "bad-items", "kind": "workbench"}]
+
+
+def test_plugin_tools_on_an_empty_registry() -> None:
+    registry = PluginRegistry()
+    assert list_plugin_tools(registry) == []
+    assert find_plugin_tool(registry, "anything") is None
+
+
+def test_find_plugin_tool_resolves_duplicates_by_plugin_name(tmp_path: Path) -> None:
+    _write_plugin(tmp_path, "b", _manifest(name="b"), source=TOOL_ENTRY)
+    _write_plugin(tmp_path, "a", _manifest(name="a"), source=TOOL_ENTRY)
+    registry = PluginRegistry(sandboxed=False)
+    registry.load(str(tmp_path))
+    tool = find_plugin_tool(registry, "double")
+    assert tool is not None and tool.plugin == "a"  # manifest-name order, not load order
+
+
+def test_call_plugin_tool_dispatches_and_validates(tmp_path: Path) -> None:
+    _write_plugin(tmp_path, "demo", _manifest(), source=TOOL_ENTRY)
+    registry = PluginRegistry(sandboxed=False)
+    registry.load(str(tmp_path))
+    assert call_plugin_tool(registry, "double", {"x": 4}) == {"doubled": 8}
+    assert call_plugin_tool(registry, "tool_ping") == {"pong": True}
+    with pytest.raises(ValueError, match=r"unknown plugin tool 'nope'.*double.*tool_ping"):
+        call_plugin_tool(registry, "nope")
+    with pytest.raises(TypeError, match=r"invalid arguments for plugin tool 'double'.*missing a required argument"):
+        call_plugin_tool(registry, "double", {"y": 1})
+    with pytest.raises(TypeError, match=r"invalid arguments for plugin tool 'tool_ping'.*'y'"):
+        call_plugin_tool(registry, "tool_ping", {"y": 1})
+    # Dispatch reads the registry at call time: an unload is visible immediately.
+    registry.unload("demo")
+    with pytest.raises(ValueError, match="available: none"):
+        call_plugin_tool(registry, "double", {"x": 1})
+
+
+def test_call_plugin_tool_calls_when_signature_is_unavailable(tmp_path: Path) -> None:
+    _write_plugin(tmp_path, "demo", _manifest(), source="TOOLS = {'locals': vars}\n")
+    registry = PluginRegistry(sandboxed=False)
+    registry.load(str(tmp_path))
+    assert isinstance(call_plugin_tool(registry, "locals"), dict)

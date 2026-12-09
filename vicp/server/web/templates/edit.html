@@ -57,6 +57,25 @@
           <input id="tl-fade-out" type="number" min="0" step="0.1" value="0"
             class="input input-sm w-20" aria-label="Fade out seconds" />
           <button id="tl-apply-fade" type="button" class="btn btn-sm" disabled>Apply fade</button>
+          <span class="w-px self-stretch bg-base-300" aria-hidden="true"></span>
+          <label class="text-xs" for="tl-crop-x">Crop x</label>
+          <input id="tl-crop-x" type="number" min="0" step="1" placeholder="0"
+            class="input input-sm w-20" aria-label="Crop left edge in pixels" />
+          <label class="text-xs" for="tl-crop-y">y</label>
+          <input id="tl-crop-y" type="number" min="0" step="1" placeholder="0"
+            class="input input-sm w-20" aria-label="Crop top edge in pixels" />
+          <label class="text-xs" for="tl-crop-w">w</label>
+          <input id="tl-crop-w" type="number" min="1" step="1" placeholder="width"
+            class="input input-sm w-20" aria-label="Crop width in pixels" />
+          <label class="text-xs" for="tl-crop-h">h</label>
+          <input id="tl-crop-h" type="number" min="1" step="1" placeholder="height"
+            class="input input-sm w-20" aria-label="Crop height in pixels" />
+          <button id="tl-apply-crop" type="button" class="btn btn-sm" disabled>Apply crop</button>
+          <label class="text-xs" for="tl-grade">Grade</label>
+          <select id="tl-grade" class="select select-sm" aria-label="Look / LUT for the selected clip">
+            <option value="">No LUT</option>
+          </select>
+          <button id="tl-apply-grade" type="button" class="btn btn-sm" disabled>Apply grade</button>
         </div>
         <div id="tl-import" class="flex gap-2 flex-wrap mt-3 items-center" role="group" aria-label="Import timeline">
           <label class="text-xs" for="tl-import-format">Import format</label>
@@ -70,6 +89,28 @@
           <button id="tl-import-run" type="button" class="btn btn-sm" disabled>Import</button>
         </div>
         <p id="tl-import-status" class="text-xs opacity-70 mt-2" role="status" aria-live="polite">No import file chosen.</p>
+        <div id="tl-caption-panel" class="rounded border border-base-300 p-3 mt-3 space-y-2"
+          role="group" aria-label="Captions and voiceover">
+          <div class="flex gap-2 flex-wrap items-center">
+            <label class="text-xs" for="tl-captions">Captions (SRT)</label>
+            <button id="tl-captions-validate" type="button" class="btn btn-sm" disabled>Validate captions</button>
+            <button id="tl-captions-apply" type="button" class="btn btn-sm" disabled>Apply captions</button>
+          </div>
+          <textarea id="tl-captions" class="textarea textarea-bordered w-full font-mono text-xs" rows="3"
+            aria-describedby="tl-captions-status"
+            placeholder="1&#10;00:00:00,000 --> 00:00:02,000&#10;Hello world"></textarea>
+          <p id="tl-captions-status" class="text-xs opacity-70" role="status" aria-live="polite">No captions checked.</p>
+          <div class="flex gap-2 flex-wrap items-center">
+            <label class="text-xs" for="tl-vo-path">VO audio</label>
+            <input id="tl-vo-path" class="input input-sm w-64" placeholder="/path/to/voiceover.wav"
+              aria-describedby="tl-vo-status" />
+            <label class="text-xs" for="tl-vo-volume">Volume (dB)</label>
+            <input id="tl-vo-volume" type="number" min="-60" max="24" step="1" value="0"
+              class="input input-sm w-20" aria-label="Voiceover volume in dB" />
+            <button id="tl-apply-vo" type="button" class="btn btn-sm" disabled>Attach VO</button>
+          </div>
+          <p id="tl-vo-status" class="text-xs opacity-70" role="status" aria-live="polite">No voiceover attached.</p>
+        </div>
         <p id="tl-status" class="text-xs opacity-70 mt-2" role="status" aria-live="polite">No timeline loaded.</p>
       </div>
       <textarea id="timeline" class="textarea textarea-bordered w-full font-mono text-xs" rows="10"

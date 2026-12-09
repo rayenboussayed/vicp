@@ -19,9 +19,10 @@ from vicp.media.text import find_font
 from tests.conftest import b64
 from vicp import service as service_mod
 from vicp.config import Settings
+from vicp.core.overrides import OverrideStore
 from vicp.db import FINISHED, Job, JobStatus, NotFoundError
 from vicp.sandbox import SourceError
-from vicp.schemas import Effect, Timeline, TimelineScene
+from vicp.schemas import Effect, TextSource, Timeline, TimelineScene
 from vicp.service import Service, lint_timeline
 
 pytestmark = pytest.mark.anyio
@@ -282,6 +283,69 @@ async def test_preview_cache_is_bounded_and_dropped_with_the_session(settings: A
         assert len(svc._previewers) == service_mod._PREVIEWER_CACHE_MAX - 1
     finally:
         await svc.stop()
+
+
+def _text_timeline() -> Timeline:
+    """A small timeline whose single text layer is big enough that edits change pixels."""
+    return Timeline.model_validate(
+        {
+            "width": 64,
+            "height": 36,
+            "duration_f": 15,
+            "layers": [{"id": "t", "start_f": 0, "end_f": 15, "source": {"kind": "text", "text": "Hi", "size": 0.5}}],
+        }
+    )
+
+
+async def test_override_store_applies_to_previews_and_renders(svc: Service) -> None:
+    s = svc.create_session("overrides")
+    svc.save_timeline(s.id, "main", _text_timeline())
+    baseline = svc.preview_frame(s.id, "main", 0, None)
+    # No store file: the default path is identical to the explicit bypass.
+    assert baseline == svc.preview_frame(s.id, "main", 0, None, apply_overrides=False)
+
+    store = OverrideStore(svc.override_store_path(s.id))
+    store.set("t", {"text": "Turned"})
+    text_frame = svc.preview_frame(s.id, "main", 0, None)
+    assert text_frame != baseline  # the stored text reached the rendered pixels
+    store.set("t", {"transform": {"x": 0.1, "opacity": 0.3}})
+    edited = svc.preview_frame(s.id, "main", 0, None)
+    assert edited != text_frame and edited != baseline  # ... and so did the transform
+    assert svc.preview_frame(s.id, "main", 0, None, apply_overrides=False) == baseline
+
+    tl, applied = svc._with_overrides(s.id, svc.get_timeline(s.id, "main"))
+    assert applied == ["t"]
+    source = tl.layers[0].source
+    assert isinstance(source, TextSource) and source.text == "Turned"
+    assert (tl.layers[0].transform.x, tl.layers[0].transform.opacity) == (0.1, 0.3)
+
+    job = await done(svc, svc.render(s.id, "main", "edited", 0, None))
+    assert job.status is JobStatus.DONE, job.error
+    assert job.params["overridden_clips"] == ["t"]
+    assert job.result["overridden_clips"] == ["t"]
+
+
+async def test_malformed_override_store_is_logged_and_skipped(svc: Service, caplog: pytest.LogCaptureFixture) -> None:
+    s = svc.create_session("bad-overrides")
+    svc.save_timeline(s.id, "main", _text_timeline())
+    baseline = svc.preview_frame(s.id, "main", 0, None)
+    path = svc.override_store_path(s.id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    path.write_text("{not json", encoding="utf-8")
+    with caplog.at_level("WARNING", logger="vicp.core.overrides"):
+        assert svc.preview_frame(s.id, "main", 0, None) == baseline
+    assert "override store" in caplog.text
+
+    path.write_text(json.dumps({"t": {"transform": {"x": "left"}}}), encoding="utf-8")
+    with caplog.at_level("WARNING", logger="vicp.core.service"):
+        assert svc.preview_frame(s.id, "main", 0, None) == baseline
+    assert "invalid overrides" in caplog.text
+
+    # A store that only names unknown clips (or holds non-mapping entries) applies nothing and records nothing.
+    path.write_text(json.dumps({"ghost": {"text": "x"}, "t": "junk", "u": {}}), encoding="utf-8")
+    assert svc.preview_frame(s.id, "main", 0, None) == baseline
+    assert svc._with_overrides(s.id, svc.get_timeline(s.id, "main"))[1] == []
 
 
 def test_lint_rules() -> None:

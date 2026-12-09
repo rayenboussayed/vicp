@@ -1569,6 +1569,38 @@ def build_server(svc: Service) -> MCPServer:
         return _jsonable(service_entry(descriptor))  # type: ignore[no-any-return]
 
     @tool
+    async def plugin_tools() -> dict[str, Any]:
+        """List the tools loaded plugins expose, with the plugin that declares each and its runtime kind.
+
+        A plugin entry exposes a tool in one of two ways: a ``TOOLS`` mapping of tool name to
+        callable (``TOOLS = {"greet": greet}``) or a callable named ``tool_<name>``
+        (``def tool_greet(...)``, listed under its full attribute name). The registry is read
+        when this tool runs, so the answer follows plugin load/unload at once. An MCP server's
+        own tool list is fixed when it is built, which is why plugin tools are reached through
+        ``plugin_tool_call`` instead of being registered one by one.
+        """
+        from ..core.plugin_runtime import plugin_tools_state, shared_registry
+
+        found = plugin_tools_state(shared_registry())
+        return {"tools": found, "count": len(found)}
+
+    @tool
+    async def plugin_tool_call(name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Call a plugin tool by name, passing ``arguments`` as keyword arguments, and return its JSON result.
+
+        The tool is looked up in the registry on every call (see ``plugin_tools``), so tools of
+        a plugin loaded after this server started are callable without a restart: dispatch is
+        dynamic even though the MCP tool list is static. Arguments are validated against the
+        tool's signature; an unknown name fails with the list of available names. An object
+        result is returned as-is, any other JSON value under ``result``.
+        """
+        from ..core.plugin_runtime import call_plugin_tool, shared_registry
+
+        result = await asyncio.to_thread(call_plugin_tool, shared_registry(), name, arguments)
+        value = _jsonable(result)
+        return value if isinstance(value, dict) else {"result": value}
+
+    @tool
     async def editor_commands(query: str = "") -> dict[str, Any]:
         """List or search the editor command palette registry."""
         from ..core.editor_commands import COMMANDS, search, to_dict

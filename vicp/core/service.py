@@ -12,6 +12,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import logging
 import shutil
 import subprocess
 import threading
@@ -26,7 +27,7 @@ import psutil
 from fontTools.ttLib import TTFont
 from PIL import Image
 
-from . import __version__, fonts, sandbox
+from . import __version__, fonts, overrides, sandbox
 from .assets import KINDS, AssetStore, check_name
 from .cache import bind_store, cached, unbind_store
 from .cache import stats as cache_stats
@@ -47,6 +48,7 @@ from .uploads import UploadStore
 from .voices import Voice, check_consent, check_duration, check_extension, sample_duration, voice_dest
 
 RUNTIME_KEY = "runtime"
+logger = logging.getLogger(__name__)
 # Function kind -> default output extension. ``None`` means "no file output"
 # (frame/data kinds resolve their extension from the input at call time).
 OUTPUT_EXT: dict[str, str | None] = {"frame": None, "audio": "wav", "image": "png", "data": None}
@@ -238,6 +240,7 @@ class Service:
         self.jobs = JobManager(self.store)
         self._preview_lock = threading.RLock()
         self._previewers: OrderedDict[tuple[str, str], _PreviewEntry] = OrderedDict()
+        self._override_lock = threading.Lock()  # one reader at a time: a store write never yields half JSON
         self._runtime = self._load_runtime()
         self._runtime_at = time.monotonic()
         self.started_at = time.time()
@@ -394,6 +397,44 @@ class Service:
     def output_name(name: str, default_ext: str) -> str:
         return check_name(name if Path(name).suffix else f"{name}.{default_ext}")
 
+    # ------------------------------------------------------------------------------------------ overrides
+    def override_store_path(self, session_id: str) -> Path:
+        """Where a session's hand edits live: ``<uploads_dir>/<session_id>/overrides.json``.
+
+        The same ``<directory>/overrides.json`` convention
+        :func:`vicp.core.overrides.store_path` defines for any project directory: an editor
+        writes the store there and every render of the session applies it.
+        """
+        return overrides.store_path(self.uploads.root / session_id)
+
+    def _session_overrides(self, session_id: str) -> dict[str, Any]:
+        """The session's stored hand edits, read under the override lock ({} when there is none)."""
+        with self._override_lock:
+            return overrides.read_store(self.override_store_path(session_id))
+
+    def _with_overrides(self, session_id: str, tl: Timeline, enabled: bool = True) -> tuple[Timeline, list[str]]:
+        """``tl`` with the session's stored hand edits applied, plus the overridden clip ids.
+
+        ``enabled=False`` (or no store file, or no stored clip present in ``tl``) returns
+        ``tl`` unchanged, so the default path is identical to a server without overrides.
+        A store that cannot be applied is logged and skipped: a hand-edited file never
+        fails a render.
+        """
+        if not enabled:
+            return tl, []
+        edits = self._session_overrides(session_id)
+        known = {layer.id for layer in tl.layers}
+        applied = sorted(
+            clip for clip, clip_edits in edits.items() if clip in known and isinstance(clip_edits, dict) and clip_edits
+        )
+        if not applied:
+            return tl, []
+        try:
+            return overrides.apply_overrides(tl, edits), applied
+        except Exception:
+            logger.warning("ignoring invalid overrides for session %s", session_id, exc_info=True)
+            return tl, []
+
     # ------------------------------------------------------------------------------------------ timelines
     def save_timeline(self, session_id: str, name: str, tl: Timeline) -> dict[str, Any]:
         check_name(name)
@@ -421,7 +462,17 @@ class Service:
         frame: int,
         boxes: dict[str, tuple[int, int, int, int]] | None = None,
     ) -> Image.Image:
-        tl = self.get_timeline(session_id, name)
+        tl, _applied = self._with_overrides(session_id, self.get_timeline(session_id, name))
+        return self._draw_frame(session_id, tl, frame, boxes)
+
+    def _draw_frame(
+        self,
+        session_id: str,
+        tl: Timeline,
+        frame: int,
+        boxes: dict[str, tuple[int, int, int, int]] | None = None,
+    ) -> Image.Image:
+        """One composited frame of an already loaded (and override-applied) timeline."""
         mapping = self.asset_map(session_id, tl)
         comp = Compositor(tl, lambda ref: Path(mapping[ref]), self.settings.ffmpeg)
         try:
@@ -429,17 +480,29 @@ class Service:
         finally:
             comp.close()
 
-    def preview_frame(self, session_id: str, name: str, frame: int, width: int | None) -> bytes:
+    def preview_frame(
+        self,
+        session_id: str,
+        name: str,
+        frame: int,
+        width: int | None,
+        *,
+        apply_overrides: bool = True,
+    ) -> bytes:
         """PNG preview of one frame.
 
         With ``preview_prefetch`` or ``preview_buffer_frames`` set, the frame is drawn
         through the session's cached :class:`~vicp.core.previewer.Previewer`, so repeated
         previews of the same timeline reuse its LRU, prepared ring and compositor buffer.
         With both at 0 it renders directly, exactly as before.
+
+        When the session directory holds an override store, its hand edits are applied to
+        the timeline before drawing (the previewer cache keys on the result, so a changed
+        store starts a fresh ring); ``apply_overrides=False`` draws the stored timeline as-is.
         """
+        tl, _applied = self._with_overrides(session_id, self.get_timeline(session_id, name), apply_overrides)
         if not self._preview_enabled():
-            return self._encode_preview(self.render_frame(session_id, name, frame), width)
-        tl = self.get_timeline(session_id, name)
+            return self._encode_preview(self._draw_frame(session_id, tl, frame), width)
         with self._preview_lock:
             entry = self._preview_entry(session_id, tl)
             # Take the entry lock before dropping the cache lock: an eviction waits on it,
@@ -598,9 +661,20 @@ class Service:
         start_f: int = 0,
         end_f: int | None = None,
         draft: bool = False,
+        apply_overrides: bool = True,
     ) -> Job:
-        # Local snapshots: the timeline object plus the runtime/settings in force at submit time.
-        timeline_obj, runtime, settings = self.get_timeline(session_id, timeline), self.runtime, self.settings
+        """Render a stored timeline to a video job.
+
+        When the session directory holds an override store, its hand edits are applied to
+        the timeline before rendering and the overridden clip ids are recorded as
+        ``overridden_clips`` in the job's params and result. ``apply_overrides=False``
+        renders the stored timeline untouched.
+        """
+        # Local snapshots: the timeline object (with the stored hand edits) plus the runtime/settings
+        # in force at submit time.
+        base = self.get_timeline(session_id, timeline)
+        timeline_obj, applied = self._with_overrides(session_id, base, apply_overrides)
+        runtime, settings = self.runtime, self.settings
         mapping, out_name = self.asset_map(session_id, timeline_obj), self.output_name(output, "mp4")
 
         def make(ctx: JobContext, out: Path) -> dict[str, JsonValue]:
@@ -621,7 +695,7 @@ class Service:
                     end_f=end_f,
                     draft=draft,
                 )
-                return render.render(spec, out, ctx.progress)
+                return {**render.render(spec, out, ctx.progress), "overridden_clips": applied}
             finally:
                 shutil.rmtree(work, ignore_errors=True)
 
@@ -630,7 +704,13 @@ class Service:
             "render",
             session_id,
             out_name,
-            {"timeline": timeline, "start_f": start_f, "end_f": end_f, "draft": draft},
+            {
+                "timeline": timeline,
+                "start_f": start_f,
+                "end_f": end_f,
+                "draft": draft,
+                "overridden_clips": cast("JsonValue", applied),
+            },
             make,
         )
 
@@ -961,7 +1041,7 @@ class Service:
         names = self.store.list_timelines(session_id)
         if not names:
             raise ValueError("ids=True needs a saved timeline in the session to label")
-        tl = self.get_timeline(session_id, names[0])
+        tl, _applied = self._with_overrides(session_id, self.get_timeline(session_id, names[0]))
         f = min(max(round(t * tl.fps), 0), tl.duration_f - 1)
         return (
             tl.width,

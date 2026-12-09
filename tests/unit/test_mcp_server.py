@@ -136,7 +136,7 @@ async def call(c: Client, tool: str, **args: Any) -> Any:
 async def test_tools_end_to_end(svc: Service, media: dict[str, Path]) -> None:
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         names = {t.name for t in (await c.list_tools()).tools}
-        assert len(names) == 162
+        assert len(names) == 164
         assert {"render", "tts", "function_run", "catalog_get", "film_parse", "profile_list", "corpus_search"} <= names
         assert {"stage_skill_parse", "library_scan", "action_timeline", "checkpoint_status"} <= names
         assert names >= REMAINING_TOOL_NAMES
@@ -354,6 +354,48 @@ async def test_plugin_runtime_tools(svc: Service, tmp_path: Path, monkeypatch: p
         assert unloaded["plugins"] == []
         assert (await call(c, "plugin_services")) == {"services": []}
         assert (await call(c, "plugin_connectors")) == {"connectors": []}
+
+
+async def test_plugin_tool_dispatch(svc: Service, tmp_path: Path) -> None:
+    import json
+
+    root = tmp_path / "plugins"
+    plugin_dir = root / "toolbox"
+    plugin_dir.mkdir(parents=True)
+    manifest = {"name": "toolbox", "version": "1.0.0", "kind": "editor", "entry": "main.py", "workbenches": ["tools"]}
+    (plugin_dir / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (plugin_dir / "main.py").write_text(
+        'def double(x):\n    return {"doubled": x * 2}\n\n\ndef tool_ping():\n    return {"pong": True}\n\n\n'
+        'def tool_hello():\n    return "hello"\n\n\nTOOLS = {"double": double}\n',
+        encoding="utf-8",
+    )
+    async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
+        try:
+            await call(c, "plugin_runtime_load", directory=str(root), sandboxed=False)
+            # Both conventions are listed, read from the registry when the tool runs.
+            listing = await call(c, "plugin_tools")
+            mine = [tool for tool in listing["tools"] if tool["plugin"] == "toolbox"]
+            assert {tool["name"] for tool in mine} == {"double", "tool_ping", "tool_hello"}
+            assert all(tool["kind"] == "workbench" for tool in mine)
+            assert listing["count"] == len(listing["tools"])
+            assert await call(c, "plugin_tool_call", name="double", arguments={"x": 3}) == {"doubled": 6}
+            assert await call(c, "plugin_tool_call", name="tool_ping") == {"pong": True}
+            # A non-object JSON result comes back under "result".
+            assert await call(c, "plugin_tool_call", name="tool_hello") == {"result": "hello"}
+            unknown = await c.call_tool("plugin_tool_call", {"name": "nope"})
+            assert unknown.is_error
+            text = unknown.content[0].text  # type: ignore[union-attr]
+            assert "unknown plugin tool" in text and "double" in text and "tool_ping" in text
+            bad = await c.call_tool("plugin_tool_call", {"name": "double", "arguments": {"y": 1}})
+            assert bad.is_error
+            assert "invalid arguments for plugin tool 'double'" in bad.content[0].text  # type: ignore[union-attr]
+        finally:
+            await call(c, "plugin_runtime_unload", name="toolbox")
+        # Dispatch reads the registry at call time: an unloaded plugin's tools are gone at once.
+        gone = await call(c, "plugin_tools")
+        assert all(tool["plugin"] != "toolbox" for tool in gone["tools"])
+        stale = await c.call_tool("plugin_tool_call", {"name": "double", "arguments": {"x": 1}})
+        assert stale.is_error and "unknown plugin tool" in stale.content[0].text  # type: ignore[union-attr]
 
 
 async def test_film_import_tool(svc: Service) -> None:
