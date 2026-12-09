@@ -21,6 +21,7 @@ from numpy.typing import NDArray
 from pydantic import BaseModel, Field
 from scipy import signal
 
+from ..audio_mixer import atempo_chain
 from ..schemas import AudioSource, AudioTrack, Effect, Layer, Strict, Timeline, VideoSource
 from ..volume import gain_curve
 from . import ffmpeg
@@ -649,10 +650,64 @@ def _layer_gain(layer: Layer, samples: F32, fps: int) -> F32:
     return gain_curve(layer.volume_points, len(samples), fps, SR)[:, None]
 
 
+def _atempo_filters(speed: float) -> str:
+    """ffmpeg ``atempo`` chain for ``speed``, one stage per :func:`vicp.core.audio_mixer.atempo_chain` factor.
+
+    A single atempo only covers [0.5, 2], so extreme speeds are several filters (4.0 -> ``atempo=2,atempo=2``).
+    """
+    return ",".join(f"atempo={factor:g}" for factor in atempo_chain(speed))
+
+
+def atempo(x: F32, speed: float, ff: str) -> F32:
+    """Time-stretch ``x`` by ``speed`` with ffmpeg's atempo, keeping the pitch (the ffmpeg path).
+
+    The factor is split by :func:`vicp.core.audio_mixer.atempo_chain`, which the mixer's ffmpeg plan
+    also uses. The numpy paths (the ``speed`` audio effect, ``audio_mixer.Track.render_numpy``)
+    resample instead, so the pitch follows there; use this helper when pitch must be kept.
+    ``speed`` 1.0 (or empty audio) returns ``x`` untouched.
+    """
+    if speed == 1.0 or not len(x):
+        return x
+    channels = x.shape[1]
+    raw = ffmpeg.run(
+        [
+            ff,
+            "-v",
+            "error",
+            "-f",
+            "f32le",
+            "-ar",
+            str(SR),
+            "-ac",
+            str(channels),
+            "-i",
+            "pipe:0",
+            "-af",
+            _atempo_filters(speed),
+            "-f",
+            "f32le",
+            "-ar",
+            str(SR),
+            "-ac",
+            str(channels),
+            "pipe:1",
+        ],
+        stdin=np.ascontiguousarray(x, np.float32).tobytes(),
+    ).stdout
+    return np.frombuffer(raw, np.float32).reshape(-1, channels).copy()
+
+
 def render_video_layer_audio(
     tl: Timeline, layer: Layer, resolve: Callable[[str], Path], ff: str, ffprobe: str
 ) -> tuple[F32, int] | None:
     """Decode a video layer's own soundtrack, or None when it carries no audio.
+
+    The sound follows the layer's playback: the source window
+    ``[start_s, start_s + length * speed)`` (``clamped_duration``) is decoded,
+    reversed when ``VideoSource.reverse`` is set, then time-stretched by
+    :func:`atempo` when ``speed != 1`` (pitch kept, unlike the resampling
+    ``speed`` effect). ``AudioSource`` carries only ``asset`` and ``volume_db``,
+    so its sound plays at the layer length with no speed or trim.
 
     ``has_audio`` probes once per call (cold in render workers); pass
     already-probed maps from the parent when batching layers (see audit N4).
@@ -669,7 +724,7 @@ def render_video_layer_audio(
     if src.reverse:
         samples = samples[::-1].copy()
     if src.speed != 1:
-        samples = speed(samples, Speed(factor=src.speed))
+        samples = atempo(samples, src.speed, ff)
     return samples * db(src.volume_db) * _layer_gain(layer, samples, tl.fps), round(layer.start_f / tl.fps * SR)
 
 

@@ -265,3 +265,97 @@ def test_audio_source_layers_are_mixed(media: dict[str, Path]) -> None:
     mixed = audio.mix(tl, lambda ref: paths[ref], FF, FP)
     assert mixed.shape[0] == round(tl.duration_s * audio.SR)
     assert np.abs(mixed).max() > 0
+
+
+VTT = (
+    "WEBVTT\n\n00:00:01.000 --> 00:00:02.500\nHello <00:00:01.500>there\n\n00:00:03.000 --> 00:00:04.000\nSecond cue\n"
+)
+
+
+def _vtt(tmp_path: Path, name: str, body: str) -> Path:
+    path = tmp_path / name
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+def test_caption_track_imports_one_text_layer_per_cue(tmp_path: Path) -> None:
+    vtt = _vtt(tmp_path, "subs.vtt", VTT)
+    html = (
+        '<meta name="viewport" content="width=640,height=360">'
+        f'<section><video id="v" src="v.mp4" data-at="1" data-end="6">'
+        f'<track kind="captions" src="{vtt}"></video></section>'
+    )
+    imported = film_to_timeline(html)
+    assert [layer.id for layer in imported.layers] == ["v", "caption-subs-0", "caption-subs-1"]
+    first, second = imported.layers[1:]
+    source = first.source
+    assert isinstance(source, TextSource)
+    assert source.text == "Hello there"  # markup stripped, word timings folded into the cue text
+    # cue times shifted by the parent clip's 1 s start and snapped to 30 fps
+    assert [(first.start_f, first.end_f), (second.start_f, second.end_f)] == [(60, 105), (120, 150)]
+    assert [first.z, second.z] == [1, 2]
+
+
+def test_standalone_caption_track_is_imported(tmp_path: Path) -> None:
+    vtt = _vtt(tmp_path, "subs.vtt", VTT)
+    imported = film_to_timeline(f'<track kind="captions" src="{vtt}">')
+    assert [(layer.start_f, layer.end_f) for layer in imported.layers] == [(30, 75), (90, 120)]
+
+
+def test_missing_or_invalid_caption_files_are_skipped(tmp_path: Path) -> None:
+    bad = _vtt(tmp_path, "bad.vtt", "not a webvtt file")
+    html = (
+        "<section>"
+        f'<video id="v" src="v.mp4" data-at="0" data-end="2">'
+        f'<track kind="captions" src="{tmp_path / "nope.vtt"}"></video>'
+        f'<track kind="captions" src="{bad}">'
+        f'<track kind="metadata" src="{bad}">'
+        "</section>"
+    )
+    imported = film_to_timeline(html)
+    assert [layer.id for layer in imported.layers] == ["v"]
+
+
+def test_caption_edge_cases_are_skipped(tmp_path: Path) -> None:
+    vtt = _vtt(tmp_path, "edge.vtt", "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n\n00:00:03.000 --> 00:00:04.000\nkept\n")
+    broken = tmp_path / "broken.vtt"
+    broken.write_bytes(b"\xff\xfe not utf-8")
+    html = (
+        f'<track kind="captions" src="{vtt}">'
+        f'<track kind="captions" src="{broken}">'
+        '<track kind="captions">'
+        f'<track src="{vtt}">'
+    )
+    imported = film_to_timeline(html)
+    # the empty cue is dropped; the undecodable file and the src-less track are skipped;
+    # a track with no kind defaults to subtitles and still imports
+    assert [layer.source.text for layer in imported.layers] == ["kept", "kept"]
+
+
+def test_overrides_block_is_applied_to_imported_layers() -> None:
+    html = (
+        '<meta name="viewport" content="width=640,height=360">'
+        '<section><div id="t" data-at="0" data-end="2">old</div></section>'
+        '<script id="overrides" type="application/json">'
+        '{"version": 1, "edits": {"t": {"text": "new", "transform": {"x": 0.25, "y": 0.75}}, "ghost": {"text": "x"}}}'
+        "</script>"
+    )
+    layer = film_to_timeline(html).layers[0]
+    source = layer.source
+    assert isinstance(source, TextSource) and source.text == "new"
+    assert (layer.transform.x, layer.transform.y) == (pytest.approx(0.25), pytest.approx(0.75))
+
+
+def test_documents_without_overrides_import_unchanged() -> None:
+    base = '<section><video id="v" src="v.mp4" data-at="0" data-end="1"></video></section>'
+    plain = film_to_timeline(base)
+    empty_overrides = '<script id="overrides" type="application/json">{"version": 1, "edits": {}}</script>'
+    unknown_overrides = (
+        '<script id="overrides" type="application/json">{"version": 1, "edits": {"nope": {"text": "x"}}}</script>'
+    )
+    empty = film_to_timeline(base + empty_overrides)
+    unknown = film_to_timeline(base + unknown_overrides)
+    malformed = film_to_timeline(base + '<script id="overrides" type="application/json">{"edits": []}</script>')
+    assert empty == plain
+    assert unknown == plain
+    assert malformed == plain

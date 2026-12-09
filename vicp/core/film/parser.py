@@ -6,7 +6,7 @@ import re
 from html.parser import HTMLParser
 
 from vicp.core.film.fragments import parse_fragment
-from vicp.core.film.models import Clip, Film, Override, Track
+from vicp.core.film.models import CaptionTrack, Clip, Film, Override, Track
 
 _VIEWPORT_RE = re.compile(r"width\s*=\s*(\d+)\s*,\s*height\s*=\s*(\d+)", re.I)
 _NUM_RE = re.compile(r"^-?\d+(\.\d+)?$")
@@ -108,6 +108,7 @@ class _FilmParser(HTMLParser):
         self.height = 1080
         self.styles = ""
         self.tracks: list[Track] = []
+        self.caption_tracks: list[CaptionTrack] = []
         self.declared_duration: float | None = None
         self._current_track: Track | None = None
         self._current_clip: Clip | None = None
@@ -136,6 +137,14 @@ class _FilmParser(HTMLParser):
                 track_id=d.get("id"),
             )
             self.tracks.append(self._current_track)
+            return
+        # A caption track is not a clip: collect its VTT source (offset by its parent clip's start).
+        if tag == "track":
+            kind = d.get("kind", "subtitles").strip().lower()
+            src = d.get("src", "").strip()
+            if src and kind in {"captions", "subtitles"}:
+                offset = self._current_clip.at if self._current_clip is not None else 0.0
+                self.caption_tracks.append(CaptionTrack(src=src, offset=offset))
             return
         # Media elements are clips; a div is a clip only when it carries timing
         # (the exporter writes text and audio-wrapper clips as timed divs).
@@ -213,4 +222,5 @@ def parse_film(html: str) -> Film:
         tracks=p.tracks,
         styles=styles,
         declared_duration=p.declared_duration,
+        caption_tracks=p.caption_tracks,
     )

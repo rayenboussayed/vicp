@@ -75,6 +75,12 @@ class Settings(BaseSettings):
     preview_scale: float = Field(
         default=1.0, gt=0, le=1, description="Scale of preview frames when the caller asks for no width (1 = native)"
     )
+    preview_prefetch: int = Field(
+        default=0, ge=0, description="Frames the previewer prepares ahead of the drawn one; 0 disables the ring"
+    )
+    preview_buffer_frames: int = Field(
+        default=0, ge=0, description="Compositor preview-buffer size for previews; 0 disables the buffer"
+    )
     # config.yaml sections (`vicp serve --config`): process defaults for the runtime models, the LLM,
     # the budget and checkpoints. The live copies of the model settings are in RuntimeConfig.
     stt_model: str = "small"

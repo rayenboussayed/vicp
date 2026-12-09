@@ -12,10 +12,13 @@ from __future__ import annotations
 import json
 import math
 from html import escape
+from pathlib import Path
 from typing import Any
 
-from vicp.core.film.models import Clip
+from vicp.core.film.models import Clip, Film
 from vicp.core.film.parser import parse_film
+from vicp.core.film.vtt import parse_vtt
+from vicp.core.overrides import apply_overrides as _apply_timeline_overrides
 from vicp.core.schemas import (
     VIDEO_SPEED_MAX,
     VIDEO_SPEED_MIN,
@@ -242,6 +245,40 @@ def _unique_id(clip_id: str, seen: dict[str, int]) -> str:
     return base if count == 1 else f"{base[:60]}-{count}"
 
 
+def _caption_layers(film: Film, rate: int, seen: dict[str, int], z: int) -> list[Layer]:
+    """One text layer per VTT cue of every caption track, starting at depth ``z``.
+
+    The track's VTT file is read from disk (relative paths resolve against the working
+    directory); a missing or unreadable file is skipped, and a malformed one simply
+    yields no cues. Cue times are shifted by the track's offset (its parent clip's start)
+    and snapped to frames; empty cues are dropped.
+    """
+    layers: list[Layer] = []
+    for track in film.caption_tracks:
+        try:
+            text = Path(track.src).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        stem = Path(track.src).stem or "caption"
+        for number, cue in enumerate(parse_vtt(text).cues):
+            content = cue.text.strip()[:_TEXT_MAX]
+            if not content:
+                continue
+            start_s = max(0.0, track.offset + cue.start)
+            start_f = max(0, round(start_s * rate))
+            end_f = max(start_f + 1, round(max(start_s, track.offset + cue.end) * rate))
+            layers.append(
+                Layer(
+                    id=_unique_id(f"caption-{stem}-{number}", seen),
+                    start_f=start_f,
+                    end_f=end_f,
+                    z=z + len(layers),
+                    source=TextSource(text=content),
+                )
+            )
+    return layers
+
+
 def film_to_timeline(html: str, *, fps: int = 30) -> Timeline:
     """Import a film.html document into a Timeline.
 
@@ -250,6 +287,12 @@ def film_to_timeline(html: str, *, fps: int = 30) -> Timeline:
     film's duration), and its source follows the element tag - video, image, audio, page
     (iframe) or text (a timed div). The CSS box becomes the layer transform as fractions of the
     film's viewport; the anchor is the box's top-left corner.
+
+    Caption tracks (``<track kind="captions">``, inside a clip or standalone) add one text
+    layer per VTT cue, on top of the clip layers; a missing or unreadable VTT file is skipped.
+    The document's ``overrides`` block is applied to the imported layers last (text, transform,
+    fade, volume, split), so hand edits survive the import; entries for unknown clip ids are
+    ignored.
 
     Args:
         html: The film.html document.
@@ -280,8 +323,13 @@ def film_to_timeline(html: str, *, fps: int = 30) -> Timeline:
                     transform=_clip_transform(clip, width, height),
                 )
             )
+    layers.extend(_caption_layers(film, rate, seen, len(layers)))
     duration_f = max(1, max((layer.end_f for layer in layers), default=0))
-    return Timeline(fps=rate, width=width, height=height, duration_f=duration_f, layers=layers)
+    timeline = Timeline(fps=rate, width=width, height=height, duration_f=duration_f, layers=layers)
+    edits = extract_overrides(html).get("edits")
+    if isinstance(edits, dict) and edits:
+        timeline = _apply_timeline_overrides(timeline, edits)
+    return timeline
 
 
 def validate_timeline_import(tl: Timeline) -> list[str]:

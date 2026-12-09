@@ -22,8 +22,18 @@
   const eventsList = document.getElementById("backlot-events");
   const eventsEmpty = document.getElementById("backlot-events-empty");
   const eventsClear = document.getElementById("backlot-events-clear");
+  const replayScrubber = document.getElementById("backlot-replay-scrubber");
+  const replayPlay = document.getElementById("backlot-replay-play");
+  const replayTime = document.getElementById("backlot-replay-time");
+  const replayStatus = document.getElementById("backlot-replay-status");
+  const replayStage = document.getElementById("backlot-replay-stage");
+  const replayEvent = document.getElementById("backlot-replay-event");
+  const replayPayload = document.getElementById("backlot-replay-payload");
+  const replayFrames = document.getElementById("backlot-replay-frames");
+  const replayEmpty = document.getElementById("backlot-replay-empty");
   const POLL_MS = 2000;
   const EVENTS_LIMIT = 200;
+  const REPLAY_RECENT = 8;
   const STORAGE_KEY = "vicp_backlot_projects";
   const STATUS_STYLES = {
     completed: ["badge-success", "Completed"],
@@ -44,6 +54,8 @@
   let eventsSince = 0; // newest server timestamp already fetched
   let eventsFloor = 0; // after "Clear view", entries at or below this stay hidden
   let eventsLoading = false;
+  // Replay (OpenMontage audit row #42): a scrubbable timeline over the event log.
+  const replay = { frames: [], start: 0, duration: 0, time: 0, playing: false, raf: 0, last: 0 };
 
   function setStatus(message, tone = "") {
     if (!statusEl) return;
@@ -158,6 +170,161 @@
     }
   }
 
+  function replayClock(seconds) {
+    const value = Math.max(0, Number(seconds) || 0);
+    if (value < 60) return `${value.toFixed(1)}s`;
+    const minutes = Math.floor(value / 60);
+    const rest = value - minutes * 60;
+    return `${minutes}:${rest.toFixed(1).padStart(4, "0")}`;
+  }
+
+  function replayPosition() {
+    return replay.start + replay.time;
+  }
+
+  function currentReplayFrame() {
+    let current = null;
+    const position = replayPosition();
+    for (const frame of replay.frames) {
+      if (frame.timestamp_s > position + 1e-9) break;
+      current = frame;
+    }
+    return current;
+  }
+
+  function replayFrameRow(frame, isCurrent) {
+    const item = document.createElement("li");
+    item.className = "flex flex-wrap items-baseline gap-x-2";
+    if (isCurrent) item.dataset.current = "true";
+    const when = document.createElement("time");
+    when.className = "opacity-60 tabular-nums";
+    when.textContent = replayClock(frame.timestamp_s - replay.start);
+    const stage = document.createElement("span");
+    stage.className = "badge badge-sm badge-neutral";
+    stage.textContent = frame.stage || "stage";
+    const name = document.createElement("span");
+    name.className = "font-semibold";
+    name.textContent = frame.event || "event";
+    const summary = document.createElement("span");
+    summary.className = "opacity-80 break-all";
+    summary.textContent = payloadSummary(frame.payload);
+    item.append(when, stage, name, summary);
+    return item;
+  }
+
+  function renderReplay() {
+    const frame = currentReplayFrame();
+    if (replayTime) replayTime.textContent = replayClock(replay.time);
+    if (replayStage) replayStage.textContent = frame ? frame.stage || "-" : "-";
+    if (replayEvent) replayEvent.textContent = frame ? frame.event || "-" : "-";
+    if (replayPayload) replayPayload.textContent = frame ? payloadSummary(frame.payload) || "-" : "-";
+    if (replayScrubber) replayScrubber.setAttribute("aria-valuetext", replayClock(replay.time));
+    const recent = replay.frames
+      .filter((item) => item.timestamp_s <= replayPosition() + 1e-9)
+      .slice(-REPLAY_RECENT)
+      .reverse();
+    if (replayFrames) replayFrames.replaceChildren(...recent.map((item) => replayFrameRow(item, item === frame)));
+    if (replayEmpty) replayEmpty.hidden = replay.frames.length > 0;
+  }
+
+  function syncReplayBounds() {
+    if (!replayScrubber) return;
+    const max = replay.start + replay.duration;
+    replayScrubber.min = String(replay.start);
+    replayScrubber.max = String(Math.max(max, replay.start));
+    replayScrubber.value = String(replayPosition());
+    replayScrubber.disabled = replay.frames.length === 0;
+  }
+
+  function applyReplay(data) {
+    const rawFrames = data && Array.isArray(data.frames) ? data.frames : [];
+    const frames = rawFrames
+      .filter((frame) => frame && Number.isFinite(Number(frame.timestamp_s)))
+      .map((frame) => ({
+        timestamp_s: Number(frame.timestamp_s),
+        stage: String(frame.stage || ""),
+        event: String(frame.event || ""),
+        payload: frame.payload && typeof frame.payload === "object" ? frame.payload : {},
+      }));
+    const anchor = replayPosition();
+    const hadFrames = replay.frames.length > 0;
+    replay.frames = frames;
+    replay.start = frames.length ? frames[0].timestamp_s : 0;
+    const duration = Number(data && data.duration_s);
+    replay.duration = Number.isFinite(duration) && duration > 0 ? duration : 0;
+    // A refresh keeps the playhead; a new project (reset) starts from the top.
+    replay.time = hadFrames && anchor >= replay.start ? Math.min(replay.duration, anchor - replay.start) : 0;
+    syncReplayBounds();
+    renderReplay();
+    if (replayStatus) {
+      replayStatus.textContent = frames.length
+        ? `${frames.length} frame${frames.length === 1 ? "" : "s"} over ${replayClock(replay.duration)} · ${data.project || root}`
+        : "No replay frames logged for this project yet.";
+    }
+    if (replay.playing && replay.duration <= 0) stopReplay();
+  }
+
+  async function loadReplay() {
+    if (!root) return;
+    try {
+      const response = await fetch(`/api/backlot/replay?root=${encodeURIComponent(root)}`);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      applyReplay(await response.json());
+    } catch {
+      /* a side panel: a failed refresh keeps the last good replay */
+    }
+  }
+
+  function stopReplay() {
+    replay.playing = false;
+    if (replay.raf) cancelAnimationFrame(replay.raf);
+    replay.raf = 0;
+    replay.last = 0;
+    if (replayPlay) {
+      replayPlay.setAttribute("aria-pressed", "false");
+      replayPlay.setAttribute("aria-label", "Play replay");
+      replayPlay.textContent = "Play";
+    }
+  }
+
+  function replayTick(now) {
+    if (!replay.playing) return;
+    const delta = replay.last ? (now - replay.last) / 1000 : 0;
+    replay.last = now;
+    replay.time = Math.min(replay.duration, replay.time + Math.max(0, delta));
+    if (replayScrubber) replayScrubber.value = String(replayPosition());
+    renderReplay();
+    if (replay.time >= replay.duration) {
+      stopReplay();
+      return;
+    }
+    replay.raf = requestAnimationFrame(replayTick);
+  }
+
+  function startReplay() {
+    if (!replay.frames.length || replay.playing) return;
+    if (replay.time >= replay.duration) replay.time = 0;
+    replay.playing = true;
+    replay.last = 0;
+    if (replayPlay) {
+      replayPlay.setAttribute("aria-pressed", "true");
+      replayPlay.setAttribute("aria-label", "Pause replay");
+      replayPlay.textContent = "Pause";
+    }
+    replay.raf = requestAnimationFrame(replayTick);
+  }
+
+  function resetReplay() {
+    stopReplay();
+    replay.frames = [];
+    replay.start = 0;
+    replay.duration = 0;
+    replay.time = 0;
+    syncReplayBounds();
+    renderReplay();
+    if (replayStatus) replayStatus.textContent = "Load a project to replay its event log.";
+  }
+
   function remember(value) {
     try {
       const items = readRecent().filter((item) => item !== value);
@@ -235,6 +402,7 @@
   async function load() {
     if (!root) return;
     void loadEvents();
+    void loadReplay();
     if (board) board.setAttribute("aria-busy", "true");
     try {
       const response = await fetch(`/api/backlot/state?root=${encodeURIComponent(root)}`);
@@ -278,6 +446,7 @@
     }
     render(data);
     void loadEvents();
+    void loadReplay();
     setStatus(`Board loaded from ${root} · ${new Date().toLocaleTimeString()}`, "success");
   }
 
@@ -311,6 +480,7 @@
     }
     remember(root);
     resetEvents();
+    resetReplay();
     startStream();
   });
 
@@ -319,6 +489,18 @@
     eventsFloor = eventsSince;
     eventItems = [];
     renderEvents();
+  });
+
+  replayPlay?.addEventListener("click", () => {
+    if (replay.playing) stopReplay();
+    else startReplay();
+  });
+
+  replayScrubber?.addEventListener("input", () => {
+    // Scrubbing takes over from playback; the range input is keyboard-operable natively.
+    stopReplay();
+    replay.time = Math.max(0, Number(replayScrubber.value) - replay.start);
+    renderReplay();
   });
 
   pauseBtn?.addEventListener("click", () => {

@@ -9,7 +9,9 @@ Source: GitHub upstream https://github.com/dmtrKovalenko/fframes (crates.io `ffr
 - **Deps**: upstream/runtime dependencies.
 - **Python-only note**: fframes is originally Rust, but vicp replicates its contract in pure Python + Skia (`skia-python`) so no Rust toolchain is required. GPU acceleration comes from Skia's GL backend (optional `graphics` extra).
 
-## Status update (v0.5.8)
+## Status update (v0.5.9)
+
+v0.5.9 added real pipeline asset renders, canvas generate PNGs and a further expanded perf/memory test suite.
 
 v0.5.7-0.5.8 added the local video generation path (`local_video_gen.py`), the lipsync renderer (`lipsync_render.py`), frame captioning, the MCP capture / lipsync / local-gen tools (`screen_record`, `lipsync_render`, `local_video_generate`), avatar lipsync compose, 21 video providers, manifest artifact validation and the service proxy.
 

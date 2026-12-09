@@ -65,7 +65,7 @@ alongside them, all behind the same token cookie:
 | `/ui/edit` | Timeline strip with trim / split / reorder, grade validation, VTT parsing, hex-to-RGBA. | `edit.html` inline script; `static/edit_timeline.js`; `static/editor_transport.js` | `/api/edit/grade/validate`, `/api/edit/captions/parse`, `/api/edit/color/rgba`; `/api/edit/timeline/summary|trim|split|reorder`; the transport routes |
 | `/ui/canvas` | Node planning board (note / image / clip / voice) with wires, validation issues and autosave snapshots. | `static/canvas_board.js` | `/api/editors/canvas/validate`, `/api/editors/autosave/save`, `/api/editors/autosave/restore` |
 | `/ui/color` | Scopes (histogram, waveform, vectorscope), LUT load and curve application. | `color.html` inline script | `/api/editors/color/histogram`, `/api/editors/color/waveform`, `/api/editors/color/vectorscope`, `/api/editors/lut/load`, `/api/editors/color/curve` |
-| `/ui/backlot` | Living storyboard of one production: stage cards, totals, project selector, 2 s refresh with pause. | `static/backlot.js` | `/api/backlot/state` (GET, `?root=`) |
+| `/ui/backlot` | Living storyboard of one production: stage cards, totals, project selector, 2 s refresh with pause, replay scrubber with play/pause. | `static/backlot.js` | `/api/backlot/state` (GET, `?root=`), `/api/backlot/replay` (GET, `?root=&at=`) |
 | `/ui/library` | Every production on disk under one folder, filtered and sorted in the page. | `static/library.js` | `/api/editors/library/productions` (GET, `?root=`) |
 
 Every editor action needs the bearer token on `/api` (or the dashboard cookie) and

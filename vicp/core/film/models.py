@@ -115,6 +115,14 @@ class WebVTT:
     cues: list[WebVTTCue] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class CaptionTrack:
+    """A ``<track kind="captions">`` reference: its VTT source and its offset on the film."""
+
+    src: str
+    offset: float = 0.0
+
+
 @dataclass
 class Film:
     """Parsed film.html."""
@@ -124,6 +132,7 @@ class Film:
     tracks: list[Track] = field(default_factory=list)
     styles: str = ""
     declared_duration: float | None = None
+    caption_tracks: list[CaptionTrack] = field(default_factory=list)
 
     @property
     def stage_size(self) -> tuple[int, int]:

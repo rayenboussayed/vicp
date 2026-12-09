@@ -66,6 +66,26 @@ Event log of a project folder, newest first and capped at ``EVENTS_LIMIT``. Read
 | `200` | Successful Response | array<map<string, any>> |
 | `422` | Validation Error | HTTPValidationError |
 
+### `GET /api/backlot/replay`
+
+Replay Endpoint
+
+Scrubbable replay of a project's event log (OpenMontage audit row #42). Reads ``<root>/events.json`` through :class:`EventLog` and folds it with :func:`~vicp.core.replay_run.build_replay` into time-sorted frames, returned as ``{project, frames, duration_s}``: ``duration_s`` is the span from the first to the last frame (0 when the log is empty). ``at`` keeps only the frames at or before that timestamp, exactly like ``frames_at``. A missing log file yields no frames instead of an error (and is never created by a read); a missing project root is a 404.
+
+**Parameters**
+
+| Name | In | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- | --- |
+| `root` | query | string | yes | - | - |
+| `at` | query | number \| null | no | - | - |
+
+**Responses**
+
+| Status | Description | Schema |
+| --- | --- | --- |
+| `200` | Successful Response | map<string, any> |
+| `422` | Validation Error | HTTPValidationError |
+
 ### `GET /api/backlot/state`
 
 State Endpoint

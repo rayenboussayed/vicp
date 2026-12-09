@@ -18,9 +18,10 @@ from vicp.media.text import find_font
 
 from tests.conftest import b64
 from vicp import service as service_mod
+from vicp.config import Settings
 from vicp.db import FINISHED, Job, JobStatus, NotFoundError
 from vicp.sandbox import SourceError
-from vicp.schemas import Effect, Timeline
+from vicp.schemas import Effect, Timeline, TimelineScene
 from vicp.service import Service, lint_timeline
 
 pytestmark = pytest.mark.anyio
@@ -160,6 +161,127 @@ async def test_preview_frame_honours_the_preview_scale(settings: Any) -> None:
         assert Image.open(io.BytesIO(scaled.preview_frame(s.id, "main", 0, 16))).size == (16, 9)
     finally:
         await scaled.stop()
+
+
+def test_preview_settings_default_off_and_validate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    plain = Settings(data_dir=tmp_path / "data")
+    assert plain.preview_prefetch == 0 and plain.preview_buffer_frames == 0
+    monkeypatch.setenv("VICP_PREVIEW_PREFETCH", "3")
+    monkeypatch.setenv("VICP_PREVIEW_BUFFER_FRAMES", "2")
+    from_env = Settings(data_dir=tmp_path / "data")
+    assert (from_env.preview_prefetch, from_env.preview_buffer_frames) == (3, 2)
+    for bad in ({"preview_prefetch": -1}, {"preview_buffer_frames": -1}):
+        with pytest.raises(ValueError):
+            Settings(data_dir=tmp_path / "data", **bad)
+
+
+async def test_preview_without_settings_keeps_the_direct_path(svc: Service) -> None:
+    s = svc.create_session("plain")
+    svc.save_timeline(s.id, "main", simple())
+    assert Image.open(io.BytesIO(svc.preview_frame(s.id, "main", 0, 32))).size == (32, 18)
+    assert svc._previewers == {}
+    assert svc.preview_stats(s.id) == dict.fromkeys(service_mod._PREVIEW_STAT_KEYS, 0)
+
+
+async def test_preview_uses_the_cached_previewer_when_configured(settings: Any) -> None:
+    svc = Service(settings.model_copy(update={"preview_prefetch": 2, "preview_buffer_frames": 1}))
+    await svc.start()
+    try:
+        s = svc.create_session("ring")
+        svc.save_timeline(s.id, "main", simple())
+        png = svc.preview_frame(s.id, "main", 0, 32)
+        direct = svc.render_frame(s.id, "main", 0)
+        direct.thumbnail((32, 18))
+        assert Image.open(io.BytesIO(png)).tobytes() == direct.tobytes()
+        assert len(svc._previewers) == 1
+        key = next(iter(svc._previewers))
+        entry = svc._previewers[key]
+        assert key[0] == s.id
+        assert entry.previewer.options.prefetch == 2 and entry.previewer.compositor.buffer_frames == 1
+        svc.preview_frame(s.id, "main", 0, 32)
+        stats = svc.preview_stats(s.id)
+        assert stats["hits"] > 0 and stats["rendered"] >= 1
+        assert next(iter(svc._previewers.values())) is entry  # the same ring, not a rebuild
+    finally:
+        await svc.stop()
+
+
+async def test_preview_buffer_frames_reach_the_compositor(settings: Any) -> None:
+    svc = Service(settings.model_copy(update={"preview_buffer_frames": 2}))
+    await svc.start()
+    try:
+        s = svc.create_session("buffer")
+        svc.save_timeline(s.id, "main", simple())
+        svc.preview_frame(s.id, "main", 0, None)
+        entry = next(iter(svc._previewers.values()))
+        comp = entry.previewer.compositor
+        assert comp.buffer_frames == 2 and comp.buffer_stats()["misses"] == 1
+        entry.previewer.clear()  # keep the compositor buffer: the next draw must hit it
+        svc.preview_frame(s.id, "main", 0, None)
+        assert comp.buffer_stats()["hits"] == 1
+    finally:
+        await svc.stop()
+
+
+async def test_preview_prepares_the_scene_under_the_pointer(settings: Any) -> None:
+    svc = Service(settings.model_copy(update={"preview_prefetch": 2}))
+    await svc.start()
+    try:
+        s = svc.create_session("scenes")
+        tl = Timeline(
+            width=64,
+            height=36,
+            fps=10,
+            duration_f=20,
+            scenes=[TimelineScene(0, 5, "a"), TimelineScene(5, 12, "b"), TimelineScene(12, 20, "c")],
+            layers=[{"id": "t", "start_f": 0, "end_f": 20, "source": {"kind": "text", "text": "Hi"}}],
+        )
+        svc.save_timeline(s.id, "main", tl)
+        # Frame 4 is the last of scene a, so the prefetch window spills into scene b:
+        # preparing scene a has to swap those frames out, which the ring reports.
+        svc.preview_frame(s.id, "main", 4, 16)
+        stats = svc.preview_stats(s.id)
+        assert stats["prepared_scenes"] > 0 and stats["prepared"] > 0
+    finally:
+        await svc.stop()
+
+
+async def test_preview_cache_follows_the_timeline_version(settings: Any) -> None:
+    svc = Service(settings.model_copy(update={"preview_prefetch": 1}))
+    await svc.start()
+    try:
+        s = svc.create_session("version")
+        svc.save_timeline(s.id, "main", simple())
+        svc.preview_frame(s.id, "main", 0, 16)
+        old_key = next(iter(svc._previewers))
+        old_entry = svc._previewers[old_key]
+        svc.save_timeline(s.id, "main", simple(background="#202020"))
+        svc.preview_frame(s.id, "main", 0, 16)
+        assert len(svc._previewers) == 1
+        new_key = next(iter(svc._previewers))
+        assert new_key != old_key and svc._previewers[new_key] is not old_entry
+        assert svc.preview_stats(s.id)["hits"] == 0  # fresh ring, fresh counters
+    finally:
+        await svc.stop()
+
+
+async def test_preview_cache_is_bounded_and_dropped_with_the_session(settings: Any) -> None:
+    svc = Service(settings.model_copy(update={"preview_buffer_frames": 1}))
+    await svc.start()
+    try:
+        sessions = []
+        for index in range(service_mod._PREVIEWER_CACHE_MAX + 1):
+            s = svc.create_session(f"s{index}")
+            svc.save_timeline(s.id, "main", simple())
+            svc.preview_frame(s.id, "main", 0, 16)
+            sessions.append(s)
+        assert len(svc._previewers) == service_mod._PREVIEWER_CACHE_MAX
+        assert all(key[0] != sessions[0].id for key in svc._previewers)  # the oldest was evicted
+        svc.delete_session(sessions[1].id)
+        assert all(key[0] != sessions[1].id for key in svc._previewers)
+        assert len(svc._previewers) == service_mod._PREVIEWER_CACHE_MAX - 1
+    finally:
+        await svc.stop()
 
 
 def test_lint_rules() -> None:

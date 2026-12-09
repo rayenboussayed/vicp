@@ -21,6 +21,7 @@ from pydantic import BaseModel
 
 from ...core.backlot_board import derive_state, to_dict
 from ...core.events import EventLog
+from ...core.replay_run import build_replay, frames_at
 
 router = APIRouter(prefix="/api/backlot", tags=["backlot"])
 
@@ -129,6 +130,38 @@ def log_endpoint(root: str, since: float = 0.0) -> list[dict[str, Any]]:
     items = [entry for entry in entries if isinstance(entry, dict)]
     items.sort(key=_event_time, reverse=True)
     return items[:EVENTS_LIMIT]
+
+
+@router.get("/replay")
+def replay_endpoint(root: str, at: float | None = None) -> dict[str, Any]:
+    """Scrubbable replay of a project's event log (OpenMontage audit row #42).
+
+    Reads ``<root>/events.json`` through :class:`EventLog` and folds it with
+    :func:`~vicp.core.replay_run.build_replay` into time-sorted frames, returned
+    as ``{project, frames, duration_s}``: ``duration_s`` is the span from the
+    first to the last frame (0 when the log is empty). ``at`` keeps only the
+    frames at or before that timestamp, exactly like ``frames_at``. A missing
+    log file yields no frames instead of an error (and is never created by a
+    read); a missing project root is a 404.
+    """
+    path = Path(root)
+    if not root.strip() or not path.is_dir():
+        raise HTTPException(status_code=404, detail="project root not found")
+    events = path / EVENTS_FILE
+    entries: list[dict[str, Any]] = []
+    if events.is_file():
+        entries = [entry for entry in EventLog(events).read() if isinstance(entry, dict)]
+    run = build_replay(path.name, entries)
+    frames = run.frames if at is None else frames_at(run, at)
+    duration_s = run.frames[-1].timestamp_s - run.frames[0].timestamp_s if run.frames else 0.0
+    return {
+        "project": run.project,
+        "frames": [
+            {"timestamp_s": f.timestamp_s, "stage": f.stage, "event": f.event, "payload": dict(f.payload)}
+            for f in frames
+        ],
+        "duration_s": duration_s,
+    }
 
 
 @router.get("/events")

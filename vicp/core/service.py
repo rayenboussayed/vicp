@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
 import shutil
 import subprocess
+import threading
 import time
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
 from dataclasses import asdict
 from pathlib import Path
@@ -38,6 +41,7 @@ from .log import traced
 from .media import audio, captions, ffmpeg, qc, render
 from .media.compositor import Compositor
 from .media.text import RAQM
+from .previewer import Previewer, PreviewOptions
 from .schemas import Effect, Layer, TextSource, Timeline
 from .uploads import UploadStore
 from .voices import Voice, check_consent, check_duration, check_extension, sample_duration, voice_dest
@@ -56,6 +60,11 @@ _RUNTIME_REFRESH_S = 1.0
 # Health dashboard scan budgets: the two list_jobs scans dominate latency (see db.py N+1 note).
 _HEALTH_JOBS_SCAN = 500
 _HEALTH_RUNNING_SCAN = 50
+# Previewer cache: one interactive ring per (session, timeline version). An interactive
+# server previews a handful of sessions at once; evicting one closes its compositor.
+_PREVIEWER_CACHE_MAX = 4
+# Same counters as Previewer.stats(), reported for sessions that never previewed.
+_PREVIEW_STAT_KEYS = ("hits", "misses", "rendered", "prepared", "evictions", "prepared_scenes", "reused")
 
 
 # -------------------------------------------------------------------------------------------- pure helpers
@@ -201,6 +210,20 @@ def _resource_snapshot(data_dir: Path) -> dict[str, dict[str, Any]]:
     }
 
 
+class _PreviewEntry:
+    """One cached session previewer plus the lock that serialises its ring.
+
+    ``Previewer`` keeps an LRU and a prepared ring that are not thread-safe, so every
+    call into one previewer holds its lock; the service's preview lock guards the cache.
+    """
+
+    __slots__ = ("lock", "previewer")
+
+    def __init__(self, previewer: Previewer) -> None:
+        self.previewer = previewer
+        self.lock = threading.Lock()
+
+
 class Service:
     def __init__(self, settings: Settings) -> None:
         settings.ensure_dirs()
@@ -213,6 +236,8 @@ class Service:
         self.models = ModelManager(settings.models_dir)
         self.cache = ModelCache()
         self.jobs = JobManager(self.store)
+        self._preview_lock = threading.RLock()
+        self._previewers: OrderedDict[tuple[str, str], _PreviewEntry] = OrderedDict()
         self._runtime = self._load_runtime()
         self._runtime_at = time.monotonic()
         self.started_at = time.time()
@@ -224,6 +249,9 @@ class Service:
 
     async def stop(self) -> None:
         await self.jobs.shutdown()
+        with self._preview_lock:
+            for key in list(self._previewers):
+                self._close_previewer(key)
         unbind_store(self.store)
         self.store.close()
 
@@ -284,6 +312,7 @@ class Service:
 
     def delete_session(self, session_id: str) -> None:
         self.store.delete_session(session_id)
+        self._drop_previewers(session_id)
         self.uploads.delete_session(session_id)
 
     # ------------------------------------------------------------------------------------------ assets
@@ -401,9 +430,111 @@ class Service:
             comp.close()
 
     def preview_frame(self, session_id: str, name: str, frame: int, width: int | None) -> bytes:
-        img = self.render_frame(session_id, name, frame)
+        """PNG preview of one frame.
+
+        With ``preview_prefetch`` or ``preview_buffer_frames`` set, the frame is drawn
+        through the session's cached :class:`~vicp.core.previewer.Previewer`, so repeated
+        previews of the same timeline reuse its LRU, prepared ring and compositor buffer.
+        With both at 0 it renders directly, exactly as before.
+        """
+        if not self._preview_enabled():
+            return self._encode_preview(self.render_frame(session_id, name, frame), width)
+        tl = self.get_timeline(session_id, name)
+        with self._preview_lock:
+            entry = self._preview_entry(session_id, tl)
+            # Take the entry lock before dropping the cache lock: an eviction waits on it,
+            # so the previewer can never be closed while this call is drawing through it.
+            entry.lock.acquire()
+        try:
+            img = entry.previewer.seek(frame)
+        finally:
+            entry.lock.release()
+        return self._encode_preview(img, width)
+
+    def preview_stats(self, session_id: str) -> dict[str, int]:
+        """Previewer counters for the session's current timeline (zeros when none).
+
+        Same keys as :meth:`Previewer.stats`: ``hits`` growing between two identical
+        previews proves the ring survived across calls.
+        """
+        with self._preview_lock:
+            entries = [entry for key, entry in self._previewers.items() if key[0] == session_id]
+            if not entries:
+                return dict.fromkeys(_PREVIEW_STAT_KEYS, 0)
+            entry = entries[-1]
+            entry.lock.acquire()
+        try:
+            return entry.previewer.stats()
+        finally:
+            entry.lock.release()
+
+    def _preview_enabled(self) -> bool:
+        """Whether the preview settings ask for the previewer (both off keeps the direct path)."""
+        return self.settings.preview_prefetch > 0 or self.settings.preview_buffer_frames > 0
+
+    @staticmethod
+    def _timeline_signature(tl: Timeline) -> str:
+        """Content hash of a timeline: any change starts a fresh previewer."""
+        return hashlib.sha256(tl.model_dump_json().encode()).hexdigest()
+
+    def _preview_entry(self, session_id: str, tl: Timeline) -> _PreviewEntry:
+        """The session's previewer for this timeline version, building it on a miss.
+
+        Caller holds the preview lock. A newer timeline version drops the session's
+        older previewers first, and the cache keeps at most ``_PREVIEWER_CACHE_MAX``.
+        """
+        key = (session_id, self._timeline_signature(tl))
+        entry = self._previewers.get(key)
+        if entry is not None:
+            self._previewers.move_to_end(key)
+            return entry
+        for stale in [k for k in self._previewers if k[0] == session_id]:
+            self._close_previewer(stale)
+        mapping = self.asset_map(session_id, tl)
+        comp = Compositor(
+            tl,
+            lambda ref: Path(mapping[ref]),
+            self.settings.ffmpeg,
+            buffer_frames=self.settings.preview_buffer_frames,
+        )
+        prefetch = self.settings.preview_prefetch
+        options = PreviewOptions(
+            prefetch=prefetch,
+            buffer_frames=self.settings.preview_buffer_frames,
+            # seek() prepares only the scene under the pointer; the depth is the ring
+            # size so a whole window of that scene can be prepared (fframes prepares 4).
+            prepared_scenes=prefetch,
+        )
+        entry = self._previewers[key] = _PreviewEntry(Previewer(comp, options))
+        self._previewers.move_to_end(key)
+        while len(self._previewers) > _PREVIEWER_CACHE_MAX:
+            self._close_previewer(next(iter(self._previewers)))
+        return entry
+
+    def _close_previewer(self, key: tuple[str, str]) -> None:
+        """Drop one cached previewer, waiting for an in-flight preview before closing it.
+
+        Caller holds the preview lock; a preview holds its entry lock but never the
+        preview lock, so this lock order cannot deadlock.
+        """
+        entry = self._previewers.pop(key)
+        entry.lock.acquire()
+        try:
+            entry.previewer.compositor.close()
+        finally:
+            entry.lock.release()
+
+    def _drop_previewers(self, session_id: str) -> None:
+        """Close and forget every cached previewer of a session."""
+        with self._preview_lock:
+            for key in [k for k in self._previewers if k[0] == session_id]:
+                self._close_previewer(key)
+
+    def _encode_preview(self, img: Image.Image, width: int | None) -> bytes:
+        """PNG at ``width`` (or ``preview_scale``); a cached preview image is copied before resizing."""
         target = width if width else round(img.width * self.settings.preview_scale)
         if target and target < img.width:
+            img = img.copy()  # the previewer hands back its cached image: never resize it in place
             img.thumbnail((target, target * img.height // img.width))
         return png_bytes(img)
 

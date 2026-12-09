@@ -13,7 +13,7 @@ from vicp.media.audio import AUDIO_FX, SFX
 
 from tests.conftest import FF, FP
 from vicp.engines import pyo_worker
-from vicp.media import audio
+from vicp.media import audio, ffmpeg
 from vicp.schemas import Effect, Timeline
 
 TONE = audio.f32(np.stack([np.sin(np.arange(4800) / 10)] * 2, axis=1) * 0.5)
@@ -146,3 +146,102 @@ def test_mix_skips_disabled_layers_and_applies_volume_points(media: dict[str, Pa
     half = len(ramped) // 2
     assert not ramped[0].any()  # gain 0 at the first frame
     assert np.abs(ramped[:half]).max() < np.abs(ramped[half:]).max()  # the curve rises with the frames
+
+
+# ------------------------------------------------------------------------------- layer speed (atempo, pitch kept)
+
+
+def _stereo_sine(freq: float, seconds: float) -> np.ndarray:
+    t = np.arange(round(seconds * audio.SR)) / audio.SR
+    return audio.f32(np.stack([np.sin(2 * np.pi * freq * t)] * 2, axis=1) * 0.5)
+
+
+def _chirp(seconds: float = 1.0) -> np.ndarray:
+    t = np.arange(round(seconds * audio.SR)) / audio.SR
+    phase = 2 * np.pi * (200 * t + 900 * t**2)  # 200 Hz -> 2000 Hz over one second
+    return audio.f32(np.stack([np.sin(phase)] * 2, axis=1) * 0.5)
+
+
+def _peak_hz(x: np.ndarray) -> float:
+    mono = np.asarray(x[:, 0], np.float64)
+    spectrum = np.abs(np.fft.rfft(mono * np.hanning(len(mono))))
+    return float(np.fft.rfftfreq(len(mono), 1 / audio.SR)[np.argmax(spectrum)])
+
+
+def _layer_timeline(frames: int, speed: float, reverse: bool = False, asset: str = "clip") -> Timeline:
+    return Timeline.model_validate(
+        {
+            "fps": 30,
+            "width": 160,
+            "height": 90,
+            "duration_f": frames,
+            "layers": [
+                {
+                    "id": "v",
+                    "start_f": 0,
+                    "end_f": frames,
+                    "source": {"kind": "video", "asset": asset, "speed": speed, "reverse": reverse},
+                }
+            ],
+        }
+    )
+
+
+def _layer_audio(tl: Timeline, paths: dict[str, Path]) -> np.ndarray:
+    rendered = audio.render_video_layer_audio(tl, tl.layers[0], paths.__getitem__, FF, FP)
+    assert rendered is not None
+    return rendered[0]
+
+
+def test_atempo_speed_scales_the_duration_and_keeps_the_pitch() -> None:
+    tone = _stereo_sine(440, 2.0)
+    fast = audio.atempo(tone, 2.0, FF)
+    slow = audio.atempo(tone, 0.5, FF)
+    assert len(fast) == pytest.approx(len(tone) / 2, rel=0.05)
+    assert len(slow) == pytest.approx(len(tone) * 2, rel=0.05)
+    assert _peak_hz(fast) == pytest.approx(440, abs=10)
+    assert _peak_hz(slow) == pytest.approx(440, abs=10)
+    assert audio.atempo(tone, 1.0, FF) is tone  # unity is a no-op on the same array
+
+
+def test_atempo_extreme_speed_chains_multiple_stages() -> None:
+    assert audio._atempo_filters(4.0) == "atempo=2,atempo=2"  # one atempo covers [0.5, 2] only
+    tone = _stereo_sine(440, 2.0)
+    assert len(audio.atempo(tone, 4.0, FF)) == pytest.approx(len(tone) / 4, rel=0.05)
+
+
+def test_atempo_reverse_keeps_the_reversed_order() -> None:
+    chirp = _chirp()
+    forward = audio.atempo(chirp, 2.0, FF)
+    backward = audio.atempo(chirp[::-1].copy(), 2.0, FF)
+    quarter = len(forward) // 4
+    assert _peak_hz(forward[:quarter]) < _peak_hz(forward[-quarter:])  # low -> high
+    assert _peak_hz(backward[:quarter]) > _peak_hz(backward[-quarter:])  # high -> low
+
+
+def test_render_video_layer_audio_speed_one_matches_a_plain_decode(media: dict[str, Path]) -> None:
+    # The speed-1 path is still decode (+ reverse) only: no atempo, unit gain and no volume points.
+    out = _layer_audio(_layer_timeline(30, 1.0), media)
+    decoded = ffmpeg.decode_audio(FF, media["clip"], start_s=0.0, duration_s=1.0)
+    np.testing.assert_array_equal(out, decoded)
+
+
+@pytest.mark.parametrize("speed", [0.5, 2.0])
+def test_render_video_layer_audio_speed_fits_the_layer_length(speed: float, media: dict[str, Path]) -> None:
+    frames = 15
+    out = _layer_audio(_layer_timeline(frames, speed), media)
+    decoded = ffmpeg.decode_audio(FF, media["clip"], start_s=0.0, duration_s=frames / 30 * speed)
+    assert len(out) == pytest.approx(len(decoded) / speed, rel=0.05)  # atempo: the decoded window over speed
+    assert len(out) == pytest.approx(frames / 30 * audio.SR, rel=0.05)  # and it stays aligned with the picture
+
+
+def test_render_video_layer_audio_reverse_with_speed_keeps_the_reversed_order(tmp_path: Path) -> None:
+    # Only the soundtrack is rendered, so a WAV is enough to give the layer a known chirp.
+    chirp_path = tmp_path / "chirp.wav"
+    ffmpeg.write_wav(FF, chirp_path, _chirp())
+    paths = {"chirp": chirp_path}
+    forward = _layer_audio(_layer_timeline(30, 2.0, asset="chirp"), paths)
+    backward = _layer_audio(_layer_timeline(30, 2.0, reverse=True, asset="chirp"), paths)
+    quarter = len(forward) // 4
+    assert _peak_hz(forward[:quarter]) < _peak_hz(forward[-quarter:])
+    assert _peak_hz(backward[:quarter]) > _peak_hz(backward[-quarter:])

@@ -1660,6 +1660,91 @@ def test_backlot_log_keeps_the_newest_200_entries(client: TestClient, tmp_path: 
 
 
 # ---------------------------------------------------------------------------
+# The Backlot replay (OpenMontage audit row #42): the log as a scrubbable run.
+# ---------------------------------------------------------------------------
+
+
+def test_backlot_replay_is_empty_without_an_events_file(client: TestClient, tmp_path: Path) -> None:
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    r = client.get("/api/backlot/replay", params={"root": str(proj)})
+    assert r.status_code == 200
+    assert r.json() == {"project": "proj", "frames": [], "duration_s": 0.0}
+    # The replay stays read-only: a missing events.json is not created by the read.
+    assert not (proj / "events.json").exists()
+
+    # A missing or blank root is a 404, like the other backlot endpoints.
+    for bad_root in ("", str(tmp_path / "missing")):
+        assert client.get("/api/backlot/replay", params={"root": bad_root}).status_code == 404
+
+
+def test_backlot_replay_round_trips_frames_from_the_event_log(client: TestClient, tmp_path: Path) -> None:
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    entries = [
+        {"kind": "stage_done", "payload": {"stage": "script", "cost_usd": 1.5}, "timestamp": 300.0},
+        {"kind": "stage_started", "payload": {"stage": "script"}, "timestamp": 100.0},
+        {"kind": "render_started", "payload": {"frames": 120}, "timestamp": 200.0},
+    ]
+    (proj / "events.json").write_text(json.dumps(entries), encoding="utf-8")
+
+    data = client.get("/api/backlot/replay", params={"root": str(proj)}).json()
+    assert data["project"] == "proj"
+    # build_replay sorts by timestamp and maps kind -> event, payload -> payload.
+    assert [frame["timestamp_s"] for frame in data["frames"]] == [100.0, 200.0, 300.0]
+    assert [frame["event"] for frame in data["frames"]] == ["stage_started", "render_started", "stage_done"]
+    assert data["frames"][1]["payload"] == {"frames": 120}
+    assert data["frames"][1]["stage"] == ""
+    assert data["duration_s"] == 200.0
+
+
+def test_backlot_replay_at_a_time_returns_the_events_so_far(client: TestClient, tmp_path: Path) -> None:
+    """frames_at through the endpoint: `at` keeps the frames at or before t."""
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    entries = [
+        {"kind": "open", "payload": {"i": 0}, "timestamp": 10.0},
+        {"kind": "cut", "payload": {"i": 1}, "timestamp": 20.0},
+        {"kind": "grade", "payload": {"i": 2}, "timestamp": 30.0},
+    ]
+    (proj / "events.json").write_text(json.dumps(entries), encoding="utf-8")
+
+    def kinds(at: float) -> list[str]:
+        params = {"root": str(proj), "at": at}
+        return [frame["event"] for frame in client.get("/api/backlot/replay", params=params).json()["frames"]]
+
+    assert kinds(9.0) == []
+    assert kinds(20.0) == ["open", "cut"]  # inclusive at the boundary
+    assert kinds(25.0) == ["open", "cut"]
+    assert kinds(30.0) == ["open", "cut", "grade"]
+    assert kinds(999.0) == ["open", "cut", "grade"]
+
+
+def test_backlot_page_renders_replay_scrubber_and_script(client: TestClient) -> None:
+    r = client.get("/ui/backlot")
+    assert r.status_code == 200
+    html = r.text
+    assert 'id="backlot-replay-scrubber"' in html
+    assert 'type="range"' in html
+    assert 'id="backlot-replay-play"' in html
+    assert 'aria-pressed="false"' in html
+    assert 'id="backlot-replay-time"' in html
+    assert 'id="backlot-replay-stage"' in html
+    assert 'id="backlot-replay-event"' in html
+    assert 'id="backlot-replay-payload"' in html
+    assert 'id="backlot-replay-frames"' in html
+    assert 'aria-label="Recent replay frames"' in html
+
+    js = client.get("/static/backlot.js")
+    assert js.status_code == 200
+    assert "/api/backlot/replay" in js.text
+    assert "loadReplay" in js.text
+    assert "renderReplay" in js.text
+    assert "requestAnimationFrame" in js.text
+    assert 'addEventListener("input"' in js.text
+
+
+# ---------------------------------------------------------------------------
 # The workbench host surface (OpenFilm audit rows #29-#31): serve and run.
 # ---------------------------------------------------------------------------
 
