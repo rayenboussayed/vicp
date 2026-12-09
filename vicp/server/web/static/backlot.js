@@ -28,6 +28,9 @@
   const eventsList = document.getElementById("backlot-events");
   const eventsEmpty = document.getElementById("backlot-events-empty");
   const eventsClear = document.getElementById("backlot-events-clear");
+  const decisionsList = document.getElementById("backlot-decisions");
+  const decisionsEmpty = document.getElementById("backlot-decisions-empty");
+  const decisionsFilter = document.getElementById("backlot-decisions-filter");
   const replayScrubber = document.getElementById("backlot-replay-scrubber");
   const replayPlay = document.getElementById("backlot-replay-play");
   const replayTime = document.getElementById("backlot-replay-time");
@@ -39,6 +42,7 @@
   const replayEmpty = document.getElementById("backlot-replay-empty");
   const POLL_MS = 2000;
   const EVENTS_LIMIT = 200;
+  const DECISIONS_LIMIT = 100;
   const REPLAY_RECENT = 8;
   const STORAGE_KEY = "vicp_backlot_projects";
   const STATUS_STYLES = {
@@ -60,6 +64,8 @@
   let eventsSince = 0; // newest server timestamp already fetched
   let eventsFloor = 0; // after "Clear view", entries at or below this stay hidden
   let eventsLoading = false;
+  let decisionItems = [];
+  let decisionsLoading = false;
   // Replay (OpenMontage audit row #42): a scrubbable timeline over the event log.
   const replay = { frames: [], start: 0, duration: 0, time: 0, playing: false, raf: 0, last: 0 };
 
@@ -211,6 +217,89 @@
       /* a side panel: a failed refresh keeps the last good list */
     } finally {
       eventsLoading = false;
+    }
+  }
+
+  function decisionSearchText(decision) {
+    const alternatives = Array.isArray(decision.alternatives) ? decision.alternatives.join(" ") : "";
+    return [decision.stage, decision.choice, alternatives, decision.reasoning]
+      .map((part) => String(part ?? ""))
+      .join(" ")
+      .toLowerCase();
+  }
+
+  function decisionVisible(decision) {
+    const query = (decisionsFilter?.value || "").trim().toLowerCase();
+    return !query || decisionSearchText(decision).includes(query);
+  }
+
+  function decisionRow(decision) {
+    const item = document.createElement("li");
+    item.className = "rounded border border-base-300 p-2 space-y-1";
+    const head = document.createElement("div");
+    head.className = "flex flex-wrap items-baseline gap-x-2";
+    const stage = document.createElement("span");
+    stage.className = "badge badge-sm badge-neutral";
+    stage.textContent = String(decision.stage || "decision");
+    const choice = document.createElement("span");
+    choice.className = "font-semibold";
+    choice.textContent = String(decision.choice || "-");
+    const confidence = document.createElement("span");
+    confidence.className = "opacity-60 tabular-nums";
+    const score = Number(decision.confidence);
+    confidence.textContent = `confidence ${Number.isFinite(score) ? score.toFixed(2) : "-"}`;
+    const when = document.createElement("time");
+    when.className = "opacity-60";
+    const seconds = Number(decision.timestamp);
+    if (Number.isFinite(seconds) && seconds > 0) when.dateTime = new Date(seconds * 1000).toISOString();
+    when.textContent = formatUpdated(decision.timestamp);
+    head.append(stage, choice, confidence, when);
+    item.append(head);
+    const alternatives = Array.isArray(decision.alternatives) ? decision.alternatives.map(String).filter(Boolean) : [];
+    if (alternatives.length) {
+      const alt = document.createElement("p");
+      alt.className = "opacity-70";
+      alt.textContent = `Alternatives: ${alternatives.join(", ")}`;
+      item.append(alt);
+    }
+    if (decision.reasoning) {
+      const why = document.createElement("p");
+      why.className = "opacity-80";
+      why.textContent = String(decision.reasoning);
+      item.append(why);
+    }
+    return item;
+  }
+
+  function renderDecisions() {
+    const visible = decisionItems.filter(decisionVisible);
+    if (decisionsList) decisionsList.replaceChildren(...visible.map(decisionRow));
+    if (decisionsEmpty) decisionsEmpty.hidden = visible.length > 0;
+  }
+
+  function resetDecisions() {
+    decisionItems = [];
+    if (decisionsFilter) decisionsFilter.value = "";
+    renderDecisions();
+  }
+
+  async function loadDecisions() {
+    if (!root || decisionsLoading) return;
+    decisionsLoading = true;
+    try {
+      const query = `root=${encodeURIComponent(root)}&limit=${DECISIONS_LIMIT}`;
+      const response = await fetch(`/api/backlot/decisions?${query}`);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const entries = await response.json();
+      decisionItems = (Array.isArray(entries) ? entries : [])
+        .filter((entry) => entry && typeof entry === "object")
+        .sort((a, b) => (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0))
+        .slice(0, DECISIONS_LIMIT);
+      renderDecisions();
+    } catch {
+      /* a side panel: a failed refresh keeps the last good list */
+    } finally {
+      decisionsLoading = false;
     }
   }
 
@@ -447,6 +536,7 @@
     if (!root) return;
     void loadEvents();
     void loadReplay();
+    void loadDecisions();
     if (board) board.setAttribute("aria-busy", "true");
     try {
       const response = await fetch(`/api/backlot/state?root=${encodeURIComponent(root)}`);
@@ -491,6 +581,7 @@
     render(data);
     void loadEvents();
     void loadReplay();
+    void loadDecisions();
     setStatus(`Board loaded from ${root} · ${new Date().toLocaleTimeString()}`, "success");
   }
 
@@ -526,6 +617,7 @@
     defaultNewRoot();
     resetEvents();
     resetReplay();
+    resetDecisions();
     startStream();
   });
 
@@ -567,6 +659,7 @@
       }
       resetEvents();
       resetReplay();
+      resetDecisions();
       startStream();
     } catch (error) {
       setNewStatus(`Could not create the project (${error instanceof Error ? error.message : error}).`, "error");
@@ -581,6 +674,8 @@
     eventItems = [];
     renderEvents();
   });
+
+  decisionsFilter?.addEventListener("input", renderDecisions);
 
   replayPlay?.addEventListener("click", () => {
     if (replay.playing) stopReplay();

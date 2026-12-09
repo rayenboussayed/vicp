@@ -9,7 +9,9 @@ Source: https://github.com/OpenMontageInc/OpenMontage (shallow clone attempted; 
 - **Deps**: upstream/runtime dependencies.
 - **License note**: AGPL-3.0 features documented as ideas; no code copied.
 
-## Status update (v0.5.19)
+## Status update (v0.5.20)
+
+v0.5.20 added automatic artifact-schema validation of each pipeline stage's output before its checkpoint write (`validate_artifacts` in `pipelines/runner.py`), opt-in remote asset stills (`remote_assets: true` with a provider key, falling back to local PNGs and recording `asset_source` / `remote_error`), CLI JSON progress events (`--json-events` on stderr while `--json` stays alone on stdout), an append-only checkpoint history archive that removes the O(n²) rewrite, and another perf/memory expansion.
 
 v0.5.19 added plugin-declared agent skills (`register_plugin_skills` in `agent_skills.py`, the `plugin_skills` MCP tool), publishing through a plugin connector, Backlot new-project creation, deeper pipeline stages, an audit refresh and another perf/memory expansion.
 

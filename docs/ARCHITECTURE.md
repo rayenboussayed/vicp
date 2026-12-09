@@ -148,7 +148,7 @@ vicp/
 │       ├── screening_editor.py, edit_editor.py, canvas_editor.py,
 │       │   color_editor.py, corpus_editor.py, finish_editor.py,
 │       │   backlot.py, pipeline_editor.py
-│       └── templates/     Jinja templates (10: base, dashboard, login, 6 editor pages, plugins)
+│       └── templates/     Jinja templates (11: base, dashboard, login, 6 editor pages, plugins, jobs)
 ├── media/ engines/ web/    backward-compat shims (remove in v0.5.0)
 └── *.py                   backward-compat shims (remove in v0.5.0)
 ```

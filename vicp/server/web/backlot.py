@@ -20,6 +20,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from ...core.backlot_board import derive_state, to_dict
+from ...core.decision_log import DecisionLog
 from ...core.events import EventLog
 from ...core.library_view import is_safe_name
 from ...core.project_scaffold import ScaffoldError, available_pipelines, create_project
@@ -30,6 +31,8 @@ router = APIRouter(prefix="/api/backlot", tags=["backlot"])
 BOARD_FILE = "board.json"
 EVENTS_FILE = "events.json"
 EVENTS_LIMIT = 200
+DECISIONS_FILE = "decisions.json"
+DECISIONS_LIMIT = 100
 STREAM_POLL_S = 0.5
 STREAM_HEARTBEAT_S = 15.0
 STREAM_MAX_S = 120.0
@@ -152,7 +155,7 @@ def state_endpoint(root: str) -> dict[str, Any]:
     return _board_payload(path)
 
 
-def _event_time(entry: dict[str, Any]) -> float:
+def _entry_time(entry: dict[str, Any]) -> float:
     """Sort key of a log entry: its timestamp, or 0 when missing or not a number."""
     try:
         return float(entry.get("timestamp") or 0)
@@ -177,8 +180,27 @@ def log_endpoint(root: str, since: float = 0.0) -> list[dict[str, Any]]:
     log = EventLog(events)
     entries = log.since(since) if since > 0 else log.read()
     items = [entry for entry in entries if isinstance(entry, dict)]
-    items.sort(key=_event_time, reverse=True)
+    items.sort(key=_entry_time, reverse=True)
     return items[:EVENTS_LIMIT]
+
+
+@router.get("/decisions")
+def decisions_endpoint(root: str, limit: int = DECISIONS_LIMIT) -> list[dict[str, Any]]:
+    """Decision audit trail of a project folder, newest first and capped at ``limit``.
+
+    Reads ``<root>/decisions.json`` through
+    :class:`~vicp.core.decision_log.DecisionLog`; a missing or malformed file
+    yields an empty list instead of an error (and is never created by a read).
+    """
+    path = Path(root)
+    if not root.strip() or not path.is_dir():
+        raise HTTPException(status_code=404, detail="project root not found")
+    decisions = path / DECISIONS_FILE
+    if not decisions.is_file():
+        return []
+    items = [entry for entry in DecisionLog(decisions).read() if isinstance(entry, dict)]
+    items.sort(key=_entry_time, reverse=True)
+    return items[: max(0, limit)]
 
 
 @router.get("/replay")

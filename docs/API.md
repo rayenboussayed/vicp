@@ -27,6 +27,26 @@ Board Endpoint
 | `200` | Successful Response | map<string, any> |
 | `422` | Validation Error | HTTPValidationError |
 
+### `GET /api/backlot/decisions`
+
+Decisions Endpoint
+
+Decision audit trail of a project folder, newest first and capped at ``limit``. Reads ``<root>/decisions.json`` through :class:`~vicp.core.decision_log.DecisionLog`; a missing or malformed file yields an empty list instead of an error (and is never created by a read).
+
+**Parameters**
+
+| Name | In | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- | --- |
+| `root` | query | string | yes | - | - |
+| `limit` | query | integer | no | `100` | - |
+
+**Responses**
+
+| Status | Description | Schema |
+| --- | --- | --- |
+| `200` | Successful Response | array<map<string, any>> |
+| `422` | Validation Error | HTTPValidationError |
+
 ### `GET /api/backlot/events`
 
 Events Endpoint
@@ -294,6 +314,45 @@ Index
 | --- | --- | --- |
 | `200` | Successful Response | string |
 
+### `GET /api/jobs/events`
+
+Job Events
+
+Recent job events, oldest first, from the JSON-lines log under the data dir. ``job_id`` filters to one job; without it every job's events are returned. An unknown job (or no log at all) is an empty list, never an error.
+
+**Parameters**
+
+| Name | In | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- | --- |
+| `job_id` | query | string \| null | no | - | - |
+| `limit` | query | integer | no | `200` | - |
+
+**Responses**
+
+| Status | Description | Schema |
+| --- | --- | --- |
+| `200` | Successful Response | array<map<string, any>> |
+| `422` | Validation Error | HTTPValidationError |
+
+### `GET /api/jobs/events/stream`
+
+Job Events Stream
+
+Server-sent events for job events: an initial ``events`` payload, then a fresh payload whenever the log grows, with a ``: ping`` heartbeat every ~15 s. Same bounded shape as /api/backlot/events: the stream stops after ~2 minutes and the client reconnects on its own. It re-sends the recent list on every change instead of tracking file offsets, which keeps the stream correct for free.
+
+**Parameters**
+
+| Name | In | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- | --- |
+| `job_id` | query | string \| null | no | - | - |
+
+**Responses**
+
+| Status | Description | Schema |
+| --- | --- | --- |
+| `200` | Successful Response | any |
+| `422` | Validation Error | HTTPValidationError |
+
 ### `GET /api/sessions/{session_id}/assets/{name}`
 
 Api Download
@@ -484,7 +543,17 @@ Gc
 
 ### `GET /ui/jobs`
 
-Jobs
+Jobs Page
+
+**Responses**
+
+| Status | Description | Schema |
+| --- | --- | --- |
+| `200` | Successful Response | string |
+
+### `GET /ui/jobs/panel`
+
+Jobs Panel
 
 **Responses**
 

@@ -10,14 +10,15 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import json
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any, get_args
 
-from fastapi import FastAPI, Form, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi import FastAPI, Form, Query, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from mcp.server.transport_security import TransportSecuritySettings
@@ -29,13 +30,24 @@ from ...core.assets import check_name
 from ...core.config import Encoder, PoolName, Preset
 from ...core.db import JsonValue, NotFoundError
 from ...core.engines.models import Engine
-from ...core.service import Service
+from ...core.job_events import JobEvent, JobEventLog, to_dict
+from ...core.service import Service, summarize_job_statuses
 from ..mcp_server import build_server
 
 TEMPLATES = Jinja2Templates(directory=Path(__file__).with_name("templates"))
 COOKIE = "vicp_token"
 EngineForm = Annotated[Engine, Form()]
 NameForm = Annotated[str, Form()]
+
+# Job events live as one JSON-lines log under the data dir (see core/job_events.py), so the
+# dashboard and any other writer share one tail-able file.
+JOB_EVENTS_FILE = "job_events.jsonl"
+JOBS_LIMIT = 100
+JOB_EVENTS_LIMIT = 200
+JOB_EVENTS_PER_JOB = 6
+EVENT_STREAM_POLL_S = 0.5
+EVENT_STREAM_HEARTBEAT_S = 15.0
+EVENT_STREAM_MAX_S = 120.0
 
 # M3: per-IP failure counters for the login throttle (count, last-failure time).
 # Entries older than the window simply start over; pruned opportunistically.
@@ -73,6 +85,36 @@ TEMPLATES.env.globals["pool_labels"] = {
     "eval": "Custom functions",
     "install": "Model downloads",
 }
+
+
+def job_event_log(svc: Service) -> JobEventLog:
+    """The shared job event log of a service's data dir."""
+    return JobEventLog(svc.settings.data_dir / JOB_EVENTS_FILE)
+
+
+def recent_job_events(svc: Service, limit: int = JOB_EVENTS_LIMIT) -> dict[str, list[JobEvent]]:
+    """The newest ``limit`` events overall, grouped per job in file order (oldest first).
+
+    One pass over the log for the whole page: a per-job read would rescan the file for
+    every row.
+    """
+    grouped: dict[str, list[JobEvent]] = {}
+    for item in job_event_log(svc).read(limit=limit):
+        grouped.setdefault(item.job_id, []).append(item)
+    return grouped
+
+
+def _job_events_signature(svc: Service) -> tuple[int, int]:
+    """(mtime_ns, size) of the event log: a change means new events to push over SSE."""
+    try:
+        stat = job_event_log(svc).path.stat()
+    except OSError:
+        return (0, 0)
+    return (stat.st_mtime_ns, stat.st_size)
+
+
+def _sse_event(name: str, payload: dict[str, Any]) -> str:
+    return f"event: {name}\ndata: {json.dumps(payload)}\n\n"
 
 
 class Guard:
@@ -247,14 +289,74 @@ def create_app(svc: Service) -> FastAPI:
             return alert(request, str(exc))
         return await session_detail(request, session_id)
 
+    # ------------------------------------------------------------------------------------------ jobs
+    def jobs_context() -> dict[str, Any]:
+        jobs = svc.store.list_jobs(JOBS_LIMIT)
+        return {
+            "jobs": jobs,
+            "queues": svc.jobs.stats(),
+            "counts": {status.value: n for status, n in summarize_job_statuses(jobs).items()},
+            "events": recent_job_events(svc),
+            "per_job": JOB_EVENTS_PER_JOB,
+        }
+
     @app.get("/ui/jobs", response_class=HTMLResponse)
-    async def jobs(request: Request) -> HTMLResponse:
-        return page(request, "partials/jobs.html", jobs=svc.store.list_jobs(100))
+    async def jobs_page(request: Request) -> HTMLResponse:
+        return page(request, "jobs.html", **jobs_context())
+
+    @app.get("/ui/jobs/panel", response_class=HTMLResponse)
+    async def jobs_panel(request: Request) -> HTMLResponse:
+        return page(request, "partials/jobs.html", **jobs_context())
 
     @app.post("/ui/jobs/{job_id}/cancel", response_class=HTMLResponse)
     async def job_cancel(request: Request, job_id: str) -> HTMLResponse:
         svc.jobs.cancel(job_id)
-        return await jobs(request)
+        return await jobs_panel(request)
+
+    @app.get("/api/jobs/events")
+    async def job_events(
+        job_id: str | None = None, limit: Annotated[int, Query(ge=0, le=1000)] = JOB_EVENTS_LIMIT
+    ) -> list[dict[str, Any]]:
+        """Recent job events, oldest first, from the JSON-lines log under the data dir.
+
+        ``job_id`` filters to one job; without it every job's events are returned. An
+        unknown job (or no log at all) is an empty list, never an error.
+        """
+        return [to_dict(item) for item in job_event_log(svc).read(job_id, limit)]
+
+    @app.get("/api/jobs/events/stream")
+    async def job_events_stream(request: Request, job_id: str | None = None) -> StreamingResponse:
+        """Server-sent events for job events: an initial ``events`` payload, then a fresh
+        payload whenever the log grows, with a ``: ping`` heartbeat every ~15 s.
+
+        Same bounded shape as /api/backlot/events: the stream stops after ~2 minutes and the
+        client reconnects on its own. It re-sends the recent list on every change instead of
+        tracking file offsets, which keeps the stream correct for free.
+        """
+        log = job_event_log(svc)
+
+        def snapshot() -> dict[str, Any]:
+            return {"job_id": job_id, "events": [to_dict(item) for item in log.read(job_id, JOB_EVENTS_LIMIT)]}
+
+        async def stream() -> AsyncIterator[str]:
+            deadline = time.monotonic() + EVENT_STREAM_MAX_S
+            signature = _job_events_signature(svc)
+            yield _sse_event("events", snapshot())
+            last_beat = time.monotonic()
+            while time.monotonic() < deadline:
+                if await request.is_disconnected():
+                    return
+                await asyncio.sleep(EVENT_STREAM_POLL_S)
+                current = _job_events_signature(svc)
+                if current != signature:
+                    signature = current
+                    yield _sse_event("events", snapshot())
+                    last_beat = time.monotonic()
+                elif time.monotonic() - last_beat >= EVENT_STREAM_HEARTBEAT_S:
+                    yield ": ping\n\n"
+                    last_beat = time.monotonic()
+
+        return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
     @app.get("/ui/models", response_class=HTMLResponse)
     async def models(request: Request) -> HTMLResponse:

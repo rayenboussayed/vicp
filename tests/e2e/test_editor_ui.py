@@ -1809,6 +1809,94 @@ def test_backlot_page_renders_replay_scrubber_and_script(client: TestClient) -> 
 
 
 # ---------------------------------------------------------------------------
+# The Backlot Decisions rail (OpenMontage audit row #26): the decision log.
+# ---------------------------------------------------------------------------
+
+
+def test_backlot_decisions_is_empty_without_a_decision_log(client: TestClient, tmp_path: Path) -> None:
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    r = client.get("/api/backlot/decisions", params={"root": str(proj)})
+    assert r.status_code == 200
+    assert r.json() == []
+    # The rail stays read-only: a missing decisions.json is not created by the read.
+    assert not (proj / "decisions.json").exists()
+
+    # A malformed log is an empty rail too, never an error.
+    (proj / "decisions.json").write_text("{not json", encoding="utf-8")
+    assert client.get("/api/backlot/decisions", params={"root": str(proj)}).json() == []
+
+
+def test_backlot_decisions_round_trips_newest_first_and_limit(client: TestClient, tmp_path: Path) -> None:
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    entries = [
+        {
+            "stage": "script",
+            "choice": "short hook",
+            "alternatives": ["long intro"],
+            "confidence": 0.7,
+            "reasoning": "retention",
+            "timestamp": 100.0,
+        },
+        {
+            "stage": "render",
+            "choice": "prores",
+            "alternatives": ["h264"],
+            "confidence": 0.9,
+            "reasoning": "master",
+            "timestamp": 300.0,
+        },
+        {
+            "stage": "music",
+            "choice": "piano",
+            "alternatives": [],
+            "confidence": 0.5,
+            "reasoning": "mood",
+            "timestamp": 200.0,
+        },
+        "not a decision",
+    ]
+    (proj / "decisions.json").write_text(json.dumps(entries), encoding="utf-8")
+
+    data = client.get("/api/backlot/decisions", params={"root": str(proj)}).json()
+    assert [d["stage"] for d in data] == ["render", "music", "script"]
+    assert data[0] == {
+        "stage": "render",
+        "choice": "prores",
+        "alternatives": ["h264"],
+        "confidence": 0.9,
+        "reasoning": "master",
+        "timestamp": 300.0,
+    }
+
+    capped = client.get("/api/backlot/decisions", params={"root": str(proj), "limit": 2}).json()
+    assert [d["stage"] for d in capped] == ["render", "music"]
+
+
+def test_backlot_decisions_404_for_a_bad_root(client: TestClient, tmp_path: Path) -> None:
+    for bad_root in ("", str(tmp_path / "missing")):
+        assert client.get("/api/backlot/decisions", params={"root": bad_root}).status_code == 404
+
+
+def test_backlot_page_renders_decisions_panel_and_script(client: TestClient) -> None:
+    r = client.get("/ui/backlot")
+    assert r.status_code == 200
+    html = r.text
+    assert 'id="backlot-decisions"' in html
+    assert 'aria-label="Decision log"' in html
+    assert 'id="backlot-decisions-filter"' in html
+    assert 'type="search"' in html
+    assert 'id="backlot-decisions-empty"' in html
+
+    js = client.get("/static/backlot.js")
+    assert js.status_code == 200
+    assert "/api/backlot/decisions" in js.text
+    assert "loadDecisions" in js.text
+    assert "renderDecisions" in js.text
+
+
+# ---------------------------------------------------------------------------
 # The workbench host surface (OpenFilm audit rows #29-#31): serve and run.
 # ---------------------------------------------------------------------------
 
@@ -2991,3 +3079,106 @@ def test_backlot_page_renders_new_project_form_and_script(client: TestClient) ->
     assert "/api/backlot/projects" in js.text
     assert "loadPipelines" in js.text
     assert "defaultNewRoot" in js.text
+
+
+# ---------------------------------------------------------------------------
+# The Jobs page: queue stats, status badges and per-job events from the log.
+# ---------------------------------------------------------------------------
+
+
+def _jobs_data_dir(client: TestClient) -> Path:
+    """The data dir of the service behind the test client (the fixture's tmp dir)."""
+    return Path(client.app.state.service.settings.data_dir)
+
+
+def test_jobs_page_renders_queue_stats_badges_events_and_script(client: TestClient) -> None:
+    from vicp.core.job_events import JobEventLog, event
+    from vicp.server.web.app import JOB_EVENTS_FILE
+
+    job = client.app.state.service.store.create_job(None, "render", "render", {})
+    log = JobEventLog(_jobs_data_dir(client) / JOB_EVENTS_FILE)
+    log.append(event(job.id, "started", progress=0.1, message="Booting the renderer", at=100.0))
+    log.append(event(job.id, "progress", progress=0.6, message="Halfway through", at=101.0))
+
+    r = client.get("/ui/jobs")
+    assert r.status_code == 200
+    html = r.text
+    assert 'id="jobs-panel"' in html
+    assert 'src="/static/jobs.js"' in html
+    assert 'id="jobs-live"' in html
+    assert 'role="status"' in html
+    assert 'aria-live="polite"' in html
+    # The job table is labelled and its events are listed per job, from the log.
+    assert 'aria-label="Jobs and their latest events"' in html
+    assert "<caption" in html
+    assert job.id[:8] in html
+    assert "Booting the renderer" in html and "Halfway through" in html
+    # Status badges and the queue lanes come from the service job stats.
+    assert "badge-primary" in html
+    assert "Rendering" in html
+
+    log.path.unlink()  # leave the shared client's log empty for the next tests
+
+
+def test_jobs_script_is_served_as_javascript(client: TestClient) -> None:
+    r = client.get("/static/jobs.js")
+    assert r.status_code == 200
+    assert "javascript" in r.headers["content-type"].lower()
+    js = r.text
+    assert "/api/jobs/events" in js
+    assert "setInterval" in js and "2000" in js
+    # Events are rendered with safe DOM APIs, never by injecting server strings as HTML.
+    assert "textContent" in js
+    assert "replaceChildren" in js
+    assert "innerHTML" not in js
+
+
+def test_jobs_events_endpoint_reads_the_written_log(client: TestClient) -> None:
+    from vicp.core.job_events import JobEventLog, event
+    from vicp.server.web.app import JOB_EVENTS_FILE
+
+    assert client.get("/api/jobs/events", params={"job_id": "no-such-job"}).json() == []
+
+    log = JobEventLog(_jobs_data_dir(client) / JOB_EVENTS_FILE)
+    log.append(event("job-e2e", "started", progress=0.25, message="Starting", at=10.0))
+    log.append(event("job-e2e", "progress", progress=0.5, message="Half way", at=11.0))
+    log.append(event("job-other", "log", message="Another job", at=12.0))
+
+    mine = client.get("/api/jobs/events", params={"job_id": "job-e2e"}).json()
+    assert [e["kind"] for e in mine] == ["started", "progress"]
+    assert mine[1]["message"] == "Half way"
+    assert mine[1]["progress"] == 0.5
+    assert {e["job_id"] for e in mine} == {"job-e2e"}
+    assert {"job_id", "kind", "progress", "message", "at", "payload"} <= set(mine[0])
+    # limit keeps the newest matching events; without job_id every job is returned.
+    assert [e["kind"] for e in client.get("/api/jobs/events", params={"job_id": "job-e2e", "limit": 1}).json()] == [
+        "progress"
+    ]
+    assert len(client.get("/api/jobs/events").json()) == 3
+    assert client.get("/api/jobs/events", params={"job_id": "job-e2e", "limit": 0}).json() == []
+
+    log.path.unlink()
+
+
+def test_jobs_events_stream_pushes_the_written_log(client: TestClient) -> None:
+    from vicp.core.job_events import JobEventLog, event
+    from vicp.server.web.app import JOB_EVENTS_FILE
+
+    log = JobEventLog(_jobs_data_dir(client) / JOB_EVENTS_FILE)
+    log.append(event("job-stream", "started", message="Streaming job", at=20.0))
+    with client.stream("GET", "/api/jobs/events/stream", params={"job_id": "job-stream"}) as response:
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/event-stream")
+        lines = response.iter_lines()
+        assert next(lines) == "event: events"
+        data = next(lines)
+        assert data.startswith("data: ")
+        payload = json.loads(data.removeprefix("data: "))
+        assert payload["job_id"] == "job-stream"
+        assert [e["message"] for e in payload["events"]] == ["Streaming job"]
+
+    log.path.unlink()
+
+
+def test_dashboard_nav_links_to_the_jobs_page(client: TestClient) -> None:
+    assert 'href="/ui/jobs"' in client.get("/").text

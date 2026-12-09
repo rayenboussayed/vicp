@@ -1,9 +1,9 @@
 # Audit: OpenFilm feature matrix against the vicp codebase
 
-Refreshed at v0.5.18 against the codebase; rows verified individually.
+Refreshed at v0.5.20 against the codebase; rows verified individually.
 
 Scope: every row of [`feature-matrix-openfilm.md`](feature-matrix-openfilm.md) (50 features), checked one by one against
-`vicp/core/` and `vicp/server/` at v0.5.18. Read-only audit; no code changes.
+`vicp/core/` and `vicp/server/` at v0.5.20. Read-only audit; no code changes.
 
 Method: each row was verified with `grep`/`ls`/`find` in the working tree before being written down. Evidence cites the
 module and the function (or class) that does the work. A row is not called implemented because a similar name exists:

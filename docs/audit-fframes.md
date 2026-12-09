@@ -1,6 +1,6 @@
 # Audit: `docs/feature-matrix-fframes.md` against the vicp code
 
-Refreshed at v0.5.18 against the codebase; rows verified individually.
+Refreshed at v0.5.20 against the codebase; rows verified individually.
 
 Systematic, row-by-row audit of the fframes feature matrix (79 rows) against `vicp/core/`,
 `vicp/server/` and the web editor assets. Every claim below was checked with `grep`/`ls`/file reads;
@@ -21,7 +21,7 @@ the example itself, **out-of-scope** when the example depends on an out-of-scope
 **missing** otherwise.
 
 Verification at audit time: `ruff check vicp tests` -> all checks passed;
-`mypy vicp tests` -> success, no issues in 471 source files.
+`mypy vicp tests` -> success, no issues in 475 source files.
 
 ## Summary
 

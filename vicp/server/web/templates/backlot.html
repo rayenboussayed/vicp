@@ -99,6 +99,19 @@
     <ul id="backlot-events" class="space-y-1 text-xs" aria-label="Event log" aria-live="off"></ul>
     <p id="backlot-events-empty" class="text-xs opacity-60">No events logged for this project yet.</p>
   </section>
+
+  <section class="rounded-lg border border-base-300 bg-base-100 p-3 space-y-2" aria-labelledby="backlot-decisions-heading">
+    <div class="flex flex-wrap items-end justify-between gap-2">
+      <h2 id="backlot-decisions-heading" class="text-sm font-semibold">Decisions</h2>
+      <div class="grow max-w-sm">
+        <label class="label" for="backlot-decisions-filter">Filter decisions</label>
+        <input id="backlot-decisions-filter" type="search" class="input input-bordered input-sm w-full"
+          placeholder="stage, choice or reasoning" autocomplete="off" spellcheck="false" />
+      </div>
+    </div>
+    <ul id="backlot-decisions" class="space-y-2 text-xs" aria-label="Decision log" aria-live="off"></ul>
+    <p id="backlot-decisions-empty" class="text-xs opacity-60">No decisions recorded for this project yet.</p>
+  </section>
 </section>
 <script src="/static/backlot.js" defer></script>
 {% endblock %}
