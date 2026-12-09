@@ -8,7 +8,9 @@ Source: https://github.com/openfilm/openfilm (cloned at `/tmp/opencode/refs/open
 - **vicp mapping**: existing vicp capability or gap.
 - **Deps**: upstream/runtime dependencies.
 
-## Status update (v0.5.12)
+## Status update (v0.5.15)
+
+v0.5.13-0.5.15 added film import tools, a NOAA stock client, deeper pipeline stages, canvas-to-timeline and colour wheels, then the actions framework (`actions.py`), plugin tool dispatch (`plugin_tools`, `plugin_tool_call`), overrides on render, screening interactions, edit crop/grade/captions/voice-over and another perf/memory expansion.
 
 v0.5.12 added the explainer publish stage, film CSS interpretation, the screening preview player, the job event log (`job_events.py`), the film.html import endpoint and another perf/memory expansion.
 

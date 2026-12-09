@@ -142,6 +142,60 @@ def test_render_in_parallel_segments_with_audio(tmp_path: Path, media: dict[str,
     assert report["pace"]["moving_pct"] > 90
 
 
+TEXT_TL = Timeline.model_validate(
+    {
+        "width": 64,
+        "height": 36,
+        "duration_f": 30,
+        "layers": [{"id": "t", "start_f": 0, "end_f": 30, "source": {"kind": "text", "text": "Hi", "size": 0.5}}],
+    }
+)
+
+
+def invert_cube(path: Path) -> Path:
+    """A 2x2x2 inverting LUT, written red index fastest as .cube expects."""
+    rows = "\n".join(f"{1 - r} {1 - g} {1 - b}" for b in (0, 1) for g in (0, 1) for r in (0, 1))
+    path.write_text(f"LUT_3D_SIZE 2\n{rows}\n", encoding="utf-8")
+    return path
+
+
+def frame_mean(path: Path) -> float:
+    png = ffmpeg.frame_png(FF, path, 0.0, None)
+    return float(np.asarray(Image.open(io.BytesIO(png)).convert("L")).mean())
+
+
+def test_render_without_a_grade_is_unchanged(tmp_path: Path) -> None:
+    plain, explicit_none = tmp_path / "plain.mp4", tmp_path / "none.mp4"
+    first = render.render(spec(tmp_path, TEXT_TL), plain, lambda *_: None)
+    second = render.render(spec(tmp_path, TEXT_TL.model_copy(update={"grade": None})), explicit_none, lambda *_: None)
+    assert first["graded"] is False and second["graded"] is False
+    assert plain.read_bytes() == explicit_none.read_bytes()
+
+
+def test_render_applies_the_timeline_grade(tmp_path: Path) -> None:
+    lut = invert_cube(tmp_path / "invert.cube")
+    plain, graded = tmp_path / "plain.mp4", tmp_path / "graded.mp4"
+    render.render(spec(tmp_path, TEXT_TL), plain, lambda *_: None)
+    result = render.render(spec(tmp_path, TEXT_TL.model_copy(update={"grade": str(lut)})), graded, lambda *_: None)
+    assert result["graded"] is True
+    # The inverted picture is far brighter than the dark background of the plain one.
+    assert frame_mean(graded) > frame_mean(plain) + 100
+
+
+def test_render_fails_on_an_invalid_grade_lut(tmp_path: Path) -> None:
+    bad = tmp_path / "bad.cube"
+    bad.write_text("not a lut", encoding="utf-8")
+    out = tmp_path / "out.mp4"
+    with pytest.raises(RuntimeError, match="grade failed"):
+        render.render(spec(tmp_path, TEXT_TL.model_copy(update={"grade": str(bad)})), out, lambda *_: None)
+    assert not out.exists()
+
+
+def test_timeline_grade_requires_an_existing_lut(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="LUT file not found"):
+        Timeline.model_validate({**TEXT_TL.model_dump(), "grade": str(tmp_path / "missing.cube")})
+
+
 def test_render_range_uses_timeline_loudness(tmp_path: Path) -> None:
     tl = TL.model_copy(update={"loudness_lufs": -16.0})
     result = render.render(spec(tmp_path, tl, workers=1, start_f=30, end_f=45), tmp_path / "r.mp4", lambda *_: None)

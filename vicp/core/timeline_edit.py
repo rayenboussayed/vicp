@@ -7,6 +7,7 @@ returns a new Timeline so callers can keep undo history cheaply.
 from __future__ import annotations
 
 import math
+from pathlib import Path
 from typing import Any
 
 from vicp.core.overrides import apply_overrides
@@ -204,6 +205,20 @@ def replace_captions(tl: Timeline, words: list[Word]) -> Timeline:
         raise ValueError("captions: no words parsed from the text")
     style = tl.captions.model_dump(exclude={"words"}) if tl.captions is not None else {}
     return tl.model_copy(update={"captions": Captions(words=words, **style)})
+
+
+def set_grade(tl: Timeline, lut_path: str | None) -> Timeline:
+    """Set (or clear, with ``None``) the LUT the render applies to the picture after encoding.
+
+    The LUT is stored on the timeline itself, so the render path reads it and
+    :func:`vicp.core.color_grade.apply_lut` grades the encoded video.
+
+    Raises:
+        ValueError: the LUT file does not exist.
+    """
+    if lut_path is not None and not Path(lut_path).is_file():
+        raise ValueError(f"grade LUT not found: {lut_path}")
+    return tl.model_copy(update={"grade": lut_path})
 
 
 def derived_scenes(tl: Timeline, gap_s: float = 1.0) -> list[TimelineScene]:

@@ -1141,7 +1141,9 @@ class Service:
         result = apply_lut(src, lut_path, dest)
         if not result.get("ok"):
             return result
-        blob = self.assets.ingest_file(dest, 1 << 40, "video")
+        # The extension must be the real container suffix ("mp4"); passing a kind
+        # name like "video" makes the asset store reject an otherwise good file.
+        blob = self.assets.ingest_file(dest, 1 << 40, dest.suffix.lstrip(".") or "mp4")
         return {"ok": True, "asset": self.output_name(output, "mp4"), "sha256": blob.sha256, **result}
 
     def silence_cut(self, session_id: str, asset: str) -> dict[str, Any]:
@@ -1256,7 +1258,9 @@ class Service:
         result = apply_reframe(src, dest, plan.ffmpeg_crop())
         if not result.get("ok"):
             return result
-        blob = self.assets.ingest_file(dest, 1 << 40, "video")
+        # The extension must be the real container suffix ("mp4"); passing a kind
+        # name like "video" makes the asset store reject an otherwise good file.
+        blob = self.assets.ingest_file(dest, 1 << 40, dest.suffix.lstrip(".") or "mp4")
         return {"ok": True, "asset": self.output_name(output, "mp4"), "sha256": blob.sha256, **result}
 
     def finish_silence_cut(self, session_id: str, asset: str, output: str) -> dict[str, Any]:
@@ -1307,5 +1311,7 @@ class Service:
         result = apply_audio_mix(src, resolved, dest)
         if not result.get("ok"):
             return result
-        blob = self.assets.ingest_file(dest, 1 << 40, "video")
+        # The extension must be the real container suffix ("mp4"); passing a kind
+        # name like "video" makes the asset store reject an otherwise good file.
+        blob = self.assets.ingest_file(dest, 1 << 40, dest.suffix.lstrip(".") or "mp4")
         return {"ok": True, "asset": self.output_name(output, "mp4"), "sha256": blob.sha256, **result}

@@ -10,6 +10,7 @@ import pytest
 from tests.conftest import FF, FP
 from vicp.core.film_html import (
     film_to_timeline,
+    parse_css_keyframes,
     parse_css_rules,
     parse_film_html,
     timeline_to_film_html,
@@ -470,3 +471,181 @@ def test_document_without_style_rules_imports_unchanged() -> None:
     assert film_to_timeline(f"<style>not css at all</style>{body}") == plain
     assert film_to_timeline(f"<style>}}</style>{body}") == plain
     assert plain.layers[0].transform.x == pytest.approx(32 / 1920)
+
+
+# --- CSS keyframes and animation on clip time (OpenFilm #6) ---------------------------------
+
+
+def test_parse_css_keyframes_reads_offsets_and_animatable_declarations() -> None:
+    frames = parse_css_keyframes(
+        "@keyframes slide { from { left: 0px } 50% { left: 320px; opacity: 0.5 } to { left: 640px; color: red } }"
+    )
+    assert frames == {
+        "slide": [
+            (0.0, {"left": "0px"}),
+            (50.0, {"left": "320px", "opacity": "0.5"}),
+            (100.0, {"left": "640px"}),
+        ]
+    }
+
+
+def test_parse_css_keyframes_shares_selector_lists_and_clamps_offsets() -> None:
+    frames = parse_css_keyframes("@keyframes a { 0%, 100% { opacity: 1 } 25.5% { opacity: 0 } 120% { left: 1px } }")
+    assert frames == {
+        "a": [(0.0, {"opacity": "1"}), (25.5, {"opacity": "0"}), (100.0, {"opacity": "1", "left": "1px"})]
+    }
+
+
+def test_parse_css_keyframes_later_block_with_the_same_name_wins() -> None:
+    frames = parse_css_keyframes("@keyframes a { 0% { left: 1px } } @keyframes a { 0% { left: 2px } }")
+    assert frames == {"a": [(0.0, {"left": "2px"})]}
+
+
+def test_parse_css_keyframes_skips_malformed_css() -> None:
+    css = (
+        "@keyframes ok { 0% { left: 3px } 100% { left: 4px } }"
+        "@keyframes bare { 50 { left: 1px } nope { left: 2px } }"
+        "@keyframes unsupported { 0% { color: red } }"
+        "@keyframes empty { }"
+        "@keyframes dangling { 0% { left: 1px }"
+    )
+    assert parse_css_keyframes(css) == {"ok": [(0.0, {"left": "3px"}), (100.0, {"left": "4px"})]}
+
+
+def test_parse_css_rules_keeps_animation_declarations_and_ignores_keyframes() -> None:
+    rules = parse_css_rules("@keyframes slide { 0% { left: 0px } } .a { animation: slide 1s linear infinite }")
+    assert [(rule.selector, rule.properties) for rule in rules] == [(".a", {"animation": "slide 1s linear infinite"})]
+
+
+def test_animation_is_sampled_and_the_layer_split_into_segments() -> None:
+    html = _styled(
+        ".anim{animation: slide 1s linear infinite} @keyframes slide { 0% { left: 0px } 100% { left: 640px } }",
+        '<img id="i" class="anim" src="i.png" data-at="0" data-end="1.5">',
+    )
+    imported = film_to_timeline(html)
+    assert [layer.id for layer in imported.layers] == ["i_k0", "i_k1", "i_k2"]
+    assert [(layer.start_f, layer.end_f) for layer in imported.layers] == [(0, 15), (15, 30), (30, 45)]
+    # 1.5 s layer -> 3 segments; the 1 s animation loops, so segment starts sample 0%, 50%, 0%
+    assert [round(layer.transform.x * W) for layer in imported.layers] == [0, 320, 0]
+
+
+def test_finite_animation_returns_to_base_values_after_it_ends() -> None:
+    html = _styled(
+        ".anim{animation: fade 1s linear} @keyframes fade { from { opacity: 0 } to { opacity: 1 } }",
+        '<img id="i" class="anim" src="i.png" data-at="0" data-end="2">',
+    )
+    imported = film_to_timeline(html)
+    # 0 s and 0.5 s animate; 1 s and 1.5 s are past the end, and with no fill mode the base comes back
+    assert [round(layer.transform.opacity, 2) for layer in imported.layers] == [0.0, 0.5, 1.0, 1.0]
+
+
+def test_animation_that_samples_equal_at_start_and_midpoint_is_not_split() -> None:
+    html = _styled(
+        ".anim{animation: blink 0.5s linear infinite} @keyframes blink { 0% { left: 0px } 100% { left: 100px } }",
+        '<img id="i" class="anim" src="i.png" data-at="0" data-end="2">',
+    )
+    imported = film_to_timeline(html)
+    # the 0.5 s loop is back at 0% after 1 s, so the midpoint sample equals the start sample
+    assert [layer.id for layer in imported.layers] == ["i"]
+    assert imported.layers[0].transform.x == 0.0
+
+
+def test_keyframe_tracks_fill_the_missing_ends_from_the_base_value() -> None:
+    html = _styled(
+        ".a{animation: grow 2s linear infinite; left: 10px} @keyframes grow { 50% { left: 90px; width: nope } }",
+        '<img id="i" class="a" src="i.png" data-at="0" data-end="2">',
+    )
+    imported = film_to_timeline(html)
+    # 4 segments sample 0%, 25%, 50%, 75%: the ends come from the base left (10px), so the
+    # samples are 10, halfway to 90, 90, and halfway back to 10
+    assert [round(layer.transform.x * W) for layer in imported.layers] == [10, 50, 90, 50]
+
+
+def test_animation_longhands_win_over_the_shorthand() -> None:
+    html = _styled(
+        ".a{animation: other 1s linear infinite; animation-name: grow; animation-duration: 2s} "
+        "@keyframes grow { from { left: 0px } to { left: 600px } } "
+        "@keyframes other { from { left: 60px } to { left: 600px } }",
+        '<img id="i" class="a" src="i.png" data-at="0" data-end="2">',
+    )
+    imported = film_to_timeline(html)
+    # grow, 2 s, still infinite: 4 segments sampling 0%, 25%, 50%, 75%
+    assert [layer.id for layer in imported.layers] == ["i_k0", "i_k1", "i_k2", "i_k3"]
+    assert [round(layer.transform.x * W) for layer in imported.layers] == [0, 150, 300, 450]
+
+
+def test_animation_transform_keyframes_interpolate_into_the_transform() -> None:
+    html = _styled(
+        ".a{animation: move 2s linear infinite} "
+        "@keyframes move { 0% { transform: translate(0px, 0px) } "
+        "100% { transform: translate(100px, 50px) rotate(90deg) } }",
+        '<img id="i" class="a" src="i.png" data-at="0" data-end="2">',
+    )
+    imported = film_to_timeline(html)
+    assert [layer.transform.x * W for layer in imported.layers] == pytest.approx([0, 25, 50, 75])
+    assert [layer.transform.y * H for layer in imported.layers] == pytest.approx([0, 12.5, 25, 37.5])
+    assert [layer.transform.rotation for layer in imported.layers] == pytest.approx([0, -22.5, -45, -67.5])
+
+
+def test_clip_length_custom_property_sets_the_layer_duration() -> None:
+    html = _styled(
+        "#a{--clip-length: 1.5s} #b{--clip-length: 500ms} #c{--clip-length: 2} #d{--clip-length: nope}",
+        '<img id="a" src="a.png" data-at="1">'
+        '<img id="b" src="b.png" data-at="2" data-end="9">'
+        '<img id="c" src="c.png" data-at="3">'
+        '<img id="d" src="d.png" data-at="4" data-end="5">',
+    )
+    spans = {(layer.id, layer.start_f, layer.end_f) for layer in film_to_timeline(html).layers}
+    assert spans == {("a", 30, 75), ("b", 60, 75), ("c", 90, 150), ("d", 120, 150)}
+
+
+def test_fx_custom_properties_map_into_the_3d_transform() -> None:
+    html = _styled(
+        "#i{--fx-z: 250; --fx-rx: 15deg; --fx-ry: 0.5turn}",
+        '<img id="i" src="i.png" data-at="0" data-end="1" style="--fx-z: 100px">',
+    )
+    tr = film_to_timeline(html).layers[0].transform
+    assert (tr.z, tr.rotation_x, tr.rotation_y) == (pytest.approx(100.0), pytest.approx(15.0), pytest.approx(180.0))
+
+
+def test_malformed_fx_properties_are_ignored() -> None:
+    html = _styled(
+        "#i{--fx-z: wide; --fx-rx: 15px; --fx-ry: nope}", '<img id="i" src="i.png" data-at="0" data-end="1">'
+    )
+    tr = film_to_timeline(html).layers[0].transform
+    assert (tr.z, tr.rotation_x, tr.rotation_y) == (0.0, 0.0, 0.0)
+
+
+def test_unknown_or_malformed_animation_is_ignored() -> None:
+    html = _styled(
+        "@keyframes slide { 0% { left: 0px } 100% { left: 100px } }"
+        ".a{animation: ghost 1s linear} .b{animation: slide 0s linear} "
+        ".c{animation: 1s linear} .d{animation: slide nope linear}",
+        '<img id="a" class="a" src="a.png" data-at="0" data-end="1">'
+        '<img id="b" class="b" src="b.png" data-at="0" data-end="1">'
+        '<img id="c" class="c" src="c.png" data-at="0" data-end="1">'
+        '<img id="d" class="d" src="d.png" data-at="0" data-end="1">',
+    )
+    assert [layer.id for layer in film_to_timeline(html).layers] == ["a", "b", "c", "d"]
+
+
+def test_keyframes_without_an_animation_leave_the_import_unchanged() -> None:
+    body = '<section><img id="i" src="i.png" data-at="0" data-end="2" style="left: 32px"></section>'
+    plain = film_to_timeline(body)
+    with_keyframes = film_to_timeline("<style>@keyframes slide { 0% { left: 0px } 100% { left: 10px } }</style>" + body)
+    assert with_keyframes == plain
+
+
+def test_overrides_follow_a_split_animated_clip() -> None:
+    html = (
+        f'<meta name="viewport" content="width={W},height={H}">'
+        "<style>.a{animation: slide 2s linear infinite} "
+        "@keyframes slide { 0% { left: 0px } 100% { left: 640px } }</style>"
+        '<section><img id="i" class="a" src="i.png" data-at="0" data-end="2"></section>'
+        '<script id="overrides" type="application/json">'
+        '{"version": 1, "edits": {"i": {"transform": {"y": 0.75}}}}'
+        "</script>"
+    )
+    imported = film_to_timeline(html)
+    assert [layer.id for layer in imported.layers] == ["i_k0", "i_k1", "i_k2", "i_k3"]
+    assert all(layer.transform.y == pytest.approx(0.75) for layer in imported.layers)

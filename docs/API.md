@@ -840,7 +840,7 @@ Timeline Clip Gain
 
 Timeline Grade
 
-Validate a look/LUT and record it beside the timeline. Neither :class:`~vicp.core.schemas.Layer` nor :class:`~vicp.core.schemas.Timeline` has a metadata field, so the grade cannot be stored on the timeline itself: it comes back as ``grade`` and is recorded on the checkpoint timeline ``meta`` (the pipeline checkpoint's data) by the caller.
+Validate a look/LUT and store it on the timeline, where the render applies it. The LUT path lives in :attr:`~vicp.core.schemas.Timeline.grade`; the picture is graded with :func:`~vicp.core.color_grade.apply_lut` after it renders. Only the LUT is applied: ``brightness`` and ``contrast`` are validated and echoed back as editor metadata.
 
 **Request body** (required, `application/json`) - `GradeActionBody`
 

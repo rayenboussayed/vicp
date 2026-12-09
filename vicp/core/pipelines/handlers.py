@@ -3224,13 +3224,98 @@ def character_animation_assets_handler(cp: Checkpoint) -> StageResult:
     return StageResult(stage="assets", ok=True, data=cp.data)
 
 
+# One SVG per played rig frame is an inspection aid, not the deliverable: cap it.
+_MAX_RIG_FRAME_SVGS = 48
+
+
+def _rig_player(cp: Checkpoint, fps: int) -> Any:
+    """The SVG rig player for the checkpoint's artifacts, or ``None`` without a rig.
+
+    Poses and actions come from their artifacts when earlier stages recorded them;
+    otherwise they are derived from the scene plan (one action per scene span, the
+    pose library of the scenes' pose names) so a bare checkpoint still plays.
+    """
+    from vicp.core.action_timeline import Action, ActionTimeline
+    from vicp.core.action_timeline import from_dict as actions_from_dict
+    from vicp.core.pose_library import from_dict as poses_from_dict
+    from vicp.core.rig_plan import from_dict as rig_from_dict
+    from vicp.core.rig_player import RigPlayer
+
+    raw_rig = _mapping(cp.data.get("rig_plan")) or _mapping(cp.data.get("rig"))
+    if not raw_rig:
+        return None
+    scenes = [scene for scene in _items(_mapping(cp.data.get("scene_plan")).get("scenes")) if isinstance(scene, dict)]
+    pose_names = [name for scene in scenes if (name := _text(scene.get("action")))]
+    raw_poses = _mapping(cp.data.get("poses"))
+    try:
+        poses = poses_from_dict(raw_poses or _character_poses(cp, names=pose_names or None)[0])
+    except ValueError:
+        return None
+    raw_actions = _mapping(cp.data.get("actions"))
+    if _items(raw_actions.get("actions")):
+        actions = actions_from_dict(raw_actions)
+    else:
+        spans = [
+            Action(
+                pose=_text(scene.get("action"), "idle"),
+                start_f=max(0, _as_int(scene.get("start_f"))),
+                end_f=max(max(0, _as_int(scene.get("start_f"))) + 1, _as_int(scene.get("end_f"))),
+            )
+            for scene in scenes
+        ]
+        actions = ActionTimeline(
+            character_id=_character_id(cp),
+            actions=spans or [Action(pose="idle", start_f=0, end_f=max(1, fps))],
+            fps=fps,
+        )
+    width, height = _talk_target_size(cp)
+    return RigPlayer(rig_from_dict(raw_rig), poses, actions, width=width, height=height)
+
+
+def _write_rig_frames(cp: Checkpoint, out_dir: Path, fps: int) -> dict[str, Any]:
+    """Write one SVG per played rig frame (capped) under ``out_dir/rig_frames`` and summarise it.
+
+    Never raises: a missing rig, an unwritable directory or a failed file write is
+    reported in ``errors`` and the frames written so far are still listed.
+    """
+    from vicp.core.svg_scene import render
+
+    section: dict[str, Any] = {"count": 0, "total_frames": 0, "capped": False, "files": [], "errors": []}
+    player = _rig_player(cp, fps)
+    if player is None:
+        section["errors"].append("no rig artifacts to play")
+        return section
+    frames = player.frames()
+    section["total_frames"] = len(frames)
+    selected = frames[:_MAX_RIG_FRAME_SVGS]
+    section["capped"] = len(frames) > len(selected)
+    target = out_dir / "rig_frames"
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        section["errors"].append(f"rig frames not written: {exc}")
+        return section
+    for frame in selected:
+        path = target / f"frame_{frame.index:04d}.svg"
+        try:
+            path.write_text(render(frame.svg), encoding="utf-8")
+        except OSError as exc:
+            section["errors"].append(f"rig frame {frame.index} not written: {exc}")
+            break
+        section["files"].append(str(path))
+    section["count"] = len(section["files"])
+    return section
+
+
 def character_animation_compose_handler(cp: Checkpoint) -> StageResult:
     """Build keyframed transform tracks per scene and render only when ``out_dir`` is given.
 
     Each scene becomes a :class:`vicp.core.transform_anim.TransformTrack` (fade in, a
     small rise and a settling rotation), sampled at four times and converted into
-    Timeline layer keyframes. Without ``out_dir`` the tracks and the Timeline are the
-    deliverable and the stage reports an explicit dry run.
+    Timeline layer keyframes. With ``out_dir`` the pose frames are also played by the
+    SVG rig player and written as one SVG per frame (capped, recorded as
+    ``rig_frames``); without it the tracks and the Timeline are the deliverable and
+    the stage reports an explicit dry run.
     """
     from vicp.core import transform_anim
     from vicp.core.schemas import GradientSource, Keyframe, Layer, TextSource, Timeline
@@ -3328,6 +3413,7 @@ def character_animation_compose_handler(cp: Checkpoint) -> StageResult:
             message="no media rendered: dry-run character animation (no out_dir)",
             data=cp.data,
         )
+    compose["rig_frames"] = _write_rig_frames(cp, Path(str(raw_out)), fps)
     return _render_timeline(cp, timeline, {}, stage="compose", section=compose, output_name="character_animation.mp4")
 
 

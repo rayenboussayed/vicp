@@ -266,6 +266,17 @@ def render_video(spec: RenderSpec, start: int, end: int, work: Path, progress: P
     return video, len(segments)
 
 
+def _grade_output(ungraded: Path, lut_path: str, out: Path) -> None:
+    """Apply the timeline's LUT to an encoded video; a failure raises instead of shipping it ungraded."""
+    from ..color_grade import apply_lut
+
+    result = apply_lut(ungraded, lut_path, out)
+    if not result.get("ok"):
+        out.unlink(missing_ok=True)  # never leave a half-written file where a finished video is expected
+        detail = result.get("error") or str(result.get("stderr") or "").strip()[-500:] or "unknown ffmpeg error"
+        raise RuntimeError(f"grade failed for LUT {lut_path!r}: {detail}")
+
+
 def render(spec: RenderSpec, out: Path, progress: Progress) -> dict[str, Any]:
     spec = effective_spec(spec)  # a draft renders half size at the fastest settings
     tl = Timeline.model_validate_json(spec.timeline_json)
@@ -284,7 +295,15 @@ def render(spec: RenderSpec, out: Path, progress: Progress) -> dict[str, Any]:
     ffmpeg.write_wav(spec.ffmpeg, wav, full[round(start / tl.fps * audio.SR) :])
     progress(0.95, "loudness and mux")
     target = spec.loudness_lufs if tl.loudness_lufs is None else tl.loudness_lufs
-    ffmpeg.mux(spec.ffmpeg, video, wav, out, duration, target, normalize=not spec.draft)
+    grade = tl.grade
+    if grade is None:
+        ffmpeg.mux(spec.ffmpeg, video, wav, out, duration, target, normalize=not spec.draft)
+    else:
+        # Encode first, then grade the encoded picture with the LUT stored on the timeline.
+        ungraded = work / "ungraded.mp4"
+        ffmpeg.mux(spec.ffmpeg, video, wav, ungraded, duration, target, normalize=not spec.draft)
+        progress(0.97, "applying grade")
+        _grade_output(ungraded, grade, out)
     return {
         "frames": total,
         "duration_s": round(duration, 3),
@@ -295,6 +314,7 @@ def render(spec: RenderSpec, out: Path, progress: Progress) -> dict[str, Any]:
         "render_s": round(render_s, 2),
         "frames_per_s": round(total / render_s, 1),
         "realtime_x": round(duration / render_s, 2),
+        "graded": grade is not None,
     }
 
 

@@ -2782,11 +2782,23 @@ def test_timeline_grade_action_validates_the_lut_and_records_it(client: TestClie
         "brightness": 1.2,
         "contrast": 0.9,
         "layer_id": "a",
-        "stored": "checkpoint_timeline_meta",
+        "stored": "timeline",
     }
-    # The timeline is returned unchanged: no schema field holds a grade.
+    # The grade lives on the timeline itself, so the render path can read it back.
+    assert data["timeline"]["grade"] == str(lut)
+    echoed = client.post("/api/edit/timeline/summary", json={"timeline": data["timeline"]})
+    assert echoed.status_code == 200
+    assert echoed.json()["timeline"]["grade"] == str(lut)
     assert [layer["id"] for layer in data["timeline"]["layers"]] == ["a", "b", "c"]
     assert data["duration_f"] == 90
+
+
+def test_timeline_grade_must_point_at_an_existing_lut(client: TestClient, tmp_path: Path) -> None:
+    tl = _edit_timeline()
+    tl["grade"] = str(tmp_path / "gone.cube")
+    r = client.post("/api/edit/timeline/summary", json={"timeline": tl})
+    assert r.status_code == 422
+    assert "LUT file not found" in r.json()["detail"]
 
 
 def test_timeline_grade_rejects_bad_input(client: TestClient, tmp_path: Path) -> None:

@@ -95,9 +95,7 @@ def _apply_timeline_edit(timeline: dict[str, Any], edit: Callable[[Timeline], Ti
 
 @router.post("/timeline/summary")
 def timeline_summary(body: TimelineBody) -> dict[str, Any]:
-    from ...core.schemas import Timeline
-
-    return _edit_result(Timeline.model_validate(body.timeline))
+    return _apply_timeline_edit(body.timeline, lambda tl: tl)
 
 
 class TrimBody(BaseModel):
@@ -250,29 +248,31 @@ class GradeActionBody(BaseModel):
 
 @router.post("/timeline/grade")
 def timeline_grade(body: GradeActionBody) -> dict[str, Any]:
-    """Validate a look/LUT and record it beside the timeline.
+    """Validate a look/LUT and store it on the timeline, where the render applies it.
 
-    Neither :class:`~vicp.core.schemas.Layer` nor
-    :class:`~vicp.core.schemas.Timeline` has a metadata field, so the grade cannot be
-    stored on the timeline itself: it comes back as ``grade`` and is recorded on the
-    checkpoint timeline ``meta`` (the pipeline checkpoint's data) by the caller.
+    The LUT path lives in :attr:`~vicp.core.schemas.Timeline.grade`; the picture is
+    graded with :func:`~vicp.core.color_grade.apply_lut` after it renders. Only the
+    LUT is applied: ``brightness`` and ``contrast`` are validated and echoed back as
+    editor metadata.
     """
-    result = _apply_timeline_edit(body.timeline, lambda tl: tl)
-    if body.layer_id is not None and not any(layer["id"] == body.layer_id for layer in result["layers"]):
-        raise HTTPException(status_code=404, detail=f"layer {body.layer_id!r} not found")
+    from ...core.timeline_edit import set_grade
+
     try:
         lut = load_cube(body.lut_path)
     except (OSError, ValueError):  # an unreadable path or an embedded NUL byte is an invalid LUT too
         lut = None
     if lut is None:
         raise HTTPException(status_code=404, detail=f"invalid lut {body.lut_path!r}")
+    result = _apply_timeline_edit(body.timeline, lambda tl: set_grade(tl, body.lut_path))
+    if body.layer_id is not None and not any(layer["id"] == body.layer_id for layer in result["layers"]):
+        raise HTTPException(status_code=404, detail=f"layer {body.layer_id!r} not found")
     result["grade"] = {
         "lut_path": body.lut_path,
         "lut_size": lut["size"],
         "brightness": body.brightness,
         "contrast": body.contrast,
         "layer_id": body.layer_id,
-        "stored": "checkpoint_timeline_meta",
+        "stored": "timeline",
     }
     return result
 

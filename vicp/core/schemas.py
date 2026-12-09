@@ -8,6 +8,7 @@ frame index, so a render is reproducible and verifiable frame by frame.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -354,11 +355,18 @@ class Timeline(Strict):
         default_factory=list, description="Explicit scene ranges; empty derives them from layer activity"
     )
     loudness_lufs: float | None = Field(None, ge=-40, le=-5, description="Default: the server's runtime setting")
+    grade: str | None = Field(
+        None,
+        max_length=400,
+        description="LUT file (.cube/.ctf/.clf) the render applies to the picture; the file must exist when set",
+    )
 
     @model_validator(mode="after")
     def _check(self) -> Timeline:
         if self.width % 2 or self.height % 2:
             raise ValueError("width and height must be even (yuv420p)")
+        if self.grade is not None and not Path(self.grade).is_file():
+            raise ValueError(f"grade: LUT file not found: {self.grade}")
         ids = [layer.id for layer in self.layers]
         if len(ids) != len(set(ids)):
             raise ValueError("layer ids must be unique")

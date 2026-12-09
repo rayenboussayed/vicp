@@ -376,6 +376,46 @@ def test_lint_rules() -> None:
     assert lint_timeline(tall) == []
 
 
+def _invert_cube(path: Path) -> Path:
+    """A 2x2x2 inverting LUT, written red index fastest as .cube expects."""
+    rows = "\n".join(f"{1 - r} {1 - g} {1 - b}" for b in (0, 1) for g in (0, 1) for r in (0, 1))
+    path.write_text(f"LUT_3D_SIZE 2\n{rows}\n", encoding="utf-8")
+    return path
+
+
+def _mean_gray(png: bytes) -> float:
+    data = Image.open(io.BytesIO(png)).convert("L").tobytes()
+    return sum(data) / len(data)
+
+
+async def test_render_applies_the_timeline_grade(svc: Service, tmp_path: Path) -> None:
+    lut = _invert_cube(tmp_path / "invert.cube")
+    s = svc.create_session("grade")
+    plain = _text_timeline()
+    svc.save_timeline(s.id, "plain", plain)
+    svc.save_timeline(s.id, "graded", plain.model_copy(update={"grade": str(lut)}))
+    plain_job = await done(svc, svc.render(s.id, "plain", "plain", 0, None))
+    graded_job = await done(svc, svc.render(s.id, "graded", "graded", 0, None))
+    assert plain_job.status is JobStatus.DONE and graded_job.status is JobStatus.DONE, graded_job.error
+    assert plain_job.result["graded"] is False
+    assert graded_job.result["graded"] is True
+    assert graded_job.result["sha256"] != plain_job.result["sha256"]
+    # The picture really changed: the inverted frame of the dark timeline is far brighter.
+    plain_frame = _mean_gray(svc.inspect_frame(s.id, "plain.mp4", 0, None))
+    graded_frame = _mean_gray(svc.inspect_frame(s.id, "graded.mp4", 0, None))
+    assert graded_frame > plain_frame + 100
+
+
+async def test_render_grade_failure_fails_the_job(svc: Service, tmp_path: Path) -> None:
+    bad = tmp_path / "bad.cube"
+    bad.write_text("not a lut", encoding="utf-8")
+    s = svc.create_session("bad-grade")
+    svc.save_timeline(s.id, "main", _text_timeline().model_copy(update={"grade": str(bad)}))
+    job = await done(svc, svc.render(s.id, "main", "out", 0, None))
+    assert job.status is JobStatus.FAILED
+    assert "grade failed" in (job.error or "")
+
+
 async def test_render_sfx_effects_and_captions_jobs(svc: Service, media: dict[str, Path]) -> None:
     s = svc.create_session("jobs")
     svc.import_asset(s.id, "tone.wav", data_base64=b64(media["tone"]))
@@ -550,3 +590,14 @@ async def test_health_helpers_are_pure(svc: Service) -> None:
     assert service_mod.summarize_job_statuses([]) == {}
     engines = service_mod.engine_availability(svc.settings)
     assert set(engines) == {"faster_whisper", "coqui_tts", "torch", "pyo", "blender", "raqm", "ffmpeg"}
+
+
+async def test_color_grade_ingests_the_graded_output(svc: Service, media: dict[str, Path], tmp_path: Path) -> None:
+    """Regression: the graded file must be stored with its real container suffix, not a kind name."""
+    lut = _invert_cube(tmp_path / "invert.cube")
+    s = svc.create_session("color-grade")
+    svc.import_asset(s.id, "clip.mp4", data_base64=b64(media["clip"]))
+    result = svc.color_grade(s.id, "clip.mp4", str(lut), "graded.mp4")
+    assert result["ok"] is True, result
+    assert result["asset"].endswith(".mp4")
+    assert result["sha256"]

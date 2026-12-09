@@ -9,6 +9,8 @@ renderer that emits a film.html from a Timeline.
 
 from __future__ import annotations
 
+import bisect
+import itertools
 import json
 import math
 import re
@@ -212,12 +214,64 @@ def _clip_source(clip: Clip) -> Source:
 # A film's <style> block is interpreted with a deliberately small CSS subset: simple
 # compound selectors and the placement/look declarations the Timeline can represent.
 # Only these declarations are kept; everything else in the stylesheet is dropped.
-_SUPPORTED_CSS = frozenset({"left", "top", "width", "height", "transform", "opacity", "display"})
+_SUPPORTED_CSS = frozenset(
+    {
+        "left",
+        "top",
+        "width",
+        "height",
+        "transform",
+        "opacity",
+        "display",
+        # animation on clip time (OpenFilm #6) and the custom properties of #6/#7
+        "animation",
+        "animation-name",
+        "animation-duration",
+        "--clip-length",
+        "--fx-z",
+        "--fx-rx",
+        "--fx-ry",
+    }
+)
+# Properties a @keyframes block may animate: the ones the Timeline transform carries.
+_ANIMATABLE_CSS = frozenset({"left", "top", "width", "height", "transform", "opacity"})
+# Tokens of the `animation` shorthand that are not the animation name.
+_ANIMATION_KEYWORDS = frozenset(
+    {
+        "linear",
+        "ease",
+        "ease-in",
+        "ease-out",
+        "ease-in-out",
+        "step-start",
+        "step-end",
+        "infinite",
+        "normal",
+        "reverse",
+        "alternate",
+        "alternate-reverse",
+        "forwards",
+        "backwards",
+        "both",
+        "none",
+        "running",
+        "paused",
+    }
+)
 _SIMPLE_SELECTOR_RE = re.compile(r"[.#]?[A-Za-z_-][\w-]*|\*")
 _TRANSFORM_FN_RE = re.compile(r"(translate[XY]?|rotate|scale[XY]?)\s*\(([^)]*)\)", re.I)
 _ANGLE_RE = re.compile(r"^(-?\d+(?:\.\d+)?)(deg|rad|turn)?$", re.I)
 _IMPORTANT_RE = re.compile(r"!\s*important\s*$", re.I)
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
+_KEYFRAMES_HEADER_RE = re.compile(r"@keyframes\s+([^\s{]+)\s*\{", re.I)
+# One keyframe block: keyframe blocks never nest, so anything up to the next brace pair.
+_KEYFRAME_BLOCK_RE = re.compile(r"([^{}]*)\{([^{}]*)\}")
+_PERCENT_RE = re.compile(r"^(\d+(?:\.\d+)?)%$")
+_CSS_TIME_RE = re.compile(r"^(\d+(?:\.\d+)?)(ms|s)?$", re.I)
+# A Timeline layer has one static transform, so an animation is approximated by
+# splitting the layer into at most this many segments of at least _SEGMENT_SECONDS.
+_MAX_ANIMATION_SEGMENTS = 8
+_SEGMENT_SECONDS = 0.5
 
 
 @dataclass
@@ -309,10 +363,13 @@ def parse_css_rules(css: str) -> list[CssRule]:
 
     Supported selectors are compound selectors built from tag names, ``.class`` and
     ``#id`` (``.clip``, ``#hero``, ``video``, ``.clip.text``); descendant combinators,
-    pseudo-classes, attribute selectors and at-rules are not interpreted and are
-    skipped. Supported declarations are ``left``/``top``/``width``/``height``,
-    ``transform`` (translate/rotate/scale functions only), ``opacity`` and ``display``
-    (only ``display:none`` changes anything); every other declaration is dropped.
+    pseudo-classes, attribute selectors and at-rules (``@keyframes`` included - see
+    :func:`parse_css_keyframes`) are not interpreted and are skipped. Supported
+    declarations are ``left``/``top``/``width``/``height``, ``transform``
+    (translate/rotate/scale functions only), ``opacity``, ``display`` (only
+    ``display:none`` changes anything), the ``animation``/``animation-name``/
+    ``animation-duration`` trio and the ``--clip-length``/``--fx-z``/``--fx-rx``/
+    ``--fx-ry`` custom properties; every other declaration is dropped.
     ``!important`` is stripped and ignored, and malformed CSS is skipped, never raised.
     """
     rules: list[CssRule] = []
@@ -327,6 +384,82 @@ def parse_css_rules(css: str) -> list[CssRule]:
                 continue
             rules.append(CssRule(selector=selector, properties=dict(properties), specificity=_specificity(parts)))
     return rules
+
+
+def _brace_block(text: str, open_index: int) -> int | None:
+    """Index of the ``}`` matching ``text[open_index] == '{'`` (None when the block is unclosed)."""
+    depth = 0
+    for index in range(open_index, len(text)):
+        if text[index] == "{":
+            depth += 1
+        elif text[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return index
+    return None
+
+
+def _keyframe_offsets(prelude: str) -> list[float]:
+    """The percentages of a keyframe selector (``from`` = 0, ``to`` = 100, clamped to 0..100)."""
+    offsets: list[float] = []
+    for part in prelude.split(","):
+        piece = part.strip().lower()
+        if piece == "from":
+            offsets.append(0.0)
+        elif piece == "to":
+            offsets.append(100.0)
+        else:
+            match = _PERCENT_RE.match(piece)
+            if match is not None:
+                offsets.append(max(0.0, min(100.0, float(match.group(1)))))
+    return offsets
+
+
+def _keyframe_entries(body: str) -> list[tuple[float, dict[str, str]]]:
+    """``(offset, declarations)`` pairs of one @keyframes body, sorted by offset.
+
+    A selector list (``0%, 100%``) shares its declarations, a repeated offset merges
+    (the later block wins property by property), and a malformed block is skipped.
+    """
+    merged: dict[float, dict[str, str]] = {}
+    for match in _KEYFRAME_BLOCK_RE.finditer(body):
+        declarations = {
+            name: value for name, value in _css_declarations(match.group(2)).items() if name in _ANIMATABLE_CSS
+        }
+        offsets = _keyframe_offsets(match.group(1))
+        if not declarations or not offsets:
+            continue
+        for offset in offsets:
+            merged.setdefault(offset, {}).update(declarations)
+    return sorted(merged.items())
+
+
+def parse_css_keyframes(css: str) -> dict[str, list[tuple[float, dict[str, str]]]]:
+    """Parse the ``@keyframes`` blocks of a film's ``<style>`` block.
+
+    Each block becomes ``name -> [(offset %, declarations), ...]`` sorted by offset, with
+    ``from``/``to`` read as 0/100 and selector lists sharing their declarations. Only the
+    animatable properties (:data:`_ANIMATABLE_CSS`) are kept. Malformed CSS is skipped,
+    never raised: a block with no name, no usable offsets, an unclosed brace or junk in
+    place of a keyframe selector contributes nothing, and a later block with the same
+    name replaces an earlier one.
+    """
+    cleaned = _CSS_COMMENT_RE.sub("", css)
+    keyframes: dict[str, list[tuple[float, dict[str, str]]]] = {}
+    pos = 0
+    while True:
+        match = _KEYFRAMES_HEADER_RE.search(cleaned, pos)
+        if match is None:
+            return keyframes
+        open_index = match.end() - 1
+        close_index = _brace_block(cleaned, open_index)
+        if close_index is None:
+            return keyframes
+        entries = _keyframe_entries(cleaned[open_index + 1 : close_index])
+        name = match.group(1).strip("\"'")
+        if entries and name:
+            keyframes[name] = entries
+        pos = close_index + 1
 
 
 def _rule_matches(rule: CssRule, clip: Clip) -> bool:
@@ -454,6 +587,199 @@ def _clip_transform(clip: Clip, width: int, height: int, declarations: dict[str,
     )
 
 
+@dataclass(frozen=True)
+class CssAnimation:
+    """One clip's resolved CSS animation: ``animation: <name> <duration>s ... [infinite]``.
+
+    ``duration_s`` is the animation's own length, not the clip's; ``infinite`` repeats it
+    for the whole clip while a finite one ends and leaves the base values.
+    """
+
+    name: str
+    duration_s: float
+    infinite: bool
+
+
+def _css_seconds(raw: str | None) -> float | None:
+    """A CSS time as seconds (``1.5s``, ``500ms``; a bare number is read as seconds)."""
+    if raw is None:
+        return None
+    match = _CSS_TIME_RE.match(raw.strip())
+    if match is None:
+        return None
+    value = float(match.group(1))
+    if (match.group(2) or "").lower() == "ms":
+        value /= 1000.0
+    return value if math.isfinite(value) else None
+
+
+def _clip_animation(declarations: dict[str, str]) -> CssAnimation | None:
+    """The animation a clip's cascaded declarations ask for, or None when there is none usable.
+
+    The ``animation`` shorthand takes its first time as the duration and a ``infinite``
+    token as the iteration count; timing functions, delays and the other keywords are
+    ignored, as is anything after the first comma (one animation per clip). The
+    ``animation-name``/``animation-duration`` longhands then win over the shorthand
+    regardless of their order inside a block, because the cascade keeps no order there.
+    """
+    name: str | None = None
+    duration: float | None = None
+    infinite = False
+    shorthand = declarations.get("animation")
+    if shorthand:
+        for token in shorthand.split(",")[0].split():
+            seconds = _css_seconds(token)
+            if seconds is not None and duration is None:
+                duration = seconds
+                continue
+            lowered = token.lower()
+            if lowered == "infinite":
+                infinite = True
+                continue
+            if lowered in _ANIMATION_KEYWORDS or "(" in token:
+                continue
+            if name is None:
+                name = token
+    if "animation-name" in declarations:
+        name = declarations["animation-name"].split(",")[0].strip() or None
+    if "animation-duration" in declarations:
+        duration = _css_seconds(declarations["animation-duration"].split(",")[0])
+    if name is None or name.lower() == "none" or duration is None or duration <= 0:
+        return None
+    return CssAnimation(name=name, duration_s=duration, infinite=infinite)
+
+
+def _clip_length(declarations: dict[str, str]) -> float | None:
+    """The layer duration a clip's ``--clip-length`` custom property asks for (seconds)."""
+    seconds = _css_seconds(declarations.get("--clip-length"))
+    return seconds if seconds is not None and seconds > 0 else None
+
+
+def _fx_transform(transform: Transform, declarations: dict[str, str]) -> Transform:
+    """Apply the ``--fx-z/rx/ry`` custom properties to a transform (3D CSS pictures, #7).
+
+    ``--fx-z`` is a depth in px, ``--fx-rx``/``--fx-ry`` are angles; a malformed value is
+    ignored and the transform field stays as it was.
+    """
+    patch: dict[str, float] = {}
+    depth = css_px(declarations.get("--fx-z"))
+    if depth is not None:
+        patch["z"] = depth
+    rx = _angle_deg(declarations["--fx-rx"]) if "--fx-rx" in declarations else None
+    if rx is not None:
+        patch["rotation_x"] = rx
+    ry = _angle_deg(declarations["--fx-ry"]) if "--fx-ry" in declarations else None
+    if ry is not None:
+        patch["rotation_y"] = ry
+    return transform.model_copy(update=patch) if patch else transform
+
+
+def _layer_transform(clip: Clip, width: int, height: int, declarations: dict[str, str]) -> Transform:
+    """The layer transform of a clip: its CSS box plus the ``--fx-*`` 3D custom properties."""
+    return _fx_transform(_clip_transform(clip, width, height, declarations), declarations)
+
+
+# An interpolated CSS value as a tuple: (length,) or (opacity,) for scalars,
+# (dx, dy, rotate, scale) for a transform, so one lerp interpolates any of them.
+_KeyValue = tuple[float, ...]
+
+
+def _property_value(prop: str, raw: str) -> _KeyValue | None:
+    """The interpolatable value of one animatable declaration (None when malformed)."""
+    if prop == "transform":
+        return _css_transform(raw) if _TRANSFORM_FN_RE.search(raw) or raw.strip().lower() == "none" else None
+    if prop == "opacity":
+        value = _css_number(raw)
+        return None if value is None else (max(0.0, min(1.0, value)),)
+    length = css_px(raw)
+    return None if length is None else (length,)
+
+
+def _keyframe_track(
+    frames: list[tuple[float, dict[str, str]]], prop: str, base: str | None
+) -> list[tuple[float, _KeyValue]] | None:
+    """A property's interpolation track over one animation (None when no keyframe sets it).
+
+    Like CSS, a missing 0%/100% keyframe is filled from the underlying value; when the
+    clip has no base declaration for the property the nearest keyframe value stands in
+    (an ``auto`` length cannot be interpolated honestly).
+    """
+    points: list[tuple[float, _KeyValue]] = []
+    for offset, declarations in frames:
+        raw = declarations.get(prop)
+        if raw is None:
+            continue
+        value = _property_value(prop, raw)
+        if value is not None:
+            points.append((offset, value))
+    if not points:
+        return None
+    base_value = _property_value(prop, base) if base is not None else None
+    if points[0][0] > 0:
+        points.insert(0, (0.0, base_value if base_value is not None else points[0][1]))
+    if points[-1][0] < 100:
+        points.append((100.0, base_value if base_value is not None else points[-1][1]))
+    return points
+
+
+def _lerp(start: _KeyValue, end: _KeyValue, t: float) -> _KeyValue:
+    """Linear interpolation between two keyframe values of the same kind."""
+    return tuple(a + (b - a) * t for a, b in zip(start, end, strict=True))
+
+
+def _track_value(points: list[tuple[float, _KeyValue]], progress: float) -> _KeyValue:
+    """The track's value at ``progress`` percent: the ends hold, segments interpolate.
+
+    Offsets are distinct and the track covers 0..100 (``_keyframe_track`` fills the
+    ends), so the segment around ``progress`` always exists.
+    """
+    offsets = [offset for offset, _ in points]
+    index = bisect.bisect_left(offsets, progress)
+    if index == 0:
+        return points[0][1]
+    index = min(index, len(points) - 1)
+    (p0, v0), (p1, v1) = points[index - 1], points[index]
+    return _lerp(v0, v1, (progress - p0) / (p1 - p0))
+
+
+def _format_property(prop: str, value: _KeyValue) -> str:
+    """A sampled value back as CSS text the rest of the importer parses the same way."""
+    if prop == "transform":
+        dx, dy, rotation, scale = value
+        return f"translate({dx:g}px, {dy:g}px) rotate({rotation:g}deg) scale({scale:g})"
+    scalar = value[0]
+    return f"{scalar:g}" if prop == "opacity" else f"{scalar:g}px"
+
+
+def _animated_declarations(
+    declarations: dict[str, str],
+    keyframes: dict[str, list[tuple[float, dict[str, str]]]],
+    animation: CssAnimation,
+    local_s: float,
+) -> dict[str, str]:
+    """The clip's declarations with the animation sampled at ``local_s`` seconds.
+
+    An infinite animation wraps at its duration; a finite one applies no fill mode, so
+    after it ends the base declarations come back (CSS's default). Before it starts the
+    time is clamped to zero, and an unknown animation name changes nothing.
+    """
+    frames = keyframes.get(animation.name)
+    if not frames:
+        return dict(declarations)
+    time_s = max(0.0, local_s)
+    if animation.infinite:
+        time_s %= animation.duration_s
+    elif time_s >= animation.duration_s:
+        return dict(declarations)
+    progress = 100.0 * time_s / animation.duration_s
+    sampled = dict(declarations)
+    for prop in _ANIMATABLE_CSS:
+        points = _keyframe_track(frames, prop, declarations.get(prop))
+        if points is not None:
+            sampled[prop] = _format_property(prop, _track_value(points, progress))
+    return sampled
+
+
 def _clip_span(clip: Clip, later: list[Clip], film_end: float) -> tuple[float, float]:
     """A clip's (start, end) in seconds: its data-end, else the next start, else the film's end."""
     start = max(0.0, clip.at)
@@ -509,14 +835,37 @@ def _caption_layers(film: Film, rate: int, seen: dict[str, int], z: int) -> list
     return layers
 
 
+def _segment_bounds(start_f: int, end_f: int, count: int) -> list[tuple[int, int]]:
+    """Even frame ranges covering ``[start_f, end_f)`` in at most ``count`` non-empty pieces."""
+    span = end_f - start_f
+    count = max(1, min(count, span))
+    edges = sorted({start_f + round(index * span / count) for index in range(count + 1)})
+    return list(itertools.pairwise(edges))
+
+
+def _sampled_transform(
+    clip: Clip,
+    width: int,
+    height: int,
+    declarations: dict[str, str],
+    keyframes: dict[str, list[tuple[float, dict[str, str]]]],
+    animation: CssAnimation | None,
+    local_s: float,
+) -> Transform:
+    """A clip's layer transform at one local time, with its CSS animation sampled when present."""
+    sampled = declarations if animation is None else _animated_declarations(declarations, keyframes, animation, local_s)
+    return _layer_transform(clip, width, height, sampled)
+
+
 def film_to_timeline(html: str, *, fps: int = 30) -> Timeline:
     """Import a film.html document into a Timeline.
 
     Each parsed clip becomes one layer: its id is the clip's id (suffixed on duplicates), its
     span is the clip's ``data-at``/``data-end`` (falling back to the next clip's start, then the
-    film's duration), and its source follows the element tag - video, image, audio, page
-    (iframe) or text (a timed div). The CSS box becomes the layer transform as fractions of the
-    film's viewport; the anchor is the box's top-left corner.
+    film's duration, and overridden by a ``--clip-length`` custom property), and its source
+    follows the element tag - video, image, audio, page (iframe) or text (a timed div). The CSS
+    box becomes the layer transform as fractions of the film's viewport; the anchor is the
+    box's top-left corner.
 
     The document's ``<style>`` block is interpreted with the subset of
     :func:`parse_css_rules`: matching rules cascade onto every clip (inline style beats class
@@ -524,11 +873,21 @@ def film_to_timeline(html: str, *, fps: int = 30) -> Timeline:
     place it, ``transform`` maps translate/rotate/scale, ``opacity`` multiplies the layer
     opacity, and a clip whose winning ``display`` is ``none`` is skipped.
 
+    ``@keyframes`` blocks (:func:`parse_css_keyframes`) are applied through a clip's
+    ``animation``/``animation-name``/``animation-duration`` declarations, sampled at the
+    clip's local time. A layer carries one static transform, so an animation is approximated
+    honestly rather than exactly: the clip is sampled at its start and midpoint, and only when
+    those differ is it split into ``N = min(8, max(2, round(duration / 0.5 s)))`` contiguous
+    segments, each showing the animation at its first frame with the id ``<id>_k<i>``. An
+    infinite animation wraps at its duration; a finite one leaves the base values after it
+    ends (CSS's default fill mode). The ``--fx-z/rx/ry`` custom properties land on the
+    transform's 3D ``z``/``rotation_x``/``rotation_y`` fields.
+
     Caption tracks (``<track kind="captions">``, inside a clip or standalone) add one text
     layer per VTT cue, on top of the clip layers; a missing or unreadable VTT file is skipped.
     The document's ``overrides`` block is applied to the imported layers last (text, transform,
     fade, volume, split), so hand edits survive the import; entries for unknown clip ids are
-    ignored.
+    ignored, and an entry for a clip that was split applies to every segment.
 
     Args:
         html: The film.html document.
@@ -543,8 +902,10 @@ def film_to_timeline(html: str, *, fps: int = 30) -> Timeline:
     width, height = _frame_size(film.width), _frame_size(film.height)
     film_end = film.duration()
     rules = parse_css_rules(film.styles)
+    keyframes = parse_css_keyframes(film.styles)
     layers: list[Layer] = []
     seen: dict[str, int] = {}
+    split_ids: dict[str, list[str]] = {}
     for track in film.tracks:
         # Hidden clips are dropped before timing, so a visible clip's fallback end skips them.
         visible: list[tuple[Clip, dict[str, str]]] = []
@@ -555,24 +916,47 @@ def film_to_timeline(html: str, *, fps: int = 30) -> Timeline:
         for index, (clip, declarations) in enumerate(visible):
             later = [other for other, _ in visible[index + 1 :]]
             start_s, end_s = _clip_span(clip, later, film_end)
+            length_s = _clip_length(declarations)
+            if length_s is not None:
+                end_s = start_s + length_s
             start_f = max(0, round(start_s * rate))
             end_f = max(start_f + 1, round(end_s * rate))
-            layers.append(
-                Layer(
-                    id=_unique_id(clip.clip_id or f"clip-{len(layers)}", seen),
-                    start_f=start_f,
-                    end_f=end_f,
-                    z=len(layers),
-                    source=_clip_source(clip),
-                    transform=_clip_transform(clip, width, height, declarations),
-                )
+            base_id = _unique_id(clip.clip_id or f"clip-{len(layers)}", seen)
+            source = _clip_source(clip)
+            animation = _clip_animation(declarations)
+            start = _sampled_transform(clip, width, height, declarations, keyframes, animation, 0.0)
+            midpoint = _sampled_transform(
+                clip, width, height, declarations, keyframes, animation, (end_f - start_f) / (2 * rate)
             )
+            if animation is None or start == midpoint:
+                layers.append(
+                    Layer(id=base_id, start_f=start_f, end_f=end_f, z=len(layers), source=source, transform=start)
+                )
+                continue
+            count = min(_MAX_ANIMATION_SEGMENTS, max(2, round((end_f - start_f) / rate / _SEGMENT_SECONDS)))
+            segment_ids: list[str] = []
+            for k, (seg_start, seg_end) in enumerate(_segment_bounds(start_f, end_f, count)):
+                seg_id = _unique_id(f"{base_id[:60]}_k{k}", seen)
+                segment_ids.append(seg_id)
+                transform = _sampled_transform(
+                    clip, width, height, declarations, keyframes, animation, (seg_start - start_f) / rate
+                )
+                layers.append(
+                    Layer(
+                        id=seg_id, start_f=seg_start, end_f=seg_end, z=len(layers), source=source, transform=transform
+                    )
+                )
+            split_ids[base_id] = segment_ids
     layers.extend(_caption_layers(film, rate, seen, len(layers)))
     duration_f = max(1, max((layer.end_f for layer in layers), default=0))
     timeline = Timeline(fps=rate, width=width, height=height, duration_f=duration_f, layers=layers)
     edits = extract_overrides(html).get("edits")
     if isinstance(edits, dict) and edits:
-        timeline = _apply_timeline_overrides(timeline, edits)
+        expanded = dict(edits)
+        for base_id in split_ids.keys() & edits.keys():
+            for segment_id in split_ids[base_id]:
+                expanded.setdefault(segment_id, edits[base_id])
+        timeline = _apply_timeline_overrides(timeline, expanded)
     return timeline
 
 
