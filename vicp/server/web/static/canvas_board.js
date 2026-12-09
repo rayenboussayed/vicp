@@ -1,6 +1,6 @@
 /* Canvas planning board: draggable nodes, port-to-port wires, a node palette,
-   composition validation, per-node version snapshots, groups and a dry-run
-   generate action. Vanilla JS, no build step.
+   composition validation, per-node version snapshots, groups and a generate
+   action that renders text/number/data nodes to a PNG. Vanilla JS, no build step.
 
    The board lives in localStorage (positions, wires, text, in/out frames) and the
    Save button also writes a snapshot through the editors autosave endpoint.
@@ -36,6 +36,7 @@
   const detailsKind = document.getElementById("node-details-kind");
   const detailsVersions = document.getElementById("node-details-versions");
   const detailsAsset = document.getElementById("node-details-asset");
+  const detailsImage = document.getElementById("node-details-image");
   const detailsStatus = document.getElementById("node-details-status");
   const versionsDrawer = document.getElementById("versions-drawer");
   const versionsClose = document.getElementById("versions-close");
@@ -519,13 +520,30 @@
     return response.json();
   }
 
-  function showDetails(node, asset, message) {
+  // Only a PNG data URI from the generate endpoint ever reaches the <img>; anything else is dropped.
+  function pngDataUri(value) {
+    return typeof value === "string" && value.startsWith("data:image/png;base64,") ? value : "";
+  }
+
+  function showDetails(node, asset, message, imageUri = null) {
     if (detailsEmpty) detailsEmpty.hidden = true;
     if (detailsBody) detailsBody.hidden = false;
     if (detailsId) detailsId.textContent = node.id;
     if (detailsKind) detailsKind.textContent = node.kind;
     if (detailsVersions) detailsVersions.textContent = String(versionCounts.get(node.id) || 0);
     if (detailsAsset && (asset || detailsNodeId !== node.id)) detailsAsset.textContent = asset || "–";
+    if (detailsImage) {
+      const uri = pngDataUri(imageUri);
+      if (uri) {
+        detailsImage.src = uri;
+        detailsImage.alt = `Generated ${node.kind} asset for node ${node.id}`;
+        detailsImage.hidden = false;
+      } else if (imageUri === "" || detailsNodeId !== node.id) {
+        detailsImage.hidden = true;
+        detailsImage.removeAttribute("src");
+        detailsImage.alt = "";
+      }
+    }
     if (detailsStatus) detailsStatus.textContent = message || "";
     detailsNodeId = node.id;
   }
@@ -708,12 +726,10 @@
       const result = await requestJSON(`${API_BASE}/canvas/generate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ node_id: node.id, kind: node.kind }),
+        body: JSON.stringify({ node_id: node.id, kind: node.kind, nodes: [nodeData(node)] }),
       });
-      const note = result.dry_run
-        ? "Dry run: no engine is connected yet, so this names the asset a render would produce."
-        : "";
-      showDetails(node, String(result.asset || ""), note);
+      const note = result.dry_run ? `Dry run: ${result.error || "this node kind has no renderer yet."}` : "";
+      showDetails(node, String(result.asset || ""), note, result.dry_run ? "" : result.data_uri);
       setStatus(`Generated ${result.asset} for ${node.id}${result.dry_run ? " (dry run)" : ""}.`, "success");
     } catch (error) {
       setStatus(`Generation failed: ${messageOf(error)}`, "error");

@@ -228,6 +228,57 @@ def test_explainer_assets_plan_layout_typography_and_captions() -> None:
     assert style["caption_style"] == "karaoke"  # youtube_shorts preset
     assert style["ass_header"].startswith("Style: karaoke,")
     assert "title_center" in style["available_layouts"]
+    # no out_dir: the planned names are the deliverable and nothing is claimed rendered
+    assert all(asset["rendered"] is False for asset in assets)
+    assert assets[0]["image"] == "img_0.png"
+    assert cp.data["asset_render"]["rendered"] == 0 and cp.data["asset_render"]["dry_run"] is True
+
+
+def _assert_png(path: Path, size: tuple[int, int]) -> None:
+    """The file really is a PNG of ``size`` (not just a name someone wrote down)."""
+    from PIL import Image
+
+    assert path.is_file()
+    with Image.open(path) as img:
+        assert img.format == "PNG"
+        assert img.size == size
+
+
+def test_explainer_assets_render_text_number_and_data_stills(tmp_path: Path) -> None:
+    cp = Checkpoint(
+        stage="assets",
+        data={
+            "topic": "tides",
+            "platform": "youtube_shorts",
+            "width": 320,
+            "height": 180,
+            "out_dir": str(tmp_path),
+            "scene_plan": {
+                "shots": [
+                    {"index": 0, "line": "The moon pulls the sea", "shot_type": "wide"},
+                    {"index": 1, "line": "Up to 12 metres", "shot_type": "detail"},
+                    {
+                        "index": 2,
+                        "line": "Tide heights",
+                        "shot_type": "detail",
+                        "values": [1.2, 3.4, 2.1],
+                        "labels": ["low", "high", "mid"],
+                    },
+                ]
+            },
+        },
+    )
+    res = assets_handler(cp)
+    assert res.ok
+    assets = cp.data["assets"]
+    assert all(asset["rendered"] is True for asset in assets)
+    for index, asset in enumerate(assets):
+        path = Path(asset["image"])
+        assert path == tmp_path / "assets" / f"{index}.png"
+        _assert_png(path, (320, 180))
+    summary = cp.data["asset_render"]
+    assert summary["rendered"] == 3 and summary["dry_run"] is False
+    assert summary["files"] == [asset["image"] for asset in assets]
 
 
 def test_explainer_edit_builds_a_real_timeline() -> None:
@@ -280,6 +331,42 @@ def test_animation_assets_carry_typography_presets() -> None:
     res = animation_asset_gen_handler(cp)
     assert res.ok
     assert [asset["typography"] for asset in cp.data["assets"]] == ["scale_snap", "word_pop"]
+    # no out_dir: planned graphic names only, an explicit dry run
+    assert all(asset["rendered"] is False for asset in cp.data["assets"])
+    assert [asset["graphic"] for asset in cp.data["assets"]] == ["gfx_1.svg", "gfx_2.svg"]
+    assert cp.data["asset_render"]["dry_run"] is True and cp.data["asset_render"]["files"] == []
+
+
+def test_animation_assets_render_text_number_and_data_stills(tmp_path: Path) -> None:
+    cp = _animation_cp()
+    cp.data["out_dir"] = str(tmp_path)
+    cp.data["storyboard"]["shots"].extend(
+        [
+            {"id": 3, "type": "kinetic_text", "line": "42 words", "duration_s": 1.0},
+            {"id": 4, "type": "kinetic_text", "line": "Growth", "data": [1, 2, 3], "labels": ["a", "b", "c"]},
+        ]
+    )
+    res = animation_asset_gen_handler(cp)
+    assert res.ok
+    assets = cp.data["assets"]
+    assert all(asset["rendered"] is True for asset in assets)
+    for shot_id, asset in zip((1, 2, 3, 4), assets, strict=True):
+        path = Path(asset["graphic"])
+        assert path == tmp_path / "assets" / f"{shot_id}.png"
+        _assert_png(path, (640, 360))
+    assert cp.data["asset_render"]["rendered"] == 4 and cp.data["asset_render"]["dry_run"] is False
+
+
+def test_animation_compose_uses_a_rendered_still_as_media(tmp_path: Path) -> None:
+    cp = _animation_cp()
+    cp.data["out_dir"] = str(tmp_path)
+    animation_asset_gen_handler(cp)
+    del cp.data["out_dir"]  # keep compose a dry run: only the media wiring is under test
+    animation_compose_handler(cp)
+    compose = cp.data["compose"]
+    assert compose["rendered"] is False
+    assert compose["media"] == ["shot_0", "shot_1"]
+    assert compose["timeline"]["layers"][0]["source"]["kind"] == "image"
 
 
 def test_animation_compose_plans_keyframes_and_dry_runs_without_media() -> None:
@@ -1440,6 +1527,83 @@ def test_character_animation_handler_scene_plan_and_assets() -> None:
     asset = cp.data["assets"][0]
     assert asset["scene"] == 1 and asset["pose"] == "wave" and asset["rig"] == "c1_rig.svg"
     assert asset["joints"]["arm_r"] == [0.73, 0.5]
+    assert asset["rendered"] is False and asset["graphic"] == "1.png"
+
+
+def test_character_animation_assets_render_pose_stills(tmp_path: Path) -> None:
+    cp = Checkpoint(
+        stage="assets",
+        data={
+            "fps": 10,
+            "width": 320,
+            "height": 180,
+            "out_dir": str(tmp_path),
+            "scene_plan": {
+                "scenes": [
+                    {"id": 1, "action": "wave", "start_f": 0, "end_f": 20},
+                    {"id": 2, "action": "idle", "start_f": 20, "end_f": 40},
+                ]
+            },
+        },
+    )
+    assert character_animation_design_handler(cp).ok
+    assert character_animation_rig_handler(cp).ok
+    res = character_animation_assets_handler(cp)
+    assert res.ok
+    assets = cp.data["assets"]
+    for index, asset in enumerate(assets, start=1):
+        path = Path(asset["graphic"])
+        assert path == tmp_path / "assets" / f"{index}.png"
+        assert asset["rendered"] is True
+        _assert_png(path, (320, 180))
+    assert cp.data["asset_render"]["rendered"] == 2 and cp.data["asset_render"]["dry_run"] is False
+
+
+# --- Asset handlers keep their keys and never raise on garbage, even while rendering ---
+
+
+def test_asset_handlers_render_garbage_shots_without_raising(tmp_path: Path) -> None:
+    shots = [None, 3, {"id": None, "line": 7, "values": ["x", None, float("nan"), -2]}]
+    cp = Checkpoint(
+        stage="assets",
+        data={"out_dir": str(tmp_path / "explainer"), "width": 160, "height": 90, "scene_plan": {"shots": shots}},
+    )
+    assert assets_handler(cp).ok
+    assert [asset["scene"] for asset in cp.data["assets"]] == ["None"]
+    assert "image" in cp.data["assets"][0] and "rendered" in cp.data["assets"][0]
+
+    cp = Checkpoint(
+        stage="asset_gen",
+        data={"out_dir": str(tmp_path / "animation"), "width": "wide", "height": -5, "storyboard": {"shots": shots}},
+    )
+    assert animation_asset_gen_handler(cp).ok
+    assert [asset["shot"] for asset in cp.data["assets"]] == [None]
+    assert "graphic" in cp.data["assets"][0] and "rendered" in cp.data["assets"][0]
+
+    cp = Checkpoint(
+        stage="assets",
+        data={
+            "out_dir": str(tmp_path / "character"),
+            "width": 160,
+            "height": 90,
+            "scene_plan": {"scenes": [None, 3, {"id": None, "action": 5, "start_f": "x", "end_f": None}]},
+        },
+    )
+    assert character_animation_assets_handler(cp).ok
+    assert cp.data["assets"] and cp.data["assets"][0]["pose"] == "idle"
+    assert "graphic" in cp.data["assets"][0] and "rendered" in cp.data["assets"][0]
+
+
+def test_asset_handler_keeps_the_plan_when_out_dir_cannot_be_written(tmp_path: Path) -> None:
+    blocker = tmp_path / "blocked"
+    blocker.write_text("not a directory", encoding="utf-8")
+    cp = _animation_cp()
+    cp.data["out_dir"] = str(blocker)
+    res = animation_asset_gen_handler(cp)
+    assert res.ok
+    assert all(asset["rendered"] is False for asset in cp.data["assets"])
+    assert cp.data["assets"][0]["graphic"] == "gfx_1.svg"
+    assert cp.data["asset_render"]["rendered"] == 0 and cp.data["asset_render"]["dry_run"] is True
 
 
 def test_character_animation_handler_compose_builds_transform_tracks_and_dry_runs() -> None:

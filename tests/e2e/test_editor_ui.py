@@ -820,6 +820,7 @@ def test_canvas_page_renders_version_group_and_generate_controls(client: TestCli
         "node-details-kind",
         "node-details-versions",
         "node-details-asset",
+        "node-details-image",
         "versions-drawer",
         "versions-close",
         "versions-node",
@@ -855,12 +856,17 @@ def test_canvas_board_script_has_version_group_and_generate_hooks(client: TestCl
         "drawGroups",
         "refreshGroups",
         "showModal",
+        "pngDataUri",
     ):
         assert hook in js, hook
     # The drawer and its rows are built with safe DOM APIs.
     assert "textContent" in js
     assert "aria-haspopup" in js
     assert "Saved versions of" in js
+    # A generated PNG reaches the details panel through the <img> src property, never innerHTML.
+    assert "data_uri" in js
+    assert "node-details-image" in js
+    assert "detailsImage.src = uri" in js
 
 
 def test_canvas_node_versions_round_trip_and_empty_state(client: TestClient) -> None:
@@ -929,19 +935,42 @@ def test_canvas_groups_reject_bad_input(client: TestClient) -> None:
     assert client.post("/api/editors/canvas/groups", json={"name": "Blank", "node_ids": ["  "]}).status_code == 400
 
 
-def test_canvas_generate_returns_a_deterministic_placeholder(client: TestClient) -> None:
+def test_canvas_generate_renders_a_text_node_to_a_png(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The endpoint writes under Settings().data_dir, so point it at this test's own folder.
+    monkeypatch.setenv("VICP_DATA_DIR", str(tmp_path / "data"))
     node_id = "n-e2e-generate"
-    first = client.post("/api/editors/canvas/generate", json={"node_id": node_id, "kind": "image"})
+    body = {"node_id": node_id, "kind": "image", "nodes": [{"id": node_id, "kind": "text", "text": "Hello canvas"}]}
+    first = client.post("/api/editors/canvas/generate", json=body)
     assert first.status_code == 200
-    assert first.json() == {
-        "node_id": node_id,
-        "kind": "image",
-        "version": 1,
-        "asset": f"{node_id}_v1.png",
-        "dry_run": True,
-    }
-    same = client.post("/api/editors/canvas/generate", json={"node_id": node_id, "kind": "image"})
-    assert same.json() == first.json()
+    payload = first.json()
+    # The node payload decides the kind, not the legacy body field.
+    assert payload["node_id"] == node_id
+    assert payload["kind"] == "text"
+    assert payload["version"] == 1
+    assert payload["dry_run"] is False
+    assert payload["asset"] == f"canvas_generated/{node_id}_v1.png"
+    assert "error" not in payload
+    uri = payload["data_uri"]
+    assert uri.startswith("data:image/png;base64,")
+    raw = base64.b64decode(uri.removeprefix("data:image/png;base64,"))
+    assert raw.startswith(b"\x89PNG\r\n\x1a\n")
+    with Image.open(io.BytesIO(raw)) as img:
+        assert img.format == "PNG"
+        assert img.size == (1080, 1080)
+    # The same pixels are on disk, at the path the endpoint reports relative to the data dir.
+    asset = Settings().data_dir / payload["asset"]
+    assert asset.is_file()
+    assert asset.read_bytes() == raw
+
+    # Same node and version in, same answer out.
+    assert client.post("/api/editors/canvas/generate", json=body).json() == payload
+
+    # With no node in the payload, the legacy body kind still renders.
+    legacy = client.post("/api/editors/canvas/generate", json={"node_id": f"{node_id}-legacy", "kind": "text"})
+    assert legacy.json()["dry_run"] is False
+    assert legacy.json()["kind"] == "text"
 
     for text in ("v1", "v2"):
         saved = client.post(
@@ -949,11 +978,93 @@ def test_canvas_generate_returns_a_deterministic_placeholder(client: TestClient)
             json={"node_id": node_id, "nodes": [{"id": node_id, "text": text}]},
         )
         assert saved.status_code == 200
-    latest = client.post("/api/editors/canvas/generate", json={"node_id": node_id}).json()
+    latest = client.post("/api/editors/canvas/generate", json=body).json()
     assert latest["version"] == 2
-    assert latest["asset"] == f"{node_id}_v2.png"
-    assert latest["kind"] == "image"  # kind defaults to image
-    assert latest["dry_run"] is True
+    assert latest["asset"] == f"canvas_generated/{node_id}_v2.png"
+    assert latest["dry_run"] is False
+    assert (Settings().data_dir / latest["asset"]).is_file()
+
+
+@pytest.mark.parametrize("kind", ["text", "number", "data"])
+def test_canvas_generate_renders_every_renderable_kind(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, kind: str
+) -> None:
+    monkeypatch.setenv("VICP_DATA_DIR", str(tmp_path / "data"))
+    node_id = f"n-e2e-kind-{kind}"
+    result = client.post(
+        "/api/editors/canvas/generate",
+        json={"node_id": node_id, "nodes": [{"id": node_id, "kind": kind, "text": "93% | 4, 9, 2"}]},
+    ).json()
+    assert result["kind"] == kind
+    assert result["dry_run"] is False
+    assert result["data_uri"].startswith("data:image/png;base64,")
+    assert (Settings().data_dir / result["asset"]).is_file()
+
+
+def test_canvas_generate_keeps_the_png_inside_the_generated_dir(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("VICP_DATA_DIR", str(tmp_path / "data"))
+    generated = (Settings().data_dir / "canvas_generated").resolve()
+    # Free-form node ids are sanitised: no traversal out of the generated-assets folder.
+    for node_id in ("../evil id", "///"):
+        result = client.post(
+            "/api/editors/canvas/generate",
+            json={"node_id": node_id, "nodes": [{"id": node_id, "kind": "text", "text": "hi"}]},
+        ).json()
+        assert result["dry_run"] is False
+        asset = (Settings().data_dir / result["asset"]).resolve()
+        assert asset.parent == generated
+        assert asset.is_file()
+
+
+def test_canvas_generate_falls_back_to_a_dry_run_when_the_render_fails(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*args: object, **kwargs: object) -> dict[str, str]:
+        raise RuntimeError("no font")
+
+    monkeypatch.setattr("vicp.server.web.editors._canvas_generate_asset", boom)
+    node_id = "n-e2e-broken"
+    result = client.post(
+        "/api/editors/canvas/generate",
+        json={"node_id": node_id, "nodes": [{"id": node_id, "kind": "text", "text": "x"}]},
+    ).json()
+    assert result["dry_run"] is True
+    assert result["error"] == "render failed: no font"
+    assert result["asset"] == f"{node_id}_v1.png"
+    assert "data_uri" not in result
+
+
+def test_canvas_generate_unknown_kind_stays_a_dry_run(client: TestClient) -> None:
+    node_id = "n-e2e-generate-dry"
+    result = client.post("/api/editors/canvas/generate", json={"node_id": node_id, "kind": "image"}).json()
+    assert result["node_id"] == node_id
+    assert result["kind"] == "image"
+    assert result["version"] == 1
+    assert result["asset"] == f"{node_id}_v1.png"
+    assert result["dry_run"] is True
+    assert result["error"]
+    assert "data_uri" not in result
+    assert set(result) == {"node_id", "kind", "version", "asset", "dry_run", "error"}
+    # A node payload with an unrenderable kind is still a dry run.
+    note = client.post(
+        "/api/editors/canvas/generate",
+        json={"node_id": node_id, "nodes": [{"id": node_id, "kind": "note", "text": "hi"}]},
+    ).json()
+    assert note["dry_run"] is True
+    assert note["kind"] == "note"
+    assert note["error"]
+
+
+def test_canvas_generate_rejects_a_bad_node_payload(client: TestClient) -> None:
+    missing_id = client.post("/api/editors/canvas/generate", json={"node_id": "n-bad", "nodes": [{"kind": "text"}]})
+    assert missing_id.status_code == 400
+    assert "invalid node payload" in missing_id.json()["detail"]
+    blank_id = client.post(
+        "/api/editors/canvas/generate", json={"node_id": "n-bad", "nodes": [{"id": "  ", "kind": "text"}]}
+    )
+    assert blank_id.status_code == 400
 
 
 def test_canvas_generate_rejects_an_empty_node_id(client: TestClient) -> None:

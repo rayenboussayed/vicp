@@ -116,10 +116,13 @@ dashboard POSTs need htmx's `HX-Request` header. Backlot also exposes
 
 ### Character and avatar
 `character_bundle`, `avatar_bundle`, `character_design`, `rig_plan`, `pose_library`,
-`action_timeline`
+`action_timeline`, `lipsync_render`
 
 ### Generation
-`image_generate`, `video_generate`, `music_generate`
+`image_generate`, `video_generate`, `music_generate`, `local_video_generate`
+
+### Capture
+`screen_record`
 
 ### Provider and runtime information
 `provider_contracts`, `provider_engine_status`, `gpu_info`

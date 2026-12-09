@@ -15,6 +15,7 @@ import io
 import json
 import os
 import posixpath
+import re
 import tempfile
 import time
 from dataclasses import asdict
@@ -25,7 +26,7 @@ from urllib.parse import quote, unquote, urlsplit, urlunsplit
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, ValidationError, field_validator
 
 from ...core.config import Settings
 from ...core.film.parser import parse_film
@@ -1979,9 +1980,26 @@ class CanvasNodeVersionBody(BaseModel):
     nodes: list[dict[str, Any]] = []
 
 
+class CanvasGenerateNode(BaseModel):
+    """One node of a canvas generate payload: the renderer reads its id, kind and text."""
+
+    id: str
+    kind: str = "note"
+    text: str = ""
+
+    @field_validator("id")
+    @classmethod
+    def _not_blank_id(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("must not be blank")
+        return stripped
+
+
 class CanvasGenerateBody(BaseModel):
     node_id: str
     kind: str = "image"
+    nodes: list[dict[str, Any]] = []
 
 
 class CanvasGroupBody(BaseModel):
@@ -2037,25 +2055,106 @@ def canvas_groups_endpoint() -> dict[str, Any]:
     return {"groups": groups, "count": len(groups)}
 
 
+_CANVAS_GENERATED_DIR = "canvas_generated"
+#: Node kinds the canvas can draw as a real asset; anything else keeps the dry-run answer.
+_CANVAS_RENDER_KINDS = frozenset({"text", "number", "data"})
+#: Caps on what a node's free-form text can make the rasteriser draw (a card, not a billboard).
+_CANVAS_TEXT_LIMIT = 200
+_CANVAS_BARS_LIMIT = 24
+
+
+def _canvas_generate_nodes(raw: list[dict[str, Any]]) -> list[CanvasGenerateNode]:
+    """Validate a generate request's board nodes, as a 400 instead of a body-level 422.
+
+    Raises:
+        HTTPException: 400 when a node is not a valid :class:`CanvasGenerateNode`.
+    """
+    try:
+        return [CanvasGenerateNode.model_validate(node) for node in raw]
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        location = ".".join(str(part) for part in first["loc"])
+        raise HTTPException(status_code=400, detail=f"invalid node payload at {location}: {first['msg']}") from None
+
+
+def _canvas_scene_markup(kind: str, text: str) -> tuple[str, tuple[int, int]]:
+    """SVG markup and pixel size of one renderable canvas node."""
+    from ...core.scene_components import bar_chart, stat_card, text_card
+    from ...core.svg_scene import render
+
+    size = (1080, 1080)
+    text = text[:_CANVAS_TEXT_LIMIT]
+    if kind == "text":
+        node = text_card(text or "Text", width=size[0], height=size[1])
+    elif kind == "number":
+        value, _, label = text.partition("|")
+        node = stat_card(label.strip() or "Number", value.strip() or "0", width=size[0], height=size[1])
+    else:  # data: every number in the text is one bar
+        values = [float(match) for match in re.findall(r"-?\d+(?:\.\d+)?", text)][:_CANVAS_BARS_LIMIT] or [1.0]
+        node = bar_chart(values, width=size[0], height=size[1])
+    return render(node), size
+
+
+def _canvas_generate_asset(node_id: str, kind: str, text: str, version: int) -> dict[str, str]:
+    """Render one canvas node to a PNG under the data dir; return its ``asset`` and ``data_uri``.
+
+    ``asset`` is the file path relative to ``Settings().data_dir`` and ``data_uri`` carries
+    the same pixels inline (``data:image/png;base64,…``) so the board can show it at once.
+    """
+    from ...core.media.svg_raster import rasterize_svg
+
+    markup, size = _canvas_scene_markup(kind, text)
+    directory = Settings().data_dir / _CANVAS_GENERATED_DIR
+    directory.mkdir(parents=True, exist_ok=True)
+    # Node ids are free-form, so only a conservative character set reaches the filename.
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", node_id).strip("._") or "node"
+    png = directory / f"{safe}_v{version}.png"
+    rasterize_svg(markup, size).save(png, format="PNG")
+    data = png.read_bytes()
+    return {
+        "asset": f"{_CANVAS_GENERATED_DIR}/{png.name}",
+        "data_uri": "data:image/png;base64," + base64.b64encode(data).decode("ascii"),
+    }
+
+
 @router.post("/canvas/generate")
 def canvas_generate_endpoint(body: CanvasGenerateBody) -> dict[str, Any]:
-    """Deterministic placeholder generation for one canvas node.
+    """Generate one canvas node asset: a real PNG for renderable kinds, a dry run otherwise.
 
-    No image/video engine is connected to the canvas yet, so instead of rendering this
-    names the asset a real engine would produce - ``<node_id>_v<version>.png`` from the
-    node's latest saved version (1 when it has none) - and returns ``dry_run: true``.
-    Same node and version in, same answer out.
+    The board nodes come in the payload and the node whose ``id`` is ``node_id`` decides
+    the kind. ``text``, ``number`` and ``data`` render through
+    :mod:`vicp.core.scene_components` and :mod:`vicp.core.media.svg_raster` into
+    ``Settings().data_dir / "canvas_generated"``; the answer keeps the old keys, with
+    ``asset`` relative to the data dir, ``dry_run: false`` and the PNG as ``data_uri``.
+    An unknown kind (or a failed render) keeps the dry-run shape - the asset a render
+    would name - and adds ``error``. Same node, version and text in, same answer out.
     """
     node_id = body.node_id.strip()
     if not node_id:
         raise HTTPException(status_code=400, detail="node_id is required")
+    nodes = _canvas_generate_nodes(body.nodes)
+    target = next((node for node in nodes if node.id == node_id), None)
+    kind = target.kind if target is not None else body.kind
     version = len(_NODE_VERSIONS.get(node_id, [])) or 1
-    return {
+    base: dict[str, Any] = {
         "node_id": node_id,
-        "kind": body.kind,
+        "kind": kind,
         "version": version,
         "asset": f"{node_id}_v{version}.png",
-        "dry_run": True,
+    }
+    if kind not in _CANVAS_RENDER_KINDS:
+        return {**base, "dry_run": True, "error": f"no renderer for kind {kind!r}"}
+    try:
+        rendered = _canvas_generate_asset(node_id, kind, target.text if target is not None else "", version)
+    except Exception as exc:  # a broken scene must not take the endpoint down
+        return {**base, "dry_run": True, "error": f"render failed: {exc}"}
+    return {
+        "node_id": node_id,
+        "kind": kind,
+        "version": version,
+        "asset": rendered["asset"],
+        "dry_run": False,
+        "data_uri": rendered["data_uri"],
     }
 
 

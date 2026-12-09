@@ -1094,7 +1094,7 @@ Bundle Manifest Endpoint
 
 Canvas Generate Endpoint
 
-Deterministic placeholder generation for one canvas node. No image/video engine is connected to the canvas yet, so instead of rendering this names the asset a real engine would produce - ``<node_id>_v<version>.png`` from the node's latest saved version (1 when it has none) - and returns ``dry_run: true``. Same node and version in, same answer out.
+Generate one canvas node asset: a real PNG for renderable kinds, a dry run otherwise. The board nodes come in the payload and the node whose ``id`` is ``node_id`` decides the kind. ``text``, ``number`` and ``data`` render through :mod:`vicp.core.scene_components` and :mod:`vicp.core.media.svg_raster` into ``Settings().data_dir / "canvas_generated"``; the answer keeps the old keys, with ``asset`` relative to the data dir, ``dry_run: false`` and the PNG as ``data_uri``. An unknown kind (or a failed render) keeps the dry-run shape - the asset a render would name - and adds ``error``. Same node, version and text in, same answer out.
 
 **Request body** (required, `application/json`) - `CanvasGenerateBody`
 
@@ -1102,6 +1102,7 @@ Deterministic placeholder generation for one canvas node. No image/video engine 
 | --- | --- | --- | --- | --- |
 | `node_id` | string | yes | - | - |
 | `kind` | string | no | `image` | - |
+| `nodes` | array<map<string, any>> | no | `[]` | - |
 
 **Responses**
 

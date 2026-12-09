@@ -8,7 +8,9 @@ Source: https://github.com/openfilm/openfilm (cloned at `/tmp/opencode/refs/open
 - **vicp mapping**: existing vicp capability or gap.
 - **Deps**: upstream/runtime dependencies.
 
-## Status update (v0.5.6)
+## Status update (v0.5.8)
+
+v0.5.7-0.5.8 added the local video generation path (`local_video_gen.py`), the lipsync renderer (`lipsync_render.py`), frame captioning, the MCP capture / lipsync / local-gen tools (`screen_record`, `lipsync_render`, `local_video_generate`), avatar lipsync compose, 21 video providers, manifest artifact validation and the service proxy.
 
 v0.5.5-0.5.6 added the page-protocol renderer (`page_render.py`), the plugin service surface (`plugin_services`, `plugin_connectors`, `plugin_service_find`), Pexels/Pixabay/Unsplash stock clients, the framework-smoke pipeline, semantic search, the Atlas Cloud client, face reframe tools, screen capture and YAML configuration.
 

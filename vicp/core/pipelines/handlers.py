@@ -1,13 +1,15 @@
 """Stage handlers for the animated explainer pipeline.
 
 Each handler is a pure function over a Checkpoint that performs real core work
-and returns a StageResult. Heavy I/O (asset gen) is stubbed with deterministic
-scaffolds so the pipeline runs end-to-end without API keys.
+and returns a StageResult. Heavy I/O (remote asset gen) is stubbed with deterministic
+scaffolds so the pipeline runs end-to-end without API keys; asset stills are rendered
+locally as real PNGs whenever the checkpoint gives an ``out_dir``.
 """
 
 from __future__ import annotations
 
 import math
+import re
 import shutil
 import tempfile
 from itertools import pairwise
@@ -17,6 +19,7 @@ from typing import Any
 from vicp.core.pipelines.checkpoint import Checkpoint
 from vicp.core.pipelines.runner import StageResult
 from vicp.core.qc import slideshow_risk_score
+from vicp.core.svg_scene import SvgNode
 
 # Caption preset each short-form platform expects when the operator did not name one.
 _CAPTION_BY_PLATFORM: dict[str, str] = {
@@ -50,6 +53,79 @@ def _mapping(value: Any) -> dict[str, Any]:
 def _items(value: Any) -> list[Any]:
     """Return ``value`` when it is a list, else an empty list."""
     return value if isinstance(value, list) else []
+
+
+_NUMBER_IN_TEXT = re.compile(r"\d+(?:\.\d+)?")
+
+
+def _asset_out_dir(cp: Checkpoint) -> Path | None:
+    """The directory asset stills render under: ``out_dir`` when it is a usable path, else ``None``."""
+    raw = cp.data.get("out_dir")
+    if not isinstance(raw, (str, Path)) or not str(raw).strip():
+        return None
+    return Path(str(raw))
+
+
+def _asset_name(value: Any) -> str:
+    """A filesystem-safe asset name from a shot id (garbage ids still give a usable name)."""
+    name = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in str(value))
+    return name.strip("_") or "shot"
+
+
+def _line_numbers(line: str) -> list[str]:
+    """Number tokens mentioned in a line, in order (empty when it names no number)."""
+    return [token for token in _NUMBER_IN_TEXT.findall(line) if math.isfinite(_as_float(token, math.nan))]
+
+
+def _finite_numbers(value: Any) -> list[float]:
+    """The finite numbers of a list value (for bar-chart shots); anything else is ignored."""
+    numbers: list[float] = []
+    for item in _items(value):
+        if isinstance(item, (int, float)) and not isinstance(item, bool):
+            number = float(item)
+            if math.isfinite(number):
+                numbers.append(number)
+    return numbers
+
+
+def _shot_still(line: str, shot: dict[str, Any], *, width: int, height: int) -> SvgNode:
+    """One still for a shot: a bar chart for data, a stat card for a number, else a text card."""
+    from vicp.core.scene_components import bar_chart, stat_card, text_card
+
+    values = _finite_numbers(shot.get("values")) or _finite_numbers(shot.get("data"))
+    if values:
+        labels = [str(item) for item in _items(shot.get("labels"))]
+        return bar_chart(values, labels or None, width=width, height=height)
+    numbers = _line_numbers(line)
+    if numbers:
+        return stat_card(line[:200] or "number", numbers[0], width=width, height=height)
+    return text_card(line[:200], width=width, height=height)
+
+
+def _render_asset_still(node: SvgNode, out_dir: Path, shot_id: Any, size: tuple[int, int]) -> str | None:
+    """Rasterise one shot still to ``<out_dir>/assets/<shot_id>.png``; ``None`` when it cannot be written."""
+    from vicp.core.media.svg_raster import rasterize_svg
+    from vicp.core.svg_scene import render
+
+    try:
+        target = out_dir / "assets"
+        target.mkdir(parents=True, exist_ok=True)
+        path = target / f"{_asset_name(shot_id)}.png"
+        rasterize_svg(render(node), size).save(path)
+    except (OSError, ValueError, SyntaxError):
+        return None
+    return str(path)
+
+
+def _asset_render_summary(out_dir: Path | None, assets: list[dict[str, Any]], key: str) -> dict[str, Any]:
+    """The asset render section: the real files when rendered, else an explicit dry run."""
+    files = [str(asset[key]) for asset in assets if asset.get("rendered") and key in asset]
+    return {
+        "out_dir": str(out_dir) if out_dir is not None else None,
+        "rendered": len(files),
+        "dry_run": not files,
+        "files": files,
+    }
 
 
 def _beat_times(value: Any) -> list[float]:
@@ -151,8 +227,10 @@ def assets_handler(cp: Checkpoint) -> StageResult:
 
     Every shot gets a real composition plan -- layout regions in pixels, a kinetic
     typography preset, the caption preset with its ASS header and its text measured
-    and wrapped -- next to the deterministic image/audio asset names. Generation
-    itself belongs to the provider layer, so no file is claimed to exist here.
+    and wrapped -- next to the deterministic image/audio asset names. With ``out_dir``
+    each shot's still is rendered as a real PNG (text card, stat card or bar chart,
+    sized to the frame) under ``<out_dir>/assets``; without it the planned names stay
+    and every entry is marked ``rendered=False``.
     """
     from vicp.core import layouts, text_layout, typography
     from vicp.core.caption_styles import get_style, list_styles, to_ass_header
@@ -163,6 +241,7 @@ def assets_handler(cp: Checkpoint) -> StageResult:
     style = get_style(requested) or get_style("clean")
     width = _even_dimension(cp.data.get("width"), _DEFAULT_EXPLAINER_SIZE[0])
     height = _even_dimension(cp.data.get("height"), _DEFAULT_EXPLAINER_SIZE[1])
+    out_dir = _asset_out_dir(cp)
     ass_header = ""
     if style is not None:
         try:
@@ -188,39 +267,48 @@ def assets_handler(cp: Checkpoint) -> StageResult:
         fitted = text_layout.fit(line or " ", max(1, box["w"]), max(1, box["h"]), query, min_size=8)
         block = text_layout.layout_block(line or " ", max(1, box["w"]), fitted, align=text_layout.TextAlign.CENTER)
         animation = typography.get_animation(_SHOT_TYPOGRAPHY.get(shot_type, "word_pop"))
-        assets.append(
-            {
-                "scene": sid,
-                "image": f"img_{sid}.png",
-                "audio": f"vo_{sid}.wav",
-                "layout": layout.name,
-                "layout_region": region,
-                "layout_boxes": {name: layouts.to_pixels(b, width, height) for name, b in layout.boxes.items()},
-                "layout_errors": layouts.validate_layout(layout),
-                "typography": animation.name if animation is not None else None,
-                "animation": (
-                    {
-                        "enter": animation.enter,
-                        "exit": animation.exit,
-                        "stagger_s": animation.stagger_s,
-                        "duration_f": animation.duration_f,
-                        "ease": animation.ease,
-                    }
-                    if animation is not None
-                    else None
-                ),
-                "caption_style": style.name if style is not None else None,
-                "text": {
-                    "line": line,
-                    "font": fitted.family,
-                    "size": fitted.size,
-                    "line_count": block.line_count,
-                    "height": round(block.height, 3),
-                    "lines": block.lines,
-                },
-            }
-        )
+        asset: dict[str, Any] = {
+            "scene": sid,
+            "image": f"img_{sid}.png",
+            "audio": f"vo_{sid}.wav",
+            "layout": layout.name,
+            "layout_region": region,
+            "layout_boxes": {name: layouts.to_pixels(b, width, height) for name, b in layout.boxes.items()},
+            "layout_errors": layouts.validate_layout(layout),
+            "typography": animation.name if animation is not None else None,
+            "animation": (
+                {
+                    "enter": animation.enter,
+                    "exit": animation.exit,
+                    "stagger_s": animation.stagger_s,
+                    "duration_f": animation.duration_f,
+                    "ease": animation.ease,
+                }
+                if animation is not None
+                else None
+            ),
+            "caption_style": style.name if style is not None else None,
+            "text": {
+                "line": line,
+                "font": fitted.family,
+                "size": fitted.size,
+                "line_count": block.line_count,
+                "height": round(block.height, 3),
+                "lines": block.lines,
+            },
+        }
+        if out_dir is not None:
+            still = _render_asset_still(
+                _shot_still(line, shot, width=width, height=height), out_dir, sid, (width, height)
+            )
+            asset["rendered"] = still is not None
+            if still is not None:
+                asset["image"] = still
+        else:
+            asset["rendered"] = False
+        assets.append(asset)
     cp.data["assets"] = assets
+    cp.data["asset_render"] = _asset_render_summary(out_dir, assets, "image")
     cp.data["asset_style"] = {
         "platform": platform,
         "caption_style": style.name if style is not None else None,
@@ -2227,6 +2315,13 @@ def animation_storyboard_handler(cp: Checkpoint) -> StageResult:
 
 
 def animation_asset_gen_handler(cp: Checkpoint) -> StageResult:
+    """Plan one graphic per storyboard shot, rendering it as a real PNG when ``out_dir`` is given.
+
+    Without ``out_dir`` the planned ``gfx_<id>.svg`` names are the deliverable and every
+    entry is marked ``rendered=False``. With it, each shot's still (text card for text,
+    stat card for a number, bar chart for data) is rasterised to
+    ``<out_dir>/assets/<shot_id>.png`` and its ``graphic`` becomes that real file.
+    """
     from vicp.core.typography import get_animation, list_animations
 
     shots = _storyboard_shots(cp.data.get("storyboard"))
@@ -2240,19 +2335,33 @@ def animation_asset_gen_handler(cp: Checkpoint) -> StageResult:
         )
     presets = {"title": "scale_snap", "kinetic_text": "word_pop", "outro": "slide_mask"}
     fallback = (list_animations() or ["word_pop"])[0]
+    width = _even_dimension(cp.data.get("width"), _DEFAULT_EXPLAINER_SIZE[0])
+    height = _even_dimension(cp.data.get("height"), _DEFAULT_EXPLAINER_SIZE[1])
+    out_dir = _asset_out_dir(cp)
     assets: list[dict[str, Any]] = []
     for i, shot in enumerate(shots):
         animation = get_animation(presets.get(str(shot.get("type")), fallback))
-        assets.append(
-            {
-                "shot": shot.get("id", i),
-                "graphic": f"gfx_{shot.get('id', i)}.svg",
-                "typography": animation.name if animation is not None else None,
-                "enter": animation.enter if animation is not None else None,
-                "duration_f": animation.duration_f if animation is not None else 0,
-            }
-        )
+        shot_id = shot.get("id") if shot.get("id") is not None else i
+        line = str(shot.get("line") or shot.get("type") or "")
+        asset: dict[str, Any] = {
+            "shot": shot.get("id", i),
+            "graphic": f"gfx_{shot.get('id', i)}.svg",
+            "typography": animation.name if animation is not None else None,
+            "enter": animation.enter if animation is not None else None,
+            "duration_f": animation.duration_f if animation is not None else 0,
+        }
+        if out_dir is not None:
+            still = _render_asset_still(
+                _shot_still(line, shot, width=width, height=height), out_dir, shot_id, (width, height)
+            )
+            asset["rendered"] = still is not None
+            if still is not None:
+                asset["graphic"] = still
+        else:
+            asset["rendered"] = False
+        assets.append(asset)
     cp.data["assets"] = assets
+    cp.data["asset_render"] = _asset_render_summary(out_dir, assets, "graphic")
     return StageResult(stage="asset_gen", ok=True, data=cp.data)
 
 
@@ -2877,7 +2986,13 @@ def character_animation_scene_handler(cp: Checkpoint) -> StageResult:
 
 
 def character_animation_assets_handler(cp: Checkpoint) -> StageResult:
-    """One rig/pose asset per scene, with the pose's joints resolved from the pose library."""
+    """One rig/pose asset per scene, with the pose's joints resolved from the pose library.
+
+    With ``out_dir`` each pose's still is rendered as a real PNG (text card of the
+    pose, or a stat card / bar chart when the scene carries numbers or data) at the
+    delivery frame size, saved to ``<out_dir>/assets/<scene_id>.png`` and recorded as
+    the entry's ``graphic``. Without it the planned name stays and ``rendered`` is false.
+    """
     from vicp.core.pose_library import from_dict as pose_from_dict
     from vicp.core.pose_library import get_pose
 
@@ -2889,21 +3004,35 @@ def character_animation_assets_handler(cp: Checkpoint) -> StageResult:
     except ValueError:
         library = None
     design = _mapping(cp.data.get("character_design"))
+    width, height = _talk_target_size(cp)
+    out_dir = _asset_out_dir(cp)
     assets: list[dict[str, Any]] = []
     for i, scene in enumerate(scenes):
         pose_name = _text(scene.get("action"), "idle")
         pose = get_pose(library, pose_name) if library is not None else None
-        assets.append(
-            {
-                "scene": scene.get("id", i + 1),
-                "rig": f"{_text(design.get('id'), 'hero')}_rig.svg",
-                "pose": pose_name,
-                "joints": {joint: [x, y] for joint, (x, y) in pose.joints.items()} if pose is not None else {},
-                "start_f": _as_int(scene.get("start_f")),
-                "end_f": _as_int(scene.get("end_f")),
-            }
-        )
+        scene_id = scene.get("id", i + 1)
+        line = _text(scene.get("line")) or pose_name
+        asset: dict[str, Any] = {
+            "scene": scene.get("id", i + 1),
+            "rig": f"{_text(design.get('id'), 'hero')}_rig.svg",
+            "pose": pose_name,
+            "joints": {joint: [x, y] for joint, (x, y) in pose.joints.items()} if pose is not None else {},
+            "start_f": _as_int(scene.get("start_f")),
+            "end_f": _as_int(scene.get("end_f")),
+            "graphic": f"{_asset_name(scene_id)}.png",
+        }
+        if out_dir is not None:
+            still = _render_asset_still(
+                _shot_still(line, scene, width=width, height=height), out_dir, scene_id, (width, height)
+            )
+            asset["rendered"] = still is not None
+            if still is not None:
+                asset["graphic"] = still
+        else:
+            asset["rendered"] = False
+        assets.append(asset)
     cp.data["assets"] = assets
+    cp.data["asset_render"] = _asset_render_summary(out_dir, assets, "graphic")
     return StageResult(stage="assets", ok=True, data=cp.data)
 
 

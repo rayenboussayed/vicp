@@ -115,7 +115,9 @@ vicp/
 │   ├── plugin_runtime.py  plugin runtime registry: workbenches, services, connectors
 │   ├── library_view.py    library view: every production on disk, live-first
 │   ├── stock_fetch.py     keyless stock clients (NASA, Wikimedia, Openverse, LOC, Met, ...)
-│   └── ...                173 top-level modules in total (film, qc, render, profiles,
+│   ├── local_video_gen.py local text-to-video planning, availability probe, frame encoding
+│   ├── lipsync_render.py  deterministic mouth animation over a still portrait + ffmpeg mux args
+│   └── ...                175 top-level modules in total (film, qc, render, profiles,
 │                          plugins, corpus, reference, enhance, rig, character, ...)
 ├── server/                framework-bound: FastAPI, MCP SDK, uvicorn
 │   ├── __main__.py        `vicp serve` / `stdio` / `token` CLI
@@ -390,7 +392,7 @@ results = runner.run(HANDLERS, stop_on_gate=True)
 
 Four cooperating pieces (all pure data/arithmetic):
 
-1. **Adapters** (`core/providers/adapters.py`) - 54 `ProviderSpec`s in 5 families
+1. **Adapters** (`core/providers/adapters.py`) - 63 `ProviderSpec`s in 5 families
    (video, image, TTS, music, stock).
 2. **Routing** (`core/routing.py`) - best-first fallback chains per capability, with
    `require_key` and `budget_per_unit`. `next_available` and `chain_for` resolve a chain
