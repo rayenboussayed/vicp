@@ -21,6 +21,10 @@
   const runtimeStatus = document.getElementById("plugins-runtime-status");
   const runtimeRows = document.getElementById("plugins-runtime-rows");
   const runtimeEmpty = document.getElementById("plugins-runtime-empty");
+  const runtimeServices = document.getElementById("plugins-services");
+  const runtimeServicesEmpty = document.getElementById("plugins-services-empty");
+  const runtimeConnectors = document.getElementById("plugins-connectors");
+  const runtimeConnectorsEmpty = document.getElementById("plugins-connectors-empty");
   const API = "/api/editors/plugins";
   const KIND_LABELS = { workbench: "Workbench", service: "Service", connector: "Connector" };
 
@@ -228,6 +232,53 @@
     if (runtimeEmpty) runtimeEmpty.hidden = plugins.length > 0;
   }
 
+  function runtimeServiceRow(service) {
+    const item = element("li", "rounded border border-base-300 p-2 space-y-1");
+    const head = element("div", "flex flex-wrap items-center gap-1");
+    head.append(element("span", "font-semibold", String(service.name || "unnamed service")));
+    if (service.plugin) head.append(element("span", "badge badge-sm badge-outline", String(service.plugin)));
+    head.append(
+      service.configured
+        ? element("span", "badge badge-sm badge-success", "Configured")
+        : element("span", "badge badge-sm badge-ghost", "Not configured"),
+    );
+    item.append(head);
+    const models = chipRow("Models", asList(service.models));
+    if (models) item.append(models);
+    if (service.base_url) item.append(element("p", "text-xs opacity-60 break-all", String(service.base_url)));
+    if (service.api_key_env) item.append(element("p", "text-xs opacity-60", `Key: ${String(service.api_key_env)}`));
+    return item;
+  }
+
+  function runtimeConnectorRow(connector) {
+    const item = element("li", "rounded border border-base-300 p-2 space-y-1");
+    const head = element("div", "flex flex-wrap items-center gap-1");
+    head.append(element("span", "font-semibold", String(connector.name || "unnamed connector")));
+    if (connector.plugin) head.append(element("span", "badge badge-sm badge-outline", String(connector.plugin)));
+    if (connector.target) head.append(element("span", "badge badge-sm badge-ghost", String(connector.target)));
+    item.append(head);
+    const operations = chipRow("Operations", asList(connector.operations));
+    if (operations) item.append(operations);
+    return item;
+  }
+
+  async function runtimeRefreshServices() {
+    const [serviceData, connectorData] = await Promise.all([
+      runtimeFetch("/services"),
+      runtimeFetch("/connectors"),
+    ]);
+    const services = Array.isArray(serviceData?.services)
+      ? serviceData.services.filter((service) => service && typeof service === "object")
+      : [];
+    runtimeServices?.replaceChildren(...services.map(runtimeServiceRow));
+    if (runtimeServicesEmpty) runtimeServicesEmpty.hidden = services.length > 0;
+    const connectors = Array.isArray(connectorData?.connectors)
+      ? connectorData.connectors.filter((connector) => connector && typeof connector === "object")
+      : [];
+    runtimeConnectors?.replaceChildren(...connectors.map(runtimeConnectorRow));
+    if (runtimeConnectorsEmpty) runtimeConnectorsEmpty.hidden = connectors.length > 0;
+  }
+
   async function runtimeFetch(path, options) {
     const response = await fetch(`${API}${path}`, options);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -238,6 +289,7 @@
     try {
       const state = await runtimeFetch("/runtime/list");
       renderRuntime(state);
+      await runtimeRefreshServices();
       setRuntimeStatus(`Runtime: ${runtimeSummaryText(state)}.`, "success");
     } catch (error) {
       renderRuntime({});
@@ -260,6 +312,7 @@
         body: JSON.stringify({ directory, sandboxed }),
       });
       renderRuntime(state);
+      await runtimeRefreshServices();
       const errors = (Array.isArray(state.plugins) ? state.plugins : []).reduce(
         (total, plugin) => total + asList(plugin.errors).length,
         0,
@@ -281,6 +334,7 @@
         body: JSON.stringify({ name }),
       });
       renderRuntime(state);
+      await runtimeRefreshServices();
       const outcome = state.removed ? `Unloaded ${name}` : `${name} was not loaded`;
       setRuntimeStatus(`${outcome}: ${runtimeSummaryText(state)}.`, state.removed ? "success" : "warning");
     } catch (error) {

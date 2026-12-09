@@ -137,7 +137,7 @@ async def call(c: Client, tool: str, **args: Any) -> Any:
 async def test_tools_end_to_end(svc: Service, media: dict[str, Path]) -> None:
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         names = {t.name for t in (await c.list_tools()).tools}
-        assert len(names) == 155
+        assert len(names) == 158
         assert {"render", "tts", "function_run", "catalog_get", "film_parse", "profile_list", "corpus_search"} <= names
         assert {"stage_skill_parse", "library_scan", "action_timeline", "checkpoint_status"} <= names
         assert names >= REMAINING_TOOL_NAMES
@@ -242,25 +242,68 @@ async def test_core_module_tools(svc: Service, tmp_path: Path) -> None:
         assert actions["total_duration_f"] == 30 and actions["errors"] == []
 
 
-async def test_plugin_runtime_tools(svc: Service, tmp_path: Path) -> None:
+async def test_plugin_runtime_tools(svc: Service, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import json
 
+    monkeypatch.delenv("VICP_TEST_PLUGIN_TTS_KEY", raising=False)
     root = tmp_path / "plugins"
     plugin_dir = root / "demo"
     plugin_dir.mkdir(parents=True)
-    manifest = {"name": "demo", "version": "1.0.0", "kind": "editor", "entry": "main.py", "workbenches": ["cut"]}
+    manifest = {
+        "name": "demo",
+        "version": "1.0.0",
+        "kind": "editor",
+        "entry": "main.py",
+        "workbenches": ["cut"],
+        "services": [
+            {
+                "name": "tts",
+                "models": "kokoro, sherpa",
+                "api_key_env": "VICP_TEST_PLUGIN_TTS_KEY",
+                "base_url": "https://tts.example",
+            }
+        ],
+        "connectors": ["github"],
+    }
     (plugin_dir / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
     (plugin_dir / "main.py").write_text("def run(params):\n    return {}\n", encoding="utf-8")
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         loaded = await call(c, "plugin_runtime_load", directory=str(root), sandboxed=False)
         assert loaded["loaded"] == ["demo"]
-        assert loaded["summary"] == {"workbench": 1, "service": 0, "connector": 0}
-        assert loaded["plugins"][0]["counts"] == {"workbench": 1, "service": 0, "connector": 0}
+        assert loaded["summary"] == {"workbench": 1, "service": 1, "connector": 1}
+        assert loaded["plugins"][0]["counts"] == {"workbench": 1, "service": 1, "connector": 1}
         listed = await call(c, "plugin_runtime_list")
         assert [plugin["name"] for plugin in listed["plugins"]] == ["demo"]
+        services = await call(c, "plugin_services")
+        assert services == {
+            "services": [
+                {
+                    "name": "tts",
+                    "plugin": "demo",
+                    "api_key_env": "VICP_TEST_PLUGIN_TTS_KEY",
+                    "configured": False,
+                    "models": ["kokoro", "sherpa"],
+                    "base_url": "https://tts.example",
+                }
+            ]
+        }
+        monkeypatch.setenv("VICP_TEST_PLUGIN_TTS_KEY", "super-secret")
+        configured = await call(c, "plugin_services")
+        assert configured["services"][0]["configured"] is True
+        # The key's value is reported as presence only, never echoed back.
+        assert "super-secret" not in json.dumps(configured)
+        found = await call(c, "plugin_service_find", name="tts")
+        assert found["name"] == "tts" and found["configured"] is True
+        missing = await c.call_tool("plugin_service_find", {"name": "nope"})
+        assert missing.is_error
+        assert "unknown plugin service" in missing.content[0].text  # type: ignore[union-attr]
+        connectors = await call(c, "plugin_connectors")
+        assert connectors == {"connectors": [{"name": "github", "plugin": "demo", "target": "", "operations": []}]}
         unloaded = await call(c, "plugin_runtime_unload", name="demo")
         assert unloaded["removed"] is True
         assert unloaded["plugins"] == []
+        assert (await call(c, "plugin_services")) == {"services": []}
+        assert (await call(c, "plugin_connectors")) == {"connectors": []}
 
 
 async def test_film_override_and_editor_tools(svc: Service) -> None:

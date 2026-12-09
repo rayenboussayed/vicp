@@ -53,6 +53,20 @@
       </table>
     </div>
     <p id="plugins-runtime-empty" class="text-sm opacity-60" hidden>No plugins loaded.</p>
+    <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+      <section class="space-y-2 rounded border border-base-300 p-3" aria-labelledby="plugins-services-title">
+        <h3 id="plugins-services-title" class="text-sm font-semibold">Services</h3>
+        <p class="text-xs opacity-70">Models each loaded plugin declares, and whether its API key is configured.</p>
+        <ul id="plugins-services" class="space-y-1 text-sm" aria-label="Plugin services"></ul>
+        <p id="plugins-services-empty" class="text-xs opacity-60" hidden>No services declared.</p>
+      </section>
+      <section class="space-y-2 rounded border border-base-300 p-3" aria-labelledby="plugins-connectors-title">
+        <h3 id="plugins-connectors-title" class="text-sm font-semibold">Connectors</h3>
+        <p class="text-xs opacity-70">Connectors each loaded plugin wires in, with their operations.</p>
+        <ul id="plugins-connectors" class="space-y-1 text-sm" aria-label="Plugin connectors"></ul>
+        <p id="plugins-connectors-empty" class="text-xs opacity-60" hidden>No connectors declared.</p>
+      </section>
+    </div>
   </section>
 </section>
 

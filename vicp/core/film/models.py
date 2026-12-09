@@ -123,10 +123,14 @@ class Film:
     height: int = 1080
     tracks: list[Track] = field(default_factory=list)
     styles: str = ""
+    declared_duration: float | None = None
 
     @property
     def stage_size(self) -> tuple[int, int]:
         return self.width, self.height
 
     def duration(self) -> float:
+        """Stage duration: the declared ``data-duration`` when the page carries one, else the clip extent."""
+        if self.declared_duration is not None:
+            return self.declared_duration
         return max((t.total_duration() for t in self.tracks), default=0.0)

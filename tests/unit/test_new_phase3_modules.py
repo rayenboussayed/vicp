@@ -2601,6 +2601,278 @@ def test_stock_esa_dareful_nara_empty_and_error(monkeypatch: pytest.MonkeyPatch)
     assert nara_search("x", transport=not_json) == []
 
 
+def test_stock_pexels_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from vicp.core.stock_fetch import LIVE_ENV, PEXELS_ENV, pexels_search
+
+    monkeypatch.setenv(LIVE_ENV, "1")
+    monkeypatch.delenv(PEXELS_ENV, raising=False)
+    calls: list[httpx.Request] = []
+    offline = httpx.MockTransport(lambda request: calls.append(request) or httpx.Response(200, json={}))
+    assert pexels_search("city", 2, transport=offline) == []
+    assert calls == []
+
+    monkeypatch.setenv(PEXELS_ENV, "pexels-key")
+    monkeypatch.delenv(LIVE_ENV, raising=False)
+    assert pexels_search("city", 2, transport=offline) == []
+    assert calls == []
+
+    monkeypatch.setenv(LIVE_ENV, "1")
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers.get("authorization", "")
+        seen["ua"] = request.headers.get("user-agent", "")
+        return httpx.Response(
+            200,
+            json={
+                "photos": [
+                    {
+                        "id": 7,
+                        "alt": "City at night",
+                        "url": "https://www.pexels.com/photo/city-7/",
+                        "photographer": "Daria",
+                        "src": {
+                            "original": "https://images.pexels.com/7.jpg",
+                            "medium": "https://images.pexels.com/7-medium.jpg",
+                        },
+                    },
+                    {"id": 8, "src": {}},
+                    "junk",
+                ],
+                "videos": [
+                    {
+                        "id": 9,
+                        "url": "https://www.pexels.com/video/9/",
+                        "image": "https://images.pexels.com/videos/9.jpg",
+                        "duration": 12,
+                        "user": {"name": "Joey"},
+                        "video_files": [
+                            {"quality": "sd", "file_type": "video/mp4", "link": "https://videos.pexels.com/9-sd.mp4"},
+                            {"quality": "hd", "file_type": "video/mp4", "link": "https://videos.pexels.com/9-hd.mp4"},
+                            {"quality": "hd", "file_type": "video/mp4", "link": ""},
+                        ],
+                    }
+                ],
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    hits = pexels_search("city night", 2, transport=transport)
+    assert seen["url"].startswith("https://api.pexels.com/v1/search?")
+    assert "query=city+night" in seen["url"]
+    assert "per_page=2" in seen["url"]
+    assert seen["auth"] == "pexels-key"
+    assert "pexels-key" not in seen["url"]
+    assert seen["ua"].startswith("vicp/")
+    assert [h.title for h in hits] == ["City at night", ""]
+    assert hits[0].source == "pexels"
+    assert hits[0].url == "https://images.pexels.com/7.jpg"
+    assert hits[0].thumb == "https://images.pexels.com/7-medium.jpg"
+    assert hits[0].license == "Pexels License"
+    assert hits[0].extra["page_url"] == "https://www.pexels.com/photo/city-7/"
+    assert hits[0].extra["photographer"] == "Daria"
+    assert hits[1].url == ""
+    assert hits[1].thumb is None
+
+    videos = pexels_search("city", 1, "video", transport=transport)
+    assert seen["url"].startswith("https://api.pexels.com/v1/videos/search?")
+    assert videos[0].url == "https://videos.pexels.com/9-hd.mp4"
+    assert videos[0].thumb == "https://images.pexels.com/videos/9.jpg"
+    assert videos[0].extra["duration"] == 12
+    assert videos[0].extra["videographer"] == "Joey"
+    assert pexels_search("city", 2, "audio", transport=transport) == []
+
+
+def test_stock_pixabay_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from vicp.core.stock_fetch import LIVE_ENV, PIXABAY_ENV, pixabay_search
+
+    monkeypatch.setenv(LIVE_ENV, "1")
+    monkeypatch.delenv(PIXABAY_ENV, raising=False)
+    calls: list[httpx.Request] = []
+    offline = httpx.MockTransport(lambda request: calls.append(request) or httpx.Response(200, json={}))
+    assert pixabay_search("flower", 2, transport=offline) == []
+    assert calls == []
+
+    monkeypatch.setenv(PIXABAY_ENV, "pixabay-key")
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["ua"] = request.headers.get("user-agent", "")
+        return httpx.Response(
+            200,
+            json={
+                "hits": [
+                    {
+                        "id": 195893,
+                        "tags": "blossom, bloom, flower",
+                        "pageURL": "https://pixabay.com/photos/flower-195893/",
+                        "previewURL": "https://cdn.pixabay.com/flower-150.jpg",
+                        "webformatURL": "https://pixabay.com/get/flower-640.jpg",
+                        "largeImageURL": "https://pixabay.com/get/flower-1280.jpg",
+                        "user": "Josch13",
+                        "videos": {
+                            "large": {"url": "", "thumbnail": ""},
+                            "medium": {
+                                "url": "https://cdn.pixabay.com/125-medium.mp4",
+                                "thumbnail": "https://cdn.pixabay.com/125-medium.jpg",
+                            },
+                        },
+                    },
+                    {"id": 2},
+                    "junk",
+                ]
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    hits = pixabay_search("yellow flower", 1, transport=transport)
+    # Pixabay's documented minimum per_page is 3, so a limit of 1 still asks for 3.
+    assert seen["url"].startswith("https://pixabay.com/api/?")
+    assert "key=pixabay-key" in seen["url"]  # documented query-parameter auth, not a header
+    assert "q=yellow+flower" in seen["url"]
+    assert "per_page=3" in seen["url"]
+    assert seen["ua"].startswith("vicp/")
+    assert len(hits) == 1
+    assert hits[0].source == "pixabay"
+    assert hits[0].title == "blossom, bloom, flower"
+    assert hits[0].url == "https://pixabay.com/get/flower-1280.jpg"
+    assert hits[0].thumb == "https://cdn.pixabay.com/flower-150.jpg"
+    assert hits[0].license == "Pixabay License"
+    assert hits[0].extra["page_url"] == "https://pixabay.com/photos/flower-195893/"
+
+    videos = pixabay_search("flower", 2, "video", transport=transport)
+    assert seen["url"].startswith("https://pixabay.com/api/videos/?")
+    assert len(videos) == 2
+    assert videos[0].url == "https://cdn.pixabay.com/125-medium.mp4"
+    assert videos[0].thumb == "https://cdn.pixabay.com/125-medium.jpg"
+    assert videos[1].url == ""
+    assert videos[1].thumb is None
+
+
+def test_stock_unsplash_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from vicp.core.stock_fetch import LIVE_ENV, UNSPLASH_ENV, unsplash_search
+
+    monkeypatch.setenv(LIVE_ENV, "1")
+    monkeypatch.delenv(UNSPLASH_ENV, raising=False)
+    calls: list[httpx.Request] = []
+    offline = httpx.MockTransport(lambda request: calls.append(request) or httpx.Response(200, json={}))
+    assert unsplash_search("desk", 2, transport=offline) == []
+    assert calls == []
+
+    monkeypatch.setenv(UNSPLASH_ENV, "unsplash-key")
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers.get("authorization", "")
+        return httpx.Response(
+            200,
+            json={
+                "total": 2,
+                "results": [
+                    {
+                        "id": "Dwu85P9SOIk",
+                        "description": "A man drinking coffee",
+                        "alt_description": "man in a t-shirt",
+                        "urls": {
+                            "raw": "https://images.unsplash.com/raw.jpg",
+                            "regular": "https://images.unsplash.com/regular.jpg",
+                            "thumb": "https://images.unsplash.com/thumb.jpg",
+                        },
+                        "links": {"html": "https://unsplash.com/photos/Dwu85P9SOIk"},
+                        "user": {"name": "Joe Example"},
+                    },
+                    {
+                        "id": "alt",
+                        "alt_description": "fallback title",
+                        "urls": {"raw": "https://images.unsplash.com/raw2.jpg"},
+                    },
+                    "junk",
+                ],
+            },
+        )
+
+    hits = unsplash_search("coffee", 2, transport=httpx.MockTransport(handler))
+    assert seen["url"].startswith("https://api.unsplash.com/search/photos?")
+    assert "query=coffee" in seen["url"]
+    assert "per_page=2" in seen["url"]
+    assert seen["auth"] == "Client-ID unsplash-key"
+    assert "unsplash-key" not in seen["url"]
+    assert [h.title for h in hits] == ["A man drinking coffee", "fallback title"]
+    assert hits[0].source == "unsplash"
+    assert hits[0].url == "https://images.unsplash.com/regular.jpg"
+    assert hits[0].thumb == "https://images.unsplash.com/thumb.jpg"
+    assert hits[0].license == "Unsplash License"
+    assert hits[0].extra["page_url"] == "https://unsplash.com/photos/Dwu85P9SOIk"
+    assert hits[0].extra["user"] == "Joe Example"
+    assert hits[1].url == "https://images.unsplash.com/raw2.jpg"
+    assert hits[1].thumb is None
+
+
+def test_stock_pexels_pixabay_unsplash_empty_and_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from vicp.core.stock_fetch import (
+        LIVE_ENV,
+        PEXELS_ENV,
+        PIXABAY_ENV,
+        UNSPLASH_ENV,
+        pexels_search,
+        pixabay_search,
+        unsplash_search,
+    )
+
+    monkeypatch.setenv(LIVE_ENV, "1")
+    for env in (PEXELS_ENV, PIXABAY_ENV, UNSPLASH_ENV):
+        monkeypatch.setenv(env, "k")
+    empty = httpx.MockTransport(lambda request: httpx.Response(200, json={}))
+    assert pexels_search("x", transport=empty) == []
+    assert pixabay_search("x", transport=empty) == []
+    assert unsplash_search("x", transport=empty) == []
+    failing = httpx.MockTransport(lambda request: httpx.Response(503, text="unavailable"))
+    assert pexels_search("x", transport=failing) == []
+    assert pixabay_search("x", transport=failing) == []
+    assert unsplash_search("x", transport=failing) == []
+    not_json = httpx.MockTransport(lambda request: httpx.Response(200, text="<html>"))
+    assert pexels_search("x", transport=not_json) == []
+    assert pixabay_search("x", transport=not_json) == []
+    assert unsplash_search("x", transport=not_json) == []
+
+    monkeypatch.delenv(LIVE_ENV, raising=False)
+    calls: list[httpx.Request] = []
+    gated = httpx.MockTransport(lambda request: calls.append(request) or httpx.Response(200, json={}))
+    assert pexels_search("x", transport=gated) == []
+    assert pixabay_search("x", transport=gated) == []
+    assert unsplash_search("x", transport=gated) == []
+    assert calls == []
+
+
+def test_stock_search_all_registers_keyed_clients(monkeypatch: pytest.MonkeyPatch) -> None:
+    from vicp.core import stock_fetch
+
+    monkeypatch.setenv(stock_fetch.LIVE_ENV, "1")
+    for env in (stock_fetch.PEXELS_ENV, stock_fetch.PIXABAY_ENV, stock_fetch.UNSPLASH_ENV):
+        monkeypatch.setenv(env, "k")
+    urls: list[str] = []
+
+    def fake_get_json(url: str, *args: object, **kwargs: object) -> None:
+        urls.append(url)
+
+    monkeypatch.setattr(stock_fetch, "_get_json", fake_get_json)
+    assert stock_fetch.search_all("nebula", 1) == []
+    assert any(url.startswith("https://api.pexels.com/") for url in urls)
+    assert any(url.startswith("https://pixabay.com/api/") for url in urls)
+    assert any(url.startswith("https://api.unsplash.com/") for url in urls)
+
+
 def test_provider_adapters_expanded() -> None:
     from vicp.core.providers.adapters import all_providers, providers_for
 

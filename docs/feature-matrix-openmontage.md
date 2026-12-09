@@ -9,7 +9,9 @@ Source: https://github.com/OpenMontageInc/OpenMontage (shallow clone attempted; 
 - **Deps**: upstream/runtime dependencies.
 - **License note**: AGPL-3.0 features documented as ideas; no code copied.
 
-## Status update (v0.5.0)
+## Status update (v0.5.4)
+
+v0.5.4 added workbench hosting in the plugin runtime, the keyless stock clients (`stock_fetch.py`), Backlot events (`events.py`) and an expanded perf/memory test suite.
 
 v0.5.0 added the provider engine (`generate` / `engine_status`), the plugin runtime host surface (`plugin_runtime_*` MCP tools), real compose renders across pipelines and the edit import UI.
 

@@ -1,14 +1,18 @@
 """Stock fetching (OpenMontage #47/#49) for NASA, Wikimedia Commons, Openverse,
-Internet Archive, LOC, the Met, ESA, Dareful, Coverr, Pond5 and NARA.
+Internet Archive, LOC, the Met, ESA, Dareful, Coverr, Pond5, NARA, Pexels, Pixabay
+and Unsplash.
 
 HTTP goes through httpx with a short timeout, a User-Agent and a hard size cap on
 downloads. Real network access is opt-in via ``VICP_STOCK_LIVE=1`` so tests and
 offline runs never reach the network; failures return empty searches or
-structured errors instead of raising. Three clients read a provider key from the
+structured errors instead of raising. Six clients read a provider key from the
 environment and make no request without it: ``NARA_API_KEY`` (National Archives
 Catalog, ``x-api-key``), ``COVERR_API_KEY`` (Coverr Free Videos API,
-``x-api-key``) and ``POND5_API_KEY`` (Pond5 partner API, ``Authorization: Bearer``).
-Their searches stay empty until the key is set.
+``x-api-key``), ``POND5_API_KEY`` (Pond5 partner API, ``Authorization: Bearer``),
+``PEXELS_API_KEY`` (Pexels, ``Authorization`` header), ``PIXABAY_API_KEY``
+(Pixabay, the documented ``key`` query parameter) and ``UNSPLASH_ACCESS_KEY``
+(Unsplash, ``Authorization: Client-ID`` header). Their searches stay empty until
+the key is set.
 """
 
 from __future__ import annotations
@@ -67,6 +71,17 @@ _NARA_MATERIALS = {
     "audio": "Sound Recordings",
 }
 NARA_ENV = "NARA_API_KEY"
+# Pexels: one keyed REST API for photos (/v1/search) and videos (/v1/videos/search).
+_PEXELS_API = "https://api.pexels.com/v1"
+_PEXELS_ENDPOINTS = {"image": f"{_PEXELS_API}/search", "video": f"{_PEXELS_API}/videos/search"}
+PEXELS_ENV = "PEXELS_API_KEY"
+# Pixabay's documented API takes the key as the `key` query parameter (no header auth).
+_PIXABAY_API = "https://pixabay.com/api"
+_PIXABAY_ENDPOINTS = {"image": f"{_PIXABAY_API}/", "video": f"{_PIXABAY_API}/videos/"}
+PIXABAY_ENV = "PIXABAY_API_KEY"
+# Unsplash search is photos only; the access key travels in `Authorization: Client-ID`.
+_UNSPLASH_SEARCH = "https://api.unsplash.com/search/photos"
+UNSPLASH_ENV = "UNSPLASH_ACCESS_KEY"
 
 
 def live_enabled(env: Mapping[str, str] | None = None) -> bool:
@@ -771,6 +786,199 @@ def nara_search(
     return hits
 
 
+def _pexels_video_file(item: Mapping[str, Any]) -> str:
+    """The best mp4 rendition of a Pexels video: hd first, then any mp4, then any file."""
+    files = [f for f in item.get("video_files") or [] if isinstance(f, dict) and f.get("link")]
+    mp4 = [f for f in files if str(f.get("file_type") or "").startswith("video/mp4")] or files
+    preferred = [f for f in mp4 if f.get("quality") == "hd"] or mp4
+    return str(preferred[0]["link"]) if preferred else ""
+
+
+def pexels_search(
+    query: str,
+    limit: int = 10,
+    media_type: str = "image",
+    *,
+    transport: httpx.BaseTransport | None = None,
+) -> list[StockHit]:
+    """Search Pexels photos or videos (key: ``PEXELS_API_KEY``; empty without it).
+
+    The key travels in the ``Authorization`` header, never the URL. ``media_type`` picks
+    the documented endpoint: ``image`` -> ``/v1/search`` and ``video`` ->
+    ``/v1/videos/search``; other media types return nothing. No request is made when the
+    key is unset.
+    """
+    key = _api_key(PEXELS_ENV)
+    endpoint = _PEXELS_ENDPOINTS.get(media_type)
+    if not key or endpoint is None:
+        return []
+    params = {"query": query, "per_page": str(max(1, min(limit, 80)))}
+    data = _get_json(f"{endpoint}?{urllib.parse.urlencode(params)}", transport, {"Authorization": key})
+    if not isinstance(data, dict):
+        return []
+    entries = data.get("photos" if media_type == "image" else "videos")
+    if not isinstance(entries, list):
+        return []
+    hits: list[StockHit] = []
+    for item in entries[:limit]:
+        if not isinstance(item, dict):
+            continue
+        if media_type == "image":
+            src = item.get("src")
+            src = src if isinstance(src, dict) else {}
+            hits.append(
+                StockHit(
+                    source="pexels",
+                    title=str(item.get("alt") or ""),
+                    url=str(src.get("original") or src.get("large2x") or src.get("large") or ""),
+                    thumb=str(src.get("medium") or src.get("small") or src.get("tiny") or "") or None,
+                    license="Pexels License",
+                    extra={
+                        "id": item.get("id"),
+                        "photographer": item.get("photographer"),
+                        "page_url": item.get("url"),
+                        "width": item.get("width"),
+                        "height": item.get("height"),
+                    },
+                )
+            )
+        else:
+            user = item.get("user")
+            user = user if isinstance(user, dict) else {}
+            hits.append(
+                StockHit(
+                    source="pexels",
+                    title="",
+                    url=_pexels_video_file(item),
+                    thumb=str(item.get("image") or "") or None,
+                    license="Pexels License",
+                    extra={
+                        "id": item.get("id"),
+                        "page_url": item.get("url"),
+                        "duration": item.get("duration"),
+                        "videographer": user.get("name"),
+                    },
+                )
+            )
+    return hits
+
+
+def _pixabay_video(item: Mapping[str, Any]) -> dict[str, Any]:
+    """The best available rendition of a Pixabay video: large first, tiny last."""
+    videos = item.get("videos")
+    videos = videos if isinstance(videos, dict) else {}
+    for name in ("large", "medium", "small", "tiny"):
+        rendition = videos.get(name)
+        if isinstance(rendition, dict) and rendition.get("url"):
+            return {
+                "url": str(rendition["url"]),
+                "thumbnail": str(rendition.get("thumbnail") or "") or None,
+            }
+    return {"url": "", "thumbnail": None}
+
+
+def pixabay_search(
+    query: str,
+    limit: int = 10,
+    media_type: str = "image",
+    *,
+    transport: httpx.BaseTransport | None = None,
+) -> list[StockHit]:
+    """Search Pixabay images or videos (key: ``PIXABAY_API_KEY``; empty without it).
+
+    Pixabay has no header auth: its documented API takes the key as the ``key`` query
+    parameter, so the request URL carries it. ``media_type`` picks the endpoint:
+    ``image`` -> ``/api/`` and ``video`` -> ``/api/videos/``; other media types return
+    nothing. The documented ``per_page`` range is 3-200, so a smaller ``limit`` still
+    asks for 3. No request is made when the key is unset.
+    """
+    key = _api_key(PIXABAY_ENV)
+    endpoint = _PIXABAY_ENDPOINTS.get(media_type)
+    if not key or endpoint is None:
+        return []
+    params = {"key": key, "q": query, "per_page": str(max(3, min(limit, 200)))}
+    data = _get_json(f"{endpoint}?{urllib.parse.urlencode(params)}", transport)
+    if not isinstance(data, dict):
+        return []
+    entries = data.get("hits")
+    if not isinstance(entries, list):
+        return []
+    hits: list[StockHit] = []
+    for item in entries[:limit]:
+        if not isinstance(item, dict):
+            continue
+        common = {"id": item.get("id"), "page_url": item.get("pageURL"), "user": item.get("user")}
+        if media_type == "image":
+            hits.append(
+                StockHit(
+                    source="pixabay",
+                    title=str(item.get("tags") or ""),
+                    url=str(item.get("largeImageURL") or item.get("webformatURL") or ""),
+                    thumb=str(item.get("previewURL") or "") or None,
+                    license="Pixabay License",
+                    extra=common,
+                )
+            )
+        else:
+            best = _pixabay_video(item)
+            hits.append(
+                StockHit(
+                    source="pixabay",
+                    title=str(item.get("tags") or ""),
+                    url=str(best["url"]),
+                    thumb=best["thumbnail"],
+                    license="Pixabay License",
+                    extra={**common, "duration": item.get("duration")},
+                )
+            )
+    return hits
+
+
+def unsplash_search(
+    query: str,
+    limit: int = 10,
+    *,
+    transport: httpx.BaseTransport | None = None,
+) -> list[StockHit]:
+    """Search Unsplash photos (key: ``UNSPLASH_ACCESS_KEY``; empty without it).
+
+    The access key travels in the ``Authorization: Client-ID`` header, never the URL.
+    No request is made when the key is unset.
+    """
+    key = _api_key(UNSPLASH_ENV)
+    if not key:
+        return []
+    params = {"query": query, "per_page": str(max(1, min(limit, 30)))}
+    headers = {"Authorization": f"Client-ID {key}"}
+    data = _get_json(f"{_UNSPLASH_SEARCH}?{urllib.parse.urlencode(params)}", transport, headers)
+    if not isinstance(data, dict):
+        return []
+    entries = data.get("results")
+    if not isinstance(entries, list):
+        return []
+    hits: list[StockHit] = []
+    for item in entries[:limit]:
+        if not isinstance(item, dict):
+            continue
+        urls = item.get("urls")
+        urls = urls if isinstance(urls, dict) else {}
+        links = item.get("links")
+        links = links if isinstance(links, dict) else {}
+        user = item.get("user")
+        user = user if isinstance(user, dict) else {}
+        hits.append(
+            StockHit(
+                source="unsplash",
+                title=str(item.get("description") or item.get("alt_description") or ""),
+                url=str(urls.get("regular") or urls.get("raw") or ""),
+                thumb=str(urls.get("thumb") or urls.get("small") or "") or None,
+                license="Unsplash License",
+                extra={"id": item.get("id"), "user": user.get("name"), "page_url": links.get("html")},
+            )
+        )
+    return hits
+
+
 def search_all(query: str, limit: int = 10) -> list[StockHit]:
     """Search every archive and keyed provider with a real client, in source order (live access only)."""
     hits = nasa_search(query, limit)
@@ -784,4 +992,7 @@ def search_all(query: str, limit: int = 10) -> list[StockHit]:
     hits += coverr_search(query, limit)
     hits += pond5_search(query, limit)
     hits += nara_search(query, limit)
+    hits += pexels_search(query, limit)
+    hits += pixabay_search(query, limit)
+    hits += unsplash_search(query, limit)
     return hits

@@ -1667,3 +1667,114 @@ def test_plugins_script_opens_each_loaded_workbench_in_a_sandboxed_tab(client: T
     assert "/plugins/workbench?name=" in js
     assert '"_blank"' in js
     assert "noopener" in js
+
+
+# ---------------------------------------------------------------------------
+# The plugin runtime service and connector descriptors (host surface): the
+# registry's services and connectors, as the Plugins page and MCP tools read them.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.usefixtures("runtime_registry")
+def test_plugin_services_and_connectors_routes_are_empty_without_plugins(client: TestClient) -> None:
+    assert client.get("/api/editors/plugins/services").json() == {"services": []}
+    assert client.get("/api/editors/plugins/connectors").json() == {"connectors": []}
+
+
+@pytest.mark.usefixtures("runtime_registry")
+def test_plugin_services_and_connectors_routes_describe_a_loaded_plugin(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("VICP_E2E_PLUGIN_TTS_KEY", raising=False)
+    root = tmp_path / "descriptor-plugins"
+    _write_plugin(
+        root,
+        "alpha",
+        {
+            "name": "alpha",
+            "version": "1.0.0",
+            "kind": "editor",
+            "entry": "main.py",
+            "services": [
+                {
+                    "name": "tts",
+                    "models": "kokoro, sherpa",
+                    "api_key_env": "VICP_E2E_PLUGIN_TTS_KEY",
+                    "base_url": "https://tts.example",
+                },
+                {"name": "stt"},
+            ],
+            "connectors": ["github", "slack"],
+        },
+    )
+    loaded = client.post("/api/editors/plugins/runtime/load", json={"directory": str(root), "sandboxed": False})
+    assert loaded.status_code == 200
+
+    services = client.get("/api/editors/plugins/services")
+    assert services.status_code == 200
+    assert services.json() == {
+        "services": [
+            {
+                "name": "tts",
+                "plugin": "alpha",
+                "api_key_env": "VICP_E2E_PLUGIN_TTS_KEY",
+                "configured": False,
+                "models": ["kokoro", "sherpa"],
+                "base_url": "https://tts.example",
+            },
+            {
+                "name": "stt",
+                "plugin": "alpha",
+                "api_key_env": None,
+                "configured": False,
+                "models": [],
+                "base_url": None,
+            },
+        ]
+    }
+    connectors = client.get("/api/editors/plugins/connectors")
+    assert connectors.status_code == 200
+    assert connectors.json() == {
+        "connectors": [
+            {"name": "github", "plugin": "alpha", "target": "", "operations": []},
+            {"name": "slack", "plugin": "alpha", "target": "", "operations": []},
+        ]
+    }
+
+    monkeypatch.setenv("VICP_E2E_PLUGIN_TTS_KEY", "super-secret")
+    configured = client.get("/api/editors/plugins/services").json()
+    assert configured["services"][0]["configured"] is True
+    assert configured["services"][1]["configured"] is False
+    # The key's value is reported as presence only, never echoed back.
+    assert "super-secret" not in json.dumps(configured)
+
+    client.post("/api/editors/plugins/runtime/unload", json={"name": "alpha"})
+    assert client.get("/api/editors/plugins/services").json() == {"services": []}
+    assert client.get("/api/editors/plugins/connectors").json() == {"connectors": []}
+
+
+def test_plugins_page_renders_the_services_and_connectors_panels(client: TestClient) -> None:
+    r = client.get("/ui/plugins")
+    assert r.status_code == 200
+    html = r.text
+    for element_id in (
+        "plugins-services-title",
+        "plugins-services",
+        "plugins-services-empty",
+        "plugins-connectors-title",
+        "plugins-connectors",
+        "plugins-connectors-empty",
+    ):
+        assert f'id="{element_id}"' in html, element_id
+    assert 'aria-label="Plugin services"' in html
+    assert 'aria-label="Plugin connectors"' in html
+
+
+def test_plugins_runtime_script_wires_services_and_connectors(client: TestClient) -> None:
+    r = client.get("/static/plugins.js")
+    assert r.status_code == 200
+    js = r.text
+    for endpoint in ("/services", "/connectors"):
+        assert endpoint in js, endpoint
+    for hook in ("runtimeServiceRow", "runtimeConnectorRow", "runtimeRefreshServices", "Configured", "Not configured"):
+        assert hook in js, hook

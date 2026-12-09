@@ -30,7 +30,7 @@ from ...core.film.parser import parse_film
 from ...core.film.vtt import parse_vtt
 from ...core.media.lut import LUT_EXTENSIONS, load_cube
 from ...core.plugin_manifest import PAGE_SUFFIXES
-from ...core.plugin_runtime import registry_state, run_entry, shared_registry
+from ...core.plugin_runtime import connectors_state, registry_state, run_entry, services_state, shared_registry
 from ...core.profiles import PROFILES, get_profile
 from ...core.qc import inspect_media, slideshow_risk_score
 from ...core.storyboard_gate import GateStatus, GateStore, StoryboardGate, approve, gate_blocks, reject
@@ -1553,6 +1553,18 @@ def plugin_runtime_unload_endpoint(body: PluginRuntimeUnloadBody) -> dict[str, A
     """Unload one entry name or a whole plugin and return the updated registry."""
     removed = _PLUGIN_REGISTRY.unload(body.name)
     return {"name": body.name, "removed": removed, **_plugin_runtime_state()}
+
+
+@router.get("/plugins/services")
+def plugin_services_endpoint() -> dict[str, Any]:
+    """Services the loaded plugins declare, each with its models and whether its key is configured."""
+    return {"services": services_state(_PLUGIN_REGISTRY)}
+
+
+@router.get("/plugins/connectors")
+def plugin_connectors_endpoint() -> dict[str, Any]:
+    """Connectors the loaded plugins declare, each with its target and operations."""
+    return {"connectors": connectors_state(_PLUGIN_REGISTRY)}
 
 
 #: CSP for workbench pages: their own scripts may run, but in an opaque origin that

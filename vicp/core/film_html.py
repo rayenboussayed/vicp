@@ -127,7 +127,7 @@ def timeline_to_film_html(tl: Timeline, title: str = "film") -> str:
         f".overrides{{display:none}}</style>\n"
         f'<script id="overrides" type="application/json">{overrides}</script>\n'
         f"</head><body>\n"
-        f'<div class="stage">\n'
+        f'<div class="stage" data-duration="{tl.duration_f / fps:.3f}" data-fps="{fps:g}">\n'
         + "\n".join(clips_html)
         + "\n</div>\n"
         + ("\n".join(audio_html) + "\n" if audio_html else "")

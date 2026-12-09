@@ -108,6 +108,7 @@ class _FilmParser(HTMLParser):
         self.height = 1080
         self.styles = ""
         self.tracks: list[Track] = []
+        self.declared_duration: float | None = None
         self._current_track: Track | None = None
         self._current_clip: Clip | None = None
 
@@ -121,6 +122,11 @@ class _FilmParser(HTMLParser):
                 self.height = int(m.group(2))
             return
         if tag == "style":
+            return
+        if tag == "div" and "stage" in d.get("class", "").split():
+            declared = _f(d.get("data-duration"))
+            if declared is not None:
+                self.declared_duration = declared
             return
         if tag == "section":
             self._current_track = Track(
@@ -201,4 +207,10 @@ def parse_film(html: str) -> Film:
     # extract <style> content via regex (HTMLParser handle_data unreliable for style)
     m = re.search(r"<style[^>]*>(.*?)</style>", html, re.S | re.I)
     styles = m.group(1).strip() if m else ""
-    return Film(width=p.width, height=p.height, tracks=p.tracks, styles=styles)
+    return Film(
+        width=p.width,
+        height=p.height,
+        tracks=p.tracks,
+        styles=styles,
+        declared_duration=p.declared_duration,
+    )

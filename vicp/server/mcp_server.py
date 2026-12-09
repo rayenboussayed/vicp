@@ -1518,6 +1518,30 @@ def build_server(svc: Service) -> MCPServer:
         return payload
 
     @tool
+    async def plugin_services() -> dict[str, Any]:
+        """List the services loaded plugins declare: name, plugin, models, endpoint and whether the key is set."""
+        from ..core.plugin_runtime import services_state, shared_registry
+
+        return _jsonable({"services": services_state(shared_registry())})  # type: ignore[no-any-return]
+
+    @tool
+    async def plugin_connectors() -> dict[str, Any]:
+        """List the connectors loaded plugins declare, with their target and operations."""
+        from ..core.plugin_runtime import connectors_state, shared_registry
+
+        return _jsonable({"connectors": connectors_state(shared_registry())})  # type: ignore[no-any-return]
+
+    @tool
+    async def plugin_service_find(name: str) -> dict[str, Any]:
+        """Find one declared service by name and report its models and whether its key is configured."""
+        from ..core.plugin_runtime import find_service, service_entry, shared_registry
+
+        descriptor = find_service(shared_registry(), name)
+        if descriptor is None:
+            raise ToolError(f"unknown plugin service {name!r}")
+        return _jsonable(service_entry(descriptor))  # type: ignore[no-any-return]
+
+    @tool
     async def editor_commands(query: str = "") -> dict[str, Any]:
         """List or search the editor command palette registry."""
         from ..core.editor_commands import COMMANDS, search, to_dict

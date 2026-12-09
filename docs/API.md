@@ -1999,6 +1999,18 @@ Multicam Endpoint
 | `200` | Successful Response | map<string, any> |
 | `422` | Validation Error | HTTPValidationError |
 
+### `GET /api/editors/plugins/connectors`
+
+Plugin Connectors Endpoint
+
+Connectors the loaded plugins declare, each with its target and operations.
+
+**Responses**
+
+| Status | Description | Schema |
+| --- | --- | --- |
+| `200` | Successful Response | map<string, any> |
+
 ### `GET /api/editors/plugins/detail`
 
 Plugin Detail Endpoint
@@ -2105,6 +2117,18 @@ Unload one entry name or a whole plugin and return the updated registry.
 | --- | --- | --- |
 | `200` | Successful Response | map<string, any> |
 | `422` | Validation Error | HTTPValidationError |
+
+### `GET /api/editors/plugins/services`
+
+Plugin Services Endpoint
+
+Services the loaded plugins declare, each with its models and whether its key is configured.
+
+**Responses**
+
+| Status | Description | Schema |
+| --- | --- | --- |
+| `200` | Successful Response | map<string, any> |
 
 ### `GET /api/editors/profiles`
 

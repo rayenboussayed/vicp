@@ -389,6 +389,34 @@ def find_connector(registry: PluginRegistry, name: str) -> ConnectorDescriptor |
     return next((descriptor for descriptor in registry.describe_connectors() if descriptor.name == name), None)
 
 
+def service_entry(descriptor: ServiceDescriptor) -> dict[str, Any]:
+    """Return one service as JSON-ready data: its status plus the declaring plugin and key env name.
+
+    The environment variable's value is never read into the result (see :func:`service_status`).
+    """
+    return {"plugin": descriptor.plugin, "api_key_env": descriptor.api_key_env, **service_status(descriptor)}
+
+
+def connector_entry(descriptor: ConnectorDescriptor) -> dict[str, Any]:
+    """Return one connector as JSON-ready data: name, plugin, target and operations."""
+    return {
+        "name": descriptor.name,
+        "plugin": descriptor.plugin,
+        "target": descriptor.target,
+        "operations": list(descriptor.operations),
+    }
+
+
+def services_state(registry: PluginRegistry) -> builtins.list[dict[str, Any]]:
+    """Return every declared service as JSON-ready data, in describe order."""
+    return [service_entry(descriptor) for descriptor in registry.describe_services()]
+
+
+def connectors_state(registry: PluginRegistry) -> builtins.list[dict[str, Any]]:
+    """Return every declared connector as JSON-ready data, in describe order."""
+    return [connector_entry(descriptor) for descriptor in registry.describe_connectors()]
+
+
 def to_dict(plugin: LoadedPlugin) -> dict[str, Any]:
     """Return a JSON-ready view of one loaded plugin.
 
