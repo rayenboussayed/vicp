@@ -218,7 +218,15 @@ def test_previewer_1000_cache_hits_budget() -> None:
             previewer.frame(3)
 
     assert best_of(3, work) < 1.0
-    assert previewer.stats() == {"hits": 3000, "misses": 1, "rendered": 1, "prepared": 0, "evictions": 0}
+    assert previewer.stats() == {
+        "hits": 3000,
+        "misses": 1,
+        "rendered": 1,
+        "prepared": 0,
+        "evictions": 0,
+        "prepared_scenes": 0,
+        "reused": 0,
+    }
     assert previewer.frame(3) is first
 
 

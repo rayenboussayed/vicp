@@ -5,9 +5,13 @@ turns those declarations into runtime entries: :class:`PluginRegistry`
 discovers plugins with :func:`vicp.core.plugin_manifest.discover_entries`,
 loads the plugin entry through :func:`vicp.core.plugin_manifest.load_entry`
 (sandboxed by default) and keeps the result addressable by kind and name. The
-declarations stay metadata only - nothing is mounted, started or registered
-globally. Loading is tolerant on purpose: a broken entry is recorded in the
-plugin's errors and never raised, so one broken plugin cannot hide the rest.
+same declarations are exposed as plain descriptors
+(:class:`ServiceDescriptor`, :class:`ConnectorDescriptor`) that say what each
+service and connector needs without starting anything. The declarations stay
+metadata only - nothing is mounted, started or registered globally. Loading and
+describing are tolerant on purpose: a broken or malformed entry is recorded in
+the plugin's errors or skipped, and never raised, so one broken plugin cannot
+hide the rest.
 
 Pure Python, standard library only.
 """
@@ -15,6 +19,7 @@ Pure Python, standard library only.
 from __future__ import annotations
 
 import builtins
+import os
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -43,6 +48,105 @@ class LoadedPlugin:
     services: dict[str, Any] = field(default_factory=dict)
     connectors: dict[str, Any] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
+
+
+@dataclass
+class ServiceDescriptor:
+    """One service a loaded plugin declares, as plain metadata.
+
+    Attributes:
+        name: Service name, as declared in the manifest.
+        plugin: Manifest name of the plugin that declares it.
+        api_key_env: Environment variable holding the service's API key, when declared.
+        models: Models the service offers, in declaration order.
+        base_url: Service endpoint, when declared.
+    """
+
+    name: str
+    plugin: str
+    api_key_env: str | None = None
+    models: list[str] = field(default_factory=list)
+    base_url: str | None = None
+
+
+@dataclass
+class ConnectorDescriptor:
+    """One connector a loaded plugin wires in, as plain metadata.
+
+    Attributes:
+        name: Connector name, as declared in the manifest.
+        plugin: Manifest name of the plugin that declares it.
+        target: What the connector talks to, when declared.
+        operations: Operations the connector exposes, in declaration order.
+    """
+
+    name: str
+    plugin: str
+    target: str = ""
+    operations: list[str] = field(default_factory=list)
+
+
+def _as_str(value: Any, default: str = "") -> str:
+    """Return ``value`` when it is a string, otherwise ``default``."""
+    return value if isinstance(value, str) else default
+
+
+def _as_optional_str(value: Any) -> str | None:
+    """Return ``value`` stripped when it is a non-empty string, otherwise ``None``."""
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def _as_str_list(value: Any) -> list[str]:
+    """Return ``value`` as a list of non-empty strings.
+
+    A comma-separated string (the manifest mapping shape) is split; a list keeps
+    its string items only. Anything else, or a malformed item, is dropped.
+    """
+    if isinstance(value, str):
+        items: list[Any] = value.split(",")
+    elif isinstance(value, list):
+        items = value
+    else:
+        return []
+    return [item.strip() for item in items if isinstance(item, str) and item.strip()]
+
+
+def _service_descriptor(plugin: str, entry: Any) -> ServiceDescriptor | None:
+    """Build a :class:`ServiceDescriptor` from one manifest service entry, or ``None`` when malformed."""
+    if not isinstance(entry, dict):
+        return None
+    name = _as_str(entry.get("name")).strip()
+    if not name:
+        return None
+    return ServiceDescriptor(
+        name=name,
+        plugin=plugin,
+        api_key_env=_as_optional_str(entry.get("api_key_env")),
+        models=_as_str_list(entry.get("models")),
+        base_url=_as_optional_str(entry.get("base_url")),
+    )
+
+
+def _connector_descriptor(plugin: str, entry: Any) -> ConnectorDescriptor | None:
+    """Build a :class:`ConnectorDescriptor` from one manifest connector entry, or ``None`` when malformed."""
+    if isinstance(entry, str):
+        name = entry.strip()
+        if not name:
+            return None
+        return ConnectorDescriptor(name=name, plugin=plugin)
+    if not isinstance(entry, dict):
+        return None
+    name = _as_str(entry.get("name")).strip()
+    if not name:
+        return None
+    return ConnectorDescriptor(
+        name=name,
+        plugin=plugin,
+        target=_as_str(entry.get("target")).strip(),
+        operations=_as_str_list(entry.get("operations")),
+    )
 
 
 def _check_kind(kind: str) -> str:
@@ -158,6 +262,34 @@ class PluginRegistry:
         """
         return [self._plugins[name] for name in sorted(self._plugins)]
 
+    def describe_services(self) -> builtins.list[ServiceDescriptor]:
+        """Return one descriptor per service declared by the loaded manifests.
+
+        Plugins come in manifest-name order and services in declaration order.
+        Malformed entries (not an object, no string name) are skipped, never raised.
+        """
+        services: builtins.list[ServiceDescriptor] = []
+        for plugin in self.loaded():
+            for entry in plugin.manifest.services:
+                descriptor = _service_descriptor(plugin.manifest.name, entry)
+                if descriptor is not None:
+                    services.append(descriptor)
+        return services
+
+    def describe_connectors(self) -> builtins.list[ConnectorDescriptor]:
+        """Return one descriptor per connector declared by the loaded manifests.
+
+        Plugins come in manifest-name order and connectors in declaration order.
+        Malformed entries (not a string or object, no string name) are skipped, never raised.
+        """
+        connectors: builtins.list[ConnectorDescriptor] = []
+        for plugin in self.loaded():
+            for entry in plugin.manifest.connectors:
+                descriptor = _connector_descriptor(plugin.manifest.name, entry)
+                if descriptor is not None:
+                    connectors.append(descriptor)
+        return connectors
+
     def _forget_plugin(self, name: str) -> bool:
         """Drop the loaded plugin ``name`` and the entries it still owns."""
         plugin = self._plugins.pop(name, None)
@@ -168,6 +300,38 @@ class PluginRegistry:
                 if self._entries[kind].get(entry_name) is value:
                     del self._entries[kind][entry_name]
         return True
+
+
+def service_status(descriptor: ServiceDescriptor) -> dict[str, Any]:
+    """Return a JSON-ready status view of one service descriptor.
+
+    ``configured`` only reports whether :attr:`ServiceDescriptor.api_key_env`
+    names an environment variable that is set to a non-empty value; the value
+    itself is never read into the result. ``models`` and ``base_url`` are copied
+    from the descriptor.
+
+    Args:
+        descriptor: The service to describe.
+
+    Returns:
+        A dict with ``name``, ``configured``, ``models`` and ``base_url``.
+    """
+    return {
+        "name": descriptor.name,
+        "configured": bool(descriptor.api_key_env and os.environ.get(descriptor.api_key_env)),
+        "models": list(descriptor.models),
+        "base_url": descriptor.base_url,
+    }
+
+
+def find_service(registry: PluginRegistry, name: str) -> ServiceDescriptor | None:
+    """Return the first service named ``name`` declared in ``registry``, or ``None``."""
+    return next((descriptor for descriptor in registry.describe_services() if descriptor.name == name), None)
+
+
+def find_connector(registry: PluginRegistry, name: str) -> ConnectorDescriptor | None:
+    """Return the first connector named ``name`` declared in ``registry``, or ``None``."""
+    return next((descriptor for descriptor in registry.describe_connectors() if descriptor.name == name), None)
 
 
 def to_dict(plugin: LoadedPlugin) -> dict[str, Any]:

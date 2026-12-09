@@ -1279,3 +1279,193 @@ def test_color_lut_apply_endpoint_loads_a_cube(client: TestClient, tmp_path: Pat
     r = client.post("/api/editors/lut/load", json={"path": str(lut)})
     assert r.status_code == 200
     assert r.json() == {"size": 2}
+
+
+# ---------------------------------------------------------------------------
+# Library row actions: open in the editor, rename in place, delete after confirm.
+# Every path stays confined to the productions root.
+# ---------------------------------------------------------------------------
+
+
+def _production(root: Path, name: str, *, film: bool = True) -> Path:
+    """Create one production folder with a marker file and, by default, a film.html."""
+    project = root / name
+    project.mkdir(parents=True)
+    (project / "project.json").write_text(json.dumps({"status": "done", "updated_at": 1.0}), encoding="utf-8")
+    if film:
+        (project / "film.html").write_text("<html><body><section></section></body></html>", encoding="utf-8")
+    return project
+
+
+def test_library_page_renders_actions_column(client: TestClient) -> None:
+    html = client.get("/ui/library").text
+    assert '<th scope="col" class="text-right">Actions</th>' in html
+
+
+def test_library_script_wires_open_rename_and_delete(client: TestClient) -> None:
+    js = client.get("/static/library.js").text
+    for marker in (
+        "/api/editors/library/open",
+        "/api/editors/library/rename",
+        "/api/editors/library/delete",
+        "openProject",
+        "renameProject",
+        "deleteProject",
+        "Confirm delete",
+        "aria-label",
+    ):
+        assert marker in js, marker
+    # Rows are built with safe DOM APIs, never by injecting server strings as HTML.
+    assert "innerHTML" not in js
+    assert "textContent" in js
+
+
+def test_library_rename_round_trip(client: TestClient, tmp_path: Path) -> None:
+    root = tmp_path / "productions"
+    _production(root, "alpha")
+
+    r = client.post(
+        "/api/editors/library/rename",
+        json={"root": str(root), "old_name": "alpha", "new_name": "beta"},
+    )
+    assert r.status_code == 200
+    data = r.json()
+    assert data["ok"] is True
+    assert data["old_name"] == "alpha"
+    assert data["name"] == "beta"
+    assert Path(data["path"]) == (root / "beta").resolve()
+    assert not (root / "alpha").exists()
+    assert (root / "beta" / "film.html").is_file()
+
+    listed = client.get("/api/editors/library/productions", params={"root": str(root)}).json()
+    assert [entry["project"] for entry in listed["entries"]] == ["beta"]
+
+
+def test_library_rename_rejects_traversal_and_unsafe_names(client: TestClient, tmp_path: Path) -> None:
+    root = tmp_path / "productions"
+    _production(root, "alpha")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+
+    for bad in ("../outside", "a/b", "a\\b", "..", ".", "", "   "):
+        r = client.post(
+            "/api/editors/library/rename",
+            json={"root": str(root), "old_name": "alpha", "new_name": bad},
+        )
+        assert r.status_code == 400, bad
+    assert (root / "alpha").is_dir()
+    assert outside.is_dir()
+
+    # The source name is validated the same way.
+    r = client.post(
+        "/api/editors/library/rename",
+        json={"root": str(root), "old_name": "../outside", "new_name": "moved"},
+    )
+    assert r.status_code == 400
+    assert not (tmp_path / "moved").exists()
+
+    # An existing target is never overwritten.
+    _production(root, "gamma")
+    r = client.post(
+        "/api/editors/library/rename",
+        json={"root": str(root), "old_name": "alpha", "new_name": "gamma"},
+    )
+    assert r.status_code == 400
+    assert (root / "alpha").is_dir()
+    assert (root / "gamma").is_dir()
+
+    # A missing source or root is a 404.
+    missing = client.post(
+        "/api/editors/library/rename",
+        json={"root": str(root), "old_name": "nope", "new_name": "x"},
+    )
+    assert missing.status_code == 404
+    for bad_root in ("", str(tmp_path / "missing")):
+        no_root = client.post(
+            "/api/editors/library/rename",
+            json={"root": bad_root, "old_name": "alpha", "new_name": "x"},
+        )
+        assert no_root.status_code == 404, bad_root
+
+
+def test_library_delete_requires_confirm(client: TestClient, tmp_path: Path) -> None:
+    root = tmp_path / "productions"
+    project = _production(root, "alpha")
+
+    for payload in ({"root": str(root), "name": "alpha"}, {"root": str(root), "name": "alpha", "confirm": False}):
+        r = client.post("/api/editors/library/delete", json=payload)
+        assert r.status_code == 400
+        assert "confirm" in r.json()["detail"]
+    assert project.is_dir()
+
+
+def test_library_delete_with_confirm_removes_the_production(client: TestClient, tmp_path: Path) -> None:
+    root = tmp_path / "productions"
+    project = _production(root, "alpha")
+
+    r = client.post("/api/editors/library/delete", json={"root": str(root), "name": "alpha", "confirm": True})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["ok"] is True
+    assert data["deleted"] is True
+    assert data["name"] == "alpha"
+    assert not project.exists()
+    assert client.get("/api/editors/library/productions", params={"root": str(root)}).json()["entries"] == []
+
+    # A plain file is deleted too, not only a production folder.
+    stray = root / "notes.txt"
+    stray.write_text("temp", encoding="utf-8")
+    r = client.post("/api/editors/library/delete", json={"root": str(root), "name": "notes.txt", "confirm": True})
+    assert r.status_code == 200
+    assert not stray.exists()
+
+
+def test_library_delete_refuses_paths_outside_root(client: TestClient, tmp_path: Path) -> None:
+    root = tmp_path / "productions"
+    root.mkdir()
+    outside = tmp_path / "keep"
+    outside.mkdir()
+    (outside / "important.txt").write_text("keep me", encoding="utf-8")
+    # A symlink inside the root that resolves outside it must not be followed.
+    (root / "link").symlink_to(outside, target_is_directory=True)
+
+    for name in ("../keep", str(outside), "a/b", "link"):
+        r = client.post("/api/editors/library/delete", json={"root": str(root), "name": name, "confirm": True})
+        assert r.status_code == 400, name
+    assert outside.is_dir()
+    assert (outside / "important.txt").is_file()
+
+
+def test_library_open_returns_the_film_url(client: TestClient, tmp_path: Path) -> None:
+    root = tmp_path / "productions"
+    project = _production(root, "alpha")
+
+    r = client.get("/api/editors/library/open", params={"root": str(root), "name": "alpha"})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["project"] == "alpha"
+    assert Path(data["film"]) == (project / "film.html").resolve()
+    assert data["url"].startswith("/api/editors/library/film?")
+
+    # The URL really serves the project's page, sandboxed away from the dashboard origin.
+    served = client.get(data["url"])
+    assert served.status_code == 200
+    assert "text/html" in served.headers["content-type"]
+    assert served.headers["content-security-policy"] == "sandbox allow-scripts"
+    assert "<section>" in served.text
+
+
+def test_library_open_missing_film_is_404(client: TestClient, tmp_path: Path) -> None:
+    root = tmp_path / "productions"
+    _production(root, "alpha", film=False)
+
+    r = client.get("/api/editors/library/open", params={"root": str(root), "name": "alpha"})
+    assert r.status_code == 404
+    assert "film.html" in r.json()["detail"]
+
+    # A missing production, an unsafe name and a missing root are refused too.
+    assert client.get("/api/editors/library/open", params={"root": str(root), "name": "nope"}).status_code == 404
+    assert client.get("/api/editors/library/open", params={"root": str(root), "name": "../x"}).status_code == 400
+    missing_root = client.get("/api/editors/library/open", params={"root": str(tmp_path / "missing"), "name": "a"})
+    assert missing_root.status_code == 404
+    assert client.get("/api/editors/library/film", params={"root": str(root), "name": "alpha"}).status_code == 404

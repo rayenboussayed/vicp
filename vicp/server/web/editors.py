@@ -15,8 +15,10 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from ...core.config import Settings
@@ -578,6 +580,72 @@ def library_productions_endpoint(root: str) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="library root not found")
     entries = sort_by_recent(scan_library(str(path)))
     return {"root": str(path), "count": len(entries), "entries": to_dict(entries)}
+
+
+class LibraryRenameBody(BaseModel):
+    root: str
+    old_name: str
+    new_name: str
+
+
+class LibraryDeleteBody(BaseModel):
+    root: str
+    name: str
+    confirm: bool = False
+
+
+def _library_error(exc: Exception) -> HTTPException:
+    """A library path error as HTTP: a missing thing is 404, an unsafe request is 400."""
+    return HTTPException(status_code=404 if isinstance(exc, FileNotFoundError) else 400, detail=str(exc))
+
+
+@router.post("/library/rename")
+def library_rename_endpoint(body: LibraryRenameBody) -> dict[str, Any]:
+    """Rename one production folder; the new name must be free and stay inside the root."""
+    from ...core.library_view import rename_production
+
+    try:
+        target = rename_production(body.root, body.old_name, body.new_name)
+    except (FileNotFoundError, ValueError) as exc:
+        raise _library_error(exc) from None
+    return {"ok": True, "old_name": body.old_name, "name": body.new_name, "path": str(target)}
+
+
+@router.post("/library/delete")
+def library_delete_endpoint(body: LibraryDeleteBody) -> dict[str, Any]:
+    """Delete one production folder after an explicit confirmation."""
+    from ...core.library_view import delete_production
+
+    try:
+        target = delete_production(body.root, body.name, confirm=body.confirm)
+    except (FileNotFoundError, ValueError) as exc:
+        raise _library_error(exc) from None
+    return {"ok": True, "deleted": True, "name": body.name, "path": str(target)}
+
+
+@router.get("/library/open")
+def library_open_endpoint(root: str, name: str) -> dict[str, Any]:
+    """The project's page URL (its film.html) when the production has one."""
+    from ...core.library_view import film_path
+
+    try:
+        page = film_path(root, name)
+    except (FileNotFoundError, ValueError) as exc:
+        raise _library_error(exc) from None
+    url = f"/api/editors/library/film?root={quote(root)}&name={quote(name)}"
+    return {"project": name, "path": str(page.parent), "film": str(page), "url": url}
+
+
+@router.get("/library/film")
+def library_film_endpoint(root: str, name: str) -> FileResponse:
+    """Serve a production's film.html, sandboxed so it cannot script the dashboard origin."""
+    from ...core.library_view import film_path
+
+    try:
+        page = film_path(root, name)
+    except (FileNotFoundError, ValueError) as exc:
+        raise _library_error(exc) from None
+    return FileResponse(page, media_type="text/html", headers={"Content-Security-Policy": "sandbox allow-scripts"})
 
 
 @router.get("/library/typography")

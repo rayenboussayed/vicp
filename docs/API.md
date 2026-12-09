@@ -1697,6 +1697,47 @@ Caption Styles Endpoint
 | --- | --- | --- |
 | `200` | Successful Response | map<string, any> |
 
+### `POST /api/editors/library/delete`
+
+Library Delete Endpoint
+
+Delete one production folder after an explicit confirmation.
+
+**Request body** (required, `application/json`) - `LibraryDeleteBody`
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `root` | string | yes | - | - |
+| `name` | string | yes | - | - |
+| `confirm` | boolean | no | `false` | - |
+
+**Responses**
+
+| Status | Description | Schema |
+| --- | --- | --- |
+| `200` | Successful Response | map<string, any> |
+| `422` | Validation Error | HTTPValidationError |
+
+### `GET /api/editors/library/film`
+
+Library Film Endpoint
+
+Serve a production's film.html, sandboxed so it cannot script the dashboard origin.
+
+**Parameters**
+
+| Name | In | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- | --- |
+| `root` | query | string | yes | - | - |
+| `name` | query | string | yes | - | - |
+
+**Responses**
+
+| Status | Description | Schema |
+| --- | --- | --- |
+| `200` | Successful Response | any |
+| `422` | Validation Error | HTTPValidationError |
+
 ### `GET /api/editors/library/layouts`
 
 Layouts Endpoint
@@ -1716,6 +1757,26 @@ Logo Reveals Endpoint
 | Status | Description | Schema |
 | --- | --- | --- |
 | `200` | Successful Response | map<string, any> |
+
+### `GET /api/editors/library/open`
+
+Library Open Endpoint
+
+The project's page URL (its film.html) when the production has one.
+
+**Parameters**
+
+| Name | In | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- | --- |
+| `root` | query | string | yes | - | - |
+| `name` | query | string | yes | - | - |
+
+**Responses**
+
+| Status | Description | Schema |
+| --- | --- | --- |
+| `200` | Successful Response | map<string, any> |
+| `422` | Validation Error | HTTPValidationError |
 
 ### `GET /api/editors/library/palettes`
 
@@ -1738,6 +1799,27 @@ Every production on disk under *root*, most recently updated first.
 | Name | In | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- | --- |
 | `root` | query | string | yes | - | - |
+
+**Responses**
+
+| Status | Description | Schema |
+| --- | --- | --- |
+| `200` | Successful Response | map<string, any> |
+| `422` | Validation Error | HTTPValidationError |
+
+### `POST /api/editors/library/rename`
+
+Library Rename Endpoint
+
+Rename one production folder; the new name must be free and stay inside the root.
+
+**Request body** (required, `application/json`) - `LibraryRenameBody`
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `root` | string | yes | - | - |
+| `old_name` | string | yes | - | - |
+| `new_name` | string | yes | - | - |
 
 **Responses**
 

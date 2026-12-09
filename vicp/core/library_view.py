@@ -9,13 +9,19 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 __all__ = [
     "LibraryEntry",
+    "delete_production",
+    "film_path",
     "filter_by_status",
+    "is_safe_name",
+    "production_path",
+    "rename_production",
     "scan_library",
     "sort_by_recent",
     "to_dict",
@@ -161,3 +167,91 @@ def filter_by_status(entries: list[LibraryEntry], status: str) -> list[LibraryEn
 def to_dict(entries: list[LibraryEntry]) -> list[dict[str, Any]]:
     """Serialise entries to a list of plain dictionaries."""
     return [asdict(entry) for entry in entries]
+
+
+# ---------------------------------------------------------------------------
+# Confined path handling for the library row actions (open / rename / delete).
+# Every helper resolves the path first and refuses anything outside the root.
+# ---------------------------------------------------------------------------
+
+_SEPARATORS = ("/", "\\")
+
+
+def is_safe_name(name: str) -> bool:
+    """True when ``name`` is one plain path segment: no separators and no traversal."""
+    return (
+        bool(name)
+        and name not in {".", ".."}
+        and name == name.strip()
+        and "\x00" not in name
+        and not any(sep in name for sep in _SEPARATORS)
+    )
+
+
+def production_path(root: str | Path, name: str) -> Path:
+    """The existing production ``name`` under ``root``, resolved and confined to it.
+
+    Raises:
+        FileNotFoundError: The root or the production does not exist.
+        ValueError: The name is not one plain path segment, or it resolves outside the root.
+    """
+    if not str(root).strip():
+        raise FileNotFoundError("library root not found")
+    root_path = Path(root).expanduser().resolve()
+    if not root_path.is_dir():
+        raise FileNotFoundError("library root not found")
+    if not is_safe_name(name):
+        raise ValueError(f"invalid production name: {name!r}")
+    path = (root_path / name).resolve()
+    if path == root_path or not path.is_relative_to(root_path):
+        raise ValueError("production is outside the library root")
+    if not path.exists():
+        raise FileNotFoundError(f"production not found: {name}")
+    return path
+
+
+def rename_production(root: str | Path, old_name: str, new_name: str) -> Path:
+    """Rename one production under ``root`` and return its new path.
+
+    Raises:
+        FileNotFoundError: The root or the old production does not exist.
+        ValueError: Either name is unsafe, or the target already exists.
+    """
+    source = production_path(root, old_name)
+    if not is_safe_name(new_name):
+        raise ValueError(f"invalid production name: {new_name!r}")
+    target = source.parent / new_name
+    if target.exists() or target.is_symlink():
+        raise ValueError(f"target already exists: {new_name}")
+    source.rename(target)
+    return target
+
+
+def delete_production(root: str | Path, name: str, *, confirm: bool) -> Path:
+    """Delete one production under ``root`` after an explicit confirmation.
+
+    Raises:
+        FileNotFoundError: The root or the production does not exist.
+        ValueError: ``confirm`` is false, or the name is unsafe / resolves outside the root.
+    """
+    if not confirm:
+        raise ValueError("confirm must be true to delete a production")
+    path = production_path(root, name)
+    if path.is_dir():
+        shutil.rmtree(path)
+    else:
+        path.unlink()
+    return path
+
+
+def film_path(root: str | Path, name: str) -> Path:
+    """The ``film.html`` page inside production ``name``, which must exist.
+
+    Raises:
+        FileNotFoundError: The root, the production or its film.html is missing.
+        ValueError: The name is unsafe or resolves outside the root.
+    """
+    page = production_path(root, name) / "film.html"
+    if not page.is_file():
+        raise FileNotFoundError(f"film.html not found in {name}")
+    return page

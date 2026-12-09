@@ -73,6 +73,7 @@ layer does not.
 | `VICP_LOG_FILE` | `server/__main__.py` | Opt-in file logging |
 | `VICP_ENHANCE_AUTO_DOWNLOAD` | `core/enhance/onnx_runner.py` | `1` allows downloading enhance models |
 | `VICP_STOCK_LIVE` | `core/stock_fetch.py` | `1/true/yes/on` allows real stock-archive HTTP (search and download); off by default |
+| `NARA_API_KEY` | `core/stock_fetch.py` | National Archives Catalog API key (sent as `x-api-key`); NARA search returns nothing when unset |
 | `VIDEO_GEN_LOCAL_ENABLED` | `core/local_gpu.py` | `1/true/yes/on` enables local GPU generation |
 | `VICP_GPU_DEVICE` | `core/local_gpu.py` | GPU device name for the local-generation gate |
 | `VICP_GPU_VRAM_GB` | `core/local_gpu.py` | VRAM in GB; unknown or too low blocks generation |
@@ -410,22 +411,33 @@ types:
 | mixkit | https://mixkit.co | Mixkit License | no | video, audio |
 | openverse | https://openverse.org | Various (CC) | no | video, image, audio |
 
-All 17 are keyless (`requires_key=False`). Three layers use them:
+All 17 are keyless in the catalog metadata (`requires_key=False`); the live NARA
+Catalog API itself still asks for an API key (see below).
+
+Three layers use them:
 
 - **Search planning** (`stock_search.plan_search`) builds canonical search URLs per
   source with no network and no keys - deterministic and testable.
 - **Live search** (`stock_fetch.nasa_search`, `wikimedia_search`, `openverse_search`,
-  `archive_org_search`, `loc_search`, `met_search`, aggregated by `search_all`) calls public
-  APIs over httpx with a User-Agent and timeout and returns `StockHit`s (title, URL, thumb,
-  license). Openverse covers images and audio (its API has no video); Internet Archive
-  searches `advancedsearch.php` and resolves real files through the metadata API
-  (`archive_org_files`, `archive_org_fetch`). The Library of Congress uses its JSON API
-  (`fo=json`): `/photos/` for images and `/film-and-videos/` for video, `/search/` for other
-  media types, and item files resolve through `loc_item_files` / `loc_fetch`. The Met Museum's
-  open-access API is searched by `met_search` (the v1.1 search endpoint returns object ids, so
-  each hit costs one object lookup) and its images download through `met_fetch`; the Met is an
-  extra live client beyond the 17-source plan catalog. Failures return an empty list, never
-  raise.
+  `archive_org_search`, `loc_search`, `met_search`, `esa_search`, `dareful_search`,
+  `nara_search`, aggregated by `search_all`) calls public APIs over httpx with a User-Agent
+  and timeout and returns `StockHit`s (title, URL, thumb, license). Openverse covers images
+  and audio (its API has no video); Internet Archive searches `advancedsearch.php` and
+  resolves real files through the metadata API (`archive_org_files`, `archive_org_fetch`).
+  The Library of Congress uses its JSON API (`fo=json`): `/photos/` for images and
+  `/film-and-videos/` for video, `/search/` for other media types, and item files resolve
+  through `loc_item_files` / `loc_fetch`. The Met Museum's open-access API is searched by
+  `met_search` (the v1.1 search endpoint returns object ids, so each hit costs one object
+  lookup) and its images download through `met_fetch`; the Met is an extra live client
+  beyond the 17-source plan catalog. ESA's own multimedia search endpoint
+  (`esa.int/api/search`, JSON, no key) is read by `esa_search`, which selects the
+  images / videos / audios hit group and keeps the download CTA as the hit URL. Dareful runs
+  on WordPress, so `dareful_search` queries its public REST media collection (no key) and
+  `dareful_fetch` downloads an attachment by media id under the same size cap. NARA's
+  National Archives Catalog API (`catalog.archives.gov/api/v2/records/search`) requires a
+  key: `nara_search` reads `NARA_API_KEY` from the environment, sends it as the `x-api-key`
+  header (never in the URL) and returns nothing when it is unset. Failures return an empty
+  list, never raise.
 - **Download** (`stock_fetch.download`) streams an `http(s)` URL to disk with a hard size
   cap (default 200 MiB). Non-http(s) schemes and size overruns are rejected and a partial
   file is removed.

@@ -76,6 +76,7 @@ REMAINING_TOOL_NAMES = frozenset(
         "media_profile_inspect",
         "media_profile_list",
         "multicam_plan",
+        "music_generate",
         "parity_compound_flatten",
         "parity_css_placement",
         "parity_svg_render_cached",
@@ -117,6 +118,7 @@ REMAINING_TOOL_NAMES = frozenset(
         "version_list",
         "version_merge",
         "version_restore",
+        "video_generate",
         "voice_delete",
         "voice_enroll",
         "voice_list",
@@ -135,7 +137,7 @@ async def call(c: Client, tool: str, **args: Any) -> Any:
 async def test_tools_end_to_end(svc: Service, media: dict[str, Path]) -> None:
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         names = {t.name for t in (await c.list_tools()).tools}
-        assert len(names) == 153
+        assert len(names) == 155
         assert {"render", "tts", "function_run", "catalog_get", "film_parse", "profile_list", "corpus_search"} <= names
         assert {"stage_skill_parse", "library_scan", "action_timeline", "checkpoint_status"} <= names
         assert names >= REMAINING_TOOL_NAMES

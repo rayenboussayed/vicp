@@ -212,6 +212,51 @@ async def test_image_generate_needs_confirmation_over_the_threshold(
     assert result["dry_run"] is True and result["asset_url"] is None
 
 
+@pytest.mark.parametrize(
+    ("tool", "provider", "path", "auth_header", "auth_value"),
+    [
+        ("video_generate", "fal", "/fal-ai/kling-video", "Authorization", "Key <redacted>"),
+        ("music_generate", "elevenlabs", "/v1/music", "xi-api-key", "<redacted>"),
+    ],
+)
+async def test_video_and_music_generate_are_dry_runs_without_keys(
+    svc: Service,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    provider: str,
+    path: str,
+    auth_header: str,
+    auth_value: str,
+) -> None:
+    _clear_provider_keys(monkeypatch)
+    async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
+        result = await call(c, tool, prompt="a cat", provider=provider)
+
+    assert result["provider"] == provider and result["ok"] is True and result["dry_run"] is True
+    template = result["meta"]["request"]
+    assert template["path"] == path
+    assert template["payload"] == {"prompt": "a cat"}
+    assert template["headers"] == {auth_header: auth_value}
+    assert result["asset_url"] is None and result["audio_url"] is None
+
+
+@pytest.mark.parametrize(("tool", "provider"), [("video_generate", "fal"), ("music_generate", "elevenlabs")])
+async def test_video_and_music_generate_need_confirmation_over_the_threshold(
+    svc: Service, monkeypatch: pytest.MonkeyPatch, tool: str, provider: str
+) -> None:
+    _clear_provider_keys(monkeypatch)
+    monkeypatch.setattr(
+        mcp_server, "APPROVAL_THRESHOLD", mcp_server.ApprovalThreshold(threshold_usd=0.0, require_approval_above=True)
+    )
+    async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
+        refused = await c.call_tool(tool, {"prompt": "a cat"})
+        assert refused.is_error
+        assert tool in refused.content[0].text and "confirmed=True" in refused.content[0].text  # type: ignore[union-attr]
+        result = await call(c, tool, prompt="a cat", provider=provider, confirmed=True)
+
+    assert result["dry_run"] is True and result["asset_url"] is None and result["audio_url"] is None
+
+
 async def test_provider_engine_status_tool_lists_keys_but_never_the_key(
     svc: Service, monkeypatch: pytest.MonkeyPatch
 ) -> None:

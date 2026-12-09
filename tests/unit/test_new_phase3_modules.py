@@ -2234,6 +2234,227 @@ def test_stock_loc_met_fetch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) ->
     assert met_fetch(8, tmp_path / "none.jpg", transport=no_image) == {"ok": False, "error": "no downloadable image"}
 
 
+def test_stock_esa_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from vicp.core.stock_fetch import LIVE_ENV, esa_search
+
+    monkeypatch.delenv(LIVE_ENV, raising=False)
+    calls: list[httpx.Request] = []
+    offline = httpx.MockTransport(lambda request: calls.append(request) or httpx.Response(200, json={}))
+    assert esa_search("ocean", 2, transport=offline) == []
+    assert calls == []
+
+    monkeypatch.setenv(LIVE_ENV, "1")
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["ua"] = request.headers.get("user-agent", "")
+        return httpx.Response(
+            200,
+            json={
+                "hits": {
+                    "images": {
+                        "results": [
+                            {
+                                "title": "Ocean",
+                                "mediaId": "1",
+                                "date": "2020",
+                                "thumbnail": {"single": {"url": "https://media.esa.int/o.webp"}},
+                                "cta": [{"url": "https://media.esa.int/o.jpg?dl"}, {"url": "/media/ocean"}],
+                            },
+                            {"title": "No links"},
+                            "junk",
+                        ]
+                    },
+                    "videos": {"results": [{"title": "Launch", "mediaId": "2", "cta": [{"url": "/media/launch"}]}]},
+                }
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    hits = esa_search("ocean waves", 3, transport=transport)
+    assert "/api/search?" in seen["url"]
+    assert "q=ocean+waves" in seen["url"]
+    assert "pageSize=3" in seen["url"]
+    assert seen["ua"].startswith("vicp/")
+    assert [h.title for h in hits] == ["Ocean", "No links"]
+    assert hits[0].source == "esa"
+    assert hits[0].url == "https://media.esa.int/o.jpg?dl"
+    assert hits[0].thumb == "https://media.esa.int/o.webp"
+    assert hits[0].license == "ESA terms"
+    assert hits[0].extra["page_url"] == "https://www.esa.int/media/ocean"
+    assert hits[1].url == ""
+    assert hits[1].thumb is None
+    videos = esa_search("launch", 1, "video", transport=transport)
+    assert [h.title for h in videos] == ["Launch"]
+    assert videos[0].url == "https://www.esa.int/media/launch"
+
+
+def test_stock_dareful_search_and_fetch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import httpx
+
+    from vicp.core.stock_fetch import LIVE_ENV, dareful_fetch, dareful_search
+
+    monkeypatch.setenv(LIVE_ENV, "1")
+    seen: list[str] = []
+    media = [
+        {
+            "id": 1,
+            "title": {"rendered": "Waves"},
+            "source_url": "https://dareful.com/w.mp4",
+            "media_type": "file",
+            "mime_type": "video/mp4",
+            "filesize": 4,
+            "media_details": {"sizes": {"medium": {"source_url": "https://dareful.com/w.jpg"}}},
+        },
+        {
+            "id": 2,
+            "title": {"rendered": "Plain"},
+            "source_url": "https://dareful.com/plain.jpg",
+            "media_type": "file",
+            "mime_type": "image/jpeg",
+        },
+        {"id": 3, "title": {"rendered": "No url"}},
+        "junk",
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        seen.append(url)
+        if url.endswith("w.mp4"):
+            return httpx.Response(200, content=b"data")
+        if "/media/1" in url:
+            return httpx.Response(200, json={"id": 1, "source_url": "https://dareful.com/w.mp4", "filesize": 4})
+        if "/media/9" in url:
+            return httpx.Response(200, json={"id": 9, "source_url": "https://dareful.com/big.mp4", "filesize": 999})
+        if "/media/8" in url:
+            return httpx.Response(200, json={"id": 8})
+        return httpx.Response(200, json=media)
+
+    transport = httpx.MockTransport(handler)
+    hits = dareful_search("waves", 3, transport=transport)
+    assert "wp-json/wp/v2/media?" in seen[0]
+    assert "search=waves" in seen[0]
+    assert "media_type=video" in seen[0]
+    assert "per_page=3" in seen[0]
+    assert [h.title for h in hits] == ["Waves", "Plain"]
+    assert hits[0].source == "dareful"
+    assert hits[0].license == "CC0"
+    assert hits[0].thumb == "https://dareful.com/w.jpg"
+    assert hits[0].extra["mime_type"] == "video/mp4"
+    assert hits[1].thumb is None
+
+    result = dareful_fetch(1, tmp_path / "w.mp4", transport=transport)
+    assert result["ok"] is True
+    assert result["bytes"] == 4
+    capped = dareful_fetch(1, tmp_path / "cap.mp4", max_bytes=2, transport=transport)
+    assert capped == {"ok": False, "error": "size cap exceeded"}
+    assert not (tmp_path / "cap.mp4").exists()
+    meta_capped = dareful_fetch(9, tmp_path / "meta.mp4", max_bytes=10, transport=transport)
+    assert meta_capped == {"ok": False, "error": "size cap exceeded"}
+    assert dareful_fetch(8, tmp_path / "none.bin", transport=transport) == {
+        "ok": False,
+        "error": "no downloadable media file",
+    }
+
+
+def test_stock_nara_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from vicp.core.stock_fetch import LIVE_ENV, NARA_ENV, nara_search
+
+    monkeypatch.setenv(LIVE_ENV, "1")
+    monkeypatch.delenv(NARA_ENV, raising=False)
+    calls: list[httpx.Request] = []
+    transport = httpx.MockTransport(lambda request: calls.append(request) or httpx.Response(200, json={}))
+    assert nara_search("freedom", 2, transport=transport) == []
+    assert calls == []
+
+    monkeypatch.setenv(NARA_ENV, "secret-key")
+    monkeypatch.delenv(LIVE_ENV, raising=False)
+    assert nara_search("freedom", 2, transport=transport) == []
+    assert calls == []
+
+    monkeypatch.setenv(LIVE_ENV, "1")
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["key"] = request.headers.get("x-api-key", "")
+        return httpx.Response(
+            200,
+            json={
+                "body": {
+                    "hits": {
+                        "total": {"value": 3, "relation": "eq"},
+                        "hits": [
+                            {
+                                "_source": {
+                                    "record": {
+                                        "title": "Constitution",
+                                        "naId": 1,
+                                        "levelOfDescription": "item",
+                                        "digitalObjects": [
+                                            {
+                                                "objectUrl": "https://catalog.archives.gov/medialz/c.pdf",
+                                                "objectType": "PDF",
+                                                "objectFileSize": 10,
+                                            }
+                                        ],
+                                    }
+                                }
+                            },
+                            {"_source": {"record": {"title": "No objects", "naId": 2}}},
+                            {"_source": {}},
+                            "junk",
+                        ],
+                    }
+                }
+            },
+        )
+
+    hits = nara_search("constitution", 3, transport=httpx.MockTransport(handler))
+    assert "/api/v2/records/search?" in seen["url"]
+    assert "q=constitution" in seen["url"]
+    assert "availableOnline=true" in seen["url"]
+    assert "limit=3" in seen["url"]
+    assert "typeOfMaterials=Photographs+and+other+Graphic+Materials" in seen["url"]
+    assert seen["key"] == "secret-key"
+    assert "secret-key" not in seen["url"]
+    assert [h.title for h in hits] == ["Constitution", "No objects"]
+    assert hits[0].source == "nara"
+    assert hits[0].url == "https://catalog.archives.gov/medialz/c.pdf"
+    assert hits[0].extra["page_url"] == "https://catalog.archives.gov/id/1"
+    assert hits[0].extra["object_type"] == "PDF"
+    assert hits[0].license.startswith("Public Domain")
+    assert hits[1].url == "https://catalog.archives.gov/id/2"
+    nara_search("news", 1, "video", transport=httpx.MockTransport(handler))
+    assert "typeOfMaterials=Moving+Images" in seen["url"]
+
+
+def test_stock_esa_dareful_nara_empty_and_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from vicp.core.stock_fetch import LIVE_ENV, NARA_ENV, dareful_search, esa_search, nara_search
+
+    monkeypatch.setenv(LIVE_ENV, "1")
+    monkeypatch.setenv(NARA_ENV, "k")
+    empty = httpx.MockTransport(lambda request: httpx.Response(200, json={}))
+    assert esa_search("x", transport=empty) == []
+    assert dareful_search("x", transport=empty) == []
+    assert nara_search("x", transport=empty) == []
+    failing = httpx.MockTransport(lambda request: httpx.Response(503, text="unavailable"))
+    assert esa_search("x", transport=failing) == []
+    assert dareful_search("x", transport=failing) == []
+    assert nara_search("x", transport=failing) == []
+    not_json = httpx.MockTransport(lambda request: httpx.Response(200, text="<html>"))
+    assert esa_search("x", transport=not_json) == []
+    assert dareful_search("x", transport=not_json) == []
+    assert nara_search("x", transport=not_json) == []
+
+
 def test_provider_adapters_expanded() -> None:
     from vicp.core.providers.adapters import all_providers, providers_for
 

@@ -9,7 +9,16 @@ from types import ModuleType
 import pytest
 
 from vicp.core import sandbox
-from vicp.core.plugin_runtime import RUNTIME_KINDS, LoadedPlugin, PluginRegistry
+from vicp.core.plugin_runtime import (
+    RUNTIME_KINDS,
+    ConnectorDescriptor,
+    LoadedPlugin,
+    PluginRegistry,
+    ServiceDescriptor,
+    find_connector,
+    find_service,
+    service_status,
+)
 
 ENTRY = """\
 def run(params):
@@ -163,3 +172,118 @@ def test_unload_removes_an_entry_and_then_the_plugin(tmp_path: Path) -> None:
     assert registry.unload("demo")
     assert registry.summary() == {"workbench": 0, "service": 0, "connector": 0}
     assert not registry.unload("demo")
+
+
+def test_describe_services_and_connectors_from_a_plugin_tree(tmp_path: Path) -> None:
+    _write_plugin(
+        tmp_path,
+        "demo",
+        _manifest(
+            services=[
+                {
+                    "name": "tts",
+                    "kind": "speech",
+                    "api_key_env": "DEMO_TTS_KEY",
+                    "models": "voice-a, voice-b",
+                    "base_url": "https://tts.example",
+                },
+                {"name": "stt"},
+            ],
+        ),
+    )
+    _write_plugin(tmp_path, "alpha", _manifest(name="alpha", services=[], connectors=["slack"]))
+    registry = PluginRegistry(sandboxed=False)
+    registry.load(str(tmp_path))
+    assert registry.describe_services() == [
+        ServiceDescriptor(
+            name="tts",
+            plugin="demo",
+            api_key_env="DEMO_TTS_KEY",
+            models=["voice-a", "voice-b"],
+            base_url="https://tts.example",
+        ),
+        ServiceDescriptor(name="stt", plugin="demo"),
+    ]
+    # Plugins in manifest-name order (alpha before demo), connectors in declaration order.
+    assert registry.describe_connectors() == [
+        ConnectorDescriptor(name="slack", plugin="alpha"),
+        ConnectorDescriptor(name="github", plugin="demo"),
+    ]
+
+
+def test_descriptors_tolerate_missing_keys(tmp_path: Path) -> None:
+    _write_plugin(tmp_path, "demo", _manifest(services=[{"name": "tts"}], connectors=["github"]))
+    registry = PluginRegistry(sandboxed=False)
+    registry.load(str(tmp_path))
+    (service,) = registry.describe_services()
+    assert service == ServiceDescriptor(name="tts", plugin="demo", api_key_env=None, models=[], base_url=None)
+    (connector,) = registry.describe_connectors()
+    assert connector == ConnectorDescriptor(name="github", plugin="demo", target="", operations=[])
+
+
+def test_service_status_reads_env_presence_never_the_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    descriptor = ServiceDescriptor(
+        name="tts", plugin="demo", api_key_env="VICP_TEST_TTS_KEY", models=["m1"], base_url="https://tts.example"
+    )
+    monkeypatch.delenv("VICP_TEST_TTS_KEY", raising=False)
+    assert service_status(descriptor) == {
+        "name": "tts",
+        "configured": False,
+        "models": ["m1"],
+        "base_url": "https://tts.example",
+    }
+    monkeypatch.setenv("VICP_TEST_TTS_KEY", "super-secret")
+    status = service_status(descriptor)
+    assert status["configured"] is True
+    # The key's value never reaches the status view.
+    assert "super-secret" not in json.dumps(status)
+    assert service_status(ServiceDescriptor(name="no-key", plugin="demo"))["configured"] is False
+
+
+def test_find_service_and_connector_by_name(tmp_path: Path) -> None:
+    _write_plugin(tmp_path, "demo", _manifest(services=[{"name": "tts"}, {"name": "stt"}], connectors=["github"]))
+    registry = PluginRegistry(sandboxed=False)
+    registry.load(str(tmp_path))
+    assert find_service(registry, "tts") == ServiceDescriptor(name="tts", plugin="demo")
+    assert find_service(registry, "stt") == ServiceDescriptor(name="stt", plugin="demo")
+    assert find_service(registry, "missing") is None
+    assert find_connector(registry, "github") == ConnectorDescriptor(name="github", plugin="demo")
+    assert find_connector(registry, "missing") is None
+
+
+def test_descriptors_skip_malformed_entries(tmp_path: Path) -> None:
+    _write_plugin(tmp_path, "demo", _manifest())
+    registry = PluginRegistry(sandboxed=False)
+    (plugin,) = registry.load(str(tmp_path))
+    plugin.manifest.services = [
+        {"name": "tts"},
+        {"kind": "speech"},
+        {"name": ""},
+        {"name": 3},
+        {"name": "typed", "api_key_env": 5, "models": 7, "base_url": []},
+        ["name", "bad"],
+        "nope",
+    ]
+    plugin.manifest.connectors = [
+        "github",
+        "",
+        7,
+        {"name": ""},
+        {"name": "custom", "target": "api", "operations": ["read", 5]},
+    ]
+    assert registry.describe_services() == [
+        ServiceDescriptor(name="tts", plugin="demo"),
+        ServiceDescriptor(name="typed", plugin="demo"),
+    ]
+    assert registry.describe_connectors() == [
+        ConnectorDescriptor(name="github", plugin="demo"),
+        ConnectorDescriptor(name="custom", plugin="demo", target="api", operations=["read"]),
+    ]
+
+
+def test_descriptors_on_an_empty_registry() -> None:
+    registry = PluginRegistry()
+    assert registry.describe_services() == []
+    assert registry.describe_connectors() == []
+    assert find_service(registry, "tts") is None
+    assert find_connector(registry, "github") is None

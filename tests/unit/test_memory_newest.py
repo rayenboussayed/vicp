@@ -223,7 +223,15 @@ def test_previewer_cache_stays_bounded() -> None:
     # There is no public length for the LRU (stats() only exposes counters), so the
     # bound is asserted on the cache itself: 1000 rendered frames, 16 kept.
     assert len(previewer._cache) == 16
-    assert previewer.stats() == {"hits": 0, "misses": 1000, "rendered": 1000, "prepared": 0, "evictions": 0}
+    assert previewer.stats() == {
+        "hits": 0,
+        "misses": 1000,
+        "rendered": 1000,
+        "prepared": 0,
+        "evictions": 0,
+        "prepared_scenes": 0,
+        "reused": 0,
+    }
 
 
 def test_checkpoint_history_is_bounded_by_design(tmp_path: Path) -> None:

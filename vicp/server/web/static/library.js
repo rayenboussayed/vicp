@@ -1,6 +1,7 @@
 /* Library: every production on disk under one folder, from
    /api/editors/library/productions. Status filter and recency sort run here,
-   over the entries the endpoint already returns most-recent-first.
+   over the entries the endpoint already returns most-recent-first, and each
+   row can be opened, renamed in place or deleted after a second click.
    Vanilla JS, no build step. */
 (() => {
   "use strict";
@@ -21,11 +22,24 @@
 
   let root = "";
   let entries = [];
+  let renaming = ""; // path of the row whose name is being edited
+  let confirming = ""; // path of the row whose delete is armed
 
   function setStatus(message, tone = "") {
     if (!statusEl) return;
     statusEl.textContent = message;
     statusEl.dataset.tone = tone;
+  }
+
+  function errorText(error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+
+  /* The folder name of an entry: the rename and delete endpoints take it, and
+     it can differ from the display name read out of project.json. */
+  function entryName(entry) {
+    const parts = String(entry.path || "").split(/[\\/]/).filter(Boolean);
+    return parts.length ? parts[parts.length - 1] : String(entry.project || "");
   }
 
   function readRecent() {
@@ -109,6 +123,148 @@
     return filtered;
   }
 
+  async function requestJson(url, options) {
+    const response = await fetch(url, options);
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+    return data;
+  }
+
+  function actionButton(label, tone, onClick, ariaLabel) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `btn btn-xs ${tone}`.trim();
+    button.textContent = label;
+    if (ariaLabel) button.setAttribute("aria-label", ariaLabel);
+    button.addEventListener("click", onClick);
+    return button;
+  }
+
+  async function openProject(entry) {
+    const name = entryName(entry);
+    try {
+      const data = await requestJson(
+        `/api/editors/library/open?root=${encodeURIComponent(root)}&name=${encodeURIComponent(name)}`,
+      );
+      const tab = window.open(data.url, "_blank");
+      if (tab) tab.opener = null;
+      else window.location.assign(data.url);
+      setStatus(`Opening ${name}.`, "success");
+    } catch (error) {
+      setStatus(`Could not open ${name} (${errorText(error)}).`, "error");
+    }
+  }
+
+  async function renameProject(entry, input) {
+    const oldName = entryName(entry);
+    const newName = (input?.value || "").trim();
+    if (!newName || newName === oldName) {
+      renaming = "";
+      renderRows();
+      return;
+    }
+    try {
+      const data = await requestJson("/api/editors/library/rename", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ root, old_name: oldName, new_name: newName }),
+      });
+      renaming = "";
+      if (await load()) setStatus(`Renamed ${oldName} to ${data.name}.`, "success");
+    } catch (error) {
+      setStatus(`Could not rename ${oldName} (${errorText(error)}).`, "error");
+    }
+  }
+
+  async function deleteProject(entry) {
+    const name = entryName(entry);
+    if (confirming !== entry.path) {
+      confirming = entry.path;
+      renderRows();
+      setStatus(`Click Confirm delete to remove ${name}.`, "warning");
+      return;
+    }
+    try {
+      await requestJson("/api/editors/library/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ root, name, confirm: true }),
+      });
+      confirming = "";
+      if (await load()) setStatus(`Deleted ${name}.`, "success");
+    } catch (error) {
+      setStatus(`Could not delete ${name} (${errorText(error)}).`, "error");
+    }
+  }
+
+  function nameCell(entry) {
+    const cell = document.createElement("th");
+    cell.scope = "row";
+    cell.className = "font-medium";
+    const folder = entryName(entry);
+    if (renaming !== entry.path) {
+      cell.textContent = entry.project || "(untitled)";
+      return cell;
+    }
+    const input = document.createElement("input");
+    input.className = "input input-xs input-bordered w-40";
+    input.value = folder;
+    input.setAttribute("aria-label", `New name for ${folder}`);
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        void renameProject(entry, input);
+      } else if (event.key === "Escape") {
+        renaming = "";
+        renderRows();
+      }
+    });
+    cell.append(
+      input,
+      actionButton("Save", "btn-primary", () => void renameProject(entry, input), `Save the new name for ${folder}`),
+      actionButton(
+        "Cancel",
+        "btn-ghost",
+        () => {
+          renaming = "";
+          renderRows();
+        },
+        `Cancel renaming ${folder}`,
+      ),
+    );
+    queueMicrotask(() => {
+      input.focus();
+      input.select();
+    });
+    return cell;
+  }
+
+  function actionsCell(entry) {
+    const folder = entryName(entry);
+    const armed = confirming === entry.path;
+    const cell = document.createElement("td");
+    cell.className = "text-right whitespace-nowrap space-x-1";
+    cell.append(
+      actionButton("Open", "btn-ghost", () => void openProject(entry), `Open ${folder} in the editor`),
+      actionButton(
+        "Rename",
+        "btn-ghost",
+        () => {
+          renaming = entry.path;
+          renderRows();
+        },
+        `Rename ${folder}`,
+      ),
+      actionButton(
+        armed ? "Confirm delete" : "Delete",
+        armed ? "btn-error" : "btn-ghost",
+        () => void deleteProject(entry),
+        armed ? `Confirm deleting ${folder}` : `Delete ${folder}`,
+      ),
+    );
+    return cell;
+  }
+
   function renderRows() {
     if (!rows) return;
     const visible = visibleEntries();
@@ -116,11 +272,6 @@
       ...visible.map((entry) => {
         const row = document.createElement("tr");
         row.dataset.status = String(entry.status || "");
-
-        const name = document.createElement("th");
-        name.scope = "row";
-        name.className = "font-medium";
-        name.textContent = entry.project || "(untitled)";
 
         const status = document.createElement("td");
         status.append(statusBadge(entry.status));
@@ -138,7 +289,7 @@
         code.textContent = entry.path || "";
         path.append(code);
 
-        row.append(name, status, updated, size, path);
+        row.append(nameCell(entry), status, updated, size, path, actionsCell(entry));
         return row;
       }),
     );
@@ -148,7 +299,7 @@
   async function load() {
     if (!root) {
       setStatus("Enter a productions folder first.", "warning");
-      return;
+      return false;
     }
     if (tableWrap) tableWrap.setAttribute("aria-busy", "true");
     try {
@@ -159,11 +310,13 @@
       renderStatusOptions();
       renderRows();
       setStatus(`Listed ${entries.length} production${entries.length === 1 ? "" : "s"} in ${data.root}.`, "success");
+      return true;
     } catch (error) {
       entries = [];
       renderStatusOptions();
       renderRows();
-      setStatus(`Could not scan the library (${error instanceof Error ? error.message : error}).`, "error");
+      setStatus(`Could not scan the library (${errorText(error)}).`, "error");
+      return false;
     } finally {
       if (tableWrap) tableWrap.removeAttribute("aria-busy");
     }

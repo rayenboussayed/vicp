@@ -72,6 +72,8 @@ APPROVAL_THRESHOLD = ApprovalThreshold(threshold_usd=0.50, require_approval_abov
 TTS_CALL_USD = 0.03  # highest TTS list price in vicp/core/providers/adapters.py (elevenlabs, cartesia)
 SFX_CALL_USD = 0.05  # highest music list price there (suno)
 IMAGE_CALL_USD = 0.04  # highest image list price there (openai_gpt_image, fal_flux_pro, nano_banana, bfl_flux)
+VIDEO_CALL_USD = 0.12  # highest video list price there (veo)
+MUSIC_CALL_USD = 0.05  # highest music list price there (suno)
 
 
 def _confirmed(
@@ -1985,6 +1987,44 @@ def build_server(svc: Service) -> MCPServer:
         from ..core.provider_engine import generate
 
         result = await asyncio.to_thread(generate, "image_gen", {"prompt": prompt}, user_pref=provider)
+        return _jsonable(asdict(result))  # type: ignore[no-any-return]
+
+    @tool
+    async def video_generate(
+        prompt: Annotated[str, Field(min_length=1, max_length=4000)],
+        provider: Annotated[
+            str | None, Field(description="Cloud provider to generate with (the best available is routed when omitted)")
+        ] = None,
+        confirmed: Annotated[bool, Field(description="The person agreed to the cost of this call")] = False,
+    ) -> dict[str, Any]:
+        """Generate one video through the provider catalog from a text prompt.
+
+        The result is the GenerationResult - provider, ok, asset_url, meta, dry_run and error. With no key
+        configured for the routed provider nothing is sent: a dry run describes the request (method, URL,
+        payload) instead, so there is never a placeholder video."""
+        _confirmed("video_generate", VIDEO_CALL_USD, confirmed)
+        from ..core.provider_engine import generate
+
+        result = await asyncio.to_thread(generate, "video_gen", {"prompt": prompt}, user_pref=provider)
+        return _jsonable(asdict(result))  # type: ignore[no-any-return]
+
+    @tool
+    async def music_generate(
+        prompt: Annotated[str, Field(min_length=1, max_length=4000)],
+        provider: Annotated[
+            str | None, Field(description="Cloud provider to generate with (the best available is routed when omitted)")
+        ] = None,
+        confirmed: Annotated[bool, Field(description="The person agreed to the cost of this call")] = False,
+    ) -> dict[str, Any]:
+        """Generate one music track through the provider catalog from a text prompt.
+
+        The result is the GenerationResult - provider, ok, audio_url, meta, dry_run and error. With no key
+        configured for the routed provider nothing is sent: a dry run describes the request (method, URL,
+        payload) instead, so there is never a placeholder track."""
+        _confirmed("music_generate", MUSIC_CALL_USD, confirmed)
+        from ..core.provider_engine import generate
+
+        result = await asyncio.to_thread(generate, "music", {"prompt": prompt}, user_pref=provider)
         return _jsonable(asdict(result))  # type: ignore[no-any-return]
 
     @tool

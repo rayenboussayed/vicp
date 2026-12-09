@@ -1,9 +1,12 @@
-"""Keyless stock fetching (OpenMontage #47/#49): NASA, Wikimedia Commons, Openverse, Internet Archive, LOC and the Met.
+"""Keyless stock fetching (OpenMontage #47/#49) for NASA, Wikimedia Commons, Openverse,
+Internet Archive, LOC, the Met, ESA, Dareful and NARA.
 
 HTTP goes through httpx with a short timeout, a User-Agent and a hard size cap on
 downloads. Real network access is opt-in via ``VICP_STOCK_LIVE=1`` so tests and
 offline runs never reach the network; failures return empty searches or
-structured errors instead of raising.
+structured errors instead of raising. ``NARA_API_KEY`` is the one key any client
+reads: the National Archives Catalog API refuses anonymous requests, so its
+search stays empty until the key is set.
 """
 
 from __future__ import annotations
@@ -41,12 +44,29 @@ _MET_API = "https://collectionapi.metmuseum.org/public/collection/v1"
 # v1/search was retired on 2026-10-01 in favour of the paginated v1.1 endpoint; object records stay on v1.
 _MET_SEARCH = "https://collectionapi.metmuseum.org/public/collection/v1.1/search"
 _MET_OBJECT = f"{_MET_API}/objects"
+# The JSON endpoint the esa.int site itself calls; one hit group per medium.
+_ESA_SEARCH = "https://www.esa.int/api/search"
+_ESA_KINDS = {"image": "images", "video": "videos", "audio": "audios"}
+# Dareful runs on WordPress, whose public REST media collection is keyless and allows search.
+_DAREFUL_API = "https://dareful.com/wp-json/wp/v2/media"
+_NARA_SEARCH = "https://catalog.archives.gov/api/v2/records/search"
+_NARA_MATERIALS = {
+    "image": "Photographs and other Graphic Materials",
+    "video": "Moving Images",
+    "audio": "Sound Recordings",
+}
+NARA_ENV = "NARA_API_KEY"
 
 
 def live_enabled(env: Mapping[str, str] | None = None) -> bool:
     """Real network access is opt-in via ``VICP_STOCK_LIVE=1`` (off in tests and offline runs)."""
     source = os.environ if env is None else env
     return source.get(LIVE_ENV, "").strip().lower() in _LIVE_VALUES
+
+
+def _api_key(env_name: str) -> str:
+    """A provider key from the environment; empty means the client stays offline."""
+    return os.environ.get(env_name, "").strip()
 
 
 def _validate_url(url: str) -> str:
@@ -69,17 +89,19 @@ class StockHit:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
-def _client(transport: httpx.BaseTransport | None = None) -> httpx.Client:
+def _client(transport: httpx.BaseTransport | None = None, headers: Mapping[str, str] | None = None) -> httpx.Client:
     """An httpx client with the project User-Agent; ``transport`` lets tests stay offline."""
-    return httpx.Client(transport=transport, headers=_HEADERS, timeout=_TIMEOUT, follow_redirects=True)
+    return httpx.Client(
+        transport=transport, headers={**_HEADERS, **(headers or {})}, timeout=_TIMEOUT, follow_redirects=True
+    )
 
 
-def _get_json(url: str, transport: httpx.BaseTransport | None = None) -> Any:
+def _get_json(url: str, transport: httpx.BaseTransport | None = None, headers: Mapping[str, str] | None = None) -> Any:
     """GET JSON from an allowed URL; ``None`` when live access is off or the request fails."""
     if not live_enabled():
         return None
     try:
-        with _client(transport) as http:
+        with _client(transport, headers) as http:
             response = http.get(_validate_url(url))
             response.raise_for_status()
             return response.json()
@@ -463,6 +485,170 @@ def met_fetch(
     return download(url, dest, max_bytes, transport=transport)
 
 
+def esa_search(
+    query: str,
+    limit: int = 10,
+    media_type: str = "image",
+    *,
+    transport: httpx.BaseTransport | None = None,
+) -> list[StockHit]:
+    """Search ESA's multimedia search API (no key).
+
+    ``media_type`` picks the hit group: ``image`` -> ``images``, ``video`` -> ``videos``,
+    ``audio`` -> ``audios``. Each hit's ``url`` is the download CTA and
+    ``extra["page_url"]`` the media page.
+    """
+    kind = _ESA_KINDS.get(media_type, "images")
+    params = {"q": query, "pageSize": str(max(1, min(limit, 50)))}
+    data = _get_json(f"{_ESA_SEARCH}?{urllib.parse.urlencode(params)}", transport)
+    if not isinstance(data, dict):
+        return []
+    all_hits = data.get("hits")
+    group = (all_hits if isinstance(all_hits, dict) else {}).get(kind) or {}
+    results = group.get("results") if isinstance(group, dict) else None
+    hits: list[StockHit] = []
+    for item in (results or [])[:limit]:
+        if not isinstance(item, dict):
+            continue
+        ctas = [c for c in item.get("cta") or [] if isinstance(c, dict) and c.get("url")]
+        download_url = next((str(c["url"]) for c in ctas if str(c["url"]).startswith("http")), "")
+        page = next((str(c["url"]) for c in ctas if str(c["url"]).startswith("/")), "")
+        page_url = f"https://www.esa.int{page}" if page else ""
+        thumbnail = item.get("thumbnail")
+        single = thumbnail.get("single") if isinstance(thumbnail, dict) else None
+        thumb = single.get("url") if isinstance(single, dict) else None
+        hits.append(
+            StockHit(
+                source="esa",
+                title=str(item.get("title") or ""),
+                url=download_url or page_url,
+                thumb=str(thumb) if thumb else None,
+                license="ESA terms",
+                extra={"media_id": item.get("mediaId"), "page_url": page_url, "date": item.get("date")},
+            )
+        )
+    return hits
+
+
+def dareful_search(
+    query: str,
+    limit: int = 10,
+    media_type: str = "video",
+    *,
+    transport: httpx.BaseTransport | None = None,
+) -> list[StockHit]:
+    """Search Dareful's CC0 stock library through its public WordPress REST API (no key)."""
+    params: dict[str, str] = {
+        "search": query,
+        "per_page": str(max(1, min(limit, 100))),
+        "_fields": "id,title,source_url,media_type,mime_type,filesize,media_details",
+    }
+    if media_type in {"video", "image", "audio"}:
+        params["media_type"] = media_type
+    data = _get_json(f"{_DAREFUL_API}?{urllib.parse.urlencode(params)}", transport)
+    if not isinstance(data, list):
+        return []
+    hits: list[StockHit] = []
+    for item in data[:limit]:
+        if not isinstance(item, dict) or not item.get("source_url"):
+            continue
+        details = item.get("media_details")
+        sizes = details.get("sizes") if isinstance(details, dict) else None
+        thumb = ""
+        for name in ("medium", "thumbnail"):
+            size = (sizes or {}).get(name) if isinstance(sizes, dict) else None
+            if isinstance(size, dict) and size.get("source_url"):
+                thumb = str(size["source_url"])
+                break
+        title = item.get("title")
+        hits.append(
+            StockHit(
+                source="dareful",
+                title=str((title.get("rendered") if isinstance(title, dict) else title) or ""),
+                url=str(item["source_url"]),
+                thumb=thumb or None,
+                license="CC0",
+                extra={"id": item.get("id"), "media_type": item.get("media_type"), "mime_type": item.get("mime_type")},
+            )
+        )
+    return hits
+
+
+def dareful_fetch(
+    media_id: int | str,
+    dest: str | Path,
+    max_bytes: int = 200 * 1024 * 1024,
+    *,
+    transport: httpx.BaseTransport | None = None,
+) -> dict[str, Any]:
+    """Download a Dareful attachment by media id (the WordPress API exposes its file URL)."""
+    item_id = urllib.parse.quote(str(media_id), safe="")
+    data = _get_json(f"{_DAREFUL_API}/{item_id}?_fields=id,source_url,filesize,media_details", transport)
+    if not isinstance(data, dict):
+        return {"ok": False, "error": "media not found"}
+    url = str(data.get("source_url") or "")
+    if not url:
+        return {"ok": False, "error": "no downloadable media file"}
+    details = data.get("media_details")
+    size = data.get("filesize") or (details.get("filesize") if isinstance(details, dict) else None)
+    if isinstance(size, int | str) and str(size).isdigit() and int(size) > max_bytes:
+        return {"ok": False, "error": "size cap exceeded"}
+    return download(url, dest, max_bytes, transport=transport)
+
+
+def nara_search(
+    query: str,
+    limit: int = 10,
+    media_type: str = "image",
+    *,
+    transport: httpx.BaseTransport | None = None,
+) -> list[StockHit]:
+    """Search the National Archives Catalog API (key: ``NARA_API_KEY``; empty without it).
+
+    The key travels in the ``x-api-key`` header, never the URL. ``media_type`` narrows the
+    catalog to photographs/graphic materials, moving images or sound recordings.
+    """
+    key = _api_key(NARA_ENV)
+    if not key:
+        return []
+    params = {"q": query, "availableOnline": "true", "limit": str(max(1, min(limit, 100)))}
+    materials = _NARA_MATERIALS.get(media_type)
+    if materials:
+        params["typeOfMaterials"] = materials
+    data = _get_json(f"{_NARA_SEARCH}?{urllib.parse.urlencode(params)}", transport, {"x-api-key": key})
+    if not isinstance(data, dict):
+        return []
+    body = data.get("body")
+    hits_block = (body.get("hits") if isinstance(body, dict) else None) or {}
+    entries = hits_block.get("hits") if isinstance(hits_block, dict) else None
+    hits: list[StockHit] = []
+    for entry in (entries or [])[:limit]:
+        source = entry.get("_source") if isinstance(entry, dict) else None
+        record = (source.get("record") if isinstance(source, dict) else None) or {}
+        if not isinstance(record, dict) or not (record.get("title") or record.get("naId")):
+            continue
+        na_id = record.get("naId")
+        page_url = f"https://catalog.archives.gov/id/{na_id}" if na_id else ""
+        objects = [o for o in record.get("digitalObjects") or [] if isinstance(o, dict) and o.get("objectUrl")]
+        first = objects[0] if objects else {}
+        hits.append(
+            StockHit(
+                source="nara",
+                title=str(record.get("title") or ""),
+                url=str(first.get("objectUrl") or page_url),
+                license="Public Domain (check use restrictions)",
+                extra={
+                    "na_id": na_id,
+                    "page_url": page_url,
+                    "object_type": first.get("objectType"),
+                    "object_size": first.get("objectFileSize"),
+                    "level_of_description": record.get("levelOfDescription"),
+                },
+            )
+        )
+    return hits
+
+
 def search_all(query: str, limit: int = 10) -> list[StockHit]:
     """Search every archive with a real client, in source order (live access only)."""
     hits = nasa_search(query, limit)
@@ -471,4 +657,7 @@ def search_all(query: str, limit: int = 10) -> list[StockHit]:
     hits += archive_org_search(query, limit)
     hits += loc_search(query, limit)
     hits += met_search(query, limit)
+    hits += esa_search(query, limit)
+    hits += dareful_search(query, limit)
+    hits += nara_search(query, limit)
     return hits
