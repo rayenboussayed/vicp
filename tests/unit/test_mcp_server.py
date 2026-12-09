@@ -197,7 +197,7 @@ async def call(c: Client, tool: str, **args: Any) -> Any:
 async def test_tools_end_to_end(svc: Service, media: dict[str, Path]) -> None:
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         names = {t.name for t in (await c.list_tools()).tools}
-        assert len(names) == 167
+        assert len(names) == 168
         assert {"render", "tts", "function_run", "catalog_get", "film_parse", "profile_list", "corpus_search"} <= names
         assert {"stage_skill_parse", "library_scan", "action_timeline", "checkpoint_status"} <= names
         assert names >= REMAINING_TOOL_NAMES
@@ -377,7 +377,15 @@ async def test_plugin_runtime_tools(svc: Service, tmp_path: Path, monkeypatch: p
         "connectors": ["github"],
     }
     (plugin_dir / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
-    (plugin_dir / "main.py").write_text("def run(params):\n    return {}\n", encoding="utf-8")
+    (plugin_dir / "main.py").write_text(
+        "SKILLS = [\n"
+        '    {"name": "voice", "description": "Speak the line", "requires": ["script", "script", 7]},\n'
+        '    {"name": "script", "description": "Write the line"},\n'
+        '    {"name": "script", "description": "duplicate, ignored"},\n'
+        "]\n\n"
+        "def run(params):\n    return {}\n",
+        encoding="utf-8",
+    )
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         loaded = await call(c, "plugin_runtime_load", directory=str(root), sandboxed=False)
         assert loaded["loaded"] == ["demo"]
@@ -385,6 +393,12 @@ async def test_plugin_runtime_tools(svc: Service, tmp_path: Path, monkeypatch: p
         assert loaded["plugins"][0]["counts"] == {"workbench": 1, "service": 1, "connector": 1}
         listed = await call(c, "plugin_runtime_list")
         assert [plugin["name"] for plugin in listed["plugins"]] == ["demo"]
+        skills = await call(c, "plugin_skills")
+        mine = [skill for skill in skills["skills"] if skill["provider"] == "demo"]
+        assert [skill["name"] for skill in mine] == ["voice", "script"]
+        assert mine[0]["requires"] == ["script"]
+        assert mine[0]["path"].endswith("main.py")
+        assert skills["count"] == len(skills["skills"])
         services = await call(c, "plugin_services")
         assert services == {
             "services": [
@@ -415,6 +429,7 @@ async def test_plugin_runtime_tools(svc: Service, tmp_path: Path, monkeypatch: p
         assert unloaded["plugins"] == []
         assert (await call(c, "plugin_services")) == {"services": []}
         assert (await call(c, "plugin_connectors")) == {"connectors": []}
+        assert (await call(c, "plugin_skills")) == {"skills": [], "count": 0}
 
 
 async def test_plugin_tool_dispatch(svc: Service, tmp_path: Path) -> None:

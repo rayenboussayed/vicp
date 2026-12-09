@@ -34,7 +34,13 @@ from ...core.pipelines import (
     PipelineRunner,
     load_manifest,
 )
+from ...core.pipelines import handlers as pipeline_handlers
 from ...core.providers import ProviderSpec
+from ..mcp_client import publish_connector_factory
+
+# The publish stage dispatches through plugin connectors. Core owns the seam but must not
+# import the server package, so the server (which owns the MCP client) fills it in.
+pipeline_handlers._CONNECTOR_SESSION_FACTORY = publish_connector_factory
 
 router = APIRouter(prefix="/api/pipeline", tags=["pipeline"])
 

@@ -14,6 +14,12 @@
   const empty = document.getElementById("backlot-empty");
   const statusEl = document.getElementById("backlot-status");
   const pauseBtn = document.getElementById("backlot-pause");
+  const newForm = document.getElementById("backlot-new-form");
+  const newRoot = document.getElementById("backlot-new-root");
+  const newName = document.getElementById("backlot-new-name");
+  const newPipeline = document.getElementById("backlot-new-pipeline");
+  const newCreate = document.getElementById("backlot-new-create");
+  const newStatus = document.getElementById("backlot-new-status");
   const totals = {
     stages: document.getElementById("backlot-total-stages"),
     cost: document.getElementById("backlot-total-cost"),
@@ -61,6 +67,44 @@
     if (!statusEl) return;
     statusEl.textContent = message;
     statusEl.dataset.tone = tone;
+  }
+
+  function setNewStatus(message, tone = "") {
+    if (!newStatus) return;
+    newStatus.textContent = message;
+    newStatus.dataset.tone = tone;
+  }
+
+  function defaultNewRoot() {
+    // The projects folder starts as the parent of the loaded project.
+    if (!newRoot || newRoot.value.trim() || !root) return;
+    const index = Math.max(root.lastIndexOf("/"), root.lastIndexOf("\\"));
+    if (index > 0) newRoot.value = root.slice(0, index);
+  }
+
+  async function loadPipelines() {
+    // The pipeline choices come from the server, so a new project can only
+    // pick a pipeline that really exists on disk.
+    if (!newPipeline) return;
+    try {
+      const response = await fetch("/api/pipeline/list");
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      const names = Array.isArray(data.pipelines) ? data.pipelines.filter((name) => typeof name === "string" && name) : [];
+      if (!names.length) return;
+      const current = newPipeline.value || "talking_head";
+      newPipeline.replaceChildren(
+        ...names.map((name) => {
+          const option = document.createElement("option");
+          option.value = name;
+          option.textContent = name;
+          return option;
+        }),
+      );
+      newPipeline.value = names.includes(current) ? current : names[0];
+    } catch {
+      /* the static default option still lets a project be created */
+    }
   }
 
   function statusStyle(status) {
@@ -479,9 +523,56 @@
       return;
     }
     remember(root);
+    defaultNewRoot();
     resetEvents();
     resetReplay();
     startStream();
+  });
+
+  newForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const rootValue = (newRoot?.value || "").trim();
+    const name = (newName?.value || "").trim();
+    const pipeline = newPipeline?.value || "talking_head";
+    if (!rootValue || !name) {
+      setNewStatus("Enter a projects folder and a project name first.", "warning");
+      return;
+    }
+    if (newCreate) newCreate.disabled = true;
+    setNewStatus("Creating project…");
+    try {
+      const response = await fetch("/api/backlot/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ root: rootValue, name, pipeline }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const detail = typeof data.detail === "string" ? data.detail : `HTTP ${response.status}`;
+        setNewStatus(`Could not create the project: ${detail}`, "error");
+        return;
+      }
+      const path = typeof data.path === "string" ? data.path : "";
+      setNewStatus(`Created ${data.name || name} (${data.pipeline || pipeline}) at ${path}.`, "success");
+      if (newName) newName.value = "";
+      if (!path) return;
+      // Add it to the selector (input + recent datalist) and load its board.
+      remember(path);
+      if (input) input.value = path;
+      root = path;
+      if (paused) {
+        paused = false;
+        pauseBtn?.setAttribute("aria-pressed", "false");
+        if (pauseBtn) pauseBtn.textContent = "Pause refresh";
+      }
+      resetEvents();
+      resetReplay();
+      startStream();
+    } catch (error) {
+      setNewStatus(`Could not create the project (${error instanceof Error ? error.message : error}).`, "error");
+    } finally {
+      if (newCreate) newCreate.disabled = false;
+    }
   });
 
   eventsClear?.addEventListener("click", () => {
@@ -513,10 +604,12 @@
   });
 
   renderRecent();
+  void loadPipelines();
   const [last] = readRecent();
   if (last) {
     if (input) input.value = last;
     root = last;
+    defaultNewRoot();
     startStream();
   }
 })();

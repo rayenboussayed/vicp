@@ -23,6 +23,28 @@
     <button type="button" id="backlot-pause" class="btn btn-sm" aria-pressed="false">Pause refresh</button>
   </form>
 
+  <form id="backlot-new-form" class="flex flex-wrap items-end gap-2" aria-labelledby="backlot-new-heading">
+    <h2 id="backlot-new-heading" class="w-full text-sm font-semibold">New project</h2>
+    <div class="grow min-w-56">
+      <label class="label" for="backlot-new-root">Projects folder</label>
+      <input id="backlot-new-root" name="root" class="input input-bordered w-full"
+        placeholder="/path/to/projects" autocomplete="off" spellcheck="false" />
+    </div>
+    <div class="min-w-48">
+      <label class="label" for="backlot-new-name">Project name</label>
+      <input id="backlot-new-name" name="name" class="input input-bordered w-full" placeholder="my-production"
+        autocomplete="off" spellcheck="false" required />
+    </div>
+    <div class="min-w-48">
+      <label class="label" for="backlot-new-pipeline">Pipeline</label>
+      <select id="backlot-new-pipeline" name="pipeline" class="select select-bordered w-full">
+        <option value="talking_head">talking_head</option>
+      </select>
+    </div>
+    <button type="submit" id="backlot-new-create" class="btn btn-sm btn-primary">Create project</button>
+  </form>
+  <p id="backlot-new-status" class="min-h-4 text-xs" role="status" aria-live="polite">Name a projects folder and a project to scaffold a new production.</p>
+
   <p id="backlot-status" class="min-h-4 text-xs" role="status" aria-live="polite">Enter a project folder to load its board.</p>
 
   <ul id="backlot-board" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3" aria-label="Stages on the backlot board"></ul>

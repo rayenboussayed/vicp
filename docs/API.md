@@ -66,6 +66,28 @@ Event log of a project folder, newest first and capped at ``EVENTS_LIMIT``. Read
 | `200` | Successful Response | array<map<string, any>> |
 | `422` | Validation Error | HTTPValidationError |
 
+### `POST /api/backlot/projects`
+
+Create Project Endpoint
+
+Scaffold a new vicp project at ``<root>/<name>`` and return its files. ``name`` must be one plain path segment and the target must stay inside ``root``; an existing project is refused unless ``force`` is set; an unknown pipeline is a 422. The project itself is written by :func:`~vicp.core.project_scaffold.create_project` (``project.json``, ``film.html``, ``README.md``, ``media/``).
+
+**Request body** (required, `application/json`) - `NewProjectBody`
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `root` | string | yes | - | - |
+| `name` | string | yes | - | - |
+| `pipeline` | string | no | `talking_head` | - |
+| `force` | boolean | no | `false` | - |
+
+**Responses**
+
+| Status | Description | Schema |
+| --- | --- | --- |
+| `201` | Successful Response | map<string, any> |
+| `422` | Validation Error | HTTPValidationError |
+
 ### `GET /api/backlot/replay`
 
 Replay Endpoint

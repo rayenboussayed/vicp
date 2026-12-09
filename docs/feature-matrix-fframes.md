@@ -9,7 +9,9 @@ Source: GitHub upstream https://github.com/dmtrKovalenko/fframes (crates.io `ffr
 - **Deps**: upstream/runtime dependencies.
 - **Python-only note**: fframes is originally Rust, but vicp replicates its contract in pure Python + Skia (`skia-python`) so no Rust toolchain is required. GPU acceleration comes from Skia's GL backend (optional `graphics` extra).
 
-## Status update (v0.5.17)
+## Status update (v0.5.18)
+
+v0.5.18 added the nine blend modes in the compositor (`media/blend.py`, with the `blend_mode` layer alias), artifact validation across all 19 pipeline manifests, the actions and connector MCP tools with an e2e suite, and another perf/memory expansion.
 
 v0.5.17 added pixel chroma keying (`chroma_key.apply_key` behind the `chroma` effect), blend modes (`media/blend.py`), explainer voice-over stages, four more provider endpoints, the actions and connector tools (`actions_list`, `actions_invoke`, `connector_call`) and another perf/memory expansion.
 

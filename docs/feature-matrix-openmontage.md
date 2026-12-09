@@ -9,7 +9,9 @@ Source: https://github.com/OpenMontageInc/OpenMontage (shallow clone attempted; 
 - **Deps**: upstream/runtime dependencies.
 - **License note**: AGPL-3.0 features documented as ideas; no code copied.
 
-## Status update (v0.5.17)
+## Status update (v0.5.18)
+
+v0.5.18 added the nine blend modes in the compositor (`media/blend.py`, with the `blend_mode` layer alias), artifact validation across all 19 pipeline manifests, the actions and connector MCP tools with an e2e suite, and another perf/memory expansion.
 
 v0.5.17 added pixel chroma keying (`chroma_key.apply_key` behind the `chroma` effect), blend modes (`media/blend.py`), explainer voice-over stages, four more provider endpoints, the actions and connector tools (`actions_list`, `actions_invoke`, `connector_call`) and another perf/memory expansion.
 

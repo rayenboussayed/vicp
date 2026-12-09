@@ -21,6 +21,8 @@ from pydantic import BaseModel
 
 from ...core.backlot_board import derive_state, to_dict
 from ...core.events import EventLog
+from ...core.library_view import is_safe_name
+from ...core.project_scaffold import ScaffoldError, available_pipelines, create_project
 from ...core.replay_run import build_replay, frames_at
 
 router = APIRouter(prefix="/api/backlot", tags=["backlot"])
@@ -70,6 +72,53 @@ def _board_signature(path: Path) -> tuple[int, int, int]:
 
 def _sse_event(name: str, payload: dict[str, Any]) -> str:
     return f"event: {name}\ndata: {json.dumps(payload)}\n\n"
+
+
+class NewProjectBody(BaseModel):
+    root: str
+    name: str
+    pipeline: str = "talking_head"
+    force: bool = False
+
+
+@router.post("/projects", status_code=201)
+def create_project_endpoint(body: NewProjectBody) -> dict[str, Any]:
+    """Scaffold a new vicp project at ``<root>/<name>`` and return its files.
+
+    ``name`` must be one plain path segment and the target must stay inside
+    ``root``; an existing project is refused unless ``force`` is set; an
+    unknown pipeline is a 422. The project itself is written by
+    :func:`~vicp.core.project_scaffold.create_project` (``project.json``,
+    ``film.html``, ``README.md``, ``media/``).
+    """
+    if not body.root.strip():
+        raise HTTPException(status_code=400, detail="project root is required")
+    root = Path(body.root.strip()).expanduser().resolve()
+    if not root.is_dir():
+        raise HTTPException(status_code=400, detail="project root not found")
+    if not is_safe_name(body.name):
+        raise HTTPException(status_code=400, detail=f"invalid project name: {body.name!r}")
+    target = (root / body.name).resolve()
+    if target == root or not target.is_relative_to(root):
+        raise HTTPException(status_code=400, detail="project is outside the root")
+    if body.pipeline not in available_pipelines():
+        raise HTTPException(status_code=422, detail=f"unknown pipeline {body.pipeline!r}")
+    if (target.exists() or target.is_symlink()) and not body.force:
+        raise HTTPException(status_code=400, detail=f"project already exists: {target} (use force)")
+    try:
+        project = create_project(target, pipeline=body.pipeline, force=body.force)
+    except ScaffoldError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "ok": True,
+        "root": str(root),
+        "name": project.name,
+        "pipeline": project.pipeline,
+        "path": str(project.path),
+        "width": project.width,
+        "height": project.height,
+        "files": [str(path) for path in project.files],
+    }
 
 
 @router.post("/board")

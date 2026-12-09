@@ -1735,6 +1735,23 @@ def build_server(svc: Service) -> MCPServer:
         return {"tools": found, "count": len(found)}
 
     @tool
+    async def plugin_skills() -> dict[str, Any]:
+        """List the agent skills loaded plugins declare, with the plugin that provides each.
+
+        A plugin entry declares skills with a ``SKILLS`` list of objects
+        (``{"name", "description", "requires"}``) or a ``skills`` attribute;
+        SKILL.md-style documents are read with ``skills_from_directory``. The
+        registry is read when this tool runs, so the answer follows plugin
+        load/unload at once, and skills are deduplicated by provider and name.
+        """
+        from ..core.agent_skills import register_plugin_skills, to_dict
+        from ..core.plugin_runtime import shared_registry
+
+        registered = await asyncio.to_thread(register_plugin_skills, shared_registry())
+        found = [to_dict(skill) for skill in registered]
+        return {"skills": found, "count": len(found)}
+
+    @tool
     async def plugin_tool_call(name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
         """Call a plugin tool by name, passing ``arguments`` as keyword arguments, and return its JSON result.
 

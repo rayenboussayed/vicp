@@ -7,9 +7,11 @@ dry-run instead when its media is missing.
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -1735,6 +1737,190 @@ def test_publish_handler_groups_word_level_captions(tmp_path: Path) -> None:
     chapters = cp.data["publish"]["chapters"]
     assert chapters["count"] == 2
     assert chapters["markers"][1] == {"start_s": 40.0, "title": "twice a day"}
+
+
+# --- PUBLISH CONNECTORS ---
+
+
+@dataclass
+class FakeConnectorTool:
+    """The mcp Tool fields McpConnector reads."""
+
+    name: str
+    description: str | None = None
+    input_schema: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class FakeConnectorListResult:
+    """The mcp ListToolsResult field McpConnector reads."""
+
+    tools: list[FakeConnectorTool]
+
+
+class FakeConnectorSession:
+    """Minimal stand-in for mcp.ClientSession: records the call, can fail on purpose."""
+
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.connected = False
+        self.closed = False
+
+    async def connect(self) -> None:
+        self.connected = True
+
+    async def list_tools(self) -> FakeConnectorListResult:
+        return FakeConnectorListResult([FakeConnectorTool("publish"), FakeConnectorTool("echo")])
+
+    async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+        self.calls.append((name, arguments or {}))
+        if self.fail:
+            raise RuntimeError("server exploded")
+        return {"tool": name, "arguments": arguments or {}}
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+def _load_connector_registry(root: Path, monkeypatch: pytest.MonkeyPatch, connectors: list[str]) -> Any:
+    """Load one demo plugin declaring ``connectors`` and point the shared registry at it."""
+    import vicp.core.plugin_runtime as plugin_runtime
+    from vicp.core.plugin_runtime import PluginRegistry
+
+    plugin_dir = root / "demo"
+    plugin_dir.mkdir(parents=True)
+    manifest = {"name": "demo", "version": "1.0.0", "kind": "editor", "entry": "main.py", "connectors": connectors}
+    (plugin_dir / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (plugin_dir / "main.py").write_text("def run(params):\n    return {}\n", encoding="utf-8")
+    registry = PluginRegistry(sandboxed=False)
+    registry.load(str(root))
+    monkeypatch.setattr(plugin_runtime, "shared_registry", lambda: registry)
+    return registry
+
+
+def test_publish_handler_without_a_connector_keeps_the_queued_log(tmp_path: Path) -> None:
+    from vicp.core.publish_log import PublishLog
+
+    cp = _publish_cp(tmp_path)
+    res = publish_handler(cp)
+    assert res.ok and res.message == "publish queued: nothing sent externally"
+    section = cp.data["publish"]
+    assert "connector" not in section and section["external"] is False
+    entries = PublishLog(tmp_path / "publish_log.json").read()
+    assert len(entries) == 1 and entries[0]["status"] == "queued"
+
+
+def test_publish_handler_dispatches_to_a_loaded_connector(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import vicp.core.pipelines.handlers as handlers_module
+
+    descriptors: list[Any] = []
+    sessions: list[FakeConnectorSession] = []
+
+    def factory(descriptor: Any) -> FakeConnectorSession:
+        descriptors.append(descriptor)
+        sessions.append(FakeConnectorSession())
+        return sessions[-1]
+
+    registry = _load_connector_registry(tmp_path / "plugins", monkeypatch, ["github", "social"])
+    monkeypatch.setattr(handlers_module, "_CONNECTOR_SESSION_FACTORY", factory)
+    cp = _publish_cp(tmp_path)
+    cp.data.update({"publish_connector": "github", "connector_tool": "upload"})
+    res = publish_handler(cp)
+    assert res.ok
+    section = cp.data["publish"]
+    connector = section["connector"]
+    assert connector["name"] == "github" and connector["tool"] == "upload" and connector["ok"] is True
+    payload = {"platform": "youtube", "metadata": section["metadata"], "chapters": section["chapters"]}
+    assert sessions[0].calls == [("upload", payload)]
+    assert sessions[0].connected is True and sessions[0].closed is True
+    assert connector["result"] == {"tool": "upload", "arguments": payload}
+    assert descriptors[0].name == "github"
+    assert registry.list("connector") == ["github", "social"]
+    assert section["external"] is True
+
+
+def test_publish_handler_records_connector_failure_and_keeps_the_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import vicp.core.pipelines.handlers as handlers_module
+    from vicp.core.publish_log import PublishLog
+
+    _load_connector_registry(tmp_path / "plugins", monkeypatch, ["github"])
+    monkeypatch.setattr(
+        handlers_module, "_CONNECTOR_SESSION_FACTORY", lambda descriptor: FakeConnectorSession(fail=True)
+    )
+    cp = _publish_cp(tmp_path)
+    cp.data["connector"] = "github"
+    res = publish_handler(cp)
+    assert res.ok
+    section = cp.data["publish"]
+    assert section["connector"]["name"] == "github" and section["connector"]["tool"] == "publish"
+    assert section["connector"]["ok"] is False
+    assert "server exploded" in section["connector"]["error"]
+    assert section["external"] is False
+    entries = PublishLog(tmp_path / "publish_log.json").read()
+    assert len(entries) == 1 and entries[0]["status"] == "queued"
+
+
+def test_publish_handler_records_a_missing_connector_factory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import vicp.core.pipelines.handlers as handlers_module
+
+    _load_connector_registry(tmp_path / "plugins", monkeypatch, ["github"])
+    monkeypatch.setattr(handlers_module, "_CONNECTOR_SESSION_FACTORY", None)
+    cp = _publish_cp(tmp_path)
+    cp.data["connector"] = "github"
+    res = publish_handler(cp)
+    assert res.ok
+    section = cp.data["publish"]
+    assert section["connector"]["ok"] is False
+    assert "no connector session factory" in section["connector"]["error"]
+    assert section["external"] is False
+    assert Path(section["log_path"]).is_file()
+
+
+def test_publish_handler_records_a_real_connector_connection_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The production factory builds a real McpConnector; a stdio connector with no command fails first."""
+    import vicp.core.pipelines.handlers as handlers_module
+    from vicp.server.mcp_client import publish_connector_factory
+
+    _load_connector_registry(tmp_path / "plugins", monkeypatch, ["github"])
+    monkeypatch.setattr(handlers_module, "_CONNECTOR_SESSION_FACTORY", publish_connector_factory)
+    cp = _publish_cp(tmp_path)
+    cp.data["connector"] = "github"
+    res = publish_handler(cp)
+    assert res.ok
+    section = cp.data["publish"]
+    assert section["connector"]["ok"] is False
+    assert "no command" in section["connector"]["error"]
+    assert section["external"] is False
+
+
+def test_publish_handler_records_an_unknown_connector_as_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import vicp.core.pipelines.handlers as handlers_module
+    import vicp.core.plugin_runtime as plugin_runtime
+    from vicp.core.plugin_runtime import PluginRegistry
+
+    monkeypatch.setattr(plugin_runtime, "shared_registry", lambda: PluginRegistry())
+    monkeypatch.setattr(
+        handlers_module, "_CONNECTOR_SESSION_FACTORY", lambda descriptor: pytest.fail("no connector should be opened")
+    )
+    cp = _publish_cp(tmp_path)
+    cp.data["connector"] = "missing"
+    res = publish_handler(cp)
+    assert res.ok
+    section = cp.data["publish"]
+    assert section["connector"] == {
+        "name": "missing",
+        "tool": "publish",
+        "ok": False,
+        "error": "connector 'missing' is not loaded",
+    }
+    assert Path(section["log_path"]).is_file()
 
 
 def test_explainer_pipeline_runs_through_to_publish(tmp_path: Path) -> None:

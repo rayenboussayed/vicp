@@ -211,6 +211,15 @@ def _str_list_field(descriptor: Any, name: str) -> list[str]:
     return [item.strip() for item in value if isinstance(item, str) and item.strip()]
 
 
+def publish_connector_factory(descriptor: Any) -> McpConnector:
+    """Build (without connecting) the MCP connector for a plugin connector descriptor.
+
+    The pipeline publish stage owns a ``_CONNECTOR_SESSION_FACTORY`` seam in core, which
+    must not import the server package; the server layer wires this function into it.
+    """
+    return McpConnector(config_from_descriptor(descriptor))
+
+
 def config_from_descriptor(descriptor: Any) -> ConnectorConfig:
     """Map a plugin :class:`~vicp.core.plugin_runtime.ConnectorDescriptor` to a client config.
 

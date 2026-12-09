@@ -2901,3 +2901,93 @@ def test_timeline_vo_rejects_bad_input(client: TestClient) -> None:
     assert client.post("/api/edit/timeline/vo", json={"timeline": tl}).status_code == 422
     late = client.post("/api/edit/timeline/vo", json={"timeline": tl, "path": "vo.wav", "start_f": -1})
     assert late.status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# The Backlot "New project" action: scaffold a production from the board page.
+# ---------------------------------------------------------------------------
+
+
+def test_backlot_new_project_round_trip(client: TestClient, tmp_path: Path) -> None:
+    root = tmp_path / "projects"
+    root.mkdir()
+    r = client.post("/api/backlot/projects", json={"root": str(root), "name": "my-film"})
+    assert r.status_code == 201, r.text
+    data = r.json()
+    project = root / "my-film"
+    assert data["ok"] is True
+    assert data["path"] == str(project.resolve())
+    assert data["name"] == "my-film"
+    assert data["pipeline"] == "talking_head"  # the default
+    assert project.is_dir()
+    marker = json.loads((project / "project.json").read_text(encoding="utf-8"))
+    assert marker["name"] == "my-film"
+    assert marker["pipeline"] == "talking_head"
+    assert (project / "film.html").is_file()
+    assert (project / "media").is_dir()
+    assert sorted(Path(path).name for path in data["files"]) == [".gitkeep", "README.md", "film.html", "project.json"]
+    # talking_head is a portrait stage by default.
+    assert (data["width"], data["height"]) == (1080, 1920)
+
+    # An explicit pipeline is honoured too, with its own frame size.
+    r2 = client.post("/api/backlot/projects", json={"root": str(root), "name": "wide", "pipeline": "cinematic"})
+    assert r2.status_code == 201, r2.text
+    assert r2.json()["pipeline"] == "cinematic"
+    assert (root / "wide" / "project.json").is_file()
+
+
+def test_backlot_new_project_refuses_an_existing_project_without_force(client: TestClient, tmp_path: Path) -> None:
+    root = tmp_path / "projects"
+    root.mkdir()
+    body = {"root": str(root), "name": "clip"}
+    assert client.post("/api/backlot/projects", json=body).status_code == 201
+    duplicate = client.post("/api/backlot/projects", json=body)
+    assert duplicate.status_code == 400
+    assert "already exists" in duplicate.json()["detail"]
+    # force rewrites the scaffold in place instead of failing.
+    forced = client.post("/api/backlot/projects", json={**body, "force": True})
+    assert forced.status_code == 201, forced.text
+
+
+def test_backlot_new_project_rejects_traversal_unknown_pipeline_and_bad_root(
+    client: TestClient, tmp_path: Path
+) -> None:
+    root = tmp_path / "projects"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    for name in ("../outside", "a/b", "a\\b", "..", ".", "", "   "):
+        r = client.post("/api/backlot/projects", json={"root": str(root), "name": name})
+        assert r.status_code == 400, name
+    assert not (outside / "project.json").exists()
+
+    unknown = client.post("/api/backlot/projects", json={"root": str(root), "name": "x", "pipeline": "nope"})
+    assert unknown.status_code == 422
+    assert "unknown pipeline" in unknown.json()["detail"]
+    assert not (root / "x").exists()
+
+    for bad_root in ("", str(tmp_path / "missing")):
+        r = client.post("/api/backlot/projects", json={"root": bad_root, "name": "x"})
+        assert r.status_code == 400, bad_root
+
+    # Existing endpoints keep working next to the new one.
+    assert client.get("/api/backlot/state", params={"root": str(root)}).status_code == 200
+
+
+def test_backlot_page_renders_new_project_form_and_script(client: TestClient) -> None:
+    html = client.get("/ui/backlot").text
+    assert 'id="backlot-new-form"' in html
+    assert 'id="backlot-new-root"' in html
+    assert 'id="backlot-new-name"' in html
+    assert 'id="backlot-new-pipeline"' in html
+    assert 'id="backlot-new-create"' in html
+    assert 'id="backlot-new-status"' in html
+    assert 'aria-live="polite"' in html
+    assert 'for="backlot-new-name"' in html
+
+    js = client.get("/static/backlot.js")
+    assert js.status_code == 200
+    assert "/api/pipeline/list" in js.text
+    assert "/api/backlot/projects" in js.text
+    assert "loadPipelines" in js.text
+    assert "defaultNewRoot" in js.text

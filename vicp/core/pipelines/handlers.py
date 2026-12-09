@@ -8,6 +8,7 @@ locally as real PNGs whenever the checkpoint gives an ``out_dir``.
 
 from __future__ import annotations
 
+import asyncio
 import math
 import re
 import shutil
@@ -589,6 +590,56 @@ _PUBLISH_PLATFORMS = ("youtube", "tiktok", "instagram", "linkedin")
 # Words per cue when only word-level caption timing is available.
 _PUBLISH_CUE_WORDS = 8
 
+# Builds the MCP connector (with its session) for a connector descriptor. Tests inject a
+# fake; the server layer wires the real McpConnector, so core never imports the server.
+_CONNECTOR_SESSION_FACTORY: Any = None
+
+
+async def _call_publish_connector(descriptor: Any, tool_name: str, arguments: dict[str, Any]) -> Any:
+    """Open one plugin connector, list its tools and call ``tool_name`` with ``arguments``.
+
+    ``descriptor`` is a :class:`~vicp.core.plugin_runtime.ConnectorDescriptor`. The
+    connector comes from the injected ``_CONNECTOR_SESSION_FACTORY`` (a fake in tests,
+    the real :class:`~vicp.server.mcp_client.McpConnector` wired by the server): it is
+    connected, its tools listed and the configured tool called, then closed whatever
+    happens.
+    """
+    factory = _CONNECTOR_SESSION_FACTORY
+    if factory is None:
+        raise RuntimeError("no connector session factory is configured")
+    connector = factory(descriptor)
+    await connector.connect()
+    try:
+        await connector.list_tools()
+        return await connector.call_tool(tool_name, arguments)
+    finally:
+        await connector.close()
+
+
+def _publish_connector(cp: Checkpoint, payload: dict[str, Any]) -> dict[str, Any] | None:
+    """Dispatch the connector the checkpoint names, if any, and record its outcome.
+
+    The connector is ``connector``, else ``publish_connector``; the tool is
+    ``connector_tool``, default ``"publish"``. A connector that no loaded plugin
+    declares, a connection failure or a failing tool call is recorded as an error
+    with ``ok: False`` - never raised - so the local queued log still happens.
+    Returns ``None`` when the checkpoint names no connector.
+    """
+    name = _text(cp.data.get("connector"), _text(cp.data.get("publish_connector")))
+    if not name:
+        return None
+    tool_name = _text(cp.data.get("connector_tool"), "publish")
+    try:
+        from vicp.core.plugin_runtime import find_connector, shared_registry
+
+        descriptor = find_connector(shared_registry(), name)
+        if descriptor is None:
+            return {"name": name, "tool": tool_name, "ok": False, "error": f"connector {name!r} is not loaded"}
+        result = asyncio.run(_call_publish_connector(descriptor, tool_name, payload))
+    except Exception as exc:  # a connector failure is recorded, never raised
+        return {"name": name, "tool": tool_name, "ok": False, "error": str(exc) or type(exc).__name__}
+    return {"name": name, "tool": tool_name, "ok": True, "result": result}
+
 
 def _publish_platform(value: Any) -> str:
     """The metadata platform for a checkpoint platform name (``youtube_shorts`` -> ``youtube``)."""
@@ -677,13 +728,17 @@ def _publish_log_path(cp: Checkpoint) -> Path:
 def publish_handler(cp: Checkpoint) -> StageResult:
     """Plan the publish package: metadata, chapters, thumbnail and a queued log entry.
 
-    Nothing is sent anywhere: the stage derives the upload payload from the
-    checkpoint's topic/summary, turns the caption cues into chapter markers, plans
-    the poster frame from the composed duration and appends one ``queued`` entry to
-    the project's publish log (``<project_dir|out_dir>/publish_log.json``, or
+    The stage derives the upload payload from the checkpoint's topic/summary,
+    turns the caption cues into chapter markers, plans the poster frame from the
+    composed duration and appends one ``queued`` entry to the project's publish log
+    (``<project_dir|out_dir>/publish_log.json``, or
     ``<data_dir>/publish/publish_log.json`` when the checkpoint names neither).
-    The plan is recorded in ``cp.data["publish"]``; a log that cannot be written is
-    reported there, never raised.
+    When the checkpoint names a plugin connector (``connector``/``publish_connector``)
+    its configured tool (``connector_tool``, default ``"publish"``) is called with the
+    metadata/chapters payload and the outcome is recorded under
+    ``cp.data["publish"]["connector"]``; without one nothing is sent anywhere.
+    The plan is recorded in ``cp.data["publish"]``; a log that cannot be written or a
+    connector that fails is reported there, never raised.
     """
     from vicp.core.chapters import build_chapters, youtube_timestamps
     from vicp.core.metadata import build_metadata, to_dict
@@ -714,17 +769,19 @@ def publish_handler(cp: Checkpoint) -> StageResult:
         PublishLog(log_path).append(PublishEntry(platform=platform, title=meta.title, url="", status="queued"))
     except (OSError, ValueError) as exc:
         errors.append(f"publish log not written: {exc}")
+    metadata = to_dict(meta)
+    chapter_data = {
+        "count": len(chapters),
+        "markers": [{"start_s": chapter.start_s, "title": chapter.title} for chapter in chapters],
+        "timestamps": youtube_timestamps(chapters),
+    }
     cp.data["publish"] = {
         "platforms": [platform],
         "platform": platform,
         "status": "queued",
         "external": False,
-        "metadata": to_dict(meta),
-        "chapters": {
-            "count": len(chapters),
-            "markers": [{"start_s": chapter.start_s, "title": chapter.title} for chapter in chapters],
-            "timestamps": youtube_timestamps(chapters),
-        },
+        "metadata": metadata,
+        "chapters": chapter_data,
         "thumbnail": {
             "chosen_s": poster.chosen_s,
             "score": round(poster.score, 4),
@@ -735,7 +792,14 @@ def publish_handler(cp: Checkpoint) -> StageResult:
         "logged": not errors,
         "errors": errors,
     }
-    return StageResult(stage="publish", ok=True, message="publish queued: nothing sent externally", data=cp.data)
+    connector = _publish_connector(cp, {"platform": platform, "metadata": metadata, "chapters": chapter_data})
+    message = "publish queued: nothing sent externally"
+    if connector is not None:
+        cp.data["publish"]["connector"] = connector
+        cp.data["publish"]["external"] = connector["ok"]
+        outcome = "succeeded" if connector["ok"] else f"failed: {connector.get('error', '')}"
+        message = f"publish queued; connector {connector['name']!r} tool {connector['tool']!r} {outcome}"
+    return StageResult(stage="publish", ok=True, message=message, data=cp.data)
 
 
 def _avatar_model(cp: Checkpoint) -> Any:
