@@ -1,9 +1,10 @@
 """Analysis tools (OpenMontage feature #56).
 
 Pure helpers for transcript statistics, scene summaries, frame sampling plans,
-visual-QA result aggregation and CLIP-style semantic frame understanding. No
-framework dependencies; torch/open_clip are only reached through the lazy
-:class:`~vicp.core.corpus.embedder.ClipEmbedder`, never imported here.
+visual-QA result aggregation, CLIP-style semantic frame understanding and frame
+captioning. No framework dependencies at import time; torch/open_clip are only
+reached through the lazy :class:`~vicp.core.corpus.embedder.ClipEmbedder` and
+BLIP through :class:`~vicp.core.local_ai.LocalAI`, never imported here.
 """
 
 from __future__ import annotations
@@ -14,10 +15,14 @@ from pathlib import Path
 from typing import Any
 
 from vicp.core.corpus.embedder import ClipEmbedder, Embedder, cosine
+from vicp.core.local_ai import LocalAI, transformers_available
 
 __all__ = [
+    "COLORS",
     "LABELS",
     "build_index",
+    "caption_frame",
+    "caption_frames",
     "describe_frames",
     "frame_sampler_plan",
     "scene_summary",
@@ -44,8 +49,29 @@ LABELS: dict[str, str] = {
     "text": "a video frame showing text, a document or a screen",
 }
 
+#: Small palette for the deterministic caption fallback: name -> RGB centre.
+#: A frame's dominant colour is the mean of its pixels matched to the nearest
+#: entry by squared RGB distance (ties broken by name).
+COLORS: dict[str, tuple[int, int, int]] = {
+    "black": (20, 20, 20),
+    "grey": (128, 128, 128),
+    "white": (240, 240, 240),
+    "red": (210, 40, 40),
+    "orange": (240, 140, 30),
+    "yellow": (240, 220, 50),
+    "green": (50, 160, 70),
+    "teal": (30, 160, 160),
+    "blue": (40, 90, 200),
+    "purple": (130, 60, 180),
+    "pink": (240, 120, 170),
+    "brown": (120, 75, 35),
+    "beige": (215, 195, 160),
+}
+
 _MAX_TAGS = 3
 _TAG_THRESHOLD = 0.2
+_DARK_LUMA = 64.0
+_BRIGHT_LUMA = 160.0
 _EMBEDDING_HINT = (
     "semantic frame understanding needs CLIP embeddings: pip install torch open_clip_torch (or pip install -e '.[ai]')"
 )
@@ -383,3 +409,100 @@ def describe_frames(paths: list[str], embedder: Embedder | None = None) -> list[
             {"path": path, "tags": _tags_for(vector, label_vectors), "vector_summary": _vector_summary(vector)}
         )
     return described
+
+
+def _color_name(rgb: tuple[int, int, int]) -> str:
+    """Nearest :data:`COLORS` name for ``rgb`` (squared distance, ties by name)."""
+    distances = {
+        name: sum((channel - target) ** 2 for channel, target in zip(rgb, centre, strict=True))
+        for name, centre in COLORS.items()
+    }
+    return min(distances, key=lambda name: (distances[name], name))
+
+
+def _brightness_word(luma: float) -> str:
+    """``dark`` / ``dim`` / ``bright`` from mean luma (0..255)."""
+    if luma < _DARK_LUMA:
+        return "dark"
+    if luma < _BRIGHT_LUMA:
+        return "dim"
+    return "bright"
+
+
+def _image_stats(path: str) -> tuple[str, str] | None:
+    """``(dominant colour name, brightness word)`` for the image at ``path``.
+
+    ``None`` when the file is missing or not a readable image. Pillow is
+    imported lazily like the ML engines, keeping this module's import graph
+    light.
+    """
+    from PIL import Image, ImageStat
+
+    try:
+        with Image.open(path) as image:
+            rgb = image.convert("RGB")
+    except (OSError, ValueError):
+        return None
+    means = ImageStat.Stat(rgb.resize((1, 1), Image.Resampling.BOX)).mean
+    luma = ImageStat.Stat(rgb.convert("L")).mean[0]
+    return _color_name((round(means[0]), round(means[1]), round(means[2]))), _brightness_word(luma)
+
+
+def _semantic_tags(path: str, embedder: Embedder | None) -> list[str]:
+    """Nearest :data:`LABELS` tags, or filename keywords when no embedder resolves."""
+    if embedder is None and not ClipEmbedder.available():
+        return _filename_tags(path)
+    return [str(tag) for tag in describe_frames([path], embedder)[0]["tags"]]
+
+
+def _blip_caption(path: str) -> str | None:
+    """Caption from the local BLIP image-to-text model, or ``None`` when unavailable.
+
+    transformers/torch are only imported inside
+    :class:`~vicp.core.local_ai.LocalAI` on first use, never at module import.
+    """
+    if not transformers_available():
+        return None
+    result = LocalAI().run("image_to_text", path)
+    if not result.get("ok"):
+        return None
+    payload = result.get("result")
+    first = payload[0] if isinstance(payload, list) and payload else None
+    text = first.get("generated_text") if isinstance(first, dict) else None
+    if isinstance(text, str) and text.strip():
+        return text.strip()
+    return None
+
+
+def caption_frame(path: str, embedder: Embedder | None = None) -> str:
+    """One short caption for the frame at ``path``.
+
+    With transformers/torch installed the local BLIP image-to-text model is
+    tried first (lazily, through :class:`~vicp.core.local_ai.LocalAI`).
+    Otherwise the caption is deterministic and built from the image itself:
+    its dominant colour (nearest :data:`COLORS` entry), its brightness and the
+    nearest :data:`LABELS` tags from :func:`describe_frames`.
+
+    Fallbacks: an unreadable frame (missing or corrupt file) captions as ``""``
+    instead of raising; without an ``embedder`` and without CLIP installed the
+    labels come from the filename's keywords.
+    """
+    caption = _blip_caption(path)
+    if caption is not None:
+        return caption
+    stats = _image_stats(path)
+    if stats is None:
+        return ""
+    colour, brightness = stats
+    tags = _semantic_tags(path, embedder)
+    subject = ", ".join(tags) if tags else "an unknown scene"
+    return f"{brightness} {colour} frame showing {subject}"
+
+
+def caption_frames(paths: list[str], embedder: Embedder | None = None) -> list[dict[str, str]]:
+    """Caption every path in order as ``[{"path", "caption"}]``.
+
+    One entry per input path; unreadable frames keep their entry with an empty
+    caption (see :func:`caption_frame`), and an empty input returns ``[]``.
+    """
+    return [{"path": path, "caption": caption_frame(path, embedder)} for path in paths]

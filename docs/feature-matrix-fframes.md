@@ -9,7 +9,9 @@ Source: GitHub upstream https://github.com/dmtrKovalenko/fframes (crates.io `ffr
 - **Deps**: upstream/runtime dependencies.
 - **Python-only note**: fframes is originally Rust, but vicp replicates its contract in pure Python + Skia (`skia-python`) so no Rust toolchain is required. GPU acceleration comes from Skia's GL backend (optional `graphics` extra).
 
-## Status update (v0.5.4)
+## Status update (v0.5.6)
+
+v0.5.5-0.5.6 added the page-protocol renderer (`page_render.py`), the plugin service surface (`plugin_services`, `plugin_connectors`, `plugin_service_find`), Pexels/Pixabay/Unsplash stock clients, the framework-smoke pipeline, semantic search, the Atlas Cloud client, face reframe tools, screen capture and YAML configuration.
 
 v0.5.4 added workbench hosting in the plugin runtime, the keyless stock clients (`stock_fetch.py`), Backlot events (`events.py`) and an expanded perf/memory test suite.
 

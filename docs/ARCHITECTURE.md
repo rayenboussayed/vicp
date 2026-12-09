@@ -17,7 +17,7 @@ plus content-addressed blobs.
 ```
                        ┌───────────────────────────────┐
    AI agent ──MCP─────▶│ vicp/server/mcp_server.py     │─┐
-                       │ 155 MCP tools + 1 prompt      │ │
+                       │ 158 MCP tools + 1 prompt      │ │
                        └───────────────────────────────┘ │
                                                          │
                        ┌───────────────────────────────┐ │
@@ -109,12 +109,13 @@ vicp/
 │   ├── compound.py        compound clips / nested films
 │   ├── css_transform.py   CSS-driven placement for film.html clips
 │   ├── frame_protocol.py  deterministic frame(t) page protocol (host side)
+│   ├── page_render.py     deterministic film.html page renderer at frame t (no browser)
 │   ├── editor_commands.py command palette registry for the editor panels
 │   ├── plugin_manifest.py plugin.json manifest parsing, validation and discovery
 │   ├── plugin_runtime.py  plugin runtime registry: workbenches, services, connectors
 │   ├── library_view.py    library view: every production on disk, live-first
 │   ├── stock_fetch.py     keyless stock clients (NASA, Wikimedia, Openverse, LOC, Met, ...)
-│   └── ...                172 top-level modules in total (film, qc, render, profiles,
+│   └── ...                173 top-level modules in total (film, qc, render, profiles,
 │                          plugins, corpus, reference, enhance, rig, character, ...)
 ├── server/                framework-bound: FastAPI, MCP SDK, uvicorn
 │   ├── __main__.py        `vicp serve` / `stdio` / `token` CLI
@@ -138,7 +139,7 @@ Other top-level directories:
 
 | Path | Contents |
 | --- | --- |
-| `pipeline_defs/` | 18 YAML pipeline manifests |
+| `pipeline_defs/` | 19 YAML pipeline manifests |
 | `tests/` | `unit/`, `integration/`, `e2e/`, `perf/` suites plus `conftest.py` |
 | `docs/` | Feature matrices, audit, architecture notes, this reference |
 | `.github/workflows/` | `ci.yml` (checks, tests, docker), `docker.yml` (GHCR on tags) |
@@ -189,7 +190,7 @@ Key mechanics:
 
 ## 5. MCP server
 
-`vicp/server/mcp_server.py` builds an `MCPServer("vicp", ...)` and declares **155
+`vicp/server/mcp_server.py` builds an `MCPServer("vicp", ...)` and declares **158
 tools** plus **one prompt** (`explainer_video`). Every tool is wrapped by one adapter that:
 
 1. refreshes the runtime config and refuses to run when the dashboard switch
@@ -292,10 +293,10 @@ A pipeline is a YAML manifest plus a table of stage handlers.
 
 ### Manifests (`pipeline_defs/`)
 
-18 manifests: `analysis`, `animated_explainer`, `animation`, `avatar`,
+19 manifests: `analysis`, `animated_explainer`, `animation`, `avatar`,
 `avatar_spokesperson`, `character`, `character_animation`, `cinematic`, `clip_factory`,
-`documentary_montage`, `hybrid`, `localization`, `music`, `podcast`, `polish`,
-`screen_demo`, `talking_head`, `vlog`.
+`documentary_montage`, `framework_smoke`, `hybrid`, `localization`, `music`, `podcast`,
+`polish`, `screen_demo`, `talking_head`, `vlog`.
 
 `vicp/core/pipelines/manifest.py` loads them into a `PipelineManifest`:
 
@@ -355,7 +356,7 @@ Handler tables per pipeline (`HANDLERS`, `ANALYSIS_HANDLERS`, `ANIMATION_HANDLER
 `CHARACTER_ANIMATION_HANDLERS`, `CINEMATIC_HANDLERS`, `CLIP_FACTORY_HANDLERS`,
 `DOCUMENTARY_MONTAGE_HANDLERS`, `HYBRID_HANDLERS`, `LOCALIZATION_HANDLERS`,
 `MUSIC_HANDLERS`, `PODCAST_HANDLERS`, `POLISH_HANDLERS`, `SCREEN_DEMO_HANDLERS`,
-`TALKING_HEAD_HANDLERS`, `VLOG_HANDLERS`). Handlers are pure functions over a checkpoint; heavy asset
+`SMOKE_HANDLERS`, `TALKING_HEAD_HANDLERS`, `VLOG_HANDLERS`). Handlers are pure functions over a checkpoint; heavy asset
 generation is stubbed with deterministic scaffolds so a pipeline runs end to end without
 API keys.
 

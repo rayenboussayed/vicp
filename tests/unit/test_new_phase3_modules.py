@@ -1570,6 +1570,126 @@ def test_analysis_describe_frames_without_embedder(monkeypatch: pytest.MonkeyPat
         build_index(["frame.jpg"])
 
 
+class FakeEmbedder(_SemanticFakeEmbedder):
+    """Caption-path fake embedder: the semantic fake, under the caption tests' name."""
+
+
+@pytest.fixture
+def no_blip(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Force the deterministic fallback: the local BLIP model is never attempted."""
+    from vicp.core import analysis_tools
+
+    monkeypatch.setattr(analysis_tools, "transformers_available", lambda: False)
+
+
+def _solid_image(path: Path, rgb: tuple[int, int, int]) -> str:
+    """Write a solid-colour PNG and return its path (real media, never a mock)."""
+    from PIL import Image
+
+    Image.new("RGB", (8, 8), rgb).save(path)
+    return str(path)
+
+
+@pytest.mark.usefixtures("no_blip")
+def test_analysis_caption_frame_fallback_is_deterministic(tmp_path: Path) -> None:
+    from vicp.core.analysis_tools import LABELS, caption_frame
+
+    labels = list(LABELS)
+    person_axis = [1.0 if label == "person" else 0.0 for label in labels]
+    red = _solid_image(tmp_path / "red.png", (220, 30, 30))
+    embedder = FakeEmbedder({red: person_axis})
+
+    caption = caption_frame(red, embedder)
+    assert caption == caption_frame(red, embedder)
+    assert "red" in caption
+    assert "person" in caption
+
+
+@pytest.mark.usefixtures("no_blip")
+def test_analysis_caption_frame_brightness_word(tmp_path: Path) -> None:
+    from vicp.core.analysis_tools import LABELS, caption_frame
+
+    action_axis = [1.0] + [0.0] * (len(LABELS) - 1)
+    dark = _solid_image(tmp_path / "dark.png", (0, 0, 0))
+    bright = _solid_image(tmp_path / "bright.png", (255, 255, 255))
+    embedder = FakeEmbedder({dark: action_axis, bright: action_axis})
+
+    dark_caption = caption_frame(dark, embedder)
+    bright_caption = caption_frame(bright, embedder)
+    assert dark_caption.startswith("dark ") and "black" in dark_caption
+    assert bright_caption.startswith("bright ") and "white" in bright_caption
+
+
+@pytest.mark.usefixtures("no_blip")
+def test_analysis_caption_frames_order_empty_and_missing(tmp_path: Path) -> None:
+    from vicp.core.analysis_tools import LABELS, caption_frames
+
+    person_axis = [1.0 if label == "person" else 0.0 for label in LABELS]
+    blue = _solid_image(tmp_path / "blue.png", (20, 40, 220))
+    missing = str(tmp_path / "missing.png")
+
+    result = caption_frames([blue, missing], FakeEmbedder({blue: person_axis}))
+    assert [item["path"] for item in result] == [blue, missing]
+    assert "blue" in result[0]["caption"]
+    assert result[1]["caption"] == ""
+    assert caption_frames([]) == []
+
+
+@pytest.mark.usefixtures("no_blip")
+def test_analysis_caption_frame_without_embedder_uses_filename(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from vicp.core import analysis_tools
+    from vicp.core.corpus import embedder as embedder_mod
+
+    monkeypatch.setattr(embedder_mod, "_module_available", lambda name: False)
+    monkeypatch.setattr(embedder_mod, "transformers_available", lambda: False)
+
+    sunset = _solid_image(tmp_path / "sunset_beach.png", (10, 10, 10))
+    caption = analysis_tools.caption_frame(sunset)
+    assert "sunset" in caption and "beach" in caption
+
+    anonymous = _solid_image(tmp_path / "x.png", (10, 10, 10))
+    assert analysis_tools.caption_frame(anonymous).endswith("an unknown scene")
+
+
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        ({"ok": True, "result": [{"generated_text": " a red square "}]}, "a red square"),
+        ({"ok": False, "result": [{"generated_text": "ignored"}]}, None),
+        ({"ok": True}, None),
+        ({"ok": True, "result": []}, None),
+        ({"ok": True, "result": ["not-a-dict"]}, None),
+        ({"ok": True, "result": [{"generated_text": 5}]}, None),
+        ({"ok": True, "result": [{"generated_text": "  "}]}, None),
+    ],
+)
+def test_analysis_caption_frame_local_blip(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    result: dict[str, object],
+    expected: str | None,
+) -> None:
+    from vicp.core import analysis_tools
+    from vicp.core.analysis_tools import LABELS
+
+    red = _solid_image(tmp_path / "red.png", (220, 30, 30))
+    person_axis = [1.0 if label == "person" else 0.0 for label in LABELS]
+
+    class _FakeLocalAI:
+        def run(self, capability: str, path: str) -> dict[str, object]:
+            assert capability == "image_to_text"
+            return result
+
+    monkeypatch.setattr(analysis_tools, "transformers_available", lambda: True)
+    monkeypatch.setattr(analysis_tools, "LocalAI", _FakeLocalAI)
+
+    caption = analysis_tools.caption_frame(red, FakeEmbedder({red: person_axis}))
+    if expected is not None:
+        assert caption == expected
+    else:
+        assert "red" in caption and "person" in caption
+
+
 def test_color_scopes() -> None:
     import tempfile
     from pathlib import Path

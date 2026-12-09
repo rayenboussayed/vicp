@@ -1,6 +1,6 @@
 # Audit: `docs/feature-matrix-fframes.md` against the vicp code
 
-Refreshed at v0.5.1 against the codebase; rows verified individually.
+Refreshed at v0.5.6 against the codebase; rows verified individually.
 
 Systematic, row-by-row audit of the fframes feature matrix (79 rows) against `vicp/core/`,
 `vicp/server/` and the web editor assets. Every claim below was checked with `grep`/`ls`/file reads;
@@ -21,14 +21,14 @@ the example itself, **out-of-scope** when the example depends on an out-of-scope
 **missing** otherwise.
 
 Verification at audit time: `ruff check vicp tests` -> all checks passed;
-`mypy vicp tests` -> success, no issues in 410 source files.
+`mypy vicp tests` -> success, no issues in 430 source files.
 
 ## Summary
 
 | Status | Count |
 |---|---|
-| implemented | 56 |
-| partial | 3 |
+| implemented | 57 |
+| partial | 2 |
 | out-of-scope | 12 |
 | missing | 8 |
 | **Total rows** | **79** |
@@ -42,7 +42,7 @@ By section:
 | Media & assets | 13-21 | 9 | 0 | 0 | 0 |
 | Shaders, 3D, GPU | 22-27 | 1 | 1 | 3 | 1 |
 | Audio | 28-33 | 6 | 0 | 0 | 0 |
-| Preview, scrubbing, UX | 34-39 | 3 | 1 | 2 | 0 |
+| Preview, scrubbing, UX | 34-39 | 4 | 0 | 2 | 0 |
 | CLI & inspection | 40-49 | 10 | 0 | 0 | 0 |
 | Batch render & scaffolding | 50-53 | 3 | 0 | 1 | 0 |
 | Captions & subtitles | 54-56 | 3 | 0 | 0 | 0 |
@@ -124,7 +124,7 @@ the native GPU player, shaders, in-process 3D or a browser runtime.
 | 35 | Filmstrip scrubbing | implemented | `vicp/server/web/static/editor_transport.js`: scrubber input, command palette; `vicp/server/web/static/edit_timeline.js`: filmstrip thumbnails on clip blocks (`/api/editors/timeline/thumbnails`, L306), pointer scrubbing (L179), arrow-key stepping | The timeline now shows a filmstrip, drags to scrub and jumps on scene markers. |
 | 36 | Scene markers | implemented | `vicp/server/web/static/edit_timeline.js`: `renderMarkers()` (L228) draws one clickable dashed marker per scene boundary (`setPlayhead(frame, { seek: true })`) plus ruler ticks; `vicp/core/timeline_edit.py`: `derived_scenes()` (L157), `scene_ranges()` (L180) | Markers are rendered on the timeline and clicking one jumps the playhead to it. |
 | 37 | Editor preview (WASM) | out-of-scope | Python substitute: `vicp/server/web/editors.py` + REST endpoints in `vicp/server/web/app.py` | The WASM bridge/Vite editor is a browser runtime; vicp's editors are server-rendered pages. |
-| 38 | Preview buffer (4 prepared scene trees) | partial | `vicp/core/media/compositor.py`: `buffer_frames` constructor option (L376), LRU in `frame()` (L953), `buffer_stats()` | A frame LRU now exists in the compositor (off by default, not wired into the service), but there is no prepared-scene-tree ring buffer, no prepare-only-frame-under-pointer policy and no decoder pixel-buffer reuse. |
+| 38 | Preview buffer (4 prepared scene trees) | implemented | `vicp/core/media/compositor.py`: `buffer_frames` constructor option (L376), LRU in `frame()` (L953), `buffer_stats()`; `vicp/core/previewer.py`: `PreviewOptions.prepared_scenes`/`reuse_pixels`, `Previewer.prepare_scene()`, `prepare_under_pointer()`, `seek()` prepares only the scene under the pointer, `stats()["prepared_scenes"]` | The prepared-scene-tree ring and the prepare-only-frame-under-pointer policy now exist in `Previewer` (exercised by `tests/unit/test_previewer.py`); the previewer is not wired into the service and decoder pixel-buffer reuse is still not done. |
 | 39 | `--scale`, `--renderer` global flags | implemented | `vicp/core/service.py`: `preview_frame(..., width)` (L382); `VICP_GRAPHICS_BACKEND` (compositor L250-L253); runtime encoder preference (`Settings.encoder`, `ffmpeg.pick_encoder`) | The capabilities exist as settings/arguments, but the CLI (`vicp/server/__main__.py`) only accepts `--host`/`--port`: no `--scale` or `--renderer` flags. |
 
 ## CLI & inspection
