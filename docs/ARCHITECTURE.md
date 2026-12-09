@@ -17,7 +17,7 @@ plus content-addressed blobs.
 ```
                        ┌───────────────────────────────┐
    AI agent ──MCP─────▶│ vicp/server/mcp_server.py     │─┐
-                       │ 158 MCP tools + 1 prompt      │ │
+                       │ 161 MCP tools + 1 prompt      │ │
                        └───────────────────────────────┘ │
                                                          │
                        ┌───────────────────────────────┐ │
@@ -190,7 +190,7 @@ Key mechanics:
 
 ## 5. MCP server
 
-`vicp/server/mcp_server.py` builds an `MCPServer("vicp", ...)` and declares **158
+`vicp/server/mcp_server.py` builds an `MCPServer("vicp", ...)` and declares **161
 tools** plus **one prompt** (`explainer_video`). Every tool is wrapped by one adapter that:
 
 1. refreshes the runtime config and refuses to run when the dashboard switch

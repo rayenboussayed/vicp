@@ -43,6 +43,9 @@ PIKA_BASE_URL = "https://api.dev.pika.art"
 IDEOGRAM_BASE_URL = "https://api.ideogram.ai"
 DASHSCOPE_BASE_URL = "https://dashscope.aliyuncs.com"
 ASSEMBLYAI_BASE_URL = "https://api.assemblyai.com"
+VIDU_BASE_URL = "https://api.vidu.com"
+# Zhipu's open platform serves the CogVideo models.
+BIGMODEL_BASE_URL = "https://open.bigmodel.cn"
 
 PROVIDER_BASE_URLS: dict[str, str] = {
     "fal": FAL_BASE_URL,
@@ -60,6 +63,12 @@ PROVIDER_BASE_URLS: dict[str, str] = {
     "ideogram": IDEOGRAM_BASE_URL,
     "dashscope": DASHSCOPE_BASE_URL,
     "assemblyai": ASSEMBLYAI_BASE_URL,
+    # Sora is OpenAI's video model, so it shares the OpenAI base URL and key.
+    "sora": OPENAI_BASE_URL,
+    "vidu": VIDU_BASE_URL,
+    "cogvideo": BIGMODEL_BASE_URL,
+    # Hosted Wan runs on DashScope, next to its TTS.
+    "wan": DASHSCOPE_BASE_URL,
 }
 
 # Endpoint path per (provider, capability); the same pairs the adapters declare.
@@ -86,6 +95,11 @@ PROVIDER_ENDPOINTS: dict[tuple[str, str], str] = {
     ("ideogram", "image_gen"): "/v2/image/generate/ideogram-4-5",
     ("dashscope", "tts"): "/api/v1/services/aigc/multimodal-generation/generation",
     ("assemblyai", "stt"): "/v2/transcript",
+    # Sora creates a video job; the file itself comes from /v1/videos/{id}/content afterwards.
+    ("sora", "video_gen"): "/v1/videos",
+    ("vidu", "video_gen"): "/ent/v2/text2video",
+    ("cogvideo", "video_gen"): "/api/paas/v4/videos/generations",
+    ("wan", "video_gen"): "/api/v1/services/aigc/video-generation/video-synthesis",
 }
 
 # Header name and value prefix carrying the key, per provider.
@@ -107,11 +121,18 @@ _AUTH_HEADERS: dict[str, tuple[str, str]] = {
     "dashscope": ("Authorization", "Bearer "),
     # AssemblyAI takes the key raw in Authorization, with no scheme.
     "assemblyai": ("Authorization", ""),
+    "sora": ("Authorization", "Bearer "),
+    # Vidu documents the literal "Token" scheme, not Bearer.
+    "vidu": ("Authorization", "Token "),
+    "cogvideo": ("Authorization", "Bearer "),
+    "wan": ("Authorization", "Bearer "),
 }
 
 # Non-secret headers every request to a provider carries (API version pins).
 _PROVIDER_HEADERS: dict[str, dict[str, str]] = {
     "runway": {"X-Runway-Version": "2024-11-06"},
+    # DashScope video synthesis is asynchronous: the POST returns a task id, polled separately.
+    "wan": {"X-DashScope-Async": "enable"},
 }
 
 _SECRET_HEADER_NAMES = frozenset({"authorization", "xi-api-key", "x-api-key", "x-goog-api-key", "api-key"})
@@ -149,6 +170,9 @@ _RESPONSE_PATHS: dict[tuple[str, str], tuple[tuple[str, ...], ...]] = {
     ("pika", "video_gen"): (("output", "video", "url"),),
     ("ideogram", "image_gen"): (("data", _WILDCARD, "url"),),
     ("dashscope", "tts"): (("output", "audio", "url"),),
+    ("vidu", "video_gen"): (("creations", _WILDCARD, "url"),),
+    ("cogvideo", "video_gen"): (("video_result", _WILDCARD, "url"),),
+    ("wan", "video_gen"): (("output", "video_url"),),
 }
 
 # Scalar response fields copied into meta when present (booleans are skipped).

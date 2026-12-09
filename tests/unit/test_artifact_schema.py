@@ -10,6 +10,7 @@ import pytest
 
 from vicp.core.artifact_schema import SCHEMAS, ArtifactSchema, schema_for, validate_named
 from vicp.core.pipelines.checkpoint import Checkpoint, CheckpointStore
+from vicp.core.pipelines.handlers import SMOKE_HANDLERS
 from vicp.core.pipelines.manifest import PipelineManifest, Stage, load_manifest
 from vicp.core.pipelines.runner import PipelineRunner, StageResult
 
@@ -102,10 +103,12 @@ def _runner(
     validate: bool,
     artifact: str = "script",
     produces: list[str] | None = None,
+    manifest_asks: bool = False,
 ) -> tuple[PipelineRunner, CheckpointStore]:
     store = CheckpointStore(tmp_path)
     stage = Stage(name="make_script", produces=["script"] if produces is None else produces, artifact=artifact)
-    runner = PipelineRunner(PipelineManifest(name="fake", stages=[stage]), store, validate_artifacts=validate)
+    manifest = PipelineManifest(name="fake", stages=[stage], validate_artifacts=manifest_asks)
+    runner = PipelineRunner(manifest, store, validate_artifacts=validate)
     return runner, store
 
 
@@ -236,3 +239,62 @@ def test_manifest_loads_artifact_names(tmp_path: Path) -> None:
     compose = manifest.stage_by_name("compose")
     assert compose is not None
     assert compose.produces == ["compose"] and compose.artifact == "render_report"
+
+
+# --- the manifest can ask for validation itself ---
+
+
+def test_manifest_validate_artifacts_defaults_off_and_parses_true(tmp_path: Path) -> None:
+    silent = tmp_path / "silent.yaml"
+    silent.write_text("name: demo\nstages:\n  - name: research\n", encoding="utf-8")
+    assert load_manifest(silent).validate_artifacts is False
+    asking = tmp_path / "asking.yaml"
+    asking.write_text("name: demo\nvalidate_artifacts: true\nstages:\n  - name: research\n", encoding="utf-8")
+    assert load_manifest(asking).validate_artifacts is True
+
+
+def test_runner_validates_when_the_manifest_asks(tmp_path: Path) -> None:
+    # No validate_artifacts argument: the manifest alone turns validation on.
+    runner, store = _runner(tmp_path, validate=False, manifest_asks=True)
+    results = runner.run({"make_script": _script_handler({"lines": "not-a-list"})})
+    assert [result.ok for result in results] == [False]
+    assert any("lines" in error for error in results[0].errors)
+    assert results[0].message.startswith("artifact validation failed")
+    cp = store.load("make_script")
+    assert cp is not None and cp.status != "completed"
+    assert "script" not in cp.data
+
+
+def test_manifest_validation_failure_stops_without_a_checkpoint(tmp_path: Path) -> None:
+    store = CheckpointStore(tmp_path)
+    stages = [Stage(name="make_script", produces=["script"], artifact="script"), Stage(name="later")]
+    runner = PipelineRunner(PipelineManifest(name="fake", stages=stages, validate_artifacts=True), store)
+    ran: list[str] = []
+
+    def later(_cp: Checkpoint) -> StageResult:
+        ran.append("later")
+        return StageResult(stage="later", ok=True)
+
+    results = runner.run({"make_script": _script_handler({"lines": "nope"}), "later": later})
+    assert [result.stage for result in results] == ["make_script"]
+    assert results[0].ok is False
+    assert ran == []
+    cp = store.load("make_script")
+    assert cp is not None and cp.status != "completed"
+    assert "script" not in cp.data
+
+
+def test_framework_smoke_pipeline_runs_green_with_manifest_validation(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[2]
+    manifest = load_manifest(root / "pipeline_defs" / "framework_smoke.yaml")
+    assert manifest.validate_artifacts is True
+    assert [(stage.name, stage.produces, stage.artifact) for stage in manifest.stages] == [
+        ("research", ["research"], "research_brief"),
+        ("script", ["script"], "script"),
+        ("compose", ["compose"], "render_report"),
+    ]
+    store = CheckpointStore(tmp_path / "smoke")
+    store.save(Checkpoint(stage="research", data={"topic": "the framework"}))
+    results = PipelineRunner(manifest, store).run(SMOKE_HANDLERS)
+    assert [result.stage for result in results] == [stage.name for stage in manifest.stages]
+    assert all(result.ok for result in results), [(r.stage, r.message) for r in results if not r.ok]

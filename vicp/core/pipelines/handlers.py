@@ -512,13 +512,138 @@ def _lipsync_plan(cp: Checkpoint, stage: str) -> StageResult:
     return StageResult(stage=stage, ok=not errors, message="; ".join(errors), data=cp.data)
 
 
+# A mouth animation over one still portrait, not a full film: 30 s at 30 fps.
+_MAX_AVATAR_LIPSYNC_F = 900
+
+
+def _first_image(*values: Any) -> Path | None:
+    """The first value naming an existing image file; videos and garbage are skipped."""
+    for value in values:
+        path = _existing_file(value)
+        if path is not None and path.suffix.lower() in _IMAGE_SUFFIXES:
+            return path
+    return None
+
+
+def _wav_samples(path: Path) -> tuple[Any, int] | None:
+    """Mono float samples and rate from a PCM WAV, or ``None`` for anything else.
+
+    Handles 8/16/32-bit PCM (unsigned 8-bit, signed 16/32-bit) and averages
+    multichannel files to mono, like :func:`vicp.core.lipsync_render.mouth_states`.
+    """
+    import wave
+
+    import numpy as np
+
+    try:
+        with wave.open(str(path), "rb") as wav:
+            frames = wav.readframes(wav.getnframes())
+            rate, channels, width = wav.getframerate(), wav.getnchannels(), wav.getsampwidth()
+        if rate <= 0 or channels < 1 or width not in (1, 2, 4):
+            return None
+        dtype = {1: np.uint8, 2: np.int16, 4: np.int32}[width]
+        data = np.frombuffer(frames, dtype=dtype).astype(np.float64)
+        data = data / 128.0 - 1.0 if width == 1 else data / float(2 ** (8 * width - 1))
+        if channels > 1:
+            data = data.reshape(-1, channels).mean(axis=1)
+    except (wave.Error, OSError, EOFError, ValueError):
+        return None
+    return data, rate
+
+
+def _audio_samples(path: Path) -> tuple[Any, int] | None:
+    """Decoded audio samples and rate of ``path``, or ``None`` when it cannot be decoded.
+
+    PCM WAV goes through the standard library, so a WAV needs no ffmpeg; any other
+    format (or a WAV the stdlib cannot read) is decoded with ffmpeg when installed.
+    """
+    if path.suffix.lower() == ".wav":
+        wav = _wav_samples(path)
+        if wav is not None:
+            return wav
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        return None
+    try:
+        from vicp.core.media.ffmpeg import SR, decode_audio
+
+        return decode_audio(ffmpeg, path), SR
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _render_avatar_lipsync(
+    cp: Checkpoint,
+    compose: dict[str, Any],
+    *,
+    portrait: Path,
+    audio: Path,
+    fps: int,
+    duration: float,
+) -> bool:
+    """Render the avatar's mouth animation over ``portrait`` and fill ``compose``.
+
+    Runs :func:`vicp.core.lipsync_render.render` with a :class:`LipSyncPlan` derived
+    from the checkpoint (span from ``lip_sync``, else ``duration`` at ``fps``, capped
+    at ``_MAX_AVATAR_LIPSYNC_F``), saves the PNG sequence under ``out_dir`` and records
+    ``files``, ``rendered``, ``fps`` and the ffmpeg command that muxes it with the
+    audio. Never raises: undecodable audio, a broken portrait or a missing ``out_dir``
+    leave ``rendered`` false with a reason in ``compose``.
+    """
+    from vicp.core import lipsync_render
+    from vicp.core.avatar import LipSyncPlan
+
+    sync = _mapping(cp.data.get("lip_sync"))
+    avatar = _mapping(cp.data.get("avatar"))
+    start_f = max(0, _as_int(sync.get("start_f")))
+    span = _as_int(sync.get("end_f")) - start_f
+    if span <= 0:
+        span = max(1, round(duration * fps))
+    plan = LipSyncPlan(
+        avatar_id=_text(sync.get("avatar_id"), _text(avatar.get("id"), "avatar-1")),
+        audio_asset=str(audio),
+        video_asset=str(portrait),
+        model=_text(sync.get("model"), "sync-2.0"),
+        start_f=start_f,
+        end_f=start_f + min(span, _MAX_AVATAR_LIPSYNC_F),
+    )
+    raw_out = cp.data.get("out_dir")
+    if not isinstance(raw_out, (str, Path)) or not str(raw_out).strip():
+        compose["reason"] = "no out_dir for the lip-sync frames"
+        return False
+    decoded = _audio_samples(audio)
+    if decoded is None:
+        compose["reason"] = f"cannot decode audio {audio.name}"
+        return False
+    samples, rate = decoded
+    try:
+        out_dir = Path(str(raw_out))
+        out_dir.mkdir(parents=True, exist_ok=True)
+        rendered = lipsync_render.render(plan, str(portrait), samples, rate, str(out_dir / "lipsync_frames"), fps=fps)
+        args = lipsync_render.ffmpeg_args(
+            rendered, str(audio), str(out_dir / _text(compose.get("output"), "avatar_final.mp4"))
+        )
+    except (OSError, ValueError) as exc:
+        compose["reason"] = f"lip-sync render failed: {exc}"
+        return False
+    compose["files"] = rendered.frames
+    compose["rendered"] = bool(rendered.frames)
+    compose["dry_run"] = not compose["rendered"]
+    compose["fps"] = rendered.fps
+    compose["ffmpeg_args"] = args
+    compose.pop("reason", None)
+    return bool(compose["rendered"])
+
+
 def _compose_avatar(cp: Checkpoint, stage: str) -> StageResult:
     """Build the avatar Timeline and render it only when presenter or voice media exists.
 
     The presenter layer is the avatar's real image/video when the file exists, else its
     id as text; the voice track carries the first real clip, and captions time the script
-    lines. Without media the Timeline is the deliverable and the stage reports an
-    explicit dry run -- it never claims an output file.
+    lines. When a portrait image and an audio clip both exist, the compose stage renders
+    the lip-sync mouth animation frames (``lipsync_render``) instead of only planning it.
+    Without media the Timeline is the deliverable and the stage reports an explicit dry
+    run -- it never claims an output file.
     """
     from vicp.core.caption_styles import STYLES, get_style
     from vicp.core.profiles import get_profile
@@ -569,13 +694,18 @@ def _compose_avatar(cp: Checkpoint, stage: str) -> StageResult:
     else:
         presenter_source = TextSource(text=_text(avatar.get("id"), "avatar-1")[:2000] or " ", size=0.12)
     audio: list[AudioTrack] = []
+    voice_clip: Path | None = None
     for i, clip in enumerate(_items(voice.get("clips"))):
         path = _existing_file(clip)
         if path is None:
             continue
+        voice_clip = path
         assets[f"voice_{i}"] = str(path)
         audio.append(AudioTrack(asset=f"voice_{i}", role="voice"))
         break
+    portrait = _first_image(
+        avatar.get("image_asset"), lipsync.get("video_asset"), cp.data.get("avatar_video"), cp.data.get("source")
+    )
     style = get_style(_text(cp.data.get("caption_style"), "clean")) or STYLES["clean"]
     timeline = Timeline(
         fps=fps,
@@ -614,6 +744,8 @@ def _compose_avatar(cp: Checkpoint, stage: str) -> StageResult:
         "rendered": False,
         "files": [],
         "dry_run": True,
+        "fps": fps,
+        "ffmpeg_args": [],
         "avatar": _text(avatar.get("id"), "avatar-1"),
         "presenter": str(presenter) if presenter is not None else None,
         "voice_clips": len(audio),
@@ -630,7 +762,21 @@ def _compose_avatar(cp: Checkpoint, stage: str) -> StageResult:
             message="no media rendered: dry-run avatar plan (no avatar or voice media)",
             data=cp.data,
         )
-    return _render_timeline(cp, timeline, assets, stage=stage, section=compose, output_name="avatar_final.mp4")
+    if (
+        portrait is not None
+        and voice_clip is not None
+        and _render_avatar_lipsync(cp, compose, portrait=portrait, audio=voice_clip, fps=fps, duration=duration)
+    ):
+        return StageResult(
+            stage=stage,
+            ok=True,
+            message=f"rendered {len(compose['files'])} lip-sync frames",
+            data=cp.data,
+        )
+    result = _render_timeline(cp, timeline, assets, stage=stage, section=compose, output_name="avatar_final.mp4")
+    if compose.get("rendered"):
+        compose.pop("reason", None)
+    return result
 
 
 def avatar_script_handler(cp: Checkpoint) -> StageResult:

@@ -41,7 +41,9 @@ class PipelineRunner:
         self.store = store
         self.budget = budget or Budget()
         self.providers = providers or {}
-        self.validate_artifacts = validate_artifacts
+        # Either the caller asks for it or the manifest declares it; manifests without the field
+        # keep the historical default of no validation.
+        self.validate_artifacts = validate_artifacts or manifest.validate_artifacts
 
     def run(
         self,

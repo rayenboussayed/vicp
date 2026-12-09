@@ -74,6 +74,8 @@ SFX_CALL_USD = 0.05  # highest music list price there (suno)
 IMAGE_CALL_USD = 0.04  # highest image list price there (openai_gpt_image, fal_flux_pro, nano_banana, bfl_flux)
 VIDEO_CALL_USD = 0.12  # highest video list price there (veo)
 MUSIC_CALL_USD = 0.05  # highest music list price there (suno)
+# lipsync_render bounds its ffmpeg decode so a stuck process cannot hold the MCP call open forever.
+DECODE_TIMEOUT_S = 60.0
 
 
 def _confirmed(
@@ -2117,6 +2119,112 @@ def build_server(svc: Service) -> MCPServer:
             }
 
         return await asyncio.to_thread(run)
+
+    # ---------------------------------------------------------------------------------------------- local engines
+    @tool
+    async def screen_record(
+        out: str,
+        method: str = "ffmpeg_x11grab",
+        duration_s: Annotated[float, Field(gt=0, le=600)] = 5.0,
+        confirmed: Annotated[bool, Field(description="The person agreed to start a real screen capture")] = False,
+    ) -> dict[str, Any]:
+        """Record the screen (or a region of it) for duration_s seconds into out.
+
+        The capture plan is validated and checked against this host first; a capture is a real
+        side effect, so without confirmed=True nothing starts. The ffmpeg run is bounded by
+        duration_s + 30 s and its result {ok, out, duration_s, error} is returned as-is.
+        """
+        from ..core.screen_recorder import plan as capture_plan
+        from ..core.screen_recorder import record, record_available
+
+        capture = await asyncio.to_thread(capture_plan, method)
+        ok, reason = await asyncio.to_thread(record_available, capture)
+        if not ok:
+            return {"ok": False, "out": out, "duration_s": duration_s, "error": reason}
+        if not confirmed:
+            raise RuntimeError(
+                f"screen_record starts a real {method} capture: ask the person first, "
+                "then call it again with confirmed=True"
+            )
+        return await asyncio.to_thread(
+            record, capture, out, duration_s, timeout_s=duration_s + 30.0, ffmpeg=svc.settings.ffmpeg
+        )
+
+    @tool
+    async def lipsync_render(
+        portrait: str,
+        audio: str,
+        out_dir: str,
+        fps: Annotated[int, Field(ge=1, le=120)] = 30,
+    ) -> dict[str, Any]:
+        """Animate a still portrait's mouth over the audio envelope and save the PNG sequence.
+
+        Decodes the audio with ffmpeg (bounded), derives one mouth state per frame, renders
+        frame_00000.png... into out_dir and returns {frames, output, ffmpeg_args} - the last
+        being the command that muxes the frames back with the audio. When the portrait or the
+        audio file is missing it returns a dry-run plan instead: nothing is decoded, rendered
+        or faked.
+        """
+        from pathlib import Path
+
+        from ..core.avatar import LipSyncPlan
+        from ..core.lipsync_render import ffmpeg_args, mouth_states, render
+        from ..core.media.ffmpeg import SR, decode_audio
+
+        missing = [label for label, path in (("portrait", portrait), ("audio", audio)) if not Path(path).is_file()]
+        if missing:
+            return {
+                "dry_run": True,
+                "reason": f"missing {', '.join(missing)}: nothing was decoded or rendered",
+                "plan": {"portrait": portrait, "audio": audio, "out_dir": out_dir, "fps": fps},
+            }
+        samples = await asyncio.wait_for(
+            asyncio.to_thread(decode_audio, svc.settings.ffmpeg, Path(audio), sr=SR),
+            timeout=DECODE_TIMEOUT_S,
+        )
+        states = await asyncio.to_thread(mouth_states, samples, SR, fps)
+        if not states:
+            raise RuntimeError(f"no audio samples decoded from {audio}")
+        lip = LipSyncPlan(
+            avatar_id=Path(portrait).stem or "portrait", audio_asset=Path(audio).name, start_f=0, end_f=len(states)
+        )
+        rendered = await asyncio.to_thread(render, lip, portrait, samples, SR, out_dir, fps=fps)
+        return {
+            "frames": rendered.frames,
+            "output": rendered.output,
+            "ffmpeg_args": ffmpeg_args(rendered, audio, str(Path(out_dir) / "lipsync.mp4")),
+        }
+
+    @tool
+    async def local_video_generate(
+        prompt: str,
+        out_dir: str,
+        model: str = "ltx-video",
+        confirmed: Annotated[bool, Field(description="The person agreed to run local generation")] = False,
+    ) -> dict[str, Any]:
+        """Plan a local text-to-video run (ltx-video, cogvideo, wan, hunyuan-video) and report whether it can run.
+
+        This server never builds a diffusion pipeline, so it always returns the dry-run dict:
+        the validated plan, the availability probe and its install hint. Nothing runs, no
+        weights are downloaded and no frames are written - even with confirmed=True and
+        torch+diffusers installed. A real run needs a caller-built pipeline in-process.
+        """
+        from ..core.local_video_gen import available, generate
+        from ..core.local_video_gen import plan as plan_local
+
+        request = await asyncio.to_thread(plan_local, prompt, model=model)
+        ok, hint = await asyncio.to_thread(available)
+        result = await asyncio.to_thread(generate, request, out_dir)
+        return {
+            **result,
+            "available": ok,
+            "hint": hint,
+            "confirmed": confirmed,
+            "note": (
+                "always a dry run from the MCP server: it never builds a diffusion pipeline, so nothing runs, "
+                "no weights are downloaded and no frames are written"
+            ),
+        }
 
     # ---------------------------------------------------------------------------------------------- server
     @tool

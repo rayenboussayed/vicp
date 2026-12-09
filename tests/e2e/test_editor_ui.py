@@ -10,6 +10,7 @@ import shutil
 from collections.abc import Iterator
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -1778,3 +1779,271 @@ def test_plugins_runtime_script_wires_services_and_connectors(client: TestClient
         assert endpoint in js, endpoint
     for hook in ("runtimeServiceRow", "runtimeConnectorRow", "runtimeRefreshServices", "Configured", "Not configured"):
         assert hook in js, hook
+
+
+# ---------------------------------------------------------------------------
+# The confined service proxy (OpenFilm audit rows #29-#31): a declared service
+# is callable - within its base URL, with its own key, never past either.
+# ---------------------------------------------------------------------------
+
+SERVICE_KEY_ENV = "VICP_E2E_SERVICE_PROXY_KEY"
+SERVICE_KEY = "super-secret-service-key"
+
+
+def _load_service_plugin(client: TestClient, root: Path, *, plugin: str, service: dict[str, object]) -> None:
+    """Write one plugin declaring ``service`` and load it into the shared runtime registry."""
+    _write_plugin(
+        root,
+        plugin,
+        {"name": plugin, "version": "1.0.0", "kind": "editor", "entry": "main.py", "services": [service]},
+    )
+    loaded = client.post("/api/editors/plugins/runtime/load", json={"directory": str(root), "sandboxed": False})
+    assert loaded.status_code == 200
+
+
+def _call_service(client: TestClient, name: str, path: str, **extra: object) -> httpx.Response:
+    """POST one service request through the proxy endpoint."""
+    return client.post(
+        "/api/editors/plugins/services/request",
+        json={"name": name, "path": path, **extra},
+    )
+
+
+@pytest.mark.usefixtures("runtime_registry")
+def test_plugin_service_request_without_its_key_is_400(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(SERVICE_KEY_ENV, raising=False)
+    _load_service_plugin(
+        client,
+        tmp_path / "proxy-plugins",
+        plugin="no-key",
+        service={"name": "no-key-svc", "api_key_env": SERVICE_KEY_ENV, "base_url": "https://svc.example"},
+    )
+    _load_service_plugin(client, tmp_path / "proxy-plugins", plugin="anonymous", service={"name": "anonymous-svc"})
+    r = _call_service(client, "no-key-svc", "/v1/models")
+    assert r.status_code == 400
+    assert SERVICE_KEY_ENV in r.json()["detail"]
+    assert "not configured" in r.json()["detail"]
+    # A service with no key env at all cannot be called either.
+    anonymous = _call_service(client, "anonymous-svc", "/v1/models")
+    assert anonymous.status_code == 400
+    assert "api_key_env" in anonymous.json()["detail"]
+
+
+@pytest.mark.usefixtures("runtime_registry")
+def test_plugin_service_request_without_base_url_is_400(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(SERVICE_KEY_ENV, SERVICE_KEY)
+    _load_service_plugin(
+        client,
+        tmp_path / "proxy-plugins",
+        plugin="no-base",
+        service={"name": "no-base-svc", "api_key_env": SERVICE_KEY_ENV},
+    )
+    _load_service_plugin(
+        client,
+        tmp_path / "proxy-plugins",
+        plugin="ftp-base",
+        service={"name": "ftp-svc", "api_key_env": SERVICE_KEY_ENV, "base_url": "ftp://files.example"},
+    )
+    r = _call_service(client, "no-base-svc", "/v1/models")
+    assert r.status_code == 400
+    assert "base_url" in r.json()["detail"]
+    ftp = _call_service(client, "ftp-svc", "/v1/models")
+    assert ftp.status_code == 400
+    assert "http(s)" in ftp.json()["detail"]
+
+
+def test_plugin_service_request_unknown_service_is_404(client: TestClient) -> None:
+    r = _call_service(client, "no-such-service", "/v1/models")
+    assert r.status_code == 404
+    assert "no-such-service" in r.json()["detail"]
+
+
+@pytest.mark.usefixtures("runtime_registry")
+def test_plugin_service_request_refuses_paths_that_escape_the_base(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vicp.server.web import editors
+
+    monkeypatch.setenv(SERVICE_KEY_ENV, SERVICE_KEY)
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, json={})
+
+    monkeypatch.setattr(editors, "_SERVICE_TRANSPORT", httpx.MockTransport(handler))
+    _load_service_plugin(
+        client,
+        tmp_path / "proxy-plugins",
+        plugin="confined",
+        service={"name": "confined-svc", "api_key_env": SERVICE_KEY_ENV, "base_url": "https://api.example/v1"},
+    )
+    for bad in (
+        "../admin",
+        "a/../b",
+        "a/../../admin",
+        "https://evil.example/x",
+        "//evil.example/x",
+        "%2e%2e/admin",
+        "a/%2f..%2fb",
+    ):
+        r = _call_service(client, "confined-svc", bad)
+        assert r.status_code == 400, bad
+        assert "path" in r.json()["detail"], bad
+    # Nothing unsafe ever reached the transport.
+    assert calls == []
+
+
+@pytest.mark.usefixtures("runtime_registry")
+def test_plugin_service_request_proxies_a_call(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vicp.server.web import editors
+
+    monkeypatch.setenv(SERVICE_KEY_ENV, SERVICE_KEY)
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        payload = json.loads(request.content) if request.content else {}
+        return httpx.Response(200, json={"echo": payload, "model": "kokoro"})
+
+    monkeypatch.setattr(editors, "_SERVICE_TRANSPORT", httpx.MockTransport(handler))
+    _load_service_plugin(
+        client,
+        tmp_path / "proxy-plugins",
+        plugin="echo",
+        service={"name": "echo-svc", "api_key_env": SERVICE_KEY_ENV, "base_url": "https://api.example/v1/"},
+    )
+
+    r = _call_service(client, "echo-svc", "/echo", method="post", payload={"input": "hello"})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["status"] == 200
+    assert data["json"] == {"echo": {"input": "hello"}, "model": "kokoro"}
+    (request,) = seen
+    # base_url (with its trailing slash) + the relative path, method and payload.
+    assert str(request.url) == "https://api.example/v1/echo"
+    assert request.method == "POST"
+    assert request.headers["authorization"] == f"Bearer {SERVICE_KEY}"
+    assert SERVICE_KEY not in r.text
+
+    # A GET carries the payload as query parameters instead of a body.
+    _call_service(client, "echo-svc", "/models", payload={"limit": 2})
+    get_request = seen[-1]
+    assert str(get_request.url) == "https://api.example/v1/models?limit=2"
+    assert get_request.method == "GET"
+    assert not get_request.content
+
+    # A nested GET value is sent as its JSON text.
+    _call_service(client, "echo-svc", "/models", payload={"filter": {"a": 1}})
+    assert seen[-1].url.params["filter"] == '{"a": 1}'
+
+
+@pytest.mark.usefixtures("runtime_registry")
+def test_plugin_service_request_transport_failure_is_502(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vicp.server.web import editors
+
+    monkeypatch.setenv(SERVICE_KEY_ENV, SERVICE_KEY)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    monkeypatch.setattr(editors, "_SERVICE_TRANSPORT", httpx.MockTransport(handler))
+    _load_service_plugin(
+        client,
+        tmp_path / "proxy-plugins",
+        plugin="down",
+        service={"name": "down-svc", "api_key_env": SERVICE_KEY_ENV, "base_url": "https://api.example"},
+    )
+    r = _call_service(client, "down-svc", "/x")
+    assert r.status_code == 502
+    assert "service request failed" in r.json()["detail"]
+    assert SERVICE_KEY not in r.text
+
+
+@pytest.mark.usefixtures("runtime_registry")
+def test_plugin_service_request_passes_upstream_errors_through(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vicp.server.web import editors
+
+    monkeypatch.setenv(SERVICE_KEY_ENV, SERVICE_KEY)
+    _load_service_plugin(
+        client,
+        tmp_path / "proxy-plugins",
+        plugin="error",
+        service={"name": "error-svc", "api_key_env": SERVICE_KEY_ENV, "base_url": "https://api.example"},
+    )
+
+    def json_handler(request: httpx.Request) -> httpx.Response:
+        # A hostile upstream that echoes the key back in its body, nested in a list too.
+        return httpx.Response(418, json={"error": "teapot", "key": SERVICE_KEY, "items": [SERVICE_KEY, 7]})
+
+    monkeypatch.setattr(editors, "_SERVICE_TRANSPORT", httpx.MockTransport(json_handler))
+    r = _call_service(client, "error-svc", "/boom")
+    assert r.status_code == 418  # the upstream status is mirrored
+    assert r.json() == {
+        "status": 418,
+        "json": {"error": "teapot", "key": "[redacted]", "items": ["[redacted]", 7]},
+    }
+    assert SERVICE_KEY not in r.text
+
+    def text_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, text=f"boom with {SERVICE_KEY}")
+
+    monkeypatch.setattr(editors, "_SERVICE_TRANSPORT", httpx.MockTransport(text_handler))
+    r = _call_service(client, "error-svc", "/boom")
+    assert r.status_code == 500
+    assert r.json() == {"status": 500, "text": "boom with [redacted]"}
+    assert SERVICE_KEY not in r.text
+
+
+def test_plugin_service_request_validates_its_body(client: TestClient) -> None:
+    bad_method = client.post(
+        "/api/editors/plugins/services/request",
+        json={"name": "svc", "path": "/x", "method": "TRACE"},
+    )
+    assert bad_method.status_code == 422
+    assert "must be one of" in json.dumps(bad_method.json())
+    assert client.post("/api/editors/plugins/services/request", json={"name": "svc", "path": "   "}).status_code == 422
+    assert client.post("/api/editors/plugins/services/request", json={"name": "svc"}).status_code == 422
+
+
+@pytest.mark.usefixtures("runtime_registry")
+def test_plugin_service_models_route(client: TestClient, tmp_path: Path) -> None:
+    _load_service_plugin(
+        client,
+        tmp_path / "proxy-plugins",
+        plugin="models",
+        service={"name": "models-svc", "models": "kokoro, sherpa"},
+    )
+    r = client.get("/api/editors/plugins/services/models-svc/models")
+    assert r.status_code == 200
+    assert r.json() == {"name": "models-svc", "models": ["kokoro", "sherpa"]}
+    assert client.get("/api/editors/plugins/services/nope/models").status_code == 404
+
+
+def test_plugins_services_panel_offers_a_dom_safe_call_form(client: TestClient) -> None:
+    js = client.get("/static/plugins.js").text
+    for marker in (
+        "/services/request",
+        "serviceCallForm",
+        "serviceCall",
+        'method: "POST"',
+        "JSON.parse",
+        'setAttribute("role", "status")',
+        'setAttribute("aria-live", "polite")',
+    ):
+        assert marker in js, marker
+    # The form is built with safe DOM APIs, never by injecting server strings as HTML.
+    assert "innerHTML" not in js
+    html = client.get("/ui/plugins").text
+    assert 'id="plugins-services"' in html
+    assert 'aria-label="Plugin services"' in html

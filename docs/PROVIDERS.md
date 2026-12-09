@@ -95,6 +95,9 @@ billing unit; latency is milliseconds per call.
 
 ### 2.1 Video generation (`VIDEO_PROVIDERS`)
 
+21 descriptors: fal, atlas, kling, heygen, runway, ark, veo, seedance, grok, minimax,
+higgsfield, luma, pika, sora, vidu, hunyuan, cogvideo, ltx, mochi, wan and local_wan.
+
 | Provider | Capabilities | Quality | Cost/unit | Latency (ms) | Continuity |
 | --- | --- | --- | --- | --- | --- |
 | `fal` | video_gen, image_gen | 0.85 | 0.05 | 30000 | 0.7 |
@@ -108,6 +111,15 @@ billing unit; latency is milliseconds per call.
 | `grok` | video_gen, image_gen | 0.83 | 0.05 | 30000 | 0.72 |
 | `minimax` | video_gen, tts | 0.87 | 0.05 | 35000 | 0.78 |
 | `higgsfield` | video_gen | 0.88 | 0.07 | 40000 | 0.8 |
+| `luma` | video_gen | 0.88 | 0.08 | 40000 | 0.8 |
+| `pika` | video_gen | 0.86 | 0.06 | 45000 | 0.78 |
+| `sora` | video_gen | 0.92 | 0.12 | 60000 | 0.86 |
+| `vidu` | video_gen | 0.85 | 0.05 | 45000 | 0.76 |
+| `hunyuan` | video_gen | 0.86 | 0.04 | 60000 | 0.78 |
+| `cogvideo` | video_gen | 0.80 | 0.03 | 60000 | 0.7 |
+| `ltx` | video_gen | 0.84 | 0.04 | 50000 | 0.72 |
+| `mochi` | video_gen | 0.82 | 0.05 | 60000 | 0.75 |
+| `wan` | video_gen | 0.84 | 0.03 | 60000 | 0.76 |
 | `local_wan` | video_gen | 0.78 | 0.0 | 120000 | 0.7 |
 
 ### 2.2 Image generation (`IMAGE_PROVIDERS`)
@@ -179,7 +191,7 @@ that are declared but not routed (avatar, lipsync, translate, sfx).
 
 | Capability | Providers |
 | --- | --- |
-| `video_gen` | fal, atlas, kling, heygen, runway, ark, veo, seedance, grok, minimax, higgsfield, local_wan |
+| `video_gen` | fal, atlas, kling, heygen, runway, ark, veo, seedance, grok, minimax, higgsfield, luma, pika, sora, vidu, hunyuan, cogvideo, ltx, mochi, wan, local_wan |
 | `image_gen` | fal, atlas, kling, seedance, grok, fal_flux, atlas_seedream, openai_gpt_image, google_imagen, fal_flux_pro, recraft, local_diffusion, bfl_flux, grok_imagine, nano_banana, ideogram_v3, qwen_image, luma_photon, stability_sd3, hidream_i1 |
 | `tts` | kling, heygen, minimax, coqui, elevenlabs, openai_tts, google_tts, piper, azure_tts, fish_audio, dashscope_tts, cartesia, playht, amazon_polly, kokoro |
 | `music` | elevenlabs, suno, elevenlabs_music, mureka, local_musicgen, stable_audio, lyria |
@@ -215,18 +227,34 @@ redacted from error bodies.
 | `ideogram` | `https://api.ideogram.ai` | `Api-Key: <key>` | image_gen |
 | `dashscope` | `https://dashscope.aliyuncs.com` | `Authorization: Bearer <key>` | tts |
 | `assemblyai` | `https://api.assemblyai.com` | `Authorization: <key>` | stt |
+| `sora` | `https://api.openai.com` | `Authorization: Bearer <key>` | video_gen |
+| `vidu` | `https://api.vidu.com` | `Authorization: Token <key>` | video_gen |
+| `cogvideo` | `https://open.bigmodel.cn` | `Authorization: Bearer <key>` | video_gen |
+| `wan` | `https://dashscope.aliyuncs.com` | `Authorization: Bearer <key>` (+ `X-DashScope-Async: enable`) | video_gen |
 
 The base URLs are exported as `FAL_BASE_URL`, `ELEVENLABS_BASE_URL`,
 `OPENAI_BASE_URL`, `KLING_BASE_URL`, `ARK_BASE_URL` (Seedance), `RUNWAY_BASE_URL`,
 `GEMINI_BASE_URL` (Veo), `XAI_BASE_URL` (Grok), `HEYGEN_BASE_URL`,
 `MUREKA_BASE_URL`, `LUMA_BASE_URL`, `PIKA_BASE_URL`, `IDEOGRAM_BASE_URL`,
-`DASHSCOPE_BASE_URL` and `ASSEMBLYAI_BASE_URL`; `ProviderClient(base_urls=...)`
-overrides them per run. The endpoint pairs live in `PROVIDER_ENDPOINTS` and the key
-environment variables in `routing.PROVIDER_ENV_KEYS` (`FAL_KEY`,
-`ELEVENLABS_API_KEY`, `OPENAI_API_KEY`, `KLING_API_KEY`, `ARK_API_KEY`,
-`RUNWAY_API_KEY`, `GEMINI_API_KEY`, `XAI_API_KEY`, `HEYGEN_API_KEY`,
-`MUREKA_API_KEY`, `LUMA_API_KEY`, `PIKA_API_KEY`, `IDEOGRAM_API_KEY`,
-`DASHSCOPE_API_KEY`, `ASSEMBLYAI_API_KEY`).
+`DASHSCOPE_BASE_URL`, `ASSEMBLYAI_BASE_URL`, `VIDU_BASE_URL` and
+`BIGMODEL_BASE_URL` (CogVideo); Sora reuses `OPENAI_BASE_URL` and hosted Wan
+reuses `DASHSCOPE_BASE_URL`. `ProviderClient(base_urls=...)` overrides them per
+run. The endpoint pairs live in `PROVIDER_ENDPOINTS` and the key environment
+variables in `routing.PROVIDER_ENV_KEYS` (`FAL_KEY`, `ELEVENLABS_API_KEY`,
+`OPENAI_API_KEY`, `KLING_API_KEY`, `ARK_API_KEY`, `RUNWAY_API_KEY`,
+`GEMINI_API_KEY`, `XAI_API_KEY`, `HEYGEN_API_KEY`, `MUREKA_API_KEY`,
+`LUMA_API_KEY`, `PIKA_API_KEY`, `IDEOGRAM_API_KEY`, `DASHSCOPE_API_KEY`,
+`ASSEMBLYAI_API_KEY`, `VIDU_API_KEY`, `ZHIPU_API_KEY`; Sora reads
+`OPENAI_API_KEY` and hosted Wan reads `DASHSCOPE_API_KEY`).
+
+Some video descriptors stay descriptor-only on purpose: `hunyuan` (Tencent
+Cloud signs requests with TC3 rather than a bearer key), `ltx` and `mochi` have
+no endpoint in the client until their documented API path is pinned down, and
+the existing `minimax`/`higgsfield` descriptors also have no HTTP endpoint yet.
+Routing still scores them; `route_provider` reports `path: null` for them. Sora
+is a two-step API: `POST /v1/videos` creates a job (id and status, no URL), and
+the file is fetched from `/v1/videos/{id}/content` afterwards, so its response
+parses to metadata only.
 
 The client covers the pairs in the table above, which can be fewer than an adapter
 declares: a provider that returns inline audio bytes rather than a URL (for example
@@ -235,7 +263,8 @@ those capabilities raise `ValueError` until a fitting endpoint exists. Responses
 parsed with explicit per-provider paths first (Kling's `data.task_result.videos[].url`,
 Ark's `content.video_url`, Runway's `output[]`, Veo's
 `response.generatedVideos[].video.uri`, Luma's `assets.video`, Pika's
-`output.video.url`, Ideogram's `data[].url`, DashScope's `output.audio.url`, and so
+`output.video.url`, Ideogram's `data[].url`, DashScope's `output.audio.url`, Vidu's
+`creations[].url`, CogVideo's `video_result[].url`, hosted Wan's `output.video_url`, and so
 on) and then with generic `video`/`audio`/`url` keys, so a missing field yields
 `{meta}` instead of an error. Speech-to-text responses carry no media URL, so `stt`
 normalises to `text` (AssemblyAI's `text`; its input `audio_url` is never returned as

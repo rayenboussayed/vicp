@@ -2130,6 +2130,47 @@ Services the loaded plugins declare, each with its models and whether its key is
 | --- | --- | --- |
 | `200` | Successful Response | map<string, any> |
 
+### `POST /api/editors/plugins/services/request`
+
+Plugin Service Request Endpoint
+
+Forward one request to a declared plugin service, confined to its base URL. The service must declare ``api_key_env`` (set to a non-empty value in the environment) and ``base_url``. The key only travels as a Bearer header and is redacted from everything returned. The upstream answer comes back as ``{status, json | text}``; an upstream HTTP error also mirrors its status on this response, and a transport failure is a 502.
+
+**Request body** (required, `application/json`) - `ServiceRequestBody`
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `name` | string | yes | - | - |
+| `path` | string | yes | - | - |
+| `method` | string | no | `GET` | - |
+| `payload` | map<string, any> | no | `{}` | - |
+
+**Responses**
+
+| Status | Description | Schema |
+| --- | --- | --- |
+| `200` | Successful Response | any |
+| `422` | Validation Error | HTTPValidationError |
+
+### `GET /api/editors/plugins/services/{name}/models`
+
+Plugin Service Models Endpoint
+
+The models a declared service offers, in declaration order.
+
+**Parameters**
+
+| Name | In | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- | --- |
+| `name` | path | string | yes | - | - |
+
+**Responses**
+
+| Status | Description | Schema |
+| --- | --- | --- |
+| `200` | Successful Response | map<string, any> |
+| `422` | Validation Error | HTTPValidationError |
+
 ### `GET /api/editors/profiles`
 
 List Profiles
@@ -2976,6 +3017,7 @@ Reframe
 | `src_height` | integer | no | `1080` | - |
 | `dst_width` | integer | no | `1080` | - |
 | `dst_height` | integer | no | `1920` | - |
+| `face_detections` | array<array<map<string, number>>> \| null | no | - | - |
 
 **Responses**
 

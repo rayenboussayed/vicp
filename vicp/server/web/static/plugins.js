@@ -232,6 +232,108 @@
     if (runtimeEmpty) runtimeEmpty.hidden = plugins.length > 0;
   }
 
+  function slug(value) {
+    return String(value || "service")
+      .replace(/[^a-zA-Z0-9_-]+/g, "-")
+      .toLowerCase();
+  }
+
+  async function serviceCall(name, pathInput, methodSelect, payloadInput, result) {
+    const path = (pathInput.value || "").trim();
+    if (!path) {
+      result.textContent = "Enter a request path.";
+      result.dataset.tone = "warning";
+      return;
+    }
+    let payload = {};
+    const raw = (payloadInput.value || "").trim();
+    if (raw) {
+      try {
+        payload = JSON.parse(raw);
+      } catch {
+        result.textContent = "Payload is not valid JSON.";
+        result.dataset.tone = "warning";
+        return;
+      }
+      if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+        result.textContent = "Payload must be a JSON object.";
+        result.dataset.tone = "warning";
+        return;
+      }
+    }
+    const method = methodSelect.value || "GET";
+    result.textContent = `Calling ${method} ${path}…`;
+    result.dataset.tone = "";
+    try {
+      const response = await fetch(`${API}/services/request`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, path, method, payload }),
+      });
+      const data = await response.json().catch(() => null);
+      if (data && typeof data.status === "number" && ("json" in data || "text" in data)) {
+        const body = "json" in data ? JSON.stringify(data.json, null, 2) : String(data.text ?? "");
+        result.textContent = `HTTP ${data.status}\n${body}`;
+        result.dataset.tone = data.status >= 400 ? "warning" : "success";
+        return;
+      }
+      const detail = data && typeof data.detail === "string" ? data.detail : `HTTP ${response.status}`;
+      result.textContent = `Error: ${detail}`;
+      result.dataset.tone = "error";
+    } catch (error) {
+      result.textContent = `Could not call ${name} (${error instanceof Error ? error.message : error}).`;
+      result.dataset.tone = "error";
+    }
+  }
+
+  function serviceCallForm(service) {
+    const name = String(service.name || "");
+    const id = `service-call-${slug(name)}`;
+    const form = element("form", "space-y-1 border-t border-base-300 pt-1");
+    form.dataset.service = name;
+    form.setAttribute("aria-label", `Call service ${name}`);
+
+    const controls = element("div", "flex flex-wrap items-center gap-1");
+    const pathInput = element("input", "input input-bordered input-xs grow min-w-32");
+    pathInput.type = "text";
+    pathInput.id = `${id}-path`;
+    pathInput.placeholder = "/v1/models";
+    pathInput.autocomplete = "off";
+    pathInput.spellcheck = false;
+    pathInput.setAttribute("aria-label", `Request path for ${name}`);
+
+    const methodSelect = element("select", "select select-bordered select-xs");
+    methodSelect.id = `${id}-method`;
+    methodSelect.setAttribute("aria-label", `HTTP method for ${name}`);
+    for (const method of ["GET", "POST", "PUT", "PATCH", "DELETE"]) {
+      const option = element("option", "", method);
+      option.value = method;
+      methodSelect.append(option);
+    }
+
+    const callButton = element("button", "btn btn-xs btn-outline", "Call");
+    callButton.type = "submit";
+    controls.append(pathInput, methodSelect, callButton);
+
+    const payloadInput = element("textarea", "textarea textarea-bordered textarea-xs w-full font-mono");
+    payloadInput.id = `${id}-payload`;
+    payloadInput.rows = 2;
+    payloadInput.placeholder = '{"input": "hello"}';
+    payloadInput.setAttribute("aria-label", `JSON payload for ${name}`);
+
+    const result = element("p", "text-xs whitespace-pre-wrap break-all opacity-80");
+    result.id = `${id}-status`;
+    result.setAttribute("role", "status");
+    result.setAttribute("aria-live", "polite");
+
+    form.append(controls, payloadInput, result);
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      void serviceCall(name, pathInput, methodSelect, payloadInput, result);
+    });
+    return form;
+  }
+
   function runtimeServiceRow(service) {
     const item = element("li", "rounded border border-base-300 p-2 space-y-1");
     const head = element("div", "flex flex-wrap items-center gap-1");
@@ -247,6 +349,7 @@
     if (models) item.append(models);
     if (service.base_url) item.append(element("p", "text-xs opacity-60 break-all", String(service.base_url)));
     if (service.api_key_env) item.append(element("p", "text-xs opacity-60", `Key: ${String(service.api_key_env)}`));
+    item.append(serviceCallForm(service));
     return item;
   }
 

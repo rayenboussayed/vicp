@@ -137,7 +137,7 @@ async def call(c: Client, tool: str, **args: Any) -> Any:
 async def test_tools_end_to_end(svc: Service, media: dict[str, Path]) -> None:
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         names = {t.name for t in (await c.list_tools()).tools}
-        assert len(names) == 158
+        assert len(names) == 161
         assert {"render", "tts", "function_run", "catalog_get", "film_parse", "profile_list", "corpus_search"} <= names
         assert {"stage_skill_parse", "library_scan", "action_timeline", "checkpoint_status"} <= names
         assert names >= REMAINING_TOOL_NAMES
@@ -400,6 +400,94 @@ async def test_speech_blender_and_captions_tools(
         assert (await call(c, "blender_render", session_id=sid, scene=scene, output="cube.png", wait_s=120))[
             "status"
         ] == "done"
+
+
+async def test_screen_record_tool_gates_and_bounds(
+    svc: Service, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    from vicp.core import screen_recorder
+
+    calls: list[tuple[list[str], dict[str, Any]]] = []
+
+    def fake_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append((args, kwargs))
+        Path(args[-1]).write_bytes(b"fake capture")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(screen_recorder.subprocess, "run", fake_run)
+    async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
+        # Unavailable on this host: the reason comes back, nothing is started, no confirmation needed.
+        monkeypatch.setattr(screen_recorder, "record_available", lambda _plan: (False, "x11grab needs DISPLAY"))
+        blocked = await call(c, "screen_record", out=str(tmp_path / "blocked.mp4"))
+        assert blocked["ok"] is False and "DISPLAY" in blocked["error"]
+        assert calls == []
+        # Available but not confirmed: refused before ffmpeg runs.
+        monkeypatch.setattr(screen_recorder, "record_available", lambda _plan: (True, "fake capture is available"))
+        refused = await c.call_tool("screen_record", {"out": str(tmp_path / "capture.mp4")})
+        assert refused.is_error
+        assert "confirmed=True" in refused.content[0].text  # type: ignore[union-attr]
+        assert calls == []
+        # Confirmed: record() runs once, bounded by duration_s + 30 s.
+        out = str(tmp_path / "capture.mp4")
+        result = await call(c, "screen_record", out=out, duration_s=2.0, confirmed=True)
+        assert result == {"ok": True, "out": out, "duration_s": 2.0, "error": None}
+        assert Path(out).read_bytes() == b"fake capture"
+        argv, kwargs = calls[0]
+        assert argv[-3:] == ["-t", "2.0", out]
+        assert kwargs["timeout"] == 32.0
+
+
+async def test_lipsync_render_tool_dry_run_and_render(svc: Service, media: dict[str, Path], tmp_path: Path) -> None:
+    frames_dir = tmp_path / "frames"
+    async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
+        missing = await call(
+            c,
+            "lipsync_render",
+            portrait=str(tmp_path / "missing.png"),
+            audio=str(tmp_path / "missing.wav"),
+            out_dir=str(frames_dir),
+        )
+        assert missing["dry_run"] is True
+        assert "portrait" in missing["reason"] and "audio" in missing["reason"]
+        assert not frames_dir.exists()  # no fake portrait, no output directory
+        result = await call(
+            c, "lipsync_render", portrait=str(media["head"]), audio=str(media["tone"]), out_dir=str(frames_dir)
+        )
+        assert len(result["frames"]) == 30  # one PNG per frame of one second at 30 fps
+        assert all(Path(frame).is_file() for frame in result["frames"])
+        assert result["output"] == str(frames_dir / "frame_%05d.png")
+        assert result["ffmpeg_args"][0] == "ffmpeg"
+        assert str(media["tone"]) in result["ffmpeg_args"]
+        assert result["ffmpeg_args"][-1] == str(frames_dir / "lipsync.mp4")
+
+
+async def test_local_video_generate_tool_is_always_a_dry_run(
+    svc: Service, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vicp.core import local_video_gen
+
+    async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
+        result = await call(c, "local_video_generate", prompt="a fox in snow", out_dir=str(tmp_path / "out"))
+        assert result["dry_run"] is True
+        assert result["plan"]["model"] == "ltx-video"
+        assert result["plan"]["prompt"] == "a fox in snow"
+        assert isinstance(result["available"], bool) and isinstance(result["hint"], str)
+        assert not (tmp_path / "out").exists()  # nothing is written on a dry run
+        bad = await c.call_tool(
+            "local_video_generate", {"prompt": "x", "out_dir": str(tmp_path), "model": "sora-local"}
+        )
+        assert bad.is_error
+        assert "unknown model" in bad.content[0].text  # type: ignore[union-attr]
+        # Even with the ML stack present and the person's yes, the MCP tool never builds a pipeline.
+        monkeypatch.setattr(local_video_gen, "available", lambda: (True, ""))
+        confirmed = await call(
+            c, "local_video_generate", prompt="a fox", out_dir=str(tmp_path / "out2"), confirmed=True
+        )
+        assert confirmed["dry_run"] is True
+        assert confirmed["available"] is True and confirmed["confirmed"] is True
+        assert not (tmp_path / "out2").exists()
 
 
 def test_confirmed_gate() -> None:

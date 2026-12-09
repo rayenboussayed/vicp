@@ -322,6 +322,17 @@ _HTTP_CASES: list[tuple[str, str, str, str, str, dict[str, str]]] = [
     ("ideogram", "image_gen", "/v2/image/generate/ideogram-4-5", "Api-Key", "", {}),
     ("dashscope", "tts", "/api/v1/services/aigc/multimodal-generation/generation", "Authorization", "Bearer ", {}),
     ("assemblyai", "stt", "/v2/transcript", "Authorization", "", {}),
+    ("sora", "video_gen", "/v1/videos", "Authorization", "Bearer ", {}),
+    ("vidu", "video_gen", "/ent/v2/text2video", "Authorization", "Token ", {}),
+    ("cogvideo", "video_gen", "/api/paas/v4/videos/generations", "Authorization", "Bearer ", {}),
+    (
+        "wan",
+        "video_gen",
+        "/api/v1/services/aigc/video-generation/video-synthesis",
+        "Authorization",
+        "Bearer ",
+        {"X-DashScope-Async": "enable"},
+    ),
 ]
 
 
@@ -466,6 +477,34 @@ _PARSE_CASES: list[tuple[str, str, dict[str, object], str, str]] = [
         "text",
         "hello",
     ),
+    (
+        "vidu",
+        "video_gen",
+        {"task_id": "v-1", "state": "success", "creations": [{"id": "c-1", "url": "https://cdn.example/vd.mp4"}]},
+        "asset_url",
+        "https://cdn.example/vd.mp4",
+    ),
+    (
+        "cogvideo",
+        "video_gen",
+        {
+            "request_id": "req-1",
+            "task_status": "SUCCESS",
+            "video_result": [{"url": "https://cdn.example/cg.mp4", "cover_image_url": "https://cdn.example/cg.jpg"}],
+        },
+        "asset_url",
+        "https://cdn.example/cg.mp4",
+    ),
+    (
+        "wan",
+        "video_gen",
+        {
+            "request_id": "req-2",
+            "output": {"task_id": "t-2", "task_status": "SUCCEEDED", "video_url": "https://cdn.example/w.mp4"},
+        },
+        "asset_url",
+        "https://cdn.example/w.mp4",
+    ),
 ]
 
 
@@ -554,3 +593,30 @@ def test_error_message_redacts_ideogram_api_key() -> None:
     assert "401" in message
     assert key not in message
     assert "[redacted]" in message
+
+
+def test_sora_parse_keeps_job_metadata_without_a_url() -> None:
+    """Sora's POST creates a job; the file is fetched from /v1/videos/{id}/content, so there is no URL yet."""
+    out = parse_response(
+        "sora",
+        "video_gen",
+        {"id": "video_123", "object": "video", "model": "sora-2", "status": "queued", "progress": 0},
+    )
+
+    assert "asset_url" not in out
+    assert out["meta"] == {
+        "provider": "sora",
+        "capability": "video_gen",
+        "id": "video_123",
+        "model": "sora-2",
+        "status": "queued",
+    }
+
+
+def test_new_video_endpoints_have_provider_env_keys() -> None:
+    from vicp.core.routing import PROVIDER_ENV_KEYS
+
+    for provider in ("luma", "pika", "sora", "vidu", "cogvideo", "wan"):
+        assert provider in PROVIDER_ENV_KEYS
+    assert PROVIDER_ENV_KEYS["sora"] == "OPENAI_API_KEY"
+    assert PROVIDER_ENV_KEYS["wan"] == "DASHSCOPE_API_KEY"

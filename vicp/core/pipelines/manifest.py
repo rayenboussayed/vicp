@@ -27,6 +27,7 @@ class PipelineManifest:
     stages: list[Stage] = field(default_factory=list)
     render_runtime: str = "remotion"  # remotion | hyperframes | ffmpeg
     platform_profiles: list[str] = field(default_factory=list)
+    validate_artifacts: bool = False  # opt-in: validate each stage's artifacts before its checkpoint write
 
     def stage_by_name(self, name: str) -> Stage | None:
         for s in self.stages:
@@ -75,4 +76,5 @@ def load_manifest(path: str | Path) -> PipelineManifest:
         stages=stages,
         render_runtime=str(raw.get("render_runtime", "remotion")),
         platform_profiles=list(raw.get("platform_profiles") or []),
+        validate_artifacts=bool(raw.get("validate_artifacts", False)),
     )

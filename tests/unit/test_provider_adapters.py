@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from vicp.core.providers import ProviderSpec, select_provider
-from vicp.core.providers.adapters import all_providers, providers_for
+from vicp.core.providers.adapters import VIDEO_PROVIDERS, all_providers, providers_for
 
 
 def test_all_providers() -> None:
@@ -12,6 +12,30 @@ def test_all_providers() -> None:
     assert all(isinstance(p, ProviderSpec) for p in ps)
     names = [p.name for p in ps]
     assert len(names) == len(set(names))
+
+
+def test_video_provider_catalog_reaches_the_openmontage_target() -> None:
+    """#51 asks for 20+ video-generation providers; each is a distinct, sane descriptor."""
+    assert len(VIDEO_PROVIDERS) >= 20
+    names = [p.name for p in VIDEO_PROVIDERS]
+    assert len(names) == len(set(names))
+    assert {
+        "luma",
+        "pika",
+        "sora",
+        "vidu",
+        "hunyuan",
+        "cogvideo",
+        "ltx",
+        "mochi",
+        "wan",
+    } <= set(names)
+    for spec in VIDEO_PROVIDERS:
+        assert "video_gen" in spec.capabilities
+        assert 0.0 <= spec.quality <= 1.0
+        assert 0.0 <= spec.continuity <= 1.0
+        assert spec.cost_per_unit >= 0.0
+        assert spec.latency_ms > 0
 
 
 def test_providers_for_video() -> None:

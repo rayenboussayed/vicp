@@ -174,6 +174,11 @@ PROVIDER_ENV_KEYS: dict[str, str] = {
     "ideogram": "IDEOGRAM_API_KEY",
     "dashscope": "DASHSCOPE_API_KEY",
     "assemblyai": "ASSEMBLYAI_API_KEY",
+    # Sora shares OpenAI's key; hosted Wan shares DashScope's.
+    "sora": "OPENAI_API_KEY",
+    "vidu": "VIDU_API_KEY",
+    "cogvideo": "ZHIPU_API_KEY",
+    "wan": "DASHSCOPE_API_KEY",
 }
 
 # Small default JSON bodies per capability, used when a caller has no payload yet. They are

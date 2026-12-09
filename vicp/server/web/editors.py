@@ -14,23 +14,32 @@ import html
 import io
 import json
 import os
+import posixpath
 import tempfile
 import time
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
+import httpx
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse
-from pydantic import BaseModel
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from pydantic import BaseModel, field_validator
 
 from ...core.config import Settings
 from ...core.film.parser import parse_film
 from ...core.film.vtt import parse_vtt
 from ...core.media.lut import LUT_EXTENSIONS, load_cube
 from ...core.plugin_manifest import PAGE_SUFFIXES
-from ...core.plugin_runtime import connectors_state, registry_state, run_entry, services_state, shared_registry
+from ...core.plugin_runtime import (
+    connectors_state,
+    find_service,
+    registry_state,
+    run_entry,
+    services_state,
+    shared_registry,
+)
 from ...core.profiles import PROFILES, get_profile
 from ...core.qc import inspect_media, slideshow_risk_score
 from ...core.storyboard_gate import GateStatus, GateStore, StoryboardGate, approve, gate_blocks, reject
@@ -1565,6 +1574,136 @@ def plugin_services_endpoint() -> dict[str, Any]:
 def plugin_connectors_endpoint() -> dict[str, Any]:
     """Connectors the loaded plugins declare, each with its target and operations."""
     return {"connectors": connectors_state(_PLUGIN_REGISTRY)}
+
+
+# The confined proxy in front of a declared service (OpenFilm audit rows #29-#31): a service
+# is metadata until something can call it. Requests only ever reach base_url + a relative
+# path, carry the service's key as a Bearer header, and never return that key.
+_SERVICE_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
+_SERVICE_TIMEOUT_S = 30.0
+
+#: Injectable httpx transport for the service proxy; tests set it, production leaves it ``None``.
+_SERVICE_TRANSPORT: httpx.BaseTransport | None = None
+
+
+class ServiceRequestBody(BaseModel):
+    """One proxied service call: which service, where, how and with what JSON payload."""
+
+    name: str
+    path: str
+    method: str = "GET"
+    payload: dict[str, Any] = {}
+
+    @field_validator("name", "path")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("must not be blank")
+        return stripped
+
+    @field_validator("method")
+    @classmethod
+    def _known_method(cls, value: str) -> str:
+        method = value.strip().upper()
+        if method not in _SERVICE_METHODS:
+            raise ValueError(f"must be one of {', '.join(sorted(_SERVICE_METHODS))}")
+        return method
+
+
+def _service_url(base_url: str, path: str) -> str:
+    """Join a client-supplied path onto a service's base URL, refusing anything that escapes it.
+
+    The path must be relative: an absolute URL (or a host-only form like ``//host/x``) is
+    refused, as is any ``..`` segment - raw or percent-encoded, so an upstream that decodes
+    once cannot be walked out of the base - and both the raw and the decoded join are
+    checked to still live under the base URL's own path.
+
+    Raises:
+        HTTPException: 400 when the base URL is not http(s) or the path is unsafe.
+    """
+    base = urlsplit(base_url.strip())
+    if base.scheme not in ("http", "https") or not base.netloc:
+        raise HTTPException(status_code=400, detail=f"service base_url is not an http(s) URL: {base_url!r}")
+    target = urlsplit(path.strip())
+    if target.scheme or target.netloc:
+        raise HTTPException(status_code=400, detail="path must be relative to the service base URL")
+    decoded = unquote(target.path)
+    segments = [segment for segment in decoded.replace("\\", "/").split("/") if segment not in ("", ".")]
+    base_path = posixpath.normpath(base.path or "/").rstrip("/")
+    joined = posixpath.normpath(f"{base_path}/{decoded.lstrip('/')}")
+    if base_path and joined != base_path and not joined.startswith(base_path + "/"):
+        raise HTTPException(status_code=400, detail="path escapes the service base URL")
+    if any(segment == ".." for segment in segments):
+        raise HTTPException(status_code=400, detail="path must not contain '..'")
+    joined = posixpath.normpath(f"{base_path}/{target.path.lstrip('/')}")
+    return urlunsplit((base.scheme, base.netloc, joined, target.query, ""))
+
+
+def _redact_secret(value: Any, secret: str) -> Any:
+    """``value`` with every occurrence of the non-empty ``secret`` replaced, walking JSON containers."""
+    if isinstance(value, str):
+        return value.replace(secret, "[redacted]")
+    if isinstance(value, list):
+        return [_redact_secret(item, secret) for item in value]
+    if isinstance(value, dict):
+        return {key: _redact_secret(item, secret) for key, item in value.items()}
+    return value
+
+
+@router.post("/plugins/services/request")
+def plugin_service_request_endpoint(body: ServiceRequestBody) -> JSONResponse:
+    """Forward one request to a declared plugin service, confined to its base URL.
+
+    The service must declare ``api_key_env`` (set to a non-empty value in the
+    environment) and ``base_url``. The key only travels as a Bearer header and is
+    redacted from everything returned. The upstream answer comes back as
+    ``{status, json | text}``; an upstream HTTP error also mirrors its status on
+    this response, and a transport failure is a 502.
+    """
+    descriptor = find_service(_PLUGIN_REGISTRY, body.name)
+    if descriptor is None:
+        raise HTTPException(status_code=404, detail=f"unknown service {body.name!r}")
+    if not descriptor.api_key_env:
+        raise HTTPException(status_code=400, detail=f"service {body.name!r} declares no api_key_env")
+    api_key = os.environ.get(descriptor.api_key_env, "")
+    if not api_key:
+        raise HTTPException(
+            status_code=400,
+            detail=f"service {body.name!r} is not configured: set {descriptor.api_key_env}",
+        )
+    if not descriptor.base_url:
+        raise HTTPException(status_code=400, detail=f"service {body.name!r} declares no base_url")
+    url = _service_url(descriptor.base_url, body.path)
+    headers = {"Authorization": f"Bearer {api_key}"}
+    try:
+        with httpx.Client(transport=_SERVICE_TRANSPORT, timeout=_SERVICE_TIMEOUT_S) as http:
+            if body.method == "GET":
+                params = {
+                    key: value if isinstance(value, str | int | float | bool) else json.dumps(value)
+                    for key, value in body.payload.items()
+                }
+                response = http.get(url, params=params or None, headers=headers)
+            else:
+                response = http.request(body.method, url, json=body.payload, headers=headers)
+    except httpx.HTTPError as exc:
+        detail = str(exc).replace(api_key, "[redacted]")
+        raise HTTPException(status_code=502, detail=f"service request failed: {detail}") from None
+    result: dict[str, Any] = {"status": response.status_code}
+    try:
+        result["json"] = _redact_secret(response.json(), api_key)
+    except ValueError:
+        result["text"] = response.text.replace(api_key, "[redacted]")
+    return JSONResponse(status_code=response.status_code if response.is_error else 200, content=result)
+
+
+@router.get("/plugins/services/{name}/models")
+def plugin_service_models_endpoint(name: str) -> dict[str, Any]:
+    """The models a declared service offers, in declaration order."""
+    descriptor = find_service(_PLUGIN_REGISTRY, name)
+    if descriptor is None:
+        raise HTTPException(status_code=404, detail=f"unknown service {name!r}")
+    return {"name": descriptor.name, "models": list(descriptor.models)}
 
 
 #: CSP for workbench pages: their own scripts may run, but in an opaque origin that
