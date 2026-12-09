@@ -2275,3 +2275,156 @@ def test_explainer_edit_skips_shots_without_lines_and_resolves_vo_assets(
         cp, [{"label": "blank", "file": "blank.wav", "text": "  "}], "en", tmp_path, None
     )
     assert clips == [] and reasons == [] and not (tmp_path / "blank.wav").exists()
+
+
+# --- Animated explainer remote asset generation: opt-in, keyed, out_dir, local fallback ---
+
+
+def _clear_provider_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No provider key is inherited from the machine running the tests."""
+    from vicp.core.routing import PROVIDER_ENV_KEYS
+
+    for variable in PROVIDER_ENV_KEYS.values():
+        monkeypatch.delenv(variable, raising=False)
+
+
+def _image_result(url: str | None, *, ok: bool = True, dry_run: bool = False, error: str = "") -> Any:
+    """A GenerationResult shaped like the provider engine's image_gen outcome."""
+    from vicp.core.provider_engine import GenerationResult
+
+    return GenerationResult(provider="fal", capability="image_gen", ok=ok, asset_url=url, dry_run=dry_run, error=error)
+
+
+def _fake_image_engine(monkeypatch: pytest.MonkeyPatch, results: list[Any]) -> list[dict[str, Any]]:
+    """Replace provider_engine.generate with a recorder; each call gets the next scripted result.
+
+    The last result repeats, so one scripted failure covers every shot. A scripted
+    exception is raised from the fake, exactly like a broken dependency would.
+    """
+    from vicp.core import provider_engine
+
+    calls: list[dict[str, Any]] = []
+
+    def fake_generate(capability: str, payload: dict[str, Any], **kwargs: Any) -> Any:
+        calls.append({"capability": capability, "payload": payload, **kwargs})
+        result = results[min(len(calls) - 1, len(results) - 1)]
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(provider_engine, "generate", fake_generate)
+    return calls
+
+
+def test_explainer_assets_stay_local_without_remote_assets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A configured key alone never switches the stage to remote generation."""
+    _clear_provider_keys(monkeypatch)
+    monkeypatch.setenv("FAL_KEY", "sk-test-secret")
+    calls = _fake_image_engine(monkeypatch, [_image_result("https://cdn.example/remote.png")])
+    cp = _explainer_cp()
+    cp.data.update({"out_dir": str(tmp_path), "width": 320, "height": 180})
+    res = assets_handler(cp)
+    assert res.ok
+    assert calls == []
+    assets = cp.data["assets"]
+    assert [asset["asset_source"] for asset in assets] == ["local", "local"]
+    for index, asset in enumerate(assets):
+        assert asset["rendered"] is True
+        assert Path(asset["image"]) == tmp_path / "assets" / f"{index}.png"
+        _assert_png(Path(asset["image"]), (320, 180))
+    summary = cp.data["asset_render"]
+    assert summary["remote"] == 0 and summary["remote_files"] == []
+    assert summary["dry_run"] is False and summary["rendered"] == 2
+    assert "sk-test-secret" not in json.dumps(cp.data)
+
+
+def test_explainer_assets_use_remote_generation_when_allowed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """remote_assets + a key + out_dir: each shot asks the provider and records its source."""
+    _clear_provider_keys(monkeypatch)
+    monkeypatch.setenv("FAL_KEY", "sk-test-secret")
+    calls = _fake_image_engine(
+        monkeypatch,
+        [_image_result("https://cdn.example/0.png"), _image_result("https://cdn.example/1.png")],
+    )
+    cp = _explainer_cp()
+    cp.data.update({"out_dir": str(tmp_path), "remote_assets": True})
+    res = assets_handler(cp)
+    assert res.ok
+    assert [(call["capability"], call["payload"]) for call in calls] == [
+        ("image_gen", {"prompt": "The moon pulls the sea"}),
+        ("image_gen", {"prompt": "Twice a day"}),
+    ]
+    assets = cp.data["assets"]
+    assert [asset["asset_source"] for asset in assets] == ["remote", "remote"]
+    assert [asset["remote_url"] for asset in assets] == ["https://cdn.example/0.png", "https://cdn.example/1.png"]
+    assert [asset["image"] for asset in assets] == ["https://cdn.example/0.png", "https://cdn.example/1.png"]
+    assert all(asset["rendered"] is False for asset in assets)
+    assert not (tmp_path / "assets").exists()  # the remote still replaced the local render
+    summary = cp.data["asset_render"]
+    assert summary["remote"] == 2 and summary["remote_files"] == [asset["image"] for asset in assets]
+    assert summary["rendered"] == 0 and summary["dry_run"] is False
+    assert "sk-test-secret" not in json.dumps(cp.data)
+
+
+def test_explainer_assets_remote_requires_a_provider_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_provider_keys(monkeypatch)
+    calls = _fake_image_engine(monkeypatch, [_image_result("https://cdn.example/remote.png")])
+    cp = _explainer_cp()
+    cp.data.update({"out_dir": str(tmp_path), "remote_assets": True, "width": 320, "height": 180})
+    assets_handler(cp)
+    assert calls == []
+    assert [asset["asset_source"] for asset in cp.data["assets"]] == ["local", "local"]
+    assert all(asset["rendered"] is True for asset in cp.data["assets"])
+
+
+def test_explainer_assets_remote_requires_an_out_dir(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_provider_keys(monkeypatch)
+    monkeypatch.setenv("FAL_KEY", "sk-test-secret")
+    calls = _fake_image_engine(monkeypatch, [_image_result("https://cdn.example/remote.png")])
+    cp = _explainer_cp()
+    cp.data["remote_assets"] = True
+    assets_handler(cp)
+    assert calls == []
+    assets = cp.data["assets"]
+    assert [asset["asset_source"] for asset in assets] == ["local", "local"]
+    assert [asset["image"] for asset in assets] == ["img_0.png", "img_1.png"]
+    assert all(asset["rendered"] is False for asset in assets)
+
+
+@pytest.mark.parametrize(
+    ("mode", "reason"),
+    [
+        ("error", "provider exploded"),
+        ("dry_run", "provider dry run"),
+        ("raises", "RuntimeError: connection lost"),
+        ("no_url", "provider returned no image asset"),
+    ],
+)
+def test_explainer_assets_remote_failure_falls_back_to_local(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, reason: str
+) -> None:
+    """A failed, dry or empty remote result records why and keeps the local PNG; it never raises."""
+    _clear_provider_keys(monkeypatch)
+    monkeypatch.setenv("FAL_KEY", "sk-test-secret")
+    scripted: Any = {
+        "error": _image_result(None, ok=False, error="provider exploded"),
+        "dry_run": _image_result(None, dry_run=True),
+        "raises": RuntimeError("connection lost"),
+        "no_url": _image_result(None),
+    }[mode]
+    calls = _fake_image_engine(monkeypatch, [scripted])
+    cp = _explainer_cp()
+    cp.data.update({"out_dir": str(tmp_path), "remote_assets": True, "width": 320, "height": 180})
+    res = assets_handler(cp)
+    assert res.ok
+    assert len(calls) == 2  # one remote attempt per shot
+    assets = cp.data["assets"]
+    assert [asset["asset_source"] for asset in assets] == ["local", "local"]
+    assert all(reason in asset["remote_error"] for asset in assets)
+    for index, asset in enumerate(assets):
+        assert asset["rendered"] is True
+        assert Path(asset["image"]) == tmp_path / "assets" / f"{index}.png"
+        _assert_png(Path(asset["image"]), (320, 180))
+    summary = cp.data["asset_render"]
+    assert summary["remote"] == 0 and summary["rendered"] == 2 and summary["dry_run"] is False
+    assert "sk-test-secret" not in json.dumps(cp.data)

@@ -1,15 +1,17 @@
 """Stage handlers for the animated explainer pipeline.
 
 Each handler is a pure function over a Checkpoint that performs real core work
-and returns a StageResult. Heavy I/O (remote asset gen) is stubbed with deterministic
-scaffolds so the pipeline runs end-to-end without API keys; asset stills are rendered
-locally as real PNGs whenever the checkpoint gives an ``out_dir``.
+and returns a StageResult. Remote asset generation runs only when the checkpoint
+opts in (``remote_assets: true``), a provider key is configured and ``out_dir`` is
+set; otherwise asset stills are rendered locally as real PNGs whenever the
+checkpoint gives an ``out_dir``, so the pipeline runs end-to-end without API keys.
 """
 
 from __future__ import annotations
 
 import asyncio
 import math
+import os
 import re
 import shutil
 import tempfile
@@ -129,6 +131,46 @@ def _asset_render_summary(out_dir: Path | None, assets: list[dict[str, Any]], ke
     }
 
 
+def _provider_key_configured() -> bool:
+    """True when any provider key variable is set and non-empty.
+
+    Only presence is read: the value is never returned, logged or put on a
+    checkpoint (``PROVIDER_ENV_KEYS`` maps provider names to variable names).
+    """
+    from vicp.core.routing import PROVIDER_ENV_KEYS
+
+    return any(os.environ.get(name, "").strip() for name in PROVIDER_ENV_KEYS.values())
+
+
+def _remote_assets_allowed(cp: Checkpoint, out_dir: Path | None) -> bool:
+    """Remote asset generation is opt-in (``remote_assets: true``), keyed and needs an ``out_dir``."""
+    return out_dir is not None and cp.data.get("remote_assets") is True and _provider_key_configured()
+
+
+def _remote_asset_still(prompt: str) -> tuple[str | None, str]:
+    """Ask the provider catalog for one shot still: ``(asset_url, reason)``.
+
+    Calls :func:`vicp.core.provider_engine.generate` for ``image_gen`` with no
+    transport of its own: a real call uses the configured provider key, and tests
+    inject a fake engine. A provider error, a dry run (no transport and no usable
+    key) or an empty result is a reason for the caller to keep the local render --
+    never an exception.
+    """
+    from vicp.core import provider_engine
+
+    try:
+        result = provider_engine.generate("image_gen", {"prompt": prompt})
+    except Exception as exc:  # a provider failure is recorded, never raised
+        return None, f"{type(exc).__name__}: {exc}"
+    if not result.ok:
+        return None, result.error or "provider generation failed"
+    if result.dry_run:
+        return None, "provider dry run: no transport or key for the routed provider"
+    if not result.asset_url:
+        return None, "provider returned no image asset"
+    return result.asset_url, ""
+
+
 def _beat_times(value: Any) -> list[float]:
     """Sorted unique finite non-negative beat times from checkpoint data."""
     beats: list[float] = []
@@ -236,6 +278,13 @@ def assets_handler(cp: Checkpoint) -> StageResult:
     each shot's still is rendered as a real PNG (text card, stat card or bar chart,
     sized to the frame) under ``<out_dir>/assets``; without it the planned names stay
     and every entry is marked ``rendered=False``.
+
+    Remote generation is opt-in: only when the checkpoint sets ``remote_assets: true``,
+    a provider key is configured and ``out_dir`` is set is each shot's still requested
+    from :func:`vicp.core.provider_engine.generate` (``image_gen``). A real provider
+    result makes that shot ``asset_source="remote"``; a dry run or a provider error
+    falls back to the local PNG and records the reason under ``remote_error``. Every
+    entry records ``asset_source`` (``"local"`` unless remote generation succeeded).
     """
     from vicp.core import layouts, text_layout, typography
     from vicp.core.caption_styles import get_style, list_styles, to_ass_header
@@ -247,6 +296,7 @@ def assets_handler(cp: Checkpoint) -> StageResult:
     width = _even_dimension(cp.data.get("width"), _DEFAULT_EXPLAINER_SIZE[0])
     height = _even_dimension(cp.data.get("height"), _DEFAULT_EXPLAINER_SIZE[1])
     out_dir = _asset_out_dir(cp)
+    remote_allowed = _remote_assets_allowed(cp, out_dir)
     ass_header = ""
     if style is not None:
         try:
@@ -276,6 +326,7 @@ def assets_handler(cp: Checkpoint) -> StageResult:
             "scene": sid,
             "image": f"img_{sid}.png",
             "audio": f"vo_{sid}.wav",
+            "asset_source": "local",
             "layout": layout.name,
             "layout_region": region,
             "layout_boxes": {name: layouts.to_pixels(b, width, height) for name, b in layout.boxes.items()},
@@ -302,7 +353,17 @@ def assets_handler(cp: Checkpoint) -> StageResult:
                 "lines": block.lines,
             },
         }
-        if out_dir is not None:
+        if remote_allowed:
+            remote_url, remote_reason = _remote_asset_still(line or f"Shot {sid}")
+            if remote_url is not None:
+                asset["asset_source"] = "remote"
+                asset["remote_url"] = remote_url
+                asset["image"] = remote_url
+            else:
+                asset["remote_error"] = remote_reason
+        if asset["asset_source"] == "remote":
+            asset["rendered"] = False
+        elif out_dir is not None:
             still = _render_asset_still(
                 _shot_still(line, shot, width=width, height=height), out_dir, sid, (width, height)
             )
@@ -313,7 +374,14 @@ def assets_handler(cp: Checkpoint) -> StageResult:
             asset["rendered"] = False
         assets.append(asset)
     cp.data["assets"] = assets
-    cp.data["asset_render"] = _asset_render_summary(out_dir, assets, "image")
+    summary = _asset_render_summary(out_dir, assets, "image")
+    remote_files = [
+        str(asset["image"]) for asset in assets if asset.get("asset_source") == "remote" and "image" in asset
+    ]
+    summary["remote"] = len(remote_files)
+    summary["remote_files"] = remote_files
+    summary["dry_run"] = summary["dry_run"] and not remote_files
+    cp.data["asset_render"] = summary
     cp.data["asset_style"] = {
         "platform": platform,
         "caption_style": style.name if style is not None else None,

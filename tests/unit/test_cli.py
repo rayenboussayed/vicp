@@ -80,3 +80,37 @@ def test_serve_rejects_bad_scale_and_renderer(capsys: pytest.CaptureFixture[str]
             cli.main(argv)
         assert stop.value.code == 2
         capsys.readouterr()
+
+
+def test_serve_json_events_stay_on_stderr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("VICP_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr("uvicorn.run", lambda app, host, port, log_level: None)
+
+    cli.main(["serve", "--port", "9126", "--json"])
+    quiet = capsys.readouterr()
+    assert json.loads(quiet.out)["port"] == 9126
+    assert quiet.err == ""  # no events without the flag
+
+    cli.main(["serve", "--port", "9126", "--json", "--json-events"])
+    loud = capsys.readouterr()
+    assert json.loads(loud.out)["port"] == 9126  # the --json document is untouched
+    events = [json.loads(line) for line in loud.err.splitlines() if line.strip()]
+    assert [event["event"] for event in events] == ["start", "progress", "done"]
+    assert {event["command"] for event in events} == {"serve"}
+    assert events[1]["data"] == {"host": "127.0.0.1", "port": 9126}
+    assert events[-1]["progress"] == 1.0
+
+
+def test_serve_refusal_reports_an_error_event(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("VICP_DATA_DIR", str(tmp_path))
+    with pytest.raises(SystemExit) as stop:
+        cli.main(["serve", "--host", "0.0.0.0", "--json-events"])
+    assert stop.value.code == 2
+    events = [json.loads(line) for line in capsys.readouterr().err.splitlines() if line.strip()]
+    assert [event["event"] for event in events] == ["start", "error"]
+    assert events[-1]["data"] == {"exit_code": 2}
+    assert "VICP_TOKEN" in str(events[-1]["message"])

@@ -469,3 +469,81 @@ def test_timeline_missing_or_invalid_exits_2(tmp_path: Path, capsys: pytest.Capt
     with pytest.raises(SystemExit) as stop:
         main(["timeline", str(wrong)])
     assert stop.value.code == 2
+
+
+# -------------------------------------------------------------------------------------- JSON events
+def _events(err: str) -> list[dict[str, object]]:
+    """Parse every non-empty stderr line as one JSON event (nothing else may be there)."""
+    return [json.loads(line) for line in err.splitlines() if line.strip()]
+
+
+def test_json_events_report_strip_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clip, out = _file(tmp_path), tmp_path / "sheet.png"
+    monkeypatch.setattr(frame_inspect, "contact_sheet", lambda path, out_path, n=12, cols=4: out_path)
+    main(["inspect", "strip", str(clip), "--out", str(out), "--json-events"])
+    captured = capsys.readouterr()
+    events = _events(captured.err)
+    assert [event["event"] for event in events] == ["start", "progress", "done"]
+    assert {event["command"] for event in events} == {"inspect strip"}
+    assert [event["progress"] for event in events] == [0.0, 0.5, 1.0]
+    assert captured.out.strip() == str(out)  # stdout keeps its own output, events never mix in
+
+
+def test_json_events_and_json_stay_on_separate_streams(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clip, out = _file(tmp_path), tmp_path / "sheet.png"
+    monkeypatch.setattr(frame_inspect, "contact_sheet", lambda path, out_path, n=12, cols=4: out_path)
+    main(["inspect", "strip", str(clip), "--out", str(out), "--json", "--json-events"])
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)  # one JSON document on stdout
+    assert payload["command"] == "strip" and payload["out"] == str(out)
+    assert [event["event"] for event in _events(captured.err)] == ["start", "progress", "done"]
+
+
+def test_json_events_report_an_error_and_keep_exit_code_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clip, out = _file(tmp_path), tmp_path / "sheet.png"
+
+    def fail(path: str, out_path: str, n: int = 12, cols: int = 4) -> str:
+        raise RuntimeError("ffmpeg executable not available: 'ffmpeg'")
+
+    monkeypatch.setattr(frame_inspect, "contact_sheet", fail)
+    with pytest.raises(SystemExit) as stop:
+        main(["inspect", "strip", str(clip), "--out", str(out), "--json-events"])
+    assert stop.value.code == 2
+    events = _events(capsys.readouterr().err)
+    assert [event["event"] for event in events] == ["start", "progress", "error"]
+    assert events[-1]["data"] == {"exit_code": 2}
+    assert "ffmpeg executable not available" in str(events[-1]["message"])
+
+
+def test_json_events_on_a_missing_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as stop:
+        main(["inspect", "info", str(tmp_path / "gone.mp4"), "--json-events"])
+    assert stop.value.code == 2
+    events = _events(capsys.readouterr().err)
+    assert [event["event"] for event in events] == ["start", "error"]
+
+
+def test_no_events_without_the_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clip, out = _file(tmp_path), tmp_path / "sheet.png"
+    monkeypatch.setattr(frame_inspect, "contact_sheet", lambda path, out_path, n=12, cols=4: out_path)
+    main(["inspect", "strip", str(clip), "--out", str(out)])
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert captured.out.strip() == str(out)
+
+
+def test_timeline_emits_events(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    main(["timeline", str(_timeline_json(tmp_path)), "--json", "--json-events"])
+    captured = capsys.readouterr()
+    events = _events(captured.err)
+    assert [event["event"] for event in events] == ["start", "progress", "done"]
+    assert {event["command"] for event in events} == {"timeline"}
+    assert json.loads(captured.out)["scene_count"] == 1

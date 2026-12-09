@@ -9,7 +9,9 @@ Source: https://github.com/OpenMontageInc/OpenMontage (shallow clone attempted; 
 - **Deps**: upstream/runtime dependencies.
 - **License note**: AGPL-3.0 features documented as ideas; no code copied.
 
-## Status update (v0.5.18)
+## Status update (v0.5.19)
+
+v0.5.19 added plugin-declared agent skills (`register_plugin_skills` in `agent_skills.py`, the `plugin_skills` MCP tool), publishing through a plugin connector, Backlot new-project creation, deeper pipeline stages, an audit refresh and another perf/memory expansion.
 
 v0.5.18 added the nine blend modes in the compositor (`media/blend.py`, with the `blend_mode` layer alias), artifact validation across all 19 pipeline manifests, the actions and connector MCP tools with an e2e suite, and another perf/memory expansion.
 

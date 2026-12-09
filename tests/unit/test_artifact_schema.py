@@ -100,7 +100,7 @@ def test_validate_details_and_lookup() -> None:
 def _runner(
     tmp_path: Path,
     *,
-    validate: bool,
+    validate: bool | None = None,
     artifact: str = "script",
     produces: list[str] | None = None,
     manifest_asks: bool = False,
@@ -128,6 +128,7 @@ def test_runner_validation_on_accepts_good_stage(tmp_path: Path) -> None:
     results = runner.run({"make_script": _script_handler({"lines": ["hook"], "word_count": 1})})
     assert [result.ok for result in results] == [True]
     assert results[0].errors == []
+    assert results[0].validated is True
     cp = store.load("make_script")
     assert cp is not None and cp.status == "completed"
     assert cp.data["script"] == {"lines": ["hook"], "word_count": 1}
@@ -168,6 +169,7 @@ def test_runner_validation_off_keeps_old_behaviour(tmp_path: Path) -> None:
     results = runner.run({"make_script": _script_handler({"lines": "not-a-list"})})
     assert [result.ok for result in results] == [True]
     assert results[0].errors == []
+    assert results[0].validated is False
     cp = store.load("make_script")
     assert cp is not None and cp.status == "completed"
     assert cp.data["script"] == {"lines": "not-a-list"}
@@ -255,9 +257,10 @@ def test_manifest_validate_artifacts_defaults_off_and_parses_true(tmp_path: Path
 
 def test_runner_validates_when_the_manifest_asks(tmp_path: Path) -> None:
     # No validate_artifacts argument: the manifest alone turns validation on.
-    runner, store = _runner(tmp_path, validate=False, manifest_asks=True)
+    runner, store = _runner(tmp_path, manifest_asks=True)
     results = runner.run({"make_script": _script_handler({"lines": "not-a-list"})})
     assert [result.ok for result in results] == [False]
+    assert results[0].validated is True
     assert any("lines" in error for error in results[0].errors)
     assert results[0].message.startswith("artifact validation failed")
     cp = store.load("make_script")
@@ -282,6 +285,65 @@ def test_manifest_validation_failure_stops_without_a_checkpoint(tmp_path: Path) 
     cp = store.load("make_script")
     assert cp is not None and cp.status != "completed"
     assert "script" not in cp.data
+
+
+# --- validation is automatic by default ---
+
+
+def test_runner_validates_automatically_when_a_stage_declares_an_artifact(tmp_path: Path) -> None:
+    runner, store = _runner(tmp_path / "good")
+    results = runner.run({"make_script": _script_handler({"lines": ["hook"], "word_count": 1})})
+    assert [result.ok for result in results] == [True]
+    assert results[0].validated is True
+    assert store.load("make_script") is not None
+
+    bad_runner, bad_store = _runner(tmp_path / "bad")
+    bad = bad_runner.run({"make_script": _script_handler({"lines": "not-a-list"})})
+    assert [result.ok for result in bad] == [False]
+    assert bad[0].validated is True
+    assert any("lines" in error for error in bad[0].errors)
+    cp = bad_store.load("make_script")
+    assert cp is not None and cp.status != "completed"
+    assert "script" not in cp.data
+
+
+def test_runner_explicit_false_disables_validation_even_with_artifact_stages(tmp_path: Path) -> None:
+    runner, store = _runner(tmp_path, validate=False)
+    results = runner.run({"make_script": _script_handler({"lines": "not-a-list"})})
+    assert [result.ok for result in results] == [True]
+    assert results[0].validated is False
+    cp = store.load("make_script")
+    assert cp is not None and cp.status == "completed"
+
+
+def test_runner_explicit_false_disables_validation_a_manifest_asks_for(tmp_path: Path) -> None:
+    runner, _store = _runner(tmp_path, validate=False, manifest_asks=True)
+    results = runner.run({"make_script": _script_handler({"lines": "not-a-list"})})
+    assert [result.ok for result in results] == [True]
+    assert results[0].validated is False
+
+
+def test_runner_explicit_true_forces_validation_without_a_declared_artifact(tmp_path: Path) -> None:
+    runner, _store = _runner(tmp_path, validate=True, artifact="", produces=["script"])
+    results = runner.run({"make_script": _script_handler({"lines": "not-a-list"})})
+    assert [result.ok for result in results] == [False]
+    assert results[0].validated is True
+    assert any("lines" in error for error in results[0].errors)
+
+
+def test_manifest_flag_still_validates_without_artifact_stages(tmp_path: Path) -> None:
+    runner, _store = _runner(tmp_path, artifact="", produces=["script"], manifest_asks=True)
+    results = runner.run({"make_script": _script_handler({"lines": "not-a-list"})})
+    assert [result.ok for result in results] == [False]
+    assert results[0].validated is True
+
+
+def test_manifest_without_artifacts_never_validates(tmp_path: Path) -> None:
+    runner, store = _runner(tmp_path, artifact="", produces=["notes"])
+    results = runner.run({"make_script": _handler({"notes": ["anything"]})})
+    assert [result.ok for result in results] == [True]
+    assert results[0].validated is False
+    assert store.load("make_script") is not None
 
 
 def test_framework_smoke_pipeline_runs_green_with_manifest_validation(tmp_path: Path) -> None:

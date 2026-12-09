@@ -8,6 +8,10 @@ and ``vicp inspect`` for fframes-style frame inspection (``strip``, ``frame``,
 Exit codes: ``0`` on success; ``2`` for a missing file, a missing tool (ffmpeg /
 ffprobe), unreadable input or invalid arguments, with one line on stderr instead
 of a traceback.
+
+Progress: with ``--json-events`` the long-running commands emit one JSON object
+per line on stderr (``start``, ``progress``, ``done`` or ``error``) while their
+machine output (``--json``) stays alone on stdout.
 """
 
 from __future__ import annotations
@@ -31,10 +35,78 @@ if TYPE_CHECKING:
     from ..core.service import Service
 
 
+def emit_event(
+    event: str,
+    command: str,
+    progress: float = 0.0,
+    message: str = "",
+    data: dict[str, Any] | None = None,
+) -> None:
+    """Write one JSON progress event line to stderr.
+
+    The line is a single object with ``event`` (``start``, ``progress``, ``done`` or
+    ``error``), ``command``, ``progress`` clamped to [0, 1], ``message`` and ``data``.
+    Sorted keys keep the output deterministic, and stdout is never touched so a
+    ``--json`` document stays parseable on its own.
+    """
+    record: dict[str, Any] = {
+        "event": event,
+        "command": command,
+        "progress": min(max(progress, 0.0), 1.0),
+        "message": message,
+        "data": data if data is not None else {},
+    }
+    print(json.dumps(record, sort_keys=True), file=sys.stderr, flush=True)
+
+
+def _events_option() -> argparse.ArgumentParser:
+    """A parent parser adding ``--json-events`` to the CLI and every eventful subcommand.
+
+    The ``SUPPRESS`` default matters: a subparser re-parsing the same namespace must not
+    overwrite a flag already given before the subcommand, so the flag works on either side.
+    """
+    parent = argparse.ArgumentParser(add_help=False)
+    parent.add_argument(
+        "--json-events",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="emit one JSON progress event per line on stderr (stdout keeps its machine output)",
+    )
+    return parent
+
+
+def _command_name(args: argparse.Namespace) -> str:
+    """The command path for events, e.g. ``serve`` or ``inspect strip``."""
+    command = str(getattr(args, "command", ""))
+    sub = getattr(args, "inspect_command", None)
+    return f"{command} {sub}" if isinstance(sub, str) and sub else command
+
+
+def _event(
+    args: argparse.Namespace,
+    event: str,
+    progress: float = 0.0,
+    message: str = "",
+    data: dict[str, Any] | None = None,
+) -> None:
+    """Emit one event for ``args``' command when ``--json-events`` was given; else do nothing."""
+    if bool(getattr(args, "json_events", False)):
+        emit_event(event, _command_name(args), progress, message, data)
+
+
+def _fail(args: argparse.Namespace, message: str) -> None:
+    """Report a command error: one JSON error event with ``--json-events``, else one human line."""
+    if bool(getattr(args, "json_events", False)):
+        _event(args, "error", message=message, data={"exit_code": 2})
+    else:
+        print(message, file=sys.stderr)
+
+
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="vicp", description=__doc__)
+    events = _events_option()
+    parser = argparse.ArgumentParser(prog="vicp", description=__doc__, parents=[events])
     sub = parser.add_subparsers(dest="command", required=True)
-    serve = sub.add_parser("serve", help="dashboard and MCP over streamable HTTP")
+    serve = sub.add_parser("serve", help="dashboard and MCP over streamable HTTP", parents=[events])
     serve.add_argument("--host")
     serve.add_argument("--port", type=_port)
     serve.add_argument(
@@ -59,15 +131,19 @@ def main(argv: list[str] | None = None) -> None:
     serve.add_argument("--json", action="store_true", help="print the startup info as one JSON document")
     sub.add_parser("stdio", help="MCP over stdio, for clients that launch the server themselves")
     sub.add_parser("token", help="print a random token to use as VICP_TOKEN")
-    new = sub.add_parser("new", help="scaffold a ready-to-run video project")
+    new = sub.add_parser("new", help="scaffold a ready-to-run video project", parents=[events])
     new.add_argument("directory", help="project directory to create")
     new.add_argument(
         "--pipeline", default="talking_head", help="pipeline manifest to start from (default: talking_head)"
     )
     new.add_argument("--force", action="store_true", help="write into a non-empty directory")
-    projects = sub.add_parser("projects", help="list projects under a root (default: current directory)")
+    projects = sub.add_parser(
+        "projects", help="list projects under a root (default: current directory)", parents=[events]
+    )
     projects.add_argument("root", nargs="?", default=".", help="directory to scan (default: current directory)")
-    timeline = sub.add_parser("timeline", help="summarise a saved timeline JSON: fps, size, duration, scenes")
+    timeline = sub.add_parser(
+        "timeline", help="summarise a saved timeline JSON: fps, size, duration, scenes", parents=[events]
+    )
     timeline.add_argument("timeline", metavar="timeline.json", help="timeline file")
     timeline.add_argument("--json", action="store_true", help="print the summary as JSON")
     inspect = sub.add_parser(
@@ -75,9 +151,10 @@ def main(argv: list[str] | None = None) -> None:
         help="inspect frames of a video: strip, frame, onion, audio, svg, info, pops",
         epilog="Exit codes: 0 on success; 2 when the file is missing, ffmpeg/ffprobe cannot read it "
         "or an argument is invalid.",
+        parents=[events],
     )
     inspect_sub = inspect.add_subparsers(dest="inspect_command", required=True)
-    strip = inspect_sub.add_parser("strip", help="contact sheet of evenly spaced frames")
+    strip = inspect_sub.add_parser("strip", help="contact sheet of evenly spaced frames", parents=[events])
     strip.add_argument("source", metavar="video", help="video file")
     strip.add_argument("--out", required=True, metavar="png", help="contact sheet to write")
     strip.add_argument("-n", type=int, default=12, help="number of frames (default 12)")
@@ -89,7 +166,7 @@ def main(argv: list[str] | None = None) -> None:
         help="one frame every SECONDS from 0 instead of n even frames (still at most n)",
     )
     strip.add_argument("--json", action="store_true", help="print the result as JSON")
-    frame = inspect_sub.add_parser("frame", help="extract the single frame at time")
+    frame = inspect_sub.add_parser("frame", help="extract the single frame at time", parents=[events])
     frame.add_argument("source", metavar="video", help="video file")
     frame.add_argument("at_s", type=float, metavar="at_s", help="time in seconds")
     frame.add_argument("--out", required=True, metavar="png", help="frame to write")
@@ -99,16 +176,16 @@ def main(argv: list[str] | None = None) -> None:
     frame.add_argument("--zoom", type=_zoom, default=1.0, metavar="F", help="centre zoom factor >= 1 after crop")
     frame.add_argument("--ids", action="store_true", help="outline the picture's distinct regions and name them")
     frame.add_argument("--json", action="store_true", help="print the result as JSON")
-    onion = inspect_sub.add_parser("onion", help="blend the frames around a time into an onion skin")
+    onion = inspect_sub.add_parser("onion", help="blend the frames around a time into an onion skin", parents=[events])
     onion.add_argument("source", metavar="video", help="video file")
     onion.add_argument("center_s", type=float, metavar="center_s", help="centre time in seconds")
     onion.add_argument("--out", required=True, metavar="png", help="onion skin to write")
     onion.add_argument("-n", type=int, default=5, help="number of frames (default 5)")
     onion.add_argument("--json", action="store_true", help="print the result as JSON")
-    audio = inspect_sub.add_parser("audio", help="print integrated LUFS, true peak and LRA as JSON")
+    audio = inspect_sub.add_parser("audio", help="print integrated LUFS, true peak and LRA as JSON", parents=[events])
     audio.add_argument("source", metavar="video", help="video file")
     audio.add_argument("--json", action="store_true", help="print JSON (audio is always JSON)")
-    svg = inspect_sub.add_parser("svg", help="embed an image in a self-contained SVG")
+    svg = inspect_sub.add_parser("svg", help="embed an image in a self-contained SVG", parents=[events])
     svg.add_argument("source", metavar="image", help="image file")
     svg.add_argument("--out", required=True, metavar="svg", help="SVG to write")
     svg.add_argument(
@@ -117,7 +194,7 @@ def main(argv: list[str] | None = None) -> None:
     svg.add_argument("--zoom", type=_zoom, default=1.0, metavar="F", help="centre zoom factor >= 1 after crop")
     svg.add_argument("--ids", action="store_true", help="outline the picture's distinct regions and name them")
     svg.add_argument("--json", action="store_true", help="print the result as JSON")
-    info = inspect_sub.add_parser("info", help="print probed geometry and timing as JSON")
+    info = inspect_sub.add_parser("info", help="print probed geometry and timing as JSON", parents=[events])
     info.add_argument("source", metavar="video", help="video file")
     info.add_argument(
         "--every",
@@ -126,7 +203,9 @@ def main(argv: list[str] | None = None) -> None:
         help="also list the frames sampled every SECONDS (at most 1000 entries)",
     )
     info.add_argument("--json", action="store_true", help="print JSON (info is always JSON)")
-    pops = inspect_sub.add_parser("pops", help="detect one-frame pops by comparing neighbouring frames (JSON)")
+    pops = inspect_sub.add_parser(
+        "pops", help="detect one-frame pops by comparing neighbouring frames (JSON)", parents=[events]
+    )
     pops.add_argument("source", metavar="video", help="video file")
     pops.add_argument("--threshold", type=float, default=12.0, help="minimum frame difference of a pop (default 12)")
     pops.add_argument("--width", type=int, default=64, help="analysis width in pixels (default 64)")
@@ -149,12 +228,13 @@ def main(argv: list[str] | None = None) -> None:
         return
     if args.command == "serve" and args.renderer != "auto":
         os.environ["VICP_GRAPHICS_BACKEND"] = args.renderer
+    _event(args, "start", message=f"starting {_command_name(args)}")
     settings = Settings()
     if getattr(args, "config", None):
         try:
             yaml_cfg = YamlConfig.model_validate(load_yaml_config(args.config))
         except (OSError, ValueError) as exc:
-            print(f"vicp serve: {exc}", file=sys.stderr)
+            _fail(args, f"vicp serve: {exc}")
             raise SystemExit(2) from exc
         settings = apply_yaml_config(settings, yaml_cfg)
     overrides = {
@@ -185,10 +265,18 @@ def main(argv: list[str] | None = None) -> None:
         from .web.app import create_app
 
         if settings.token is None and settings.host not in ("127.0.0.1", "localhost", "::1"):
-            print("refusing to listen on a public address without VICP_TOKEN", file=sys.stderr)
+            _fail(args, "refusing to listen on a public address without VICP_TOKEN")
             raise SystemExit(2)
         _print_startup(settings, args)
+        _event(
+            args,
+            "progress",
+            progress=0.5,
+            message=f"listening on {settings.host}:{settings.port}",
+            data={"host": settings.host, "port": settings.port},
+        )
         uvicorn.run(create_app(svc), host=settings.host, port=settings.port, log_level="info")
+        _event(args, "done", progress=1.0, message="server stopped")
         return
     asyncio.run(_stdio(svc))
 
@@ -279,14 +367,22 @@ def _new(args: argparse.Namespace) -> int:
     """Scaffold a project, print its files, and return 0 (2 with a one-line error on stderr)."""
     from ..core.project_scaffold import ScaffoldError, create_project
 
+    _event(args, "start", message=f"creating project in {args.directory}")
     try:
         project = create_project(args.directory, pipeline=args.pipeline, force=args.force)
     except ScaffoldError as exc:
-        print(f"vicp new: {exc}", file=sys.stderr)
+        _fail(args, f"vicp new: {exc}")
         return 2
     print(f"created {project.name} in {project.path} (pipeline {project.pipeline}, {project.width}x{project.height})")
     for path in project.files:
         print(f"  {path.relative_to(project.path)}")
+    _event(
+        args,
+        "done",
+        progress=1.0,
+        message=f"created {project.name}",
+        data={"path": str(project.path), "pipeline": project.pipeline, "files": len(project.files)},
+    )
     return 0
 
 
@@ -295,17 +391,21 @@ def _projects(args: argparse.Namespace) -> int:
     from ..core.project_scaffold import list_projects
 
     root = Path(args.root).expanduser()
+    _event(args, "start", message=f"listing projects under {root}")
     if not root.is_dir():
-        print(f"vicp projects: not a directory: {root}", file=sys.stderr)
+        _fail(args, f"vicp projects: not a directory: {root}")
         return 2
     rows = list_projects(root)
+    _event(args, "progress", progress=0.5, message=f"found {len(rows)} project(s)")
     if not rows:
         print(f"no projects under {root}")
+        _event(args, "done", progress=1.0, data={"root": str(root), "count": 0})
         return 0
     print(f"{'NAME':<32} {'STATUS':<12} {'UPDATED':<19} FILES")
     for row in rows:
         updated = datetime.fromtimestamp(float(row["updated_at"]), tz=UTC).strftime("%Y-%m-%d %H:%M:%S")
         print(f"{row['project']!s:<32} {row['status']!s:<12} {updated:<19} {row['files']}")
+    _event(args, "done", progress=1.0, data={"root": str(root), "count": len(rows)})
     return 0
 
 
@@ -315,30 +415,38 @@ def _timeline(args: argparse.Namespace) -> int:
     from ..core.timeline_edit import summary
 
     path = Path(args.timeline).expanduser()
+    _event(args, "start", message=f"reading {path.name}")
     if not path.is_file():
-        print(f"vicp timeline: file not found: {args.timeline}", file=sys.stderr)
+        _fail(args, f"vicp timeline: file not found: {args.timeline}")
         return 2
     try:
         timeline = Timeline.model_validate(json.loads(path.read_text(encoding="utf-8")))
     except ValueError as exc:  # JSONDecodeError and pydantic's ValidationError are ValueErrors
-        print(f"vicp timeline: {exc}", file=sys.stderr)
+        _fail(args, f"vicp timeline: {exc}")
         return 2
     data = summary(timeline)
+    _event(args, "progress", progress=0.5, message=f"{data['scene_count']} scene(s)")
     if args.json:
         print(json.dumps(data, indent=2))
-        return 0
-    width, height = data["size"]
-    scenes = data["scene_count"]
-    print(
-        f"{path.name}: {width}x{height} @ {data['fps']} fps, {data['duration_f']} frames "
-        f"({data['duration_s']:g} s), {scenes} scene{'' if scenes == 1 else 's'}"
+    else:
+        width, height = data["size"]
+        scenes = data["scene_count"]
+        print(
+            f"{path.name}: {width}x{height} @ {data['fps']} fps, {data['duration_f']} frames "
+            f"({data['duration_s']:g} s), {scenes} scene{'' if scenes == 1 else 's'}"
+        )
+        print(f"layers ({len(data['layers'])}):")
+        for layer in data["layers"]:
+            print(f"  {layer['id']}  [{layer['start_f']}, {layer['end_f']})  z={layer['z']}  {layer['kind']}")
+        print(f"audio ({len(data['audio'])}):")
+        for track in data["audio"]:
+            print(f"  {track['asset']}  start={track['start_f']}  {track['role']}  {track['volume_db']:g} dB")
+    _event(
+        args,
+        "done",
+        progress=1.0,
+        data={"scene_count": data["scene_count"], "duration_f": data["duration_f"]},
     )
-    print(f"layers ({len(data['layers'])}):")
-    for layer in data["layers"]:
-        print(f"  {layer['id']}  [{layer['start_f']}, {layer['end_f']})  z={layer['z']}  {layer['kind']}")
-    print(f"audio ({len(data['audio'])}):")
-    for track in data["audio"]:
-        print(f"  {track['asset']}  start={track['start_f']}  {track['role']}  {track['volume_db']:g} dB")
     return 0
 
 
@@ -352,9 +460,11 @@ def _inspect(args: argparse.Namespace) -> int:
     from ..core import frame_inspect
 
     source = Path(args.source)
+    _event(args, "start", message=f"inspecting {source.name}", data={"source": str(source)})
     if not source.is_file():
-        print(f"vicp inspect: file not found: {args.source}", file=sys.stderr)
+        _fail(args, f"vicp inspect: file not found: {args.source}")
         return 2
+    _event(args, "progress", progress=0.5, message=f"running {args.inspect_command}")
     try:
         if args.inspect_command == "strip":
             if args.every is None:
@@ -421,8 +531,9 @@ def _inspect(args: argparse.Namespace) -> int:
                 info["truncated"] = len(times) == 1000 and 1000 * args.every < spec.duration_s
             print(json.dumps(info, indent=2))
     except (RuntimeError, ValueError, OSError) as exc:  # ffmpeg/ffprobe missing or unreadable input
-        print(f"vicp inspect: {exc}", file=sys.stderr)
+        _fail(args, f"vicp inspect: {exc}")
         return 2
+    _event(args, "done", progress=1.0, message=f"{args.inspect_command} finished")
     return 0
 
 

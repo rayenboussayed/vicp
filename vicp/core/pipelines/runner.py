@@ -1,7 +1,8 @@
 """Stage execution runner for a pipeline manifest with gates.
 
-Supports scored provider selection (7 dims) and budget reserve/reconcile per stage, plus optional
-schema validation of each stage's artifacts before its checkpoint write.
+Supports scored provider selection (7 dims) and budget reserve/reconcile per stage, plus schema
+validation of each stage's artifacts before its checkpoint write (automatic when a stage declares
+an ``artifact``; the caller can force it on or off).
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ class StageResult:
     data: dict[str, Any] | None = None
     provider: str | None = None
     errors: list[str] = field(default_factory=list)
+    validated: bool = False  # artifact validation ran for this stage
 
 
 class PipelineRunner:
@@ -35,15 +37,27 @@ class PipelineRunner:
         *,
         budget: Budget | None = None,
         providers: dict[str, list[ProviderSpec]] | None = None,
-        validate_artifacts: bool = False,
+        validate_artifacts: bool | None = None,
     ) -> None:
+        """Create a runner.
+
+        Args:
+            manifest: Pipeline definition to execute.
+            store: Checkpoint store for stage state.
+            budget: Optional budget shared across stages.
+            providers: Candidate providers per stage name.
+            validate_artifacts: Artifact validation switch. ``None`` (the default) validates
+                automatically when the manifest sets ``validate_artifacts: true`` or when any stage
+                declares an ``artifact``; ``True`` forces validation on; ``False`` disables it even
+                for a manifest that asks for it.
+        """
         self.manifest = manifest
         self.store = store
         self.budget = budget or Budget()
         self.providers = providers or {}
-        # Either the caller asks for it or the manifest declares it; manifests without the field
-        # keep the historical default of no validation.
-        self.validate_artifacts = validate_artifacts or manifest.validate_artifacts
+        if validate_artifacts is None:
+            validate_artifacts = manifest.validate_artifacts or any(stage.artifact for stage in manifest.stages)
+        self.validate_artifacts = validate_artifacts
 
     def run(
         self,
@@ -91,7 +105,8 @@ class PipelineRunner:
             cp.data = res.data or {}
             if chosen_provider:
                 cp.data = {**(cp.data or {}), "provider": chosen_provider}
-            errors = self._validate_stage(stage, cp.data) if self.validate_artifacts and res.ok else []
+            validated = self.validate_artifacts and res.ok
+            errors = self._validate_stage(stage, cp.data) if validated else []
             if errors:
                 if chosen_provider and cands:
                     cand = next(c for c in cands if c.name == chosen_provider)
@@ -104,6 +119,7 @@ class PipelineRunner:
                         data=cp.data,
                         provider=chosen_provider,
                         errors=errors,
+                        validated=True,
                     )
                 )
                 break
@@ -113,7 +129,14 @@ class PipelineRunner:
                 self.budget.reconcile(cand.cost_per_unit, cand.cost_per_unit if res.ok else 0.0)
             carried = {**(cp.data or {})}
             results.append(
-                StageResult(stage=stage.name, ok=res.ok, message=res.message, data=res.data, provider=chosen_provider)
+                StageResult(
+                    stage=stage.name,
+                    ok=res.ok,
+                    message=res.message,
+                    data=res.data,
+                    provider=chosen_provider,
+                    validated=validated,
+                )
             )
             if stage.human_gate and stop_on_gate and not cp.approved:
                 cp.status = "awaiting_approval"

@@ -1,11 +1,11 @@
 """Integration: every pipeline is green with artifact validation forced on (parity guard).
 
-Validation is opt-in per manifest (``validate_artifacts: true``), so one stage declaration can drift
-away from the data its handler writes without any other test noticing.  This guard runs EVERY
-manifest in ``pipeline_defs/`` through :class:`~vicp.core.pipelines.runner.PipelineRunner` with
-validation forced on and requires each one to finish green -- or to be listed in :data:`DISABLED`
-with a reason, which must also be a comment in the pipeline's YAML and a note in
-``docs/remaining-gaps.md``.
+Validation now runs automatically for stages that declare an artifact (and the manifest can ask for
+it), so one stage declaration can drift away from the data its handler writes without any other test
+noticing.  This guard runs EVERY manifest in ``pipeline_defs/`` through
+:class:`~vicp.core.pipelines.runner.PipelineRunner` with validation forced on and requires each one to
+finish green -- or to be listed in :data:`DISABLED` with a reason, which must also be a comment in the
+pipeline's YAML and a note in ``docs/remaining-gaps.md``.
 
 A pipeline whose forced run fails is never silently tolerated: fix the handler data (only missing
 required artifact keys may be added) or disable the manifest explicitly.

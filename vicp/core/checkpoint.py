@@ -123,6 +123,35 @@ class CheckpointStore:
             return items, history
         return [], []
 
+    @property
+    def history_path(self) -> Path:
+        """Append-only archive of superseded checkpoints (JSON lines next to the store)."""
+        return self.path.parent / f"{self.path.name}.history.jsonl"
+
+    def _read_history(self) -> list[dict[str, Any]]:
+        """Legacy history embedded in the JSON plus the append-only JSONL archive."""
+        history = list(self._read_all()[1])
+        try:
+            lines = self.history_path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return history
+        for line in lines:
+            try:
+                item = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(item, dict):
+                history.append(item)
+        return history
+
+    def _append_history(self, items: list[dict[str, Any]]) -> None:
+        """Append archived checkpoints in O(1) per item instead of rewriting the whole archive."""
+        if not items:
+            return
+        with self.history_path.open("a", encoding="utf-8") as handle:
+            for item in items:
+                handle.write(json.dumps(item, default=str) + "\n")
+
     def _read(self) -> list[dict[str, Any]]:
         return self._read_all()[0]
 
@@ -168,16 +197,18 @@ class CheckpointStore:
             data=dict(data or {}),
             approved=policy is CheckpointPolicy.AUTO_NONCREATIVE and not held,
         )
-        items, history = self._read_all()
-        history.extend(item for item in items if item.get("stage") == stage)
+        items = self._read()
+        archived = [item for item in items if item.get("stage") == stage]
         items = [item for item in items if item.get("stage") != stage]
         items.append(asdict(cp))
-        self._write_all(items, history)
+        # The archive is append-only: rewriting it on every advance was O(n^2).
+        self._append_history(archived)
+        self._write(items)
         return cp
 
     def superseded(self, stage: str) -> list[Checkpoint]:
         """Return the archived checkpoints that later advances replaced for *stage*."""
-        return [_from_dict(item) for item in self._read_all()[1] if item.get("stage") == stage]
+        return [_from_dict(item) for item in self._read_history() if item.get("stage") == stage]
 
     def load(self, stage: str) -> Checkpoint | None:
         for item in self._read():
@@ -194,10 +225,18 @@ class CheckpointStore:
         if len(new_items) == len(items):
             return False
         self._write_all(new_items, [item for item in history if item.get("stage") != stage])
+        # Drop the stage's archived entries too; delete is rare, so rewriting is fine.
+        archived = self._read_history()
+        kept = [item for item in archived if item.get("stage") != stage]
+        if len(kept) != len(archived):
+            self.history_path.write_text(
+                "".join(json.dumps(item, default=str) + "\n" for item in kept), encoding="utf-8"
+            )
         return True
 
     def clear(self) -> None:
         self._write_all([], [])
+        self.history_path.unlink(missing_ok=True)
 
 
 def can_complete(cp: Checkpoint, *, human_gate: bool) -> bool:
