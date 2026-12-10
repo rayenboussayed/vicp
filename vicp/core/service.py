@@ -1496,6 +1496,16 @@ class Service:
             ),
         )
 
+    def audio_align(
+        self, session_id: str, reference_asset: str, other_asset: str, max_offset_s: float = 10.0
+    ) -> dict[str, Any]:
+        """Offset (seconds) of one audio asset relative to another by cross-correlation."""
+        from .media.audio import align_audio
+
+        reference = ffmpeg.decode_audio(self.settings.ffmpeg, self.resolve(session_id, reference_asset))
+        other = ffmpeg.decode_audio(self.settings.ffmpeg, self.resolve(session_id, other_asset))
+        return align_audio(reference, other, max_offset_s=max_offset_s)
+
     def metadata_write(
         self,
         session_id: str,

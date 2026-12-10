@@ -122,3 +122,77 @@ def test_mix_places_tracks_ducks_music_and_reads_video_sound(media: dict[str, Pa
     no_duck = tl.model_copy(update={"ducking": tl.ducking.model_copy(update={"enabled": False})})
     louder = audio.mix(no_duck, lambda r: paths[r], FF, FP)
     assert np.abs(louder).sum() > np.abs(out).sum()  # ducking lowered the music under the voice
+
+
+def _fx(name: str, x: np.ndarray, **params: object) -> np.ndarray:
+    entry = AUDIO_FX.entries[name]
+    return entry.fn(audio.f32(x), entry.params(**params))
+
+
+def test_limiter_never_exceeds_ceiling() -> None:
+    loud = np.stack([np.linspace(-2.0, 2.0, 48000)] * 2, axis=1)
+    out = _fx("limiter", loud, ceiling_db=-6.0, lookahead_ms=5.0, release_s=0.05)
+    ceiling = 10 ** (-6.0 / 20)
+    assert np.abs(out).max() <= ceiling + 1e-6
+    quiet = np.stack([np.sin(np.arange(4800) / 10) * 0.01] * 2, axis=1)
+    # Below the ceiling: gain stays 1; the lookahead only delays the signal.
+    delayed = _fx("limiter", quiet, lookahead_ms=5.0)
+    latency = int(5.0 * audio.SR / 1000)
+    assert np.allclose(delayed[latency:], quiet[:-latency], atol=1e-4)
+    assert np.allclose(_fx("limiter", quiet, lookahead_ms=0.0), quiet, atol=1e-4)  # no lookahead: exact
+    no_look = _fx("limiter", loud, ceiling_db=-6.0, lookahead_ms=0.0)
+    assert np.abs(no_look).max() <= ceiling + 1e-6
+
+
+def test_gate_silences_below_threshold() -> None:
+    n = 48000
+    quiet = np.full((n, 2), 0.001, np.float32)  # ~ -60 dB, below the -45 dB gate
+    loud = np.stack([np.sin(np.arange(n) / 10) * 0.5] * 2, axis=1)
+    mixed = np.concatenate([quiet[: n // 2], loud[n // 2 :]])
+    out = _fx("gate", mixed, threshold_db=-45.0)
+    assert np.abs(out[: n // 4]).max() < 1e-3  # quiet half closed (after attack)
+    assert np.abs(out[n // 2 :]).max() > 0.3  # loud half open
+    # Fully quiet input converges to silence.
+    assert np.abs(_fx("gate", quiet, threshold_db=-45.0)[-4800:]).max() < 1e-2
+
+
+def test_envelope_interpolation_modes() -> None:
+    x = np.ones((48000, 2), np.float32)
+    points = [(0.0, 0.0), (1.0, -6.0)]
+    linear_db = _fx("envelope", x, points=points, interpolation="linear_db")
+    assert linear_db[0, 0] == pytest.approx(1.0, rel=0.01)
+    assert linear_db[-1, 0] == pytest.approx(10 ** (-6 / 20), rel=0.01)
+    assert linear_db[24000, 0] == pytest.approx(10 ** (-3 / 20), rel=0.02)
+    linear_amp = _fx("envelope", x, points=points, interpolation="linear_amplitude")
+    assert linear_amp[24000, 0] == pytest.approx((1 + 10 ** (-6 / 20)) / 2, rel=0.02)
+    # Step holds each point's value until the next time exactly (side="right").
+    stepped = _fx("envelope", x, points=[(0.0, 0.0), (0.25, -6.0)], interpolation="step")
+    assert stepped[1000, 0] == pytest.approx(1.0, rel=0.01)
+    assert stepped[12000, 0] == pytest.approx(10 ** (-6 / 20), rel=0.01)
+    assert stepped[-1, 0] == pytest.approx(10 ** (-6 / 20), rel=0.01)
+    held = _fx("envelope", x, points=[(0.5, -6.0)])
+    assert np.allclose(held, 10 ** (-6 / 20), rtol=0.01)  # single point holds everywhere
+    with pytest.raises(ValueError, match="increasing"):
+        _fx("envelope", x, points=[(1.0, 0.0), (0.5, -6.0)])
+    with pytest.raises(ValueError, match="non-negative"):
+        _fx("envelope", x, points=[(-1.0, 0.0)])
+
+
+def test_align_audio_finds_offset() -> None:
+    rng = np.random.default_rng(3)
+    reference = rng.standard_normal(48000).astype(np.float32)
+    delayed = np.concatenate([np.zeros(2400, np.float32), reference[:-2400]])  # 50 ms late
+    aligned = audio.align_audio(reference, delayed)
+    assert aligned["offset_s"] == pytest.approx(0.05, abs=0.002)
+    assert aligned["lag_samples"] == pytest.approx(2400, abs=100)
+    assert aligned["confidence"] > 0.3
+    early = audio.align_audio(reference, np.concatenate([reference[2400:], np.zeros(2400, np.float32)]))
+    assert early["offset_s"] == pytest.approx(-0.05, abs=0.002)
+    stereo = np.stack([reference, reference], axis=1)
+    assert audio.align_audio(stereo, stereo)["offset_s"] == pytest.approx(0.0, abs=0.001)
+    unrelated = audio.align_audio(reference, rng.standard_normal(48000).astype(np.float32))
+    assert unrelated["confidence"] < 0.3
+    with pytest.raises(ValueError, match="non-empty"):
+        audio.align_audio(np.zeros(0), reference)
+    with pytest.raises(ValueError, match="shorter than one sample"):
+        audio.align_audio(np.zeros(10), np.zeros(10), max_offset_s=0.0)

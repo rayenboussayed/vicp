@@ -251,6 +251,123 @@ def compressor(x: F32, p: Compressor) -> F32:
     return (x * gain_lin[:, None]).astype(np.float32)
 
 
+class Limiter(Strict):
+    ceiling_db: float = Field(-1.0, ge=-20, le=0)
+    lookahead_ms: float = Field(5.0, ge=0, le=50)
+    release_s: float = Field(0.05, gt=0, le=2)
+
+
+@AUDIO_FX.register()
+def limiter(x: F32, p: Limiter) -> F32:
+    """Brickwall peak limiter: the output never exceeds the ceiling.
+
+    The gain curve is computed from the peak envelope and then applied to the
+    signal delayed by the lookahead, so the reduction starts before the peak
+    arrives (no overshoot, unlike a plain hard clip).
+    """
+    from scipy import ndimage
+
+    ceiling = db(p.ceiling_db)
+    lookahead = int(p.lookahead_ms * SR / 1000)
+    peak_level = np.abs(x).max(axis=1)
+    # Release-smoothed peak envelope, then the instantaneous ceiling gain.
+    envelope = _follow(peak_level, 1e-4, p.release_s)
+    gain = np.minimum(1.0, ceiling / np.maximum(envelope, 1e-9))
+    if lookahead > 1:
+        # The lookahead window supplies the attack: the gain at time i is the
+        # minimum over the next `lookahead` samples, so it is already down
+        # when the peak arrives (no overshoot, no startup attenuation).
+        gain = ndimage.minimum_filter1d(gain, size=lookahead, origin=-(lookahead // 2))
+        delayed = np.concatenate([np.zeros((lookahead, x.shape[1]), x.dtype), x[:-lookahead]])
+    else:
+        delayed = x
+    limited = delayed * gain[:, None].astype(np.float32)
+    # Rounding can leave a sample a hair over the ceiling: clip.
+    return f32(np.clip(limited, -ceiling, ceiling))
+
+
+class Gate(Strict):
+    threshold_db: float = Field(-45.0, ge=-90, le=0)
+    attack_s: float = Field(0.005, gt=0, le=1)
+    release_s: float = Field(0.1, gt=0, le=2)
+
+
+@AUDIO_FX.register()
+def gate(x: F32, p: Gate) -> F32:
+    """Noise gate: silence below the threshold, open smoothly above it."""
+    envelope_db = 20 * np.log10(np.maximum(_follow(np.abs(x).max(axis=1), 0.001, 0.001), 1e-9))
+    target = (envelope_db > p.threshold_db).astype(np.float64)
+    gain = _follow(target, p.attack_s, p.release_s)
+    return (x * gain[:, None]).astype(np.float32)
+
+
+class Envelope(Strict):
+    """Time-varying gain from (time_s, gain_db) points, applied per sample.
+
+    Points must be sorted; the first/last values hold outside the range.
+    ``linear_db`` interpolates in dB, ``linear_amplitude`` interpolates the
+    linear gain, ``step`` holds each point's value until the next one.
+    """
+
+    points: list[tuple[float, float]] = Field(default_factory=lambda: [(0.0, 0.0)], min_length=1)
+    interpolation: Literal["linear_db", "linear_amplitude", "step"] = "linear_db"
+
+
+@AUDIO_FX.register()
+def envelope(x: F32, p: Envelope) -> F32:
+    """Ride the level over time (volume automation)."""
+    times = np.array([point[0] for point in p.points], np.float64)
+    if np.any(times < 0) or np.any(np.diff(times) <= 0):
+        raise ValueError("envelope points need increasing, non-negative times")
+    values = np.array([point[1] for point in p.points], np.float64)
+    timeline = np.arange(len(x)) / SR
+    if p.interpolation == "step":
+        indices = np.clip(np.searchsorted(times, timeline, side="right") - 1, 0, len(times) - 1)
+        curve_db = values[indices]
+    elif p.interpolation == "linear_amplitude":
+        curve_db = 20 * np.log10(np.maximum(np.interp(timeline, times, 10 ** (values / 20)), 1e-9))
+    else:
+        curve_db = np.interp(timeline, times, values)
+    return (x * (10 ** (curve_db / 20))[:, None]).astype(np.float32)
+
+
+def align_audio(
+    reference: NDArray[np.floating], other: NDArray[np.floating], max_offset_s: float = 10.0
+) -> dict[str, float]:
+    """Offset of ``other`` relative to ``reference`` by cross-correlation (seconds).
+
+    Positive means ``other`` starts later and must be shifted left to align.
+    ``confidence`` is the peak's share of total correlation energy (0..1);
+    below ~0.3 the two recordings probably share no common sound.
+    """
+    from scipy import signal as _signal
+
+    ref = np.asarray(reference, np.float64)
+    oth = np.asarray(other, np.float64)
+    if ref.ndim > 1:
+        ref = ref.mean(axis=1)
+    if oth.ndim > 1:
+        oth = oth.mean(axis=1)
+    if not len(ref) or not len(oth):
+        raise ValueError("align_audio needs non-empty signals")
+    max_lag = min(int(max_offset_s * SR), len(ref) - 1, len(oth) - 1)
+    if max_lag < 1:
+        raise ValueError("signals are shorter than one sample of the search window")
+    corr = _signal.correlate(ref, oth, mode="full", method="fft")
+    centre = len(oth) - 1
+    window = corr[centre - max_lag : centre + max_lag + 1]
+    peak = int(np.argmax(np.abs(window)))
+    lag = peak - max_lag
+    # Normalized correlation: a peak near ||ref||*||oth|| (full overlap) is a
+    # confident match; unrelated noise peaks around 1/sqrt(N) of that.
+    norm = float(np.linalg.norm(ref) * np.linalg.norm(oth)) or 1.0
+    return {
+        "offset_s": -lag / SR,
+        "lag_samples": float(-lag),
+        "confidence": min(1.0, float(abs(window[peak]) / norm)),
+    }
+
+
 def _follow(level: NDArray[np.floating], attack_s: float, release_s: float, rate: float = SR) -> NDArray[np.float64]:
     """Asymmetric one-pole envelope follower, run on 1 ms block peaks so the Python loop stays short.
 

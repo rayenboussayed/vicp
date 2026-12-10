@@ -98,7 +98,8 @@ captions already real). New in this round: shared safety helpers
 | pad / freeze | REAL `ffmpeg_pad`, `ffmpeg_freeze` |
 | fit/silence/loudness/caption basics | REAL (pre-existing) |
 | insert/background/sequence/metadata/grid/waveform/sphere/stabilize/speedramp/loop/broll | NOT YET (next clusters) |
-| audio typed dynamics/EQ/gain-envelope, sync/drift, multicam | NOT YET |
+| audio typed dynamics/EQ/gain-envelope | REAL (`limiter`, `gate`, `envelope` effects; existing compressor/EQ/pass filters) |
+| sync/drift, multicam | PARTIAL: `audio_align` cross-correlation offset + confidence (drift/multicam cutting pending) |
 | delivery presets export (youtube/reels/tiktok/shorts/x/linkedin/facebook/h265/av1/prores/copy), proxy, platform `delivery_check` (spec table + safe zones in `core/delivery.py`) | REAL `ffmpeg_export`, `ffmpeg_proxy`, `delivery_check` |
 | color HDR→SDR/legalize, graphics/overlay brands, batch, doctor/contract, review report | PARTIAL/NOT YET |
 

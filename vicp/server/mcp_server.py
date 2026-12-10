@@ -862,6 +862,15 @@ def build_server(svc: Service) -> MCPServer:
         )
 
     @tool
+    async def audio_align(
+        session_id: SessionId, reference_asset: AssetName, other_asset: AssetName, max_offset_s: float = 10.0
+    ) -> dict[str, Any]:
+        """Offset (seconds) between two audio assets by cross-correlation, with confidence (sync/multicam)."""
+        return _jsonable(  # type: ignore[no-any-return]
+            await asyncio.to_thread(svc.audio_align, session_id, reference_asset, other_asset, max_offset_s)
+        )
+
+    @tool
     async def metadata_write(
         session_id: SessionId,
         asset: AssetName,

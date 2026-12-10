@@ -366,6 +366,11 @@ async def test_session_asset_finish_tools(svc: Service, media: dict[str, Path], 
         captions = await call(c, "captions_export", session_id=sid, words_asset="words.json", format="srt")
         assert captions["name"] == "words.srt"
 
+        # Same recording aligned with itself: zero offset, high confidence.
+        aligned = await call(c, "audio_align", session_id=sid, reference_asset="tone.wav", other_asset="tone.wav")
+        assert aligned["offset_s"] == pytest.approx(0.0, abs=0.001)
+        assert aligned["confidence"] > 0.3
+
 
 async def test_stock_tools(svc: Service, monkeypatch: pytest.MonkeyPatch) -> None:
     from vicp.core.stock_fetch import StockHit
