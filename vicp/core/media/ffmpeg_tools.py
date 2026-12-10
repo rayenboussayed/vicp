@@ -7,6 +7,7 @@ partial output on failure, and returns a probe summary of the written file.
 
 from __future__ import annotations
 
+import io
 import itertools
 import math
 import os
@@ -18,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from ..delivery import PLATFORMS, ExportPreset, get_preset, resolve_platform
 from . import ffmpeg, qc
@@ -1406,4 +1407,729 @@ def write_metadata(
         if meta_file is not None:
             meta_file.unlink(missing_ok=True)
     result["chapters_written"] = len(chapters or [])
+    return result
+
+
+# -------------------------------------------------------------------------------------- colour
+
+
+def _color_tag_args(pix_fmt: str = "yuv420p") -> list[str]:
+    """BT.709 output tags so players do not guess the matrix after a conversion."""
+    return [
+        "-pix_fmt",
+        pix_fmt,
+        # Explicit limited range: otherwise a full-range (yuvj) input's tag is
+        # inherited and legal 16..235 values are read back as full range.
+        "-color_range",
+        "tv",
+        "-colorspace",
+        "bt709",
+        "-color_primaries",
+        "bt709",
+        "-color_trc",
+        "bt709",
+    ]
+
+
+def tone_map_to_sdr(
+    input_path: str | Path,
+    output_path: str | Path,
+    *,
+    peak_nits: float = 100.0,
+    algorithm: Literal["hable", "mobius", "reinhard"] = "hable",
+    ffmpeg_bin: str | None = None,
+    ffprobe_bin: str | None = None,
+    overwrite: bool = False,
+    crf: int = 18,
+    preset: str = "veryfast",
+) -> dict[str, Any]:
+    """HDR10/HLG/Dolby Vision → SDR BT.709 tone mapping (zscale + tonemap).
+
+    HDR is detected from the source transfer tag (PQ or HLG). An SDR source
+    is not an error: the picture is left as it is and only re-tagged BT.709
+    (``hdr_detected`` is False in the result). The output is explicitly
+    tagged BT.709 either way.
+    """
+    if algorithm not in ("hable", "mobius", "reinhard"):
+        raise ValueError(f"unsupported tone-map algorithm: {algorithm!r}")
+    if peak_nits <= 0:
+        raise ValueError("peak_nits must be positive")
+    ff = _default_ffmpeg(ffmpeg_bin)
+    fp = _default_ffprobe(ffprobe_bin)
+    src, dest = Path(input_path), Path(output_path)
+    info = _media_info(fp, src)
+    raw_info = ffmpeg.probe(fp, src)
+    video: dict[str, Any] = next((s for s in raw_info.get("streams", []) if s.get("codec_type") == "video"), {})
+    hdr = str(video.get("color_transfer") or "") in {"smpte2084", "arib-std-b67"}
+    if hdr:
+        for needed in ("zscale", "tonemap"):
+            _require_filter(ff, needed)
+        chain = (
+            f"zscale=t=linear:npl={peak_nits:g},format=gbrpf32le,"
+            f"zscale=p=bt709,tonemap=tonemap={algorithm}:desat=0,"
+            "zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
+        )
+    else:
+        chain = "format=yuv420p"  # already SDR: only the tag rewrite below applies
+    args = [ff, "-y", "-v", "error", "-i", str(src), "-vf", chain, "-map", "0:v:0"]
+    if info.has_audio:
+        args += ["-map", "0:a:0", "-c:a", "copy"]
+    args += ["-c:v", "libx264", *ffmpeg.encoder_args("libx264", crf, preset), *_color_tag_args(), str(dest)]
+    result = _encode(fp, args, [src], dest, overwrite)
+    result["algorithm"] = algorithm
+    result["hdr_detected"] = hdr
+    return result
+
+
+def legalize_range(
+    input_path: str | Path,
+    output_path: str | Path,
+    *,
+    standard: Literal["bt709", "ebu-r103"] = "bt709",
+    ffmpeg_bin: str | None = None,
+    ffprobe_bin: str | None = None,
+    overwrite: bool = False,
+    crf: int = 18,
+    preset: str = "veryfast",
+) -> dict[str, Any]:
+    """Clamp to broadcast-legal levels after 4:2:0 conversion (BT.709 or EBU R103).
+
+    Both first honour the source range (``in_range=auto``: a full-range source
+    is scaled to limited, never merely clipped). ``bt709`` then clamps luma to
+    [16, 235] and chroma to [16, 240]; ``ebu-r103`` additionally clamps in RGB
+    space, because R103 defines legality on RGB (0..255) after the matrix.
+    The written file is measured afterwards and its levels reported - a lossy
+    encode can ring a few samples around a clamped edge back out.
+    """
+    if standard not in ("bt709", "ebu-r103"):
+        raise ValueError(f"unsupported standard: {standard!r}")
+    ff = _default_ffmpeg(ffmpeg_bin)
+    fp = _default_ffprobe(ffprobe_bin)
+    src, dest = Path(input_path), Path(output_path)
+    info = _media_info(fp, src)
+    chain = "scale=in_range=auto:out_range=tv"
+    if standard == "ebu-r103":
+        chain += ",format=rgb24,limiter=min=0:max=255,format=yuv420p"
+    else:
+        chain += ",lutyuv=y=clip(val\\,16\\,235):u=clip(val\\,16\\,240):v=clip(val\\,16\\,240)"
+    args = [ff, "-y", "-v", "error", "-i", str(src), "-vf", chain, "-map", "0:v:0"]
+    if info.has_audio:
+        args += ["-map", "0:a:0", "-c:a", "copy"]
+    args += ["-c:v", "libx264", *ffmpeg.encoder_args("libx264", crf, preset), *_color_tag_args(), str(dest)]
+    result = _encode(fp, args, [src], dest, overwrite)
+    result["levels"] = measure_levels(dest, ffmpeg_bin=ff, ffprobe_bin=fp)
+    result["standard"] = standard
+    return result
+
+
+def measure_levels(
+    input_path: str | Path, *, ffmpeg_bin: str | None = None, ffprobe_bin: str | None = None
+) -> dict[str, Any]:
+    """Min/max luma and chroma of a file (YUV limited-range scale) and how many samples are illegal."""
+    ff = _default_ffmpeg(ffmpeg_bin)
+    fp = _default_ffprobe(ffprobe_bin)
+    _media_info(fp, Path(input_path))  # fail early on unreadable/no-video inputs
+    out = ffmpeg.run(
+        [
+            ff,
+            "-v",
+            "info",
+            "-i",
+            str(input_path),
+            "-vf",
+            "signalstats,metadata=print:file=-",
+            "-f",
+            "null",
+            "-",
+        ]
+    )
+    text = out.stdout.decode(errors="replace") + out.stderr.decode(errors="replace")
+
+    def stat(name: str) -> float | None:
+        values = [float(v) for v in re.findall(rf"lavfi\.signalstats\.{name}=([\d.]+)", text)]
+        return max(values) if values else None
+
+    y_min, y_max = stat("YMIN"), stat("YMAX")
+    u_min, u_max = stat("UMIN"), stat("UMAX")
+    v_min, v_max = stat("VMIN"), stat("VMAX")
+    illegal = (
+        (y_min is not None and y_min < 16)
+        or (y_max is not None and y_max > 235)
+        or (u_min is not None and u_min < 16)
+        or (u_max is not None and u_max > 240)
+        or (v_min is not None and v_min < 16)
+        or (v_max is not None and v_max > 240)
+    )
+    return {"y": [y_min, y_max], "u": [u_min, u_max], "v": [v_min, v_max], "has_illegal_samples": illegal}
+
+
+def apply_grade(
+    input_path: str | Path,
+    output_path: str | Path,
+    *,
+    exposure: float = 0.0,
+    contrast: float = 1.0,
+    saturation: float = 1.0,
+    gamma: float = 1.0,
+    brightness: float = 0.0,
+    lut_path: str | None = None,
+    ffmpeg_bin: str | None = None,
+    ffprobe_bin: str | None = None,
+    overwrite: bool = False,
+    crf: int = 18,
+    preset: str = "veryfast",
+) -> dict[str, Any]:
+    """Typed primary correction (exposure/contrast/saturation/gamma/brightness) plus an optional .cube LUT."""
+    if contrast <= 0 or saturation < 0 or gamma <= 0:
+        raise ValueError("contrast and gamma must be positive; saturation must be >= 0")
+    if lut_path is not None and not Path(lut_path).is_file():
+        raise ValueError(f"lut not found: {lut_path}")
+    ff = _default_ffmpeg(ffmpeg_bin)
+    fp = _default_ffprobe(ffprobe_bin)
+    src, dest = Path(input_path), Path(output_path)
+    info = _media_info(fp, src)
+    # eq works in 0..1-ish terms: contrast/saturation are multipliers, gamma>1 lifts mids.
+    chain = f"eq=contrast={contrast:g}:saturation={saturation:g}:gamma={gamma:g}:brightness={brightness:g}"
+    if exposure:
+        chain += f",exposure=exposure={exposure:g}"
+    if lut_path is not None:
+        chain += f",lut3d='{Path(lut_path).resolve()}'"
+    args = [ff, "-y", "-v", "error", "-i", str(src), "-vf", chain, "-map", "0:v:0"]
+    if info.has_audio:
+        args += ["-map", "0:a:0", "-c:a", "copy"]
+    args += ["-c:v", "libx264", *ffmpeg.encoder_args("libx264", crf, preset), *_color_tag_args(), str(dest)]
+    result = _encode(fp, args, [src], dest, overwrite)
+    result["grade"] = {
+        "exposure": exposure,
+        "contrast": contrast,
+        "saturation": saturation,
+        "gamma": gamma,
+        "brightness": brightness,
+        "lut": lut_path,
+    }
+    return result
+
+
+# -------------------------------------------------------------------------------------- inspection sheets
+
+
+def _hex_to_rgb(value: str) -> tuple[int, int, int]:
+    text = value.strip().lower().removeprefix("0x").removeprefix("#")
+    if len(text) != 6 or any(ch not in "0123456789abcdef" for ch in text):
+        raise ValueError(f"invalid colour {value!r}: use #RRGGBB")
+    return int(text[0:2], 16), int(text[2:4], 16), int(text[4:6], 16)
+
+
+def _frame_image(ff: str, path: Path, t: float, width: int) -> Image.Image:
+    png = ffmpeg.frame_png(ff, path, max(0.0, t), width)
+    return Image.open(io.BytesIO(png)).convert("RGB")
+
+
+def look_frames(
+    input_path: str | Path,
+    output_path: str | Path,
+    *,
+    times: Sequence[float] | None = None,
+    cols: int = 4,
+    rows: int = 3,
+    tile_w: int = 320,
+    compare_path: str | Path | None = None,
+    ffmpeg_bin: str | None = None,
+    ffprobe_bin: str | None = None,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """Contact sheet of evenly spaced (or given) times as a PNG; optional side-by-side comparison.
+
+    With ``compare_path`` each tile shows the input on the left and the other file at the same
+    time on the right, which is how a before/after edit is inspected.
+    """
+    ff = _default_ffmpeg(ffmpeg_bin)
+    fp = _default_ffprobe(ffprobe_bin)
+    src, dest = Path(input_path), Path(output_path)
+    if cols < 1 or rows < 1 or tile_w < 16:
+        raise ValueError("cols, rows and tile_w must be positive (tile_w >= 16)")
+    info = _media_info(fp, src)
+    other = Path(compare_path) if compare_path is not None else None
+    if other is not None:
+        _media_info(fp, other)  # fail early on an unreadable comparison file
+    slots = cols * rows
+    chosen = list(times) if times is not None else [info.duration_s * (i + 0.5) / slots for i in range(slots)]
+    if not chosen or len(chosen) > slots:
+        raise ValueError(f"times must hold 1..{slots} entries for a {cols}x{rows} sheet")
+    if any(t < 0 for t in chosen):
+        raise ValueError("times must be non-negative")
+    ffmpeg.guard_output([src, *([other] if other is not None else [])], dest, overwrite)
+    first = _frame_image(ff, src, chosen[0], tile_w)
+    tile_h = round(first.height * tile_w / first.width / 2) * 2 or 2
+    gap = 4
+    sheet_w = cols * (tile_w + gap)
+    sheet_h = rows * (tile_h + gap)
+    sheet = Image.new("RGB", (sheet_w, sheet_h), (0, 0, 0))
+    draw = ImageDraw.Draw(sheet)
+    for index, t in enumerate(chosen):
+        left = _frame_image(ff, src, t, tile_w)
+        if other is not None:
+            right = _frame_image(ff, other, t, tile_w // 2)
+            tile = Image.new("RGB", (tile_w, tile_h), (0, 0, 0))
+            tile.paste(left.resize((tile_w // 2, tile_h)), (0, 0))
+            tile.paste(right.resize((tile_w // 2, tile_h)), (tile_w // 2, 0))
+        else:
+            tile = left.resize((tile_w, tile_h))
+        x, y = (index % cols) * (tile_w + gap), (index // cols) * (tile_h + gap)
+        sheet.paste(tile, (x, y))
+        draw.rectangle((x, y, x + 92, y + 14), fill=(0, 0, 0))
+        draw.text((x + 3, y + 1), f"t={t:.2f}s", fill=(255, 230, 0))
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    sheet.save(dest, "PNG")
+    return {"ok": True, "path": str(dest), "tiles": len(chosen), "grid": [cols, rows], "compared": other is not None}
+
+
+def grid_composite(
+    inputs: Sequence[str | Path],
+    output_path: str | Path,
+    *,
+    cols: int = 2,
+    cell_w: int = 480,
+    cell_h: int = 270,
+    label: bool = True,
+    ffmpeg_bin: str | None = None,
+    ffprobe_bin: str | None = None,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """Composite one frame of each input into a labelled cols x rows grid (PNG)."""
+    ff = _default_ffmpeg(ffmpeg_bin)
+    fp = _default_ffprobe(ffprobe_bin)
+    sources = [Path(p) for p in inputs]
+    dest = Path(output_path)
+    if not sources:
+        raise ValueError("grid_composite needs at least one input")
+    for source in sources:
+        _media_info(fp, source)  # fail early on unreadable inputs, naming the file
+    if cols < 1 or cell_w < 16 or cell_h < 16:
+        raise ValueError("cols, cell_w and cell_h must be positive (>= 16 px cells)")
+    rows = math.ceil(len(sources) / cols)
+    ffmpeg.guard_output(sources, dest, overwrite)
+    sheet = Image.new("RGB", (cols * cell_w, rows * cell_h), (0, 0, 0))
+    draw = ImageDraw.Draw(sheet)
+    for index, source in enumerate(sources):
+        tile = _frame_image(ff, source, 0.0, cell_w)
+        tile.thumbnail((cell_w, cell_h))
+        cell = Image.new("RGB", (cell_w, cell_h), (0, 0, 0))
+        cell.paste(tile, ((cell_w - tile.width) // 2, (cell_h - tile.height) // 2))
+        x, y = (index % cols) * cell_w, (index // cols) * cell_h
+        sheet.paste(cell, (x, y))
+        if label:
+            draw.rectangle((x, y, x + min(cell_w, 8 * len(source.name)), y + 14), fill=(0, 0, 0))
+            draw.text((x + 3, y + 1), source.name, fill=(255, 230, 0))
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    sheet.save(dest, "PNG")
+    return {"ok": True, "path": str(dest), "grid": [cols, rows], "cells": len(sources)}
+
+
+# -------------------------------------------------------------------------------------- visual/audio extras
+
+
+def waveform_video(
+    input_path: str | Path,
+    output_path: str | Path,
+    *,
+    mode: Literal["waveform", "spectrum"] = "waveform",
+    width: int = 1280,
+    height: int = 720,
+    color: str = "#00ffcc",
+    background: str = "#101018",
+    at_s: float | None = None,
+    window_s: float = 5.0,
+    fps: float = 25.0,
+    ffmpeg_bin: str | None = None,
+    ffprobe_bin: str | None = None,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """Render an audio (or a video's soundtrack) as a waveform/spectrum video.
+
+    ``at_s`` renders one PNG still of that ``window_s`` window instead of the
+    whole file (a cut-review thumbnail).
+    """
+    if mode not in ("waveform", "spectrum"):
+        raise ValueError(f"unsupported waveform mode: {mode!r}")
+    if width < 16 or height < 16 or width % 2 or height % 2:
+        raise ValueError("width and height must be even and >= 16")
+    if fps <= 0:
+        raise ValueError("fps must be positive")
+    if window_s <= 0:
+        raise ValueError("window_s must be positive")
+    if at_s is not None and at_s < 0:
+        raise ValueError("at_s must be non-negative")
+    ff = _default_ffmpeg(ffmpeg_bin)
+    fp = _default_ffprobe(ffprobe_bin)
+    src, dest = Path(input_path), Path(output_path)
+    if not ffmpeg.has_audio(fp, src):
+        raise ValueError(f"input has no audio stream: {src}")
+    wave_color, bg_color = _hex_to_rgb(color), _hex_to_rgb(background)
+    wave_hex = f"0x{wave_color[0]:02x}{wave_color[1]:02x}{wave_color[2]:02x}"
+    source = (
+        f"showwaves=s={width}x{height}:mode=cline:rate={fps:g}:colors={wave_hex}"
+        if mode == "waveform"
+        else f"showfreqs=s={width}x{height}:mode=bar:rate={fps:g}:colors={wave_hex}"
+    )
+    graph = (
+        f"color=c=0x{bg_color[0]:02x}{bg_color[1]:02x}{bg_color[2]:02x}:s={width}x{height}:r={fps:g}[bg];"
+        f"[0:a]{source}[wave];[bg][wave]overlay=shortest=1:format=rgb,format=yuv420p[vout]"
+    )
+    pre = ["-ss", f"{at_s:.6f}", "-t", f"{window_s:.6f}"] if at_s is not None else []
+    args = [ff, "-y", "-v", "error", *pre, "-i", str(src), "-filter_complex", graph, "-map", "[vout]"]
+    args += (
+        ["-frames:v", "1"]
+        if dest.suffix.lower() == ".png"
+        else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]
+    )
+    args += ["-an", str(dest)]
+    return _encode(fp, args, [src], dest, overwrite)
+
+
+def sphere_view(
+    input_path: str | Path,
+    output_path: str | Path,
+    *,
+    yaw: float = 0.0,
+    pitch: float = 0.0,
+    roll: float = 0.0,
+    h_fov: float = 90.0,
+    width: int | None = None,
+    height: int | None = None,
+    ffmpeg_bin: str | None = None,
+    ffprobe_bin: str | None = None,
+    overwrite: bool = False,
+    crf: int = 18,
+) -> dict[str, Any]:
+    """Extract a flat rectilinear viewport from a 360/equirectangular video (v360)."""
+    if not -180 <= yaw <= 180 or not -180 <= pitch <= 180:
+        raise ValueError("yaw and pitch must be within -180..180")
+    if not 0 < h_fov <= 360:
+        raise ValueError("h_fov must be within (0, 360]")
+    ff = _default_ffmpeg(ffmpeg_bin)
+    fp = _default_ffprobe(ffprobe_bin)
+    _require_filter(ff, "v360")
+    src, dest = Path(input_path), Path(output_path)
+    info = _media_info(fp, src)
+    out_w = width if width is not None else _even(info.width / 2)
+    out_h = height if height is not None else _even(info.height / 2)
+    if out_w < 2 or out_h < 2:
+        raise ValueError("width and height must be at least 2")
+    chain = (
+        f"v360=input=equirect:output=flat:yaw={yaw:g}:pitch={pitch:g}:roll={roll:g}:h_fov={h_fov:g}:w={out_w}:h={out_h}"
+    )
+    args = [ff, "-y", "-v", "error", "-i", str(src), "-vf", chain, "-map", "0:v:0"]
+    if info.has_audio:
+        args += ["-map", "0:a:0", "-c:a", "copy"]
+    args += ["-c:v", "libx264", *ffmpeg.encoder_args("libx264", crf, "veryfast"), str(dest)]
+    result = _encode(fp, args, [src], dest, overwrite)
+    result["view"] = {"yaw": yaw, "pitch": pitch, "h_fov": h_fov, "size": [out_w, out_h]}
+    return result
+
+
+def stabilize_video(
+    input_path: str | Path,
+    output_path: str | Path,
+    *,
+    shakiness: int = 5,
+    accuracy: int = 9,
+    smoothing: int = 10,
+    crop: Literal["black", "keep"] = "black",
+    ffmpeg_bin: str | None = None,
+    ffprobe_bin: str | None = None,
+    overwrite: bool = False,
+    crf: int = 18,
+) -> dict[str, Any]:
+    """Two-pass motion stabilisation (vidstabdetect → vidstabtransform)."""
+    if not 1 <= shakiness <= 10:
+        raise ValueError("shakiness must be within 1..10")
+    if not 1 <= accuracy <= 15:
+        raise ValueError("accuracy must be within 1..15")
+    if not 0 <= smoothing <= 1000:
+        raise ValueError("smoothing must be within 0..1000")
+    if crop not in ("black", "keep"):
+        raise ValueError(f"unsupported crop mode: {crop!r}")
+    ff = _default_ffmpeg(ffmpeg_bin)
+    fp = _default_ffprobe(ffprobe_bin)
+    _require_filter(ff, "vidstabdetect")
+    _require_filter(ff, "vidstabtransform")
+    src, dest = Path(input_path), Path(output_path)
+    info = _media_info(fp, src)
+    ffmpeg.guard_output([src], dest, overwrite)
+    fd, trf_name = tempfile.mkstemp(dir=src.parent, prefix=f".{src.stem}-", suffix=".trf")
+    os.close(fd)
+    trf = Path(trf_name)
+    try:
+        # Pass 1 analyses motion; pass 2 smooths the camera path and re-encodes.
+        ffmpeg.run(
+            [
+                ff,
+                "-y",
+                "-v",
+                "error",
+                "-i",
+                str(src),
+                "-vf",
+                f"vidstabdetect=shakiness={shakiness}:accuracy={accuracy}:result={trf}",
+                "-f",
+                "null",
+                "-",
+            ]
+        )
+        args = [
+            ff,
+            "-y",
+            "-v",
+            "error",
+            "-i",
+            str(src),
+            "-vf",
+            f"vidstabtransform=input={trf}:smoothing={smoothing}:crop={crop}",
+            "-map",
+            "0:v:0",
+        ]
+        if info.has_audio:
+            args += ["-map", "0:a:0", "-c:a", "copy"]
+        args += ["-c:v", "libx264", *ffmpeg.encoder_args("libx264", crf, "veryfast"), str(dest)]
+        result = _encode(fp, args, [src], dest, overwrite)
+    finally:
+        trf.unlink(missing_ok=True)
+    result["passes"] = 2
+    return result
+
+
+def _atempo_chain(factor: float) -> list[str]:
+    """atempo stages for an arbitrary rate (atempo accepts 0.5..2.0 per stage)."""
+    if factor <= 0:
+        raise ValueError("speed factor must be positive")
+    stages: list[str] = []
+    remaining = factor
+    while remaining > 2.0:
+        stages.append("atempo=2.0")
+        remaining /= 2.0
+    while remaining < 0.5:
+        stages.append("atempo=0.5")
+        remaining /= 0.5
+    stages.append(f"atempo={remaining:.6f}")
+    return stages
+
+
+def speed_ramp(
+    input_path: str | Path,
+    output_path: str | Path,
+    segments: Sequence[tuple[float, float, float]],
+    *,
+    ffmpeg_bin: str | None = None,
+    ffprobe_bin: str | None = None,
+    overwrite: bool = False,
+    crf: int = 18,
+) -> dict[str, Any]:
+    """Play each (start_s, end_s, factor) segment at its own constant speed and join them.
+
+    ``factor`` 2 plays twice as fast, 0.5 half speed; audio is tempo-matched
+    (pitch preserved) via staged atempo.
+    """
+    if not segments:
+        raise ValueError("speed_ramp needs at least one segment")
+    previous_end = 0.0
+    for start, end, factor in segments:
+        if start < 0 or end <= start:
+            raise ValueError(f"invalid segment ({start}, {end}): need 0 <= start < end")
+        if start < previous_end:
+            raise ValueError("segments must be sorted and non-overlapping")
+        if not 0.1 <= factor <= 10:
+            raise ValueError("speed factor must be within 0.1..10")
+        previous_end = end
+    ff = _default_ffmpeg(ffmpeg_bin)
+    fp = _default_ffprobe(ffprobe_bin)
+    src, dest = Path(input_path), Path(output_path)
+    info = _media_info(fp, src)
+    parts: list[str] = []
+    video_labels: list[str] = []
+    audio_labels: list[str] = []
+    for index, (start, end, factor) in enumerate(segments):
+        parts.append(f"[0:v]trim=start={start:.6f}:end={end:.6f},setpts=(PTS-STARTPTS)/{factor:g}[v{index}]")
+        video_labels.append(f"[v{index}]")
+        if info.has_audio:
+            tempo = ",".join(_atempo_chain(factor))
+            parts.append(f"[0:a]atrim=start={start:.6f}:end={end:.6f},asetpts=PTS-STARTPTS,{tempo}[a{index}]")
+            audio_labels.append(f"[a{index}]")
+    parts.append(f"{''.join(video_labels)}concat=n={len(segments)}:v=1:a=0[vout]")
+    if info.has_audio:
+        parts.append(f"{''.join(audio_labels)}concat=n={len(segments)}:v=0:a=1[aout]")
+    args = [ff, "-y", "-v", "error", "-i", str(src), "-filter_complex", ";".join(parts), "-map", "[vout]"]
+    if info.has_audio:
+        args += ["-map", "[aout]"]
+    args += ["-c:v", "libx264", *ffmpeg.encoder_args("libx264", crf, "veryfast"), str(dest)]
+    result = _encode(fp, args, [src], dest, overwrite)
+    result["segments"] = [list(segment) for segment in segments]
+    return result
+
+
+def loop_clip(
+    input_path: str | Path,
+    output_path: str | Path,
+    *,
+    times: int | None = None,
+    duration_s: float | None = None,
+    crossfade_s: float = 0.0,
+    boomerang: bool = False,
+    ffmpeg_bin: str | None = None,
+    ffprobe_bin: str | None = None,
+    overwrite: bool = False,
+    crf: int = 18,
+) -> dict[str, Any]:
+    """Repeat a clip ``times`` times or to ``duration_s``; optional crossfade or boomerang.
+
+    ``boomerang`` plays forward then backward (audio too), ignoring ``times``.
+    ``crossfade_s`` needs an explicit ``times`` (each seam shortens the result).
+    """
+    ff = _default_ffmpeg(ffmpeg_bin)
+    fp = _default_ffprobe(ffprobe_bin)
+    src, dest = Path(input_path), Path(output_path)
+    info = _media_info(fp, src)
+    if boomerang and (times is not None or duration_s is not None):
+        raise ValueError("boomerang takes no times/duration_s")
+    if not boomerang:
+        if (times is None) == (duration_s is None):
+            raise ValueError("pass exactly one of times and duration_s")
+        if times is not None and times < 1:
+            raise ValueError("times must be >= 1")
+        if duration_s is not None and duration_s <= 0:
+            raise ValueError("duration_s must be positive")
+        if crossfade_s < 0:
+            raise ValueError("crossfade_s must be non-negative")
+        if times is None:
+            assert duration_s is not None
+            if info.duration_s <= 0:
+                raise ValueError("cannot derive loop count from a zero-duration source")
+            times = max(1, math.ceil(duration_s / info.duration_s))
+        if crossfade_s > 0 and times < 2:
+            raise ValueError("crossfade needs times >= 2")
+        if crossfade_s >= info.duration_s:
+            raise ValueError("crossfade_s must be shorter than the clip")
+    total = info.duration_s * (times or 1) - crossfade_s * max(0, (times or 1) - 1)
+    # duration_s is a request for an exact length; times alone yields the full loop.
+    target = duration_s if duration_s is not None else total
+    if boomerang:
+        graph = "[0:v]split[a][b];[b]reverse[r];[a][r]concat=n=2:v=1:a=0[vout]"
+        if info.has_audio:
+            graph += ";[0:a]asplit[aa][ab];[ab]areverse[ar];[aa][ar]concat=n=2:v=0:a=1[aout]"
+    elif crossfade_s > 0:
+        assert times is not None
+        # xfade needs distinct inputs: loop the input N times instead of splitting one stream.
+        graph_parts: list[str] = []
+        for index in range(times):
+            # settb (not setpts): xfade needs a known constant frame rate, which
+            # setpts would reset to 1/0 (same trap as concat_media's fade path).
+            graph_parts.append(f"[{index}:v]settb=AVTB[v{index}]")
+            if info.has_audio:
+                graph_parts.append(f"[{index}:a]asetpts=PTS-STARTPTS[a{index}]")
+        current_v, current_a = "v0", "a0"
+        for index in range(1, times):
+            offset = index * (info.duration_s - crossfade_s)
+            graph_parts.append(
+                f"[{current_v}][v{index}]xfade=transition=fade:duration={crossfade_s:.6f}:offset={offset:.6f}[xv{index}]"
+            )
+            current_v = f"xv{index}"
+            if info.has_audio:
+                graph_parts.append(f"[{current_a}][a{index}]acrossfade=d={crossfade_s:.6f}[xa{index}]")
+                current_a = f"xa{index}"
+        graph = ";".join(graph_parts)
+    else:
+        graph = ""
+    if crossfade_s > 0:
+        assert times is not None
+        assert not boomerang
+        inputs = [item for _ in range(times) for item in ("-i", str(src))]
+        args = [ff, "-y", "-v", "error", *inputs, "-filter_complex", graph, "-map", f"[{current_v}]"]
+        if info.has_audio:
+            args += ["-map", f"[{current_a}]"]
+    else:
+        repeat = times or 1
+        args = [ff, "-y", "-v", "error", "-stream_loop", str(repeat - 1), "-i", str(src)]
+        if boomerang:
+            args = [ff, "-y", "-v", "error", "-i", str(src), "-filter_complex", graph, "-map", "[vout]"]
+            if info.has_audio:
+                args += ["-map", "[aout]"]
+        args += ["-t", f"{target:.6f}"] if not boomerang else []
+    args += ["-c:v", "libx264", *ffmpeg.encoder_args("libx264", crf, "veryfast"), str(dest)]
+    result = _encode(fp, args, [src], dest, overwrite)
+    result.update({"times": times, "boomerang": boomerang, "crossfade_s": crossfade_s})
+    return result
+
+
+def broll_insert(
+    main_path: str | Path,
+    broll_path: str | Path,
+    windows: Sequence[tuple[float, float]],
+    output_path: str | Path,
+    *,
+    ffmpeg_bin: str | None = None,
+    ffprobe_bin: str | None = None,
+    overwrite: bool = False,
+    crf: int = 18,
+) -> dict[str, Any]:
+    """Show a B-roll clip over the A-roll during each (start_s, end_s) window.
+
+    The A-roll keeps its length and audio; the B-roll is scaled to the A-roll
+    frame and loops underneath (it is visible only inside the windows).
+    """
+    if not windows:
+        raise ValueError("broll_insert needs at least one window")
+    previous_end = 0.0
+    for start, end in windows:
+        if start < 0 or end <= start:
+            raise ValueError(f"invalid window ({start}, {end}): need 0 <= start < end")
+        if start < previous_end:
+            raise ValueError("windows must be sorted and non-overlapping")
+        previous_end = end
+    ff = _default_ffmpeg(ffmpeg_bin)
+    fp = _default_ffprobe(ffprobe_bin)
+    main, broll, dest = Path(main_path), Path(broll_path), Path(output_path)
+    info = _media_info(fp, main)
+    broll_info = _media_info(fp, broll)
+    if windows[-1][1] > info.duration_s + 0.05:
+        raise ValueError(f"window end {windows[-1][1]:g}s exceeds the A-roll duration {info.duration_s:g}s")
+    # Finite looping: an endless -stream_loop -1 input never reaches EOF, so
+    # ffmpeg would never exit after the overlay windows close.
+    loops = max(0, math.ceil(windows[-1][1] / max(broll_info.duration_s, 1e-3)) - 1)
+    parts = [
+        f"[1:v]scale={info.width}:{info.height}:force_original_aspect_ratio=increase,"
+        f"crop={info.width}:{info.height},setsar=1[b0]"
+    ]
+    if len(windows) > 1:
+        labels = "".join(f"[bs{i}]" for i in range(len(windows)))
+        parts.append(f"[b0]split={len(windows)}{labels}")
+        broll_labels = [f"[bs{i}]" for i in range(len(windows))]
+    else:
+        broll_labels = ["[b0]"]
+    current = "[0:v]"
+    for index, (start, end) in enumerate(windows):
+        out_label = f"[o{index}]"
+        parts.append(f"{current}{broll_labels[index]}overlay=enable='between(t,{start:.6f},{end:.6f})'{out_label}")
+        current = out_label
+    parts.append(f"{current}null[vout]")
+    args = [
+        ff,
+        "-y",
+        "-v",
+        "error",
+        "-i",
+        str(main),
+        "-stream_loop",
+        str(loops),
+        "-i",
+        str(broll),
+        "-filter_complex",
+        ";".join(parts),
+        "-map",
+        "[vout]",
+    ]
+    if info.has_audio:
+        args += ["-map", "0:a:0", "-c:a", "copy"]
+    args += ["-c:v", "libx264", *ffmpeg.encoder_args("libx264", crf, "veryfast"), str(dest)]
+    result = _encode(fp, args, [main, broll], dest, overwrite)
+    result["windows"] = [list(window) for window in windows]
     return result

@@ -97,11 +97,14 @@ captions already real). New in this round: shared safety helpers
 | deinterlace / denoise / redact / straighten / reverse | REAL `ffmpeg_*` |
 | pad / freeze | REAL `ffmpeg_pad`, `ffmpeg_freeze` |
 | fit/silence/loudness/caption basics | REAL (pre-existing) |
-| insert/background/sequence/metadata/grid/waveform/sphere/stabilize/speedramp/loop/broll | NOT YET (next clusters) |
+| insert/background/sequence/metadata | REAL (`still_clip`, `background_clip`, `sequence_clip`, `metadata_write`) |
+| grid/waveform/sphere/stabilize/speedramp/loop/broll | REAL in `media/ffmpeg_tools.py` (`grid_composite`, `waveform_video`, `sphere_view`, `stabilize_video`, `speed_ramp`, `loop_clip`, `broll_insert`) |
+| look (contact sheet / compare) | REAL (`look_frames`, extends the existing contact sheet) |
 | audio typed dynamics/EQ/gain-envelope | REAL (`limiter`, `gate`, `envelope` effects; existing compressor/EQ/pass filters) |
 | sync/drift, multicam | PARTIAL: `audio_align` cross-correlation offset + confidence (drift/multicam cutting pending) |
 | delivery presets export (youtube/reels/tiktok/shorts/x/linkedin/facebook/h265/av1/prores/copy), proxy, platform `delivery_check` (spec table + safe zones in `core/delivery.py`) | REAL `ffmpeg_export`, `ffmpeg_proxy`, `delivery_check` |
-| color HDR→SDR/legalize, graphics/overlay brands, batch, doctor/contract, review report | PARTIAL/NOT YET |
+| color HDR→SDR tone mapping, legal-range clamp/measure, typed primary grade + LUT | REAL `tone_map`, `legalize`, `measure_levels`, `apply_grade` |
+| graphics/overlay brands, batch, doctor/contract, review report | NOT YET |
 
 ## Packaging
 

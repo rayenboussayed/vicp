@@ -300,11 +300,17 @@ async def test_session_asset_finish_tools(svc: Service, media: dict[str, Path], 
     # a fully silent file, and an empty track list).
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         sid = (await call(c, "session_create", title="finish"))["id"]
+
+        def asset_of(result: Any) -> str:
+            assert result["ok"] is True and result["sha256"]
+            return str(result["asset"])
+
         await call(c, "asset_import", session_id=sid, name="head.png", data_base64=b64(media["head"]))
         await call(c, "asset_import", session_id=sid, name="tone.wav", data_base64=b64(media["tone"]))
         await call(c, "asset_import", session_id=sid, name="clip.mp4", data_base64=b64(media["clip"]))
         await call(c, "asset_import", session_id=sid, name="silence.wav", data_base64=b64(media["silence"]))
         await call(c, "asset_import", session_id=sid, name="words.json", data_base64=b64(media["words"]))
+        await call(c, "asset_import", session_id=sid, name="silent.mp4", data_base64=b64(media["silent"]))
 
         graded = await call(
             c,
@@ -370,6 +376,75 @@ async def test_session_asset_finish_tools(svc: Service, media: dict[str, Path], 
         aligned = await call(c, "audio_align", session_id=sid, reference_asset="tone.wav", other_asset="tone.wav")
         assert aligned["offset_s"] == pytest.approx(0.0, abs=0.001)
         assert aligned["confidence"] > 0.3
+
+        levels = await call(c, "measure_levels", session_id=sid, asset="clip.mp4")
+        assert levels["y"][1] is not None and isinstance(levels["has_illegal_samples"], bool)
+        legal = await call(c, "legalize", session_id=sid, asset="clip.mp4", output="legal.mp4")
+        assert legal["ok"] is True and legal["standard"] == "bt709" and "levels" in legal
+        toned = await call(c, "tone_map", session_id=sid, asset="clip.mp4", output="toned.mp4")
+        assert toned["ok"] is True and toned["algorithm"] == "hable"
+        graded = await call(
+            c, "apply_grade", session_id=sid, asset="clip.mp4", output="graded.mp4", contrast=1.1, saturation=0.9
+        )
+        assert graded["ok"] is True and graded["grade"]["contrast"] == 1.1
+
+        assert (
+            asset_of(await call(c, "look_sheet", session_id=sid, asset="clip.mp4", output="sheet.png", cols=2, rows=1))
+            == "sheet.png"
+        )
+        assert (
+            asset_of(
+                await call(c, "grid_composite", session_id=sid, assets=["clip.mp4", "silent.mp4"], output="grid.png")
+            )
+            == "grid.png"
+        )
+        assert (
+            asset_of(
+                await call(c, "waveform", session_id=sid, asset="clip.mp4", output="wave.mp4", width=320, height=180)
+            )
+            == "wave.mp4"
+        )
+        assert (
+            asset_of(
+                await call(
+                    c, "waveform", session_id=sid, asset="clip.mp4", output="spec.png", mode="spectrum", at_s=0.2
+                )
+            )
+            == "spec.png"
+        )
+        assert (
+            asset_of(await call(c, "sphere_view", session_id=sid, asset="clip.mp4", output="sphere.mp4", yaw=20))
+            == "sphere.mp4"
+        )
+        assert (
+            asset_of(await call(c, "stabilize", session_id=sid, asset="clip.mp4", output="stable.mp4")) == "stable.mp4"
+        )
+        assert (
+            asset_of(
+                await call(
+                    c, "speed_ramp", session_id=sid, asset="clip.mp4", output="ramp.mp4", segments=[[0.0, 0.5, 2.0]]
+                )
+            )
+            == "ramp.mp4"
+        )
+        assert (
+            asset_of(await call(c, "loop_clip", session_id=sid, asset="clip.mp4", output="loop.mp4", times=2))
+            == "loop.mp4"
+        )
+        assert (
+            asset_of(
+                await call(
+                    c,
+                    "broll",
+                    session_id=sid,
+                    main_asset="clip.mp4",
+                    broll_asset="silent.mp4",
+                    windows=[[0.0, 0.3]],
+                    output="broll.mp4",
+                )
+            )
+            == "broll.mp4"
+        )
 
 
 async def test_stock_tools(svc: Service, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -613,6 +688,8 @@ async def test_ffmpeg_tools(svc: Service, media: dict[str, Path], tmp_path: Path
         assert tagged["ok"] is True and tagged["chapters_written"] == 2
 
         names = {a["name"] for a in unwrap(await call(c, "asset_list", session_id=sid))}
+        # Assets this test creates (the colour/delivery ones are asserted in
+        # test_session_asset_finish_tools, which owns its own session).
         assert {
             "cut.mp4",
             "joined.mp4",

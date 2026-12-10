@@ -862,6 +862,158 @@ def build_server(svc: Service) -> MCPServer:
         )
 
     @tool
+    async def tone_map(
+        session_id: SessionId,
+        asset: AssetName,
+        output: str,
+        algorithm: Literal["hable", "mobius", "reinhard"] = "hable",
+    ) -> dict[str, Any]:
+        """Tone-map an HDR asset to SDR BT.709 (zscale + tonemap) as a new asset."""
+        return _jsonable(await asyncio.to_thread(svc.tone_map, session_id, asset, output, algorithm))  # type: ignore[no-any-return]
+
+    @tool
+    async def legalize(
+        session_id: SessionId, asset: AssetName, output: str, standard: Literal["bt709", "ebu-r103"] = "bt709"
+    ) -> dict[str, Any]:
+        """Clamp an asset to broadcast-legal levels (BT.709 or EBU R103) as a new asset."""
+        return _jsonable(await asyncio.to_thread(svc.legalize, session_id, asset, output, standard))  # type: ignore[no-any-return]
+
+    @tool
+    async def measure_levels(session_id: SessionId, asset: AssetName) -> dict[str, Any]:
+        """Min/max luma and chroma of an asset, and whether any sample is outside legal range."""
+        return _jsonable(await asyncio.to_thread(svc.measure_levels, session_id, asset))  # type: ignore[no-any-return]
+
+    @tool
+    async def apply_grade(
+        session_id: SessionId,
+        asset: AssetName,
+        output: str,
+        exposure: float = 0.0,
+        contrast: float = 1.0,
+        saturation: float = 1.0,
+        gamma: float = 1.0,
+        brightness: float = 0.0,
+        lut_asset: AssetName | None = None,
+    ) -> dict[str, Any]:
+        """Primary colour correction (exposure/contrast/saturation/gamma/brightness) + optional .cube LUT."""
+        return _jsonable(  # type: ignore[no-any-return]
+            await asyncio.to_thread(
+                svc.apply_grade, session_id, asset, output, exposure, contrast, saturation, gamma, brightness, lut_asset
+            )
+        )
+
+    @tool
+    async def look_sheet(
+        session_id: SessionId,
+        asset: AssetName,
+        output: str,
+        times: list[float] | None = None,
+        cols: int = 4,
+        rows: int = 3,
+        tile_w: int = 320,
+        compare_asset: AssetName | None = None,
+    ) -> dict[str, Any]:
+        """Contact sheet PNG (optionally before/after against another asset)."""
+        return _jsonable(  # type: ignore[no-any-return]
+            await asyncio.to_thread(svc.look_sheet, session_id, asset, output, times, cols, rows, tile_w, compare_asset)
+        )
+
+    @tool
+    async def grid_composite(
+        session_id: SessionId,
+        assets: list[AssetName],
+        output: str,
+        cols: int = 2,
+        cell_w: int = 480,
+        cell_h: int = 270,
+    ) -> dict[str, Any]:
+        """Composite one frame of each asset into a labelled grid PNG."""
+        return _jsonable(  # type: ignore[no-any-return]
+            await asyncio.to_thread(svc.grid_composite, session_id, assets, output, cols, cell_w, cell_h)
+        )
+
+    @tool
+    async def waveform(
+        session_id: SessionId,
+        asset: AssetName,
+        output: str,
+        mode: Literal["waveform", "spectrum"] = "waveform",
+        width: int = 1280,
+        height: int = 720,
+        at_s: float | None = None,
+        window_s: float = 5.0,
+    ) -> dict[str, Any]:
+        """Waveform/spectrum video (or a PNG still at at_s) from an asset's audio."""
+        return _jsonable(  # type: ignore[no-any-return]
+            await asyncio.to_thread(svc.waveform, session_id, asset, output, mode, width, height, at_s, window_s)
+        )
+
+    @tool
+    async def sphere_view(
+        session_id: SessionId,
+        asset: AssetName,
+        output: str,
+        yaw: float = 0.0,
+        pitch: float = 0.0,
+        h_fov: float = 90.0,
+    ) -> dict[str, Any]:
+        """Flat rectilinear viewport from a 360/equirectangular video asset."""
+        return _jsonable(  # type: ignore[no-any-return]
+            await asyncio.to_thread(svc.sphere_view, session_id, asset, output, yaw, pitch, h_fov)
+        )
+
+    @tool
+    async def stabilize(
+        session_id: SessionId,
+        asset: AssetName,
+        output: str,
+        shakiness: int = 5,
+        accuracy: int = 9,
+        smoothing: int = 10,
+    ) -> dict[str, Any]:
+        """Two-pass motion stabilisation (vidstab) of a video asset."""
+        return _jsonable(  # type: ignore[no-any-return]
+            await asyncio.to_thread(svc.stabilize, session_id, asset, output, shakiness, accuracy, smoothing)
+        )
+
+    @tool
+    async def speed_ramp(
+        session_id: SessionId, asset: AssetName, output: str, segments: list[list[float]]
+    ) -> dict[str, Any]:
+        """Per-segment speed ramp: rows of [start_s, end_s, factor] (2 = faster, 0.5 = slower)."""
+        return _jsonable(  # type: ignore[no-any-return]
+            await asyncio.to_thread(svc.speed_ramp, session_id, asset, output, segments)
+        )
+
+    @tool
+    async def loop_clip(
+        session_id: SessionId,
+        asset: AssetName,
+        output: str,
+        times: int | None = None,
+        duration_s: float | None = None,
+        crossfade_s: float = 0.0,
+        boomerang: bool = False,
+    ) -> dict[str, Any]:
+        """Repeat an asset times or to duration_s; optional crossfade or boomerang."""
+        return _jsonable(  # type: ignore[no-any-return]
+            await asyncio.to_thread(svc.loop, session_id, asset, output, times, duration_s, crossfade_s, boomerang)
+        )
+
+    @tool
+    async def broll(
+        session_id: SessionId,
+        main_asset: AssetName,
+        broll_asset: AssetName,
+        windows: list[list[float]],
+        output: str,
+    ) -> dict[str, Any]:
+        """Show a B-roll asset over the A-roll during each [start_s, end_s] window."""
+        return _jsonable(  # type: ignore[no-any-return]
+            await asyncio.to_thread(svc.broll, session_id, main_asset, broll_asset, windows, output)
+        )
+
+    @tool
     async def audio_align(
         session_id: SessionId, reference_asset: AssetName, other_asset: AssetName, max_offset_s: float = 10.0
     ) -> dict[str, Any]:

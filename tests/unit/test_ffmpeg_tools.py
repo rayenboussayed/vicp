@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from PIL import Image
 
 import vicp.core.media.ffmpeg as ffmpeg_mod
 import vicp.core.media.ffmpeg_tools as tools
@@ -898,3 +899,384 @@ def test_filter_listing_failure_is_empty(monkeypatch: pytest.MonkeyPatch) -> Non
 
     monkeypatch.setattr(ffmpeg_mod.subprocess, "run", lambda *_a, **_k: _Failed())
     assert ffmpeg_mod.has_filter("/fake/ffmpeg-probe-fails", "xfade") is False
+
+
+# -------------------------------------------------------------------------------------- colour
+
+
+def _hdr_clip(path: Path) -> Path:
+    """A tiny HDR10 (PQ/BT.2020) clip generated from lavfi."""
+    ffmpeg_run(
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=64x36:rate=30:duration=1",
+        "-vf",
+        "format=yuv420p10le,zscale=tin=bt709:min=bt709:pin=bt709:t=smpte2084:m=bt2020nc:p=bt2020:r=full",
+        "-c:v",
+        "libx265",
+        "-x265-params",
+        "log-level=error",
+        "-color_trc",
+        "smpte2084",
+        "-colorspace",
+        "bt2020nc",
+        "-color_primaries",
+        "bt2020",
+        str(path),
+    )
+    return path
+
+
+def _identity_cube(path: Path) -> Path:
+    """A 2x2x2 identity .cube LUT for grade tests."""
+    lines = ["LUT_3D_SIZE 2"]
+    for b in (0.0, 1.0):
+        for g in (0.0, 1.0):
+            for r in (0.0, 1.0):
+                lines.append(f"{r:.6f} {g:.6f} {b:.6f}")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def test_tone_map_hdr_to_sdr(tmp_path: Path, media: dict[str, Path]) -> None:
+    hdr = _hdr_clip(tmp_path / "hdr.mp4")
+    out = tools.tone_map_to_sdr(hdr, tmp_path / "sdr.mp4", ffmpeg_bin=FF, ffprobe_bin=FP, preset="ultrafast")
+    assert out["ok"] is True and out["algorithm"] == "hable" and out["hdr_detected"] is True
+    # An SDR source is re-tagged, not an error.
+    sdr = tools.tone_map_to_sdr(media["clip"], tmp_path / "retag.mp4", ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert sdr["ok"] is True and sdr["hdr_detected"] is False
+    # bt709 is ffmpeg's default, so the tag may be omitted entirely - either way not HDR.
+    assert _video(tmp_path / "retag.mp4").get("color_transfer") in (None, "bt709")
+    video = _video(tmp_path / "sdr.mp4")
+    assert video["pix_fmt"] == "yuv420p"
+    assert video.get("color_transfer") == "bt709"
+    mobius = tools.tone_map_to_sdr(
+        hdr, tmp_path / "mob.mp4", algorithm="mobius", peak_nits=200, ffmpeg_bin=FF, ffprobe_bin=FP, preset="ultrafast"
+    )
+    assert mobius["ok"] is True
+    with pytest.raises(ValueError, match="unsupported tone-map"):
+        tools.tone_map_to_sdr(hdr, tmp_path / "x.mp4", algorithm="clip", ffmpeg_bin=FF, ffprobe_bin=FP)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="peak_nits"):
+        tools.tone_map_to_sdr(hdr, tmp_path / "x.mp4", peak_nits=0, ffmpeg_bin=FF, ffprobe_bin=FP)
+
+
+def test_measure_levels_and_legalize(tmp_path: Path, media: dict[str, Path]) -> None:
+    levels = tools.measure_levels(media["clip"], ffmpeg_bin=FF, ffprobe_bin=FP)
+    # testsrc2 is saturated, so even the fixture can have sub-16 luma: the
+    # measurement reports real extremes, it does not normalize them.
+    assert levels["y"][0] is not None and levels["y"][1] is not None
+    assert 0 <= levels["y"][0] <= levels["y"][1] <= 255
+    assert isinstance(levels["has_illegal_samples"], bool)
+
+    # A full-range source has samples outside limited range, so it is illegal.
+    full = tmp_path / "full.mp4"
+    ffmpeg_run(
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=64x36:rate=30:duration=1",
+        "-vf",
+        "format=yuvj420p",
+        "-color_range",
+        "pc",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuvj420p",
+        str(full),
+    )
+    assert tools.measure_levels(full, ffmpeg_bin=FF, ffprobe_bin=FP)["has_illegal_samples"] is True
+
+    for standard in ("bt709", "ebu-r103"):
+        # Lossless (crf=0) so the measured levels are the clamp itself: a
+        # lossy encode rings around clamped edges and can push samples back out.
+        out = tools.legalize_range(
+            full,
+            tmp_path / f"legal-{standard}.mp4",
+            standard=standard,
+            crf=0,
+            ffmpeg_bin=FF,
+            ffprobe_bin=FP,  # type: ignore[arg-type]
+        )
+        assert out["ok"] is True and out["standard"] == standard
+        assert out["levels"]["has_illegal_samples"] is False
+    with pytest.raises(ValueError, match="unsupported standard"):
+        tools.legalize_range(full, tmp_path / "x.mp4", standard="pal", ffmpeg_bin=FF, ffprobe_bin=FP)  # type: ignore[arg-type]
+
+    # A source with sound keeps its audio stream (copy) through legalization.
+    legal_audio = tools.legalize_range(media["clip"], tmp_path / "legal-audio.mp4", ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert legal_audio["ok"] is True and _has_audio(tmp_path / "legal-audio.mp4")
+
+
+def test_apply_grade_with_and_without_lut(tmp_path: Path, media: dict[str, Path]) -> None:
+    graded = tools.apply_grade(
+        media["clip"],
+        tmp_path / "graded.mp4",
+        contrast=1.2,
+        saturation=0.8,
+        gamma=1.1,
+        brightness=0.05,
+        exposure=0.3,
+        ffmpeg_bin=FF,
+        ffprobe_bin=FP,
+    )
+    assert graded["ok"] is True and graded["grade"]["contrast"] == 1.2
+    lut = _identity_cube(tmp_path / "identity.cube")
+    with_lut = tools.apply_grade(
+        media["clip"], tmp_path / "graded-lut.mp4", lut_path=str(lut), ffmpeg_bin=FF, ffprobe_bin=FP
+    )
+    assert with_lut["ok"] is True and with_lut["grade"]["lut"] == str(lut)
+    with pytest.raises(ValueError, match="positive"):
+        tools.apply_grade(media["clip"], tmp_path / "x.mp4", contrast=0, ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="lut not found"):
+        tools.apply_grade(
+            media["clip"], tmp_path / "x.mp4", lut_path=str(tmp_path / "nope.cube"), ffmpeg_bin=FF, ffprobe_bin=FP
+        )
+
+
+# -------------------------------------------------------------------------------------- cluster 5
+
+
+def test_look_frames_sheet_and_compare(tmp_path: Path, media: dict[str, Path]) -> None:
+    sheet = tools.look_frames(
+        media["clip"], tmp_path / "sheet.png", cols=2, rows=2, tile_w=160, ffmpeg_bin=FF, ffprobe_bin=FP
+    )
+    assert sheet["ok"] is True and sheet["tiles"] == 4 and sheet["compared"] is False
+    with Image.open(tmp_path / "sheet.png") as img:
+        assert img.size == (2 * (160 + 4), 2 * (90 + 4))  # tiles at source aspect, 4 px gaps
+    picked = tools.look_frames(
+        media["clip"], tmp_path / "picked.png", times=[0.0, 0.5], cols=2, rows=1, ffmpeg_bin=FF, ffprobe_bin=FP
+    )
+    assert picked["tiles"] == 2
+    compared = tools.look_frames(
+        media["clip"],
+        tmp_path / "cmp.png",
+        times=[0.2],
+        cols=2,
+        rows=1,
+        tile_w=160,
+        compare_path=media["silent"],
+        ffmpeg_bin=FF,
+        ffprobe_bin=FP,
+    )
+    assert compared["compared"] is True
+    with pytest.raises(ValueError, match=r"1\.\.2 entries"):
+        tools.look_frames(
+            media["clip"], tmp_path / "x.png", times=[0.1] * 5, cols=2, rows=1, ffmpeg_bin=FF, ffprobe_bin=FP
+        )
+    with pytest.raises(ValueError, match="non-negative"):
+        tools.look_frames(media["clip"], tmp_path / "x.png", times=[-1.0], ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="cols, rows and tile_w"):
+        tools.look_frames(media["clip"], tmp_path / "x.png", cols=0, ffmpeg_bin=FF, ffprobe_bin=FP)
+
+
+def test_grid_composite(tmp_path: Path, media: dict[str, Path]) -> None:
+    grid = tools.grid_composite(
+        [media["clip"], media["silent"], media["head"]],
+        tmp_path / "grid.png",
+        cols=2,
+        cell_w=160,
+        cell_h=90,
+        ffmpeg_bin=FF,
+        ffprobe_bin=FP,
+    )
+    assert grid["ok"] is True and grid["grid"] == [2, 2] and grid["cells"] == 3
+    with Image.open(tmp_path / "grid.png") as img:
+        assert img.size == (320, 180)
+    plain = tools.grid_composite([media["clip"]], tmp_path / "plain.png", label=False, ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert plain["grid"] == [2, 1]
+    with pytest.raises(ValueError, match="at least one input"):
+        tools.grid_composite([], tmp_path / "x.png", ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="cols, cell_w"):
+        tools.grid_composite([media["clip"]], tmp_path / "x.png", cell_w=8, ffmpeg_bin=FF, ffprobe_bin=FP)
+
+
+def test_waveform_video_and_spectrum_still(tmp_path: Path, media: dict[str, Path]) -> None:
+    video = tools.waveform_video(
+        media["tone"], tmp_path / "wave.mp4", width=320, height=180, ffmpeg_bin=FF, ffprobe_bin=FP
+    )
+    assert video["ok"] is True and (
+        _video(tmp_path / "wave.mp4")["width"],
+        _video(tmp_path / "wave.mp4")["height"],
+    ) == (320, 180)
+    still = tools.waveform_video(
+        media["clip"],
+        tmp_path / "spec.png",
+        mode="spectrum",
+        at_s=0.2,
+        window_s=0.5,
+        width=320,
+        height=180,
+        ffmpeg_bin=FF,
+        ffprobe_bin=FP,
+    )
+    assert still["ok"] is True and (tmp_path / "spec.png").is_file()
+    with pytest.raises(ValueError, match="no audio stream"):
+        tools.waveform_video(media["silent"], tmp_path / "x.mp4", ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="unsupported waveform mode"):
+        tools.waveform_video(media["tone"], tmp_path / "x.mp4", mode="bars", ffmpeg_bin=FF, ffprobe_bin=FP)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="even"):
+        tools.waveform_video(media["tone"], tmp_path / "x.mp4", width=321, ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="fps"):
+        tools.waveform_video(media["tone"], tmp_path / "x.mp4", fps=0, ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="window_s"):
+        tools.waveform_video(media["tone"], tmp_path / "x.mp4", window_s=0, ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="at_s"):
+        tools.waveform_video(media["tone"], tmp_path / "x.mp4", at_s=-1, ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="invalid colour"):
+        tools.waveform_video(media["tone"], tmp_path / "x.mp4", color="blue", ffmpeg_bin=FF, ffprobe_bin=FP)
+
+
+def test_sphere_view(tmp_path: Path, media: dict[str, Path]) -> None:
+    out = tools.sphere_view(
+        media["clip"], tmp_path / "sphere.mp4", yaw=30, pitch=10, h_fov=120, ffmpeg_bin=FF, ffprobe_bin=FP
+    )
+    assert out["ok"] is True and out["view"]["yaw"] == 30 and out["view"]["size"] == [80, 46]
+    tools.sphere_view(media["clip"], tmp_path / "exact.mp4", width=64, height=64, ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert (_video(tmp_path / "exact.mp4")["width"], _video(tmp_path / "exact.mp4")["height"]) == (64, 64)
+    with pytest.raises(ValueError, match="yaw and pitch"):
+        tools.sphere_view(media["clip"], tmp_path / "x.mp4", yaw=200, ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="h_fov"):
+        tools.sphere_view(media["clip"], tmp_path / "x.mp4", h_fov=0, ffmpeg_bin=FF, ffprobe_bin=FP)
+
+
+def test_stabilize_video(tmp_path: Path, media: dict[str, Path]) -> None:
+    out = tools.stabilize_video(media["clip"], tmp_path / "stable.mp4", ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert out["ok"] is True and out["passes"] == 2 and _has_audio(tmp_path / "stable.mp4")
+    assert not list(tmp_path.glob("*.trf"))  # transform file cleaned up
+    silent = tools.stabilize_video(
+        media["silent"], tmp_path / "stable-silent.mp4", crop="keep", ffmpeg_bin=FF, ffprobe_bin=FP
+    )
+    assert silent["ok"] is True and not _has_audio(tmp_path / "stable-silent.mp4")
+    with pytest.raises(ValueError, match="shakiness"):
+        tools.stabilize_video(media["clip"], tmp_path / "x.mp4", shakiness=0, ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="accuracy"):
+        tools.stabilize_video(media["clip"], tmp_path / "x.mp4", accuracy=99, ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="smoothing"):
+        tools.stabilize_video(media["clip"], tmp_path / "x.mp4", smoothing=-1, ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="crop mode"):
+        tools.stabilize_video(media["clip"], tmp_path / "x.mp4", crop="fill", ffmpeg_bin=FF, ffprobe_bin=FP)  # type: ignore[arg-type]
+
+
+def test_speed_ramp(tmp_path: Path, media: dict[str, Path]) -> None:
+    out = tools.speed_ramp(
+        media["clip"], tmp_path / "ramp.mp4", [(0.0, 0.5, 2.0), (0.5, 1.0, 0.5)], ffmpeg_bin=FF, ffprobe_bin=FP
+    )
+    assert out["ok"] is True and out["segments"] == [[0.0, 0.5, 2.0], [0.5, 1.0, 0.5]]
+    assert _duration(tmp_path / "ramp.mp4") == pytest.approx(0.25 + 1.0, abs=0.2)
+    assert _has_audio(tmp_path / "ramp.mp4")
+    slow = tools.speed_ramp(media["silent"], tmp_path / "slow.mp4", [(0.0, 1.0, 0.25)], ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert slow["ok"] is True and not _has_audio(tmp_path / "slow.mp4")
+    with pytest.raises(ValueError, match="at least one segment"):
+        tools.speed_ramp(media["clip"], tmp_path / "x.mp4", [], ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="invalid segment"):
+        tools.speed_ramp(media["clip"], tmp_path / "x.mp4", [(0.5, 0.5, 1.0)], ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="sorted"):
+        tools.speed_ramp(
+            media["clip"], tmp_path / "x.mp4", [(0.4, 0.8, 1.0), (0.2, 0.3, 1.0)], ffmpeg_bin=FF, ffprobe_bin=FP
+        )
+    with pytest.raises(ValueError, match="factor"):
+        tools.speed_ramp(media["clip"], tmp_path / "x.mp4", [(0.0, 0.5, 0.0)], ffmpeg_bin=FF, ffprobe_bin=FP)
+
+
+def test_loop_clip_modes(tmp_path: Path, media: dict[str, Path]) -> None:
+    trio = tools.loop_clip(media["clip"], tmp_path / "trio.mp4", times=3, ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert trio["ok"] is True and trio["times"] == 3
+    assert _duration(tmp_path / "trio.mp4") == pytest.approx(3.0, abs=0.3)
+    trimmed = tools.loop_clip(media["clip"], tmp_path / "trimmed.mp4", duration_s=2.5, ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert trimmed["times"] == 3 and _duration(tmp_path / "trimmed.mp4") == pytest.approx(2.5, abs=0.2)
+    cross = tools.loop_clip(
+        media["clip"], tmp_path / "cross.mp4", times=2, crossfade_s=0.2, ffmpeg_bin=FF, ffprobe_bin=FP
+    )
+    assert cross["ok"] is True and _duration(tmp_path / "cross.mp4") == pytest.approx(1.8, abs=0.2)
+    boom = tools.loop_clip(media["clip"], tmp_path / "boom.mp4", boomerang=True, ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert boom["boomerang"] is True and _duration(tmp_path / "boom.mp4") == pytest.approx(2.0, abs=0.3)
+    boom_silent = tools.loop_clip(
+        media["silent"], tmp_path / "boom-silent.mp4", boomerang=True, ffmpeg_bin=FF, ffprobe_bin=FP
+    )
+    assert boom_silent["ok"] is True and not _has_audio(tmp_path / "boom-silent.mp4")
+    with pytest.raises(ValueError, match="boomerang takes no"):
+        tools.loop_clip(media["clip"], tmp_path / "x.mp4", times=2, boomerang=True, ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="exactly one of"):
+        tools.loop_clip(media["clip"], tmp_path / "x.mp4", ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="times must be"):
+        tools.loop_clip(media["clip"], tmp_path / "x.mp4", times=0, ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="crossfade needs"):
+        tools.loop_clip(media["clip"], tmp_path / "x.mp4", times=1, crossfade_s=0.1, ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="shorter than the clip"):
+        tools.loop_clip(media["clip"], tmp_path / "x.mp4", times=2, crossfade_s=5.0, ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="crossfade_s must be non-negative"):
+        tools.loop_clip(media["clip"], tmp_path / "x.mp4", times=2, crossfade_s=-1.0, ffmpeg_bin=FF, ffprobe_bin=FP)
+
+
+def test_loop_clip_duration_from_zero_length_source(
+    tmp_path: Path, media: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = tools._media_info
+
+    def fake(fp: str, path: Path) -> tools.MediaInfo:
+        info = real(fp, path)
+        return tools.MediaInfo(info.width, info.height, info.fps, 0.0, info.has_audio)
+
+    monkeypatch.setattr(tools, "_media_info", fake)
+    with pytest.raises(ValueError, match="zero-duration"):
+        tools.loop_clip(media["clip"], tmp_path / "x.mp4", duration_s=2.0, ffmpeg_bin=FF, ffprobe_bin=FP)
+
+
+def test_broll_insert(tmp_path: Path, media: dict[str, Path]) -> None:
+    main = _make_clip(tmp_path / "main.mp4", seconds=2.0)
+    broll = _make_clip(tmp_path / "broll.mp4", seconds=0.5, size="80x45")
+    out = tools.broll_insert(
+        main, broll, [(0.2, 0.6), (1.0, 1.4)], tmp_path / "broll-out.mp4", ffmpeg_bin=FF, ffprobe_bin=FP
+    )
+    assert out["ok"] is True and out["windows"] == [[0.2, 0.6], [1.0, 1.4]]
+    assert _duration(tmp_path / "broll-out.mp4") == pytest.approx(2.0, abs=0.2)
+    single = tools.broll_insert(main, broll, [(0.0, 0.5)], tmp_path / "single.mp4", ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert single["ok"] is True
+    silent_main = tools.broll_insert(
+        media["silent"], media["clip"], [(0.0, 0.3)], tmp_path / "silent.mp4", ffmpeg_bin=FF, ffprobe_bin=FP
+    )
+    assert silent_main["ok"] is True and not _has_audio(tmp_path / "silent.mp4")
+    with pytest.raises(ValueError, match="at least one window"):
+        tools.broll_insert(main, broll, [], tmp_path / "x.mp4", ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="invalid window"):
+        tools.broll_insert(main, broll, [(0.5, 0.5)], tmp_path / "x.mp4", ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="sorted"):
+        tools.broll_insert(main, broll, [(0.6, 0.8), (0.2, 0.4)], tmp_path / "x.mp4", ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="exceeds the A-roll duration"):
+        tools.broll_insert(main, broll, [(1.5, 9.0)], tmp_path / "x.mp4", ffmpeg_bin=FF, ffprobe_bin=FP)
+
+
+def test_cluster5_remaining_branches(tmp_path: Path, media: dict[str, Path]) -> None:
+    # apply_grade on a silent source (no audio-map branch).
+    graded_silent = tools.apply_grade(media["silent"], tmp_path / "grade-silent.mp4", ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert graded_silent["ok"] is True and not _has_audio(tmp_path / "grade-silent.mp4")
+
+    # sphere_view: invalid size raises; a silent source skips the audio map.
+    with pytest.raises(ValueError, match="at least 2"):
+        tools.sphere_view(media["clip"], tmp_path / "x.mp4", width=1, height=2, ffmpeg_bin=FF, ffprobe_bin=FP)
+    sphere_silent = tools.sphere_view(media["silent"], tmp_path / "sphere-silent.mp4", ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert sphere_silent["ok"] is True and not _has_audio(tmp_path / "sphere-silent.mp4")
+
+    # atempo staging: its own guard, and both the >2x and <0.5x loops.
+    with pytest.raises(ValueError, match="speed factor must be positive"):
+        tools._atempo_chain(0.0)
+    assert tools._atempo_chain(4.0) == ["atempo=2.0", "atempo=2.000000"]
+    assert tools._atempo_chain(0.25) == ["atempo=0.5", "atempo=0.500000"]
+    ramped = tools.speed_ramp(
+        media["clip"],
+        tmp_path / "ramp-extreme.mp4",
+        [(0.0, 0.25, 4.0), (0.25, 1.0, 0.25)],
+        ffmpeg_bin=FF,
+        ffprobe_bin=FP,
+    )
+    assert ramped["ok"] is True and _has_audio(tmp_path / "ramp-extreme.mp4")
+
+    # loop: invalid duration and a crossfade without audio.
+    with pytest.raises(ValueError, match="duration_s must be positive"):
+        tools.loop_clip(media["clip"], tmp_path / "x.mp4", duration_s=0.0, ffmpeg_bin=FF, ffprobe_bin=FP)
+    cross_silent = tools.loop_clip(
+        media["silent"], tmp_path / "cross-silent.mp4", times=2, crossfade_s=0.2, ffmpeg_bin=FF, ffprobe_bin=FP
+    )
+    assert cross_silent["ok"] is True and not _has_audio(tmp_path / "cross-silent.mp4")

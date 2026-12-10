@@ -75,7 +75,8 @@ its inputs, result, error and duration) is stored per session in SQLite.
 | Render | `render` (parallel segments, GPU encoder when one really works, two-pass loudness to -14 LUFS; `draft=True` for half-size previews), `job_status`, `job_cancel` |
 | Audio | `tts` (coqui-tts, voice cloning with XTTS), `stt` (faster-whisper word timings), `sfx`, `audio_effects`, `audio_align` (cross-correlation sync offset), `captions_export` (SRT, VTT, ASS) |
 | 3D | `blender_render`: primitives, 3D text, glTF/OBJ/STL models, PBR materials, lights, keyframed look-at camera, HDRI; stills or animations |
-| ffmpeg file ops | `ffmpeg_cut`, `ffmpeg_concat` (normalize + crossfade), `ffmpeg_cropdetect`, `ffmpeg_deinterlace`, `ffmpeg_denoise`, `ffmpeg_redact`, `ffmpeg_straighten`, `ffmpeg_reverse`, `ffmpeg_pad`, `ffmpeg_freeze`, `ffmpeg_export` (delivery presets), `ffmpeg_proxy`, `delivery_check` (platform spec gates) |
+| ffmpeg file ops | `ffmpeg_cut`, `ffmpeg_concat` (normalize + crossfade), `ffmpeg_cropdetect`, `ffmpeg_deinterlace`, `ffmpeg_denoise`, `ffmpeg_redact`, `ffmpeg_straighten`, `ffmpeg_reverse`, `ffmpeg_pad`, `ffmpeg_freeze`, `ffmpeg_export` (delivery presets), `ffmpeg_proxy`, `delivery_check` (platform spec gates), `background_clip`, `still_clip`, `sequence_clip`, `metadata_write` |
+| Colour | `tone_map` (HDR10/HLG → SDR BT.709), `legalize` (BT.709 / EBU R103), `measure_levels`, `apply_grade` (exposure/contrast/saturation/gamma/brightness + optional `.cube` LUT) |
 | Checking | `inspect_frame`, `contact_sheet` (frame numbers burned in), `quality_check` (spec, length, A/V sync, loudness, true peak, black/freeze, flashes, pacing) |
 | Custom code | `function_create`, `function_list`, `function_get`, `function_delete`, `function_run` |
 | Server | `server_status`; prompt `explainer_video` |

@@ -1496,6 +1496,287 @@ class Service:
             ),
         )
 
+    def look_sheet(
+        self,
+        session_id: str,
+        asset: str,
+        output: str,
+        times: list[float] | None = None,
+        cols: int = 4,
+        rows: int = 3,
+        tile_w: int = 320,
+        compare_asset: str | None = None,
+    ) -> dict[str, Any]:
+        """Contact sheet (optionally before/after against another asset) saved as a PNG asset."""
+        from .media.ffmpeg_tools import look_frames
+
+        src = self.resolve(session_id, asset)
+        other = str(self.resolve(session_id, compare_asset)) if compare_asset else None
+        return self._ffmpeg_tool(
+            session_id,
+            output,
+            "png",
+            "look_sheet",
+            lambda dest: look_frames(
+                src,
+                dest,
+                times=times,
+                cols=cols,
+                rows=rows,
+                tile_w=tile_w,
+                compare_path=other,
+                ffmpeg_bin=self.settings.ffmpeg,
+                ffprobe_bin=self.settings.ffprobe,
+            ),
+        )
+
+    def grid_composite(
+        self, session_id: str, assets: list[str], output: str, cols: int = 2, cell_w: int = 480, cell_h: int = 270
+    ) -> dict[str, Any]:
+        """Composite one frame of each asset into a labelled grid PNG asset."""
+        from .media.ffmpeg_tools import grid_composite
+
+        sources = [self.resolve(session_id, asset) for asset in assets]
+        return self._ffmpeg_tool(
+            session_id,
+            output,
+            "png",
+            "grid_composite",
+            lambda dest: grid_composite(
+                sources,
+                dest,
+                cols=cols,
+                cell_w=cell_w,
+                cell_h=cell_h,
+                ffmpeg_bin=self.settings.ffmpeg,
+                ffprobe_bin=self.settings.ffprobe,
+            ),
+        )
+
+    def waveform(
+        self,
+        session_id: str,
+        asset: str,
+        output: str,
+        mode: Literal["waveform", "spectrum"] = "waveform",
+        width: int = 1280,
+        height: int = 720,
+        at_s: float | None = None,
+        window_s: float = 5.0,
+    ) -> dict[str, Any]:
+        """Waveform/spectrum video (or a PNG still at at_s) from an asset's audio."""
+        from .media.ffmpeg_tools import waveform_video
+
+        src = self.resolve(session_id, asset)
+        default_ext = "png" if at_s is not None else "mp4"
+        return self._ffmpeg_tool(
+            session_id,
+            output,
+            default_ext,
+            "waveform",
+            lambda dest: waveform_video(
+                src,
+                dest,
+                mode=mode,
+                width=width,
+                height=height,
+                at_s=at_s,
+                window_s=window_s,
+                ffmpeg_bin=self.settings.ffmpeg,
+                ffprobe_bin=self.settings.ffprobe,
+            ),
+        )
+
+    def sphere_view(
+        self, session_id: str, asset: str, output: str, yaw: float = 0.0, pitch: float = 0.0, h_fov: float = 90.0
+    ) -> dict[str, Any]:
+        """Flat rectilinear viewport from a 360 video asset."""
+        from .media.ffmpeg_tools import sphere_view
+
+        src = self.resolve(session_id, asset)
+        return self._ffmpeg_tool(
+            session_id,
+            output,
+            "mp4",
+            "sphere_view",
+            lambda dest: sphere_view(
+                src,
+                dest,
+                yaw=yaw,
+                pitch=pitch,
+                h_fov=h_fov,
+                ffmpeg_bin=self.settings.ffmpeg,
+                ffprobe_bin=self.settings.ffprobe,
+            ),
+        )
+
+    def stabilize(
+        self, session_id: str, asset: str, output: str, shakiness: int = 5, accuracy: int = 9, smoothing: int = 10
+    ) -> dict[str, Any]:
+        """Two-pass stabilisation of a video asset."""
+        from .media.ffmpeg_tools import stabilize_video
+
+        src = self.resolve(session_id, asset)
+        return self._ffmpeg_tool(
+            session_id,
+            output,
+            "mp4",
+            "stabilize",
+            lambda dest: stabilize_video(
+                src,
+                dest,
+                shakiness=shakiness,
+                accuracy=accuracy,
+                smoothing=smoothing,
+                ffmpeg_bin=self.settings.ffmpeg,
+                ffprobe_bin=self.settings.ffprobe,
+            ),
+        )
+
+    def speed_ramp(self, session_id: str, asset: str, output: str, segments: list[list[float]]) -> dict[str, Any]:
+        """Per-segment constant-speed ramp ([start_s, end_s, factor] rows)."""
+        from .media.ffmpeg_tools import speed_ramp
+
+        src = self.resolve(session_id, asset)
+        parsed = [(float(row[0]), float(row[1]), float(row[2])) for row in segments]
+        return self._ffmpeg_tool(
+            session_id,
+            output,
+            "mp4",
+            "speed_ramp",
+            lambda dest: speed_ramp(
+                src, dest, parsed, ffmpeg_bin=self.settings.ffmpeg, ffprobe_bin=self.settings.ffprobe
+            ),
+        )
+
+    def loop(
+        self,
+        session_id: str,
+        asset: str,
+        output: str,
+        times: int | None = None,
+        duration_s: float | None = None,
+        crossfade_s: float = 0.0,
+        boomerang: bool = False,
+    ) -> dict[str, Any]:
+        """Repeat an asset (times or duration), with optional crossfade or boomerang."""
+        from .media.ffmpeg_tools import loop_clip
+
+        src = self.resolve(session_id, asset)
+        return self._ffmpeg_tool(
+            session_id,
+            output,
+            "mp4",
+            "loop",
+            lambda dest: loop_clip(
+                src,
+                dest,
+                times=times,
+                duration_s=duration_s,
+                crossfade_s=crossfade_s,
+                boomerang=boomerang,
+                ffmpeg_bin=self.settings.ffmpeg,
+                ffprobe_bin=self.settings.ffprobe,
+            ),
+        )
+
+    def broll(
+        self, session_id: str, main_asset: str, broll_asset: str, windows: list[list[float]], output: str
+    ) -> dict[str, Any]:
+        """Show a B-roll asset over the A-roll during each window."""
+        from .media.ffmpeg_tools import broll_insert
+
+        main = self.resolve(session_id, main_asset)
+        broll = self.resolve(session_id, broll_asset)
+        parsed = [(float(row[0]), float(row[1])) for row in windows]
+        return self._ffmpeg_tool(
+            session_id,
+            output,
+            "mp4",
+            "broll",
+            lambda dest: broll_insert(
+                main, broll, parsed, dest, ffmpeg_bin=self.settings.ffmpeg, ffprobe_bin=self.settings.ffprobe
+            ),
+        )
+
+    def tone_map(
+        self, session_id: str, asset: str, output: str, algorithm: Literal["hable", "mobius", "reinhard"] = "hable"
+    ) -> dict[str, Any]:
+        """Tone-map an HDR asset to SDR BT.709 as a new session asset."""
+        from .media.ffmpeg_tools import tone_map_to_sdr
+
+        src = self.resolve(session_id, asset)
+        return self._ffmpeg_tool(
+            session_id,
+            output,
+            "mp4",
+            "tone_map",
+            lambda dest: tone_map_to_sdr(
+                src, dest, algorithm=algorithm, ffmpeg_bin=self.settings.ffmpeg, ffprobe_bin=self.settings.ffprobe
+            ),
+        )
+
+    def legalize(
+        self, session_id: str, asset: str, output: str, standard: Literal["bt709", "ebu-r103"] = "bt709"
+    ) -> dict[str, Any]:
+        """Clamp an asset to broadcast-legal levels as a new session asset."""
+        from .media.ffmpeg_tools import legalize_range
+
+        src = self.resolve(session_id, asset)
+        return self._ffmpeg_tool(
+            session_id,
+            output,
+            "mp4",
+            "legalize",
+            lambda dest: legalize_range(
+                src, dest, standard=standard, ffmpeg_bin=self.settings.ffmpeg, ffprobe_bin=self.settings.ffprobe
+            ),
+        )
+
+    def measure_levels(self, session_id: str, asset: str) -> dict[str, Any]:
+        """Min/max luma and chroma of an asset and whether any sample is out of legal range."""
+        from .media.ffmpeg_tools import measure_levels as measure
+
+        return measure(
+            self.resolve(session_id, asset), ffmpeg_bin=self.settings.ffmpeg, ffprobe_bin=self.settings.ffprobe
+        )
+
+    def apply_grade(
+        self,
+        session_id: str,
+        asset: str,
+        output: str,
+        exposure: float = 0.0,
+        contrast: float = 1.0,
+        saturation: float = 1.0,
+        gamma: float = 1.0,
+        brightness: float = 0.0,
+        lut_asset: str | None = None,
+    ) -> dict[str, Any]:
+        """Primary colour correction (plus an optional session .cube LUT) as a new session asset."""
+        from .media.ffmpeg_tools import apply_grade as grade
+
+        src = self.resolve(session_id, asset)
+        lut_path = str(self.resolve(session_id, lut_asset)) if lut_asset else None
+        return self._ffmpeg_tool(
+            session_id,
+            output,
+            "mp4",
+            "apply_grade",
+            lambda dest: grade(
+                src,
+                dest,
+                exposure=exposure,
+                contrast=contrast,
+                saturation=saturation,
+                gamma=gamma,
+                brightness=brightness,
+                lut_path=lut_path,
+                ffmpeg_bin=self.settings.ffmpeg,
+                ffprobe_bin=self.settings.ffprobe,
+            ),
+        )
+
     def audio_align(
         self, session_id: str, reference_asset: str, other_asset: str, max_offset_s: float = 10.0
     ) -> dict[str, Any]:
