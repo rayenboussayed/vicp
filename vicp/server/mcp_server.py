@@ -651,6 +651,112 @@ def build_server(svc: Service) -> MCPServer:
         return _jsonable(await asyncio.to_thread(svc.finish_audio_mix, session_id, video, tracks, output))  # type: ignore[no-any-return]
 
     @tool
+    async def ffmpeg_cut(
+        session_id: SessionId, asset: AssetName, ranges: list[list[float]], output: str
+    ) -> dict[str, Any]:
+        """Frame-accurate multi-range cut of a video asset; ranges are [start_s, end_s] pairs, saved as a new asset."""
+        return _jsonable(await asyncio.to_thread(svc.ffmpeg_cut, session_id, asset, ranges, output))  # type: ignore[no-any-return]
+
+    @tool
+    async def ffmpeg_concat(
+        session_id: SessionId,
+        assets: list[AssetName],
+        output: str,
+        transition: Literal["none", "fade"] = "none",
+        transition_duration_s: float = 0.5,
+        width: int | None = None,
+        height: int | None = None,
+        fps: float | None = None,
+    ) -> dict[str, Any]:
+        """Join video assets, normalizing size/fps/audio; optional fade crossfade between clips."""
+        return _jsonable(  # type: ignore[no-any-return]
+            await asyncio.to_thread(
+                svc.ffmpeg_concat, session_id, assets, output, transition, transition_duration_s, width, height, fps
+            )
+        )
+
+    @tool
+    async def ffmpeg_cropdetect(
+        session_id: SessionId,
+        asset: AssetName,
+        start_s: float = 0.0,
+        duration_s: float = 1.0,
+        black_threshold: int = 24,
+    ) -> dict[str, Any]:
+        """Measure black letterbox/pillarbox bars and return the crop rectangle that removes them."""
+        return _jsonable(  # type: ignore[no-any-return]
+            await asyncio.to_thread(svc.ffmpeg_cropdetect, session_id, asset, start_s, duration_s, black_threshold)
+        )
+
+    @tool
+    async def ffmpeg_deinterlace(
+        session_id: SessionId,
+        asset: AssetName,
+        output: str,
+        mode: Literal["frame", "field"] = "frame",
+        parity: Literal["auto", "tff", "bff", "0", "1"] | None = None,
+    ) -> dict[str, Any]:
+        """Deinterlace a video asset with yadif."""
+        return _jsonable(await asyncio.to_thread(svc.ffmpeg_deinterlace, session_id, asset, output, mode, parity))  # type: ignore[no-any-return]
+
+    @tool
+    async def ffmpeg_denoise(
+        session_id: SessionId, asset: AssetName, output: str, strength: Literal["low", "medium", "high"] = "medium"
+    ) -> dict[str, Any]:
+        """Reduce video noise/grain (hqdn3d) at a named strength."""
+        return _jsonable(await asyncio.to_thread(svc.ffmpeg_denoise, session_id, asset, output, strength))  # type: ignore[no-any-return]
+
+    @tool
+    async def ffmpeg_redact(
+        session_id: SessionId,
+        asset: AssetName,
+        output: str,
+        x: int,
+        y: int,
+        width: int,
+        height: int,
+        mode: Literal["blur", "pixelate", "delogo"] = "blur",
+        pixel_size: int = 8,
+    ) -> dict[str, Any]:
+        """Blur, pixelate, or interpolate away an exact pixel rectangle for the whole clip."""
+        return _jsonable(  # type: ignore[no-any-return]
+            await asyncio.to_thread(svc.ffmpeg_redact, session_id, asset, output, x, y, width, height, mode, pixel_size)
+        )
+
+    @tool
+    async def ffmpeg_straighten(
+        session_id: SessionId, asset: AssetName, output: str, degrees: float, fit: Literal["crop", "pad"] = "crop"
+    ) -> dict[str, Any]:
+        """Rotate by an arbitrary angle for horizon correction (crop to frame, or pad)."""
+        return _jsonable(await asyncio.to_thread(svc.ffmpeg_straighten, session_id, asset, output, degrees, fit))  # type: ignore[no-any-return]
+
+    @tool
+    async def ffmpeg_reverse(
+        session_id: SessionId, asset: AssetName, output: str, audio: bool = True
+    ) -> dict[str, Any]:
+        """Reverse playback of a video asset (and its audio unless audio=False)."""
+        return _jsonable(await asyncio.to_thread(svc.ffmpeg_reverse, session_id, asset, output, audio))  # type: ignore[no-any-return]
+
+    @tool
+    async def ffmpeg_pad(
+        session_id: SessionId, asset: AssetName, output: str, start_s: float = 0.0, end_s: float = 0.0
+    ) -> dict[str, Any]:
+        """Add black/silent padding at the start and/or end of a video asset."""
+        return _jsonable(await asyncio.to_thread(svc.ffmpeg_pad, session_id, asset, output, start_s, end_s))  # type: ignore[no-any-return]
+
+    @tool
+    async def ffmpeg_freeze(
+        session_id: SessionId,
+        asset: AssetName,
+        output: str,
+        at_s: float = 0.0,
+        hold_s: float = 1.0,
+        mode: Literal["insert", "extend"] = "insert",
+    ) -> dict[str, Any]:
+        """Hold one frame for hold_s seconds, inserted at at_s or extending the last frame."""
+        return _jsonable(await asyncio.to_thread(svc.ffmpeg_freeze, session_id, asset, output, at_s, hold_s, mode))  # type: ignore[no-any-return]
+
+    @tool
     async def analysis_scenes(path: str, threshold: float = 0.3) -> dict[str, Any]:
         """Detect scene boundaries in a video."""
         from ..core.scene_detect import detect_scenes

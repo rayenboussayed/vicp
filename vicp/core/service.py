@@ -1075,3 +1075,241 @@ class Service:
             return result
         saved = self.save_output(session_id, self.output_name(output, "mp4"), dest, {"source": "finish_audio_mix"})
         return {"ok": True, "asset": saved.name, "sha256": saved.sha256, **result}
+
+    # --- ffmpeg-skill operations (typed file ops over session assets) ---
+    def _ffmpeg_tool(
+        self,
+        session_id: str,
+        output: str,
+        default_ext: str,
+        source: str,
+        operation: Callable[[Path], dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Run a path-based ffmpeg operation into a temp file, then link it as a session asset."""
+        suffix = Path(output).suffix or f".{default_ext}"
+        self.settings.work_dir.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(dir=self.settings.work_dir, prefix="ffmpeg-tool-", suffix=suffix)
+        os.close(fd)
+        tmp = Path(tmp_name)
+        tmp.unlink()  # the operation's own guard_output owns creation from here
+        try:
+            result = operation(tmp)
+            saved = self.save_output(session_id, self.output_name(output, default_ext), tmp, {"source": source})
+            return {"ok": True, "asset": saved.name, "sha256": saved.sha256, **result}
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    def ffmpeg_cut(self, session_id: str, asset: str, ranges: list[list[float]], output: str) -> dict[str, Any]:
+        from .media.ffmpeg_tools import cut_ranges
+
+        src = self.resolve(session_id, asset)
+        kept = [(float(item[0]), float(item[1])) for item in ranges]
+        return self._ffmpeg_tool(
+            session_id,
+            output,
+            "mp4",
+            "ffmpeg_cut",
+            lambda dest: cut_ranges(
+                src, kept, dest, ffmpeg_bin=self.settings.ffmpeg, ffprobe_bin=self.settings.ffprobe
+            ),
+        )
+
+    def ffmpeg_concat(
+        self,
+        session_id: str,
+        assets: list[str],
+        output: str,
+        transition: Literal["none", "fade"] = "none",
+        transition_duration_s: float = 0.5,
+        width: int | None = None,
+        height: int | None = None,
+        fps: float | None = None,
+    ) -> dict[str, Any]:
+        from .media.ffmpeg_tools import concat_media
+
+        sources = [self.resolve(session_id, asset) for asset in assets]
+        return self._ffmpeg_tool(
+            session_id,
+            output,
+            "mp4",
+            "ffmpeg_concat",
+            lambda dest: concat_media(
+                sources,
+                dest,
+                transition=transition,
+                transition_duration_s=transition_duration_s,
+                width=width,
+                height=height,
+                fps=fps,
+                ffmpeg_bin=self.settings.ffmpeg,
+                ffprobe_bin=self.settings.ffprobe,
+            ),
+        )
+
+    def ffmpeg_cropdetect(
+        self, session_id: str, asset: str, start_s: float = 0.0, duration_s: float = 1.0, black_threshold: int = 24
+    ) -> dict[str, Any]:
+        from .media.ffmpeg_tools import cropdetect
+
+        return cropdetect(
+            self.resolve(session_id, asset),
+            start_s=start_s,
+            duration_s=duration_s,
+            black_threshold=black_threshold,
+            ffmpeg_bin=self.settings.ffmpeg,
+            ffprobe_bin=self.settings.ffprobe,
+        )
+
+    def ffmpeg_deinterlace(
+        self,
+        session_id: str,
+        asset: str,
+        output: str,
+        mode: Literal["frame", "field"] = "frame",
+        parity: Literal["auto", "tff", "bff", "0", "1"] | None = None,
+    ) -> dict[str, Any]:
+        from .media.ffmpeg_tools import deinterlace
+
+        src = self.resolve(session_id, asset)
+        return self._ffmpeg_tool(
+            session_id,
+            output,
+            "mp4",
+            "ffmpeg_deinterlace",
+            lambda dest: deinterlace(
+                src, dest, mode=mode, parity=parity, ffmpeg_bin=self.settings.ffmpeg, ffprobe_bin=self.settings.ffprobe
+            ),
+        )
+
+    def ffmpeg_denoise(
+        self,
+        session_id: str,
+        asset: str,
+        output: str,
+        strength: Literal["low", "medium", "high"] = "medium",
+    ) -> dict[str, Any]:
+        from .media.ffmpeg_tools import denoise_video
+
+        src = self.resolve(session_id, asset)
+        return self._ffmpeg_tool(
+            session_id,
+            output,
+            "mp4",
+            "ffmpeg_denoise",
+            lambda dest: denoise_video(
+                src, dest, strength=strength, ffmpeg_bin=self.settings.ffmpeg, ffprobe_bin=self.settings.ffprobe
+            ),
+        )
+
+    def ffmpeg_redact(
+        self,
+        session_id: str,
+        asset: str,
+        output: str,
+        x: int,
+        y: int,
+        width: int,
+        height: int,
+        mode: Literal["blur", "pixelate", "delogo"] = "blur",
+        pixel_size: int = 8,
+    ) -> dict[str, Any]:
+        from .media.ffmpeg_tools import redact_rect
+
+        src = self.resolve(session_id, asset)
+        return self._ffmpeg_tool(
+            session_id,
+            output,
+            "mp4",
+            "ffmpeg_redact",
+            lambda dest: redact_rect(
+                src,
+                dest,
+                x=x,
+                y=y,
+                width=width,
+                height=height,
+                mode=mode,
+                pixel_size=pixel_size,
+                ffmpeg_bin=self.settings.ffmpeg,
+                ffprobe_bin=self.settings.ffprobe,
+            ),
+        )
+
+    def ffmpeg_straighten(
+        self, session_id: str, asset: str, output: str, degrees: float, fit: Literal["crop", "pad"] = "crop"
+    ) -> dict[str, Any]:
+        from .media.ffmpeg_tools import straighten
+
+        src = self.resolve(session_id, asset)
+        return self._ffmpeg_tool(
+            session_id,
+            output,
+            "mp4",
+            "ffmpeg_straighten",
+            lambda dest: straighten(
+                src, dest, degrees, fit=fit, ffmpeg_bin=self.settings.ffmpeg, ffprobe_bin=self.settings.ffprobe
+            ),
+        )
+
+    def ffmpeg_reverse(self, session_id: str, asset: str, output: str, audio: bool = True) -> dict[str, Any]:
+        from .media.ffmpeg_tools import reverse_media
+
+        src = self.resolve(session_id, asset)
+        return self._ffmpeg_tool(
+            session_id,
+            output,
+            "mp4",
+            "ffmpeg_reverse",
+            lambda dest: reverse_media(
+                src, dest, audio=audio, ffmpeg_bin=self.settings.ffmpeg, ffprobe_bin=self.settings.ffprobe
+            ),
+        )
+
+    def ffmpeg_pad(
+        self, session_id: str, asset: str, output: str, start_s: float = 0.0, end_s: float = 0.0
+    ) -> dict[str, Any]:
+        from .media.ffmpeg_tools import pad_timeline
+
+        src = self.resolve(session_id, asset)
+        return self._ffmpeg_tool(
+            session_id,
+            output,
+            "mp4",
+            "ffmpeg_pad",
+            lambda dest: pad_timeline(
+                src,
+                dest,
+                start_s=start_s,
+                end_s=end_s,
+                ffmpeg_bin=self.settings.ffmpeg,
+                ffprobe_bin=self.settings.ffprobe,
+            ),
+        )
+
+    def ffmpeg_freeze(
+        self,
+        session_id: str,
+        asset: str,
+        output: str,
+        at_s: float = 0.0,
+        hold_s: float = 1.0,
+        mode: Literal["insert", "extend"] = "insert",
+    ) -> dict[str, Any]:
+        from .media.ffmpeg_tools import freeze_frame
+
+        src = self.resolve(session_id, asset)
+        return self._ffmpeg_tool(
+            session_id,
+            output,
+            "mp4",
+            "ffmpeg_freeze",
+            lambda dest: freeze_frame(
+                src,
+                dest,
+                at_s=at_s,
+                hold_s=hold_s,
+                mode=mode,
+                ffmpeg_bin=self.settings.ffmpeg,
+                ffprobe_bin=self.settings.ffprobe,
+            ),
+        )

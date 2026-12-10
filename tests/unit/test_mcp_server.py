@@ -25,9 +25,21 @@ async def call(c: Client, tool: str, **args: Any) -> Any:
 async def test_tools_end_to_end(svc: Service, media: dict[str, Path]) -> None:
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         names = {t.name for t in (await c.list_tools()).tools}
-        assert len(names) == 74
+        assert len(names) == 84
         assert {"render", "tts", "function_run", "catalog_get", "film_parse", "profile_list", "corpus_search"} <= names
         assert {"film_convert", "film_export", "nle_export", "text_segment"} <= names
+        assert {
+            "ffmpeg_cut",
+            "ffmpeg_concat",
+            "ffmpeg_cropdetect",
+            "ffmpeg_deinterlace",
+            "ffmpeg_denoise",
+            "ffmpeg_redact",
+            "ffmpeg_straighten",
+            "ffmpeg_reverse",
+            "ffmpeg_pad",
+            "ffmpeg_freeze",
+        } <= names
         sid = (await call(c, "session_create", title="demo"))["id"]
         assert (await call(c, "session_list"))["result"][0]["id"] == sid
         await call(c, "asset_import", session_id=sid, name="head.png", data_base64=b64(media["head"]))

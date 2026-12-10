@@ -9,7 +9,7 @@ from __future__ import annotations
 import importlib
 import importlib.util
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from PIL import Image
 
@@ -159,7 +159,7 @@ def remove_background(path: str, output: str | None = None, threshold: int = 230
             img.save(dest)
             return {"ok": True, "tool": "onnx-u2net", "path": str(dest)}
     # Simple luminance-based keying: make near-white pixels transparent
-    data = img.get_flattened_data()  # getdata() is deprecated in Pillow 13+
+    data = cast(list[tuple[int, int, int, int]], img.get_flattened_data())  # getdata() deprecated in Pillow 13+
     new_data: list[tuple[int, int, int, int]] = []
     for item in data:
         r, g, b, _a = item

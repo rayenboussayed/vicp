@@ -460,3 +460,80 @@ async def test_text_segment_tool(svc: Service) -> None:
         german = await call(c, "text_segment", text="Guten Morgen. Wie geht es?", language="de")
         german_list = german["result"] if isinstance(german, dict) and "result" in german else german
         assert list(german_list) == ["Guten Morgen.", "Wie geht es?"]
+
+
+async def test_ffmpeg_tools(svc: Service, media: dict[str, Path]) -> None:
+    async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
+        sid = (await call(c, "session_create", title="ffmpeg-tools"))["id"]
+        await call(c, "asset_import", session_id=sid, name="clip.mp4", data_base64=b64(media["clip"]))
+        await call(c, "asset_import", session_id=sid, name="silent.mp4", data_base64=b64(media["silent"]))
+
+        def asset_of(result: Any) -> str:
+            assert result["ok"] is True and result["sha256"]
+            return str(result["asset"])
+
+        # No suffix on the first output exercises the default-extension branch.
+        assert (
+            asset_of(await call(c, "ffmpeg_cut", session_id=sid, asset="clip.mp4", ranges=[[0.0, 0.5]], output="cut"))
+            == "cut.mp4"
+        )
+        assert (
+            asset_of(
+                await call(c, "ffmpeg_concat", session_id=sid, assets=["clip.mp4", "clip.mp4"], output="joined.mp4")
+            )
+            == "joined.mp4"
+        )
+        detected = await call(c, "ffmpeg_cropdetect", session_id=sid, asset="clip.mp4")
+        assert detected["width"] == 160 and detected["ffmpeg_crop"].startswith("crop=")
+        assert (
+            asset_of(await call(c, "ffmpeg_deinterlace", session_id=sid, asset="clip.mp4", output="de.mp4")) == "de.mp4"
+        )
+        assert asset_of(await call(c, "ffmpeg_denoise", session_id=sid, asset="clip.mp4", output="dn.mp4")) == "dn.mp4"
+        assert (
+            asset_of(
+                await call(
+                    c,
+                    "ffmpeg_redact",
+                    session_id=sid,
+                    asset="clip.mp4",
+                    output="red.mp4",
+                    x=10,
+                    y=10,
+                    width=40,
+                    height=30,
+                )
+            )
+            == "red.mp4"
+        )
+        assert (
+            asset_of(await call(c, "ffmpeg_straighten", session_id=sid, asset="clip.mp4", output="st.mp4", degrees=2.0))
+            == "st.mp4"
+        )
+        assert (
+            asset_of(await call(c, "ffmpeg_reverse", session_id=sid, asset="clip.mp4", output="rev.mp4")) == "rev.mp4"
+        )
+        assert (
+            asset_of(await call(c, "ffmpeg_pad", session_id=sid, asset="clip.mp4", output="pad.mp4", start_s=0.25))
+            == "pad.mp4"
+        )
+        assert (
+            asset_of(
+                await call(
+                    c, "ffmpeg_freeze", session_id=sid, asset="clip.mp4", output="frz.mp4", hold_s=0.25, mode="extend"
+                )
+            )
+            == "frz.mp4"
+        )
+
+        names = {a["name"] for a in unwrap(await call(c, "asset_list", session_id=sid))}
+        assert {
+            "cut.mp4",
+            "joined.mp4",
+            "de.mp4",
+            "dn.mp4",
+            "red.mp4",
+            "st.mp4",
+            "rev.mp4",
+            "pad.mp4",
+            "frz.mp4",
+        } <= names

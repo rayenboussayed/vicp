@@ -210,7 +210,7 @@ ignore_decorators = [
 extend_exclude = ["tests/perf", "tests/e2e", ".agents"]
 # Optional extras and dev tools are imported lazily or only in specific
 # environments; bmesh/mathutils ship inside the bpy wheel.
-per_rule_ignores = { DEP001 = ["bmesh", "mathutils", "open_clip", "thorvg_python", "opentimelineio", "otio_fcp_adapter", "scenedetect", "spandrel"], DEP002 = ["httpx", "pytest", "pytest-cov", "coverage", "ruff", "mypy", "vulture", "deptry", "import-linter", "faster-whisper", "coqui-tts", "six", "jinja2", "python-multipart", "opentelemetry-api", "accelerate", "sentencepiece", "safetensors", "onnxruntime", "huggingface-hub", "open-clip-torch", "scenedetect-headless", "thorvg-python", "OpenTimelineIO", "OpenTimelineIO-Plugins", "spandrel"], DEP003 = ["imageio-ffmpeg", "starlette"] }
+per_rule_ignores = { DEP001 = ["bmesh", "mathutils", "open_clip", "thorvg_python", "opentimelineio", "otio_fcp_adapter", "scenedetect", "spandrel"], DEP002 = ["httpx", "pytest", "pytest-cov", "coverage", "ruff", "mypy", "vulture", "deptry", "import-linter", "faster-whisper", "coqui-tts", "six", "jinja2", "python-multipart", "opentelemetry-api", "accelerate", "sentencepiece", "safetensors", "onnxruntime", "huggingface-hub", "open-clip-torch", "scenedetect-headless", "thorvg-python", "OpenTimelineIO", "OpenTimelineIO-Plugins", "spandrel", "pip-audit"], DEP003 = ["imageio-ffmpeg", "starlette"] }
 
 [tool.deptry.package_module_name_map]
 Pillow = "PIL"

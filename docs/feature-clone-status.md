@@ -81,6 +81,26 @@ compositor, render workers, and sandbox frame functions. `pip-audit` is now
 clean (dev extra); Pillow is `>=13,<14` (`getdata()` migrated to
 `get_flattened_data()`).
 
+## ffmpeg-skill (kajisho5, MIT, 41 tools)
+
+Mapped against vicp's existing surface (probe/QC/loudness/silence/reframe/
+captions already real). New in this round: shared safety helpers
+(`guard_output`, `probe_summary`, `has_filter` in `media/ffmpeg.py`) and
+`vicp/core/media/ffmpeg_tools.py`, exposed as session services + MCP tools:
+
+| ffmpeg-skill tool | vicp status |
+|---|---|
+| probe / look / check | REAL (existing `probe_summary`, contact sheets, `quality_check`) + platform delivery check still to add |
+| cut (accurate multi-range) | REAL `ffmpeg_cut` |
+| join (normalize, xfade/acrossfade, mixed-audio silence fill) | REAL `ffmpeg_concat` |
+| cropdetect | REAL `ffmpeg_cropdetect` |
+| deinterlace / denoise / redact / straighten / reverse | REAL `ffmpeg_*` |
+| pad / freeze | REAL `ffmpeg_pad`, `ffmpeg_freeze` |
+| fit/silence/loudness/caption basics | REAL (pre-existing) |
+| insert/background/sequence/metadata/grid/waveform/sphere/stabilize/speedramp/loop/broll | NOT YET (next clusters) |
+| audio typed dynamics/EQ/gain-envelope, sync/drift, multicam | NOT YET |
+| color HDR→SDR/legalize, graphics/overlay brands, export presets/proxy, batch, doctor/contract, review report | PARTIAL/NOT YET (profiles + QC exist; delivery matrix pending) |
+
 ## Packaging
 
 - `vicp/core/pipeline_defs/` ships inside the wheel (16 YAMLs verified in a

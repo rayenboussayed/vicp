@@ -388,6 +388,60 @@ class RawVideoWriter:
         self.close()
 
 
+def guard_output(sources: list[Path], dest: Path, overwrite: bool = False) -> None:
+    """Refuse to clobber an input or an existing output (ffmpeg-skill safety rule).
+
+    Every file-producing operation in ffmpeg_tools/picture_ops/audio_tools
+    runs this first: ``dest`` resolving to any source is always refused, and
+    an existing ``dest`` needs explicit ``overwrite=True`` consent.
+    """
+    resolved_dest = dest.resolve()
+    if any(resolved_dest == source.resolve() for source in sources):
+        raise ValueError(f"refusing to overwrite input file: {dest}")
+    if dest.exists() and not overwrite:
+        raise ValueError(f"output already exists (pass overwrite=True to replace): {dest}")
+
+
+def probe_summary(ffprobe: str, path: Path) -> dict[str, Any]:
+    """Compact probe of a written file for tool results (duration/size/fps/streams)."""
+    info = probe(ffprobe, path)
+    video = next((s for s in info.get("streams", []) if s.get("codec_type") == "video"), None)
+    summary: dict[str, Any] = {
+        "duration_s": round(float((info.get("format") or {}).get("duration", 0) or 0), 3),
+        "size_bytes": path.stat().st_size if path.exists() else 0,
+        "streams": [
+            {"index": s.get("index"), "kind": s.get("codec_type"), "codec": s.get("codec_name")}
+            for s in info.get("streams", [])
+        ],
+    }
+    if video is not None:
+        summary["width"] = video.get("width")
+        summary["height"] = video.get("height")
+        summary["fps"] = round(_fps_from_rate(str(video.get("avg_frame_rate") or "")), 3) or None
+    return summary
+
+
+_FILTER_LINE_RE = re.compile(r"^\s\S{3}\s+([A-Za-z0-9_]+)\s+")
+
+
+@functools.cache
+def _filter_names(ffmpeg: str) -> frozenset[str]:
+    try:
+        out = subprocess.run([ffmpeg, "-hide_banner", "-filters"], capture_output=True, text=True, check=False)
+    except OSError:
+        return frozenset()
+    if out.returncode:
+        return frozenset()
+    # Filter lines start with a 3-char flags field; legend lines ("T.. = ...")
+    # do not match because their second field is punctuation, not a name.
+    return frozenset(match.group(1) for line in out.stdout.splitlines() if (match := _FILTER_LINE_RE.match(line)))
+
+
+def has_filter(ffmpeg: str, name: str) -> bool:
+    """True when this ffmpeg build provides a named filter (capability probe)."""
+    return name in _filter_names(ffmpeg)
+
+
 def frame_png(ffmpeg: str, video: Path, t: float, width: int | None = None) -> bytes:
     scale = ["-vf", f"scale={width}:-2"] if width else []
     png = run(
