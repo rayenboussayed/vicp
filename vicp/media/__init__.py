@@ -13,8 +13,11 @@ _SUBMODULES = [
     "easing",
     "ffmpeg",
     "fx",
+    "lut",
     "qc",
     "registry",
+    "render",
+    "skia_canvas",
     "text",
     "transitions",
 ]

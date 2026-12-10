@@ -352,3 +352,65 @@ async def test_health_helpers_are_pure(svc: Service) -> None:
     assert service_mod.summarize_job_statuses([]) == {}
     engines = service_mod.engine_availability(svc.settings)
     assert set(engines) == {"faster_whisper", "coqui_tts", "torch", "pyo", "blender", "raqm", "ffmpeg"}
+
+
+async def test_save_output_honours_local_save_cap(svc: Service, tmp_path: Path) -> None:
+    session = svc.create_session("cap")
+    small = tmp_path / "small.png"
+    small.write_bytes(b"\x89PNG" + b"\x00" * 64)
+    # Default (local_save_max_mb=0): effectively uncapped, small file ingests fine.
+    asset = svc.save_output(session.id, "small.png", small, {})
+    assert asset.name == "small.png"
+    # Operator-set 1 MiB cap: a larger local render is refused, not ingested.
+    svc.settings.local_save_max_mb = 1
+    big = tmp_path / "big.png"
+    big.write_bytes(b"\x00" * (2 * 1024 * 1024))
+    with pytest.raises(ValueError, match="MiB limit"):
+        svc.save_output(session.id, "big.png", big, {})
+
+
+async def test_stock_download_confines_to_session(svc: Service, monkeypatch: pytest.MonkeyPatch) -> None:
+    session = svc.create_session("stock")
+    # Happy path with the network iterator replaced (SSRF/URL handling is
+    # covered in test_stock_fetch_ssrf): bytes land as a session upload asset.
+    monkeypatch.setattr(service_mod, "iter_download_chunks", lambda url, cap: iter([b"RIFF", b"data-bytes"]))
+    asset = svc.stock_download(session.id, "https://example.com/a.wav", "a.wav")
+    assert asset.name == "a.wav" and asset.meta["storage"] == "uploads" and asset.meta["source"] == "stock"
+    assert svc.resolve(session.id, "a.wav").read_bytes() == b"RIFFdata-bytes"
+    with pytest.raises(ValueError, match="max_bytes"):
+        svc.stock_download(session.id, "https://example.com/a.wav", "b.wav", max_bytes=0)
+    with pytest.raises(ValueError, match="invalid asset name"):
+        svc.stock_download(session.id, "https://example.com/a.wav", "../evil.wav")
+    with pytest.raises(NotFoundError):
+        svc.stock_download("no-such-session", "https://example.com/a.wav", "a.wav")
+
+
+async def test_film_convert_and_export_round_trip(svc: Service) -> None:
+    html = (
+        '<meta name="viewport" content="width=640, height=360"><section>'
+        '<video id="v" src="clip.mp4#t=1,3" at="0"></video>'
+        '<iframe id="t" title="Hello" at="0.5" dur="2"></iframe>'
+        "</section>"
+    )
+    tl = svc.film_convert(html)
+    assert tl.width == 640 and [layer.id for layer in tl.layers] == ["v", "t"]
+    session = svc.create_session("film")
+    # Text-only timeline saves without assets; export it back to film.html.
+    svc.save_timeline(session.id, "main", simple())
+    exported = svc.film_export(session.id, "main")
+    assert 'id="t"' in exported and "Hi" in exported
+
+
+async def test_nle_export_requires_extra_or_writes_xml(svc: Service) -> None:
+    import importlib.util
+
+    session = svc.create_session("nle")
+    svc.save_timeline(session.id, "main", simple())
+    if importlib.util.find_spec("opentimelineio") is None:
+        with pytest.raises(RuntimeError, match=r"vicp\[nle\]"):
+            svc.nle_export(session.id, "main")
+    else:
+        asset = svc.nle_export(session.id, "main")
+        assert asset.name == "timeline.xml"
+        body = svc.resolve(session.id, "timeline.xml").read_text(encoding="utf-8")
+        assert "<xmeml" in body

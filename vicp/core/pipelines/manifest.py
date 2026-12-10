@@ -7,6 +7,33 @@ from pathlib import Path
 
 import yaml  # type: ignore[import-untyped]
 
+# Manifests ship inside the package (vicp/core/pipeline_defs/) so they are
+# present in the built wheel and Docker image, not only in a source checkout.
+PIPELINE_DEFS_DIR: Path = Path(__file__).resolve().parent.parent / "pipeline_defs"
+
+
+def pipeline_defs_dir() -> Path:
+    """Directory holding the bundled pipeline manifest YAML files."""
+    return PIPELINE_DEFS_DIR
+
+
+def list_pipeline_names() -> list[str]:
+    """Sorted stems of the bundled pipeline manifests (empty if missing)."""
+    if not PIPELINE_DEFS_DIR.is_dir():
+        return []
+    return sorted(p.stem for p in PIPELINE_DEFS_DIR.glob("*.yaml"))
+
+
+def pipeline_manifest_path(name: str) -> Path:
+    """Path to a bundled manifest by stem, e.g. ``"polish"`` -> ``polish.yaml``.
+
+    Only a plain stem is accepted; path separators are rejected so callers
+    cannot escape the bundled directory.
+    """
+    if not name or "/" in name or "\\" in name or name in {".", ".."}:
+        raise ValueError(f"invalid pipeline name: {name!r}")
+    return PIPELINE_DEFS_DIR / f"{name}.yaml"
+
 
 @dataclass
 class Stage:

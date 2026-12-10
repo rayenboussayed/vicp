@@ -4,31 +4,33 @@ build-backend = "hatchling.build"
 
 [project]
 name = "vicp"
-version = "0.4.57"
+version = "0.4.58"
 description = "Battery-included MCP server that lets any AI agent edit, animate, voice and render videos."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12,<3.15"
 dependencies = [
     "mcp>=2.3.0,<2.4",
-    "moviepy>=2.2.1,<2.3",
-    # moviepy 2.2.1 declares pillow<12; raise this cap when moviepy does.
-    "pillow>=11.3.0,<11.4",
+    # No MoviePy: frame decode/encode go through direct ffmpeg pipes
+    # (media/ffmpeg.VideoFrameReader/RawVideoWriter), which also lifts the
+    # old moviepy-imposed pillow<12 cap (Pillow 13 fixes 2026 advisories).
+    "pillow>=13.0.0,<14",
     "imageio-ffmpeg>=0.8.2,<0.9",
     "numpy>=2.5.5,<2.6",
     "scipy>=1.18.1,<1.19",
     "pyo>=1.1.0,<1.2",
-    "fastapi>=0.165.1,<0.166",
-    "uvicorn>=0.55.0,<0.56",
+    "fastapi>=0.166.0,<0.167",
+    "uvicorn>=0.55.0,<0.57",
     "jinja2>=3.1.6,<3.2",
     "python-multipart>=0.0.34,<0.1",
     "pydantic>=2.14.4,<2.15",
     "pydantic-settings>=2.16.4,<2.17",
     "psutil>=7.2.2,<7.3",
     "fonttools>=4.69.1,<4.70",
-    # fastapi 0.165 calls otel get_logger positionally; otel-api 1.46 made
-    # version/logger_provider keyword-only. Pin transitive api <1.46 until fastapi fixes.
-    "opentelemetry-api>=1.26.0,<1.46",
+    "pysbd>=0.3.4,<0.4",
+    # fastapi 0.166 calls otel get_logger with keywords (0.165 called it
+    # positionally, breaking on otel-api 1.46). Ceiling kept at <1.47 for now.
+    "opentelemetry-api>=1.26.0,<1.47",
     "pyyaml>=6.0.2,<7",
 ]
 
@@ -39,13 +41,26 @@ stt = ["faster-whisper>=1.2.1,<1.3"]
 # without declaring it, hence the explicit pin.
 tts = ["coqui-tts>=0.28.0,<0.29", "six>=1.17.0,<1.18"]
 # bpy wheels exist for CPython 3.13 only; on other versions point VICP_BLENDER at a Blender binary.
-blender = ["bpy==5.3.0; python_version == '3.13'"]
+blender = ["bpy>=5.3.0,<5.4; python_version == '3.13'"]
 # Skia 2D backend (anti-aliased vectors, harfbuzz text, filters, SVG/PDF export).
 # Needs the system libegl1 package (already in the Docker base image).
 graphics = ["skia-python>=144.1,<145"]
 # Local AI models via HuggingFace transformers (optional; works fully offline).
 # torch must be installed separately for your hardware (CPU/CUDA/ROCm).
-ai = ["transformers>=4.46.0,<5", "torch>=2.4.0", "accelerate>=1.0.0", "sentencepiece>=0.2.0", "safetensors>=0.4.0", "onnxruntime>=1.20.0,<2", "huggingface-hub>=0.26.0,<3"]
+ai = ["transformers>=4.46.0,<5", "torch>=2.4.0", "accelerate>=1.0.0", "sentencepiece>=0.2.0", "safetensors>=0.4.0", "onnxruntime>=1.20.0,<2", "huggingface-hub>=0.26.0,<3", "spandrel>=0.4.2,<0.5"]
+# CLIP embeddings for the stock corpus (corpus/search.py). torch is installed
+# separately for your hardware, as with the tts extra; ViT-B/32 weights (~605 MB)
+# download on first use. Without this extra, corpus search is keyword-only.
+clip = ["open-clip-torch>=4.3.0,<4.4"]
+# Accurate scene detection (ContentDetector over opencv-headless);
+# scene_detect.py falls back to its ffmpeg select filter without it.
+analysis = ["scenedetect-headless>=0.7.4,<0.8"]
+# Lottie .json animation frames for the compositor (thorvg). LGPL-2.1 binding;
+# frames render through the existing Pillow path. Without it, lottie sources fail soft.
+lottie = ["thorvg-python>=1.1.4,<1.2"]
+# NLE interchange via OpenTimelineIO + the bundled FCP7 (xmeml) adapter:
+# Premiere and DaVinci Resolve both import FCP7 XML. .drt (binary) is not supported.
+nle = ["OpenTimelineIO>=0.18.1,<0.19", "OpenTimelineIO-Plugins>=0.18.1,<0.19"]
 dev = [
     "pytest>=9.2",
     "pytest-cov>=7.1",
@@ -56,10 +71,19 @@ dev = [
     "vulture>=2.14",
     "deptry>=0.20",
     "import-linter>=2.0",
+    "pip-audit>=2.7",
 ]
 
 [project.scripts]
 vicp = "vicp.server.__main__:main"
+
+# Ship runtime data files explicitly so inclusion never depends on VCS state:
+# pipeline manifests and dashboard templates must be in the wheel and Docker image.
+[tool.hatch.build]
+artifacts = [
+    "vicp/core/pipeline_defs/*.yaml",
+    "vicp/server/web/templates/**/*.html",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["vicp"]
@@ -112,8 +136,6 @@ markers = [
 ]
 filterwarnings = [
     "error::DeprecationWarning:vicp.*",  # our own code must stay on current APIs
-    # moviepy 2.2.1 assigns ndarray.shape, deprecated in NumPy 2.5; remove when moviepy fixes it
-    "ignore:Setting the shape on a NumPy array:DeprecationWarning",
     "ignore::DeprecationWarning:pyo.*",
     "ignore::UserWarning:huggingface_hub.*",
 ]
@@ -146,6 +168,9 @@ ignore = ["PLR0913", "PLR0917", "PLR0915", "PLR2004", "S603", "S607", "PLR0911",
 "tests/**" = ["S", "PLR", "ARG", "N", "PT011", "PT018", "PLW0108", "E731"]
 # registry entries share one call signature, whether or not each uses every argument
 "vicp/core/media/{fx,transitions,audio}.py" = ["ARG001"]
+# pinned-connection handlers must keep stdlib do_open's http_class parameter
+# (we always substitute our pinned subclass) - the name/signature is dictated.
+"vicp/core/stock_fetch.py" = ["ARG002"]
 
 [tool.mypy]
 python_version = "3.13"
@@ -153,7 +178,7 @@ strict = true
 warn_unreachable = true
 plugins = ["pydantic.mypy"]
 [[tool.mypy.overrides]]
-module = ["skia", "skia.*", "moviepy.*", "pyo.*", "bpy.*", "bmesh.*", "mathutils.*", "TTS.*", "faster_whisper.*", "ctranslate2.*", "scipy.*", "fontTools.*", "psutil.*", "torch.*", "imageio_ffmpeg.*", "mcp.*", "starlette.*", "uvicorn.*"]
+module = ["skia", "skia.*", "pyo.*", "bpy.*", "bmesh.*", "mathutils.*", "TTS.*", "faster_whisper.*", "ctranslate2.*", "scipy.*", "fontTools.*", "psutil.*", "torch.*", "imageio_ffmpeg.*", "mcp.*", "starlette.*", "uvicorn.*", "opentimelineio.*", "otio_fcp_adapter", "otio_fcp_adapter.*", "pysbd.*"]
 ignore_missing_imports = true
 
 # Tests use monkeypatching, fakes and dynamic attributes; keep them typed
@@ -182,15 +207,20 @@ ignore_decorators = [
 ]
 
 [tool.deptry]
-extend_exclude = ["tests/perf", "tests/e2e"]
+extend_exclude = ["tests/perf", "tests/e2e", ".agents"]
 # Optional extras and dev tools are imported lazily or only in specific
 # environments; bmesh/mathutils ship inside the bpy wheel.
-per_rule_ignores = { DEP001 = ["bmesh", "mathutils", "open_clip"], DEP002 = ["httpx", "pytest", "pytest-cov", "coverage", "ruff", "mypy", "vulture", "deptry", "import-linter", "faster-whisper", "coqui-tts", "six", "jinja2", "python-multipart", "opentelemetry-api", "accelerate", "sentencepiece", "safetensors", "onnxruntime", "huggingface-hub"], DEP003 = ["imageio-ffmpeg", "starlette"] }
+per_rule_ignores = { DEP001 = ["bmesh", "mathutils", "open_clip", "thorvg_python", "opentimelineio", "otio_fcp_adapter", "scenedetect", "spandrel"], DEP002 = ["httpx", "pytest", "pytest-cov", "coverage", "ruff", "mypy", "vulture", "deptry", "import-linter", "faster-whisper", "coqui-tts", "six", "jinja2", "python-multipart", "opentelemetry-api", "accelerate", "sentencepiece", "safetensors", "onnxruntime", "huggingface-hub", "open-clip-torch", "scenedetect-headless", "thorvg-python", "OpenTimelineIO", "OpenTimelineIO-Plugins", "spandrel"], DEP003 = ["imageio-ffmpeg", "starlette"] }
 
 [tool.deptry.package_module_name_map]
 Pillow = "PIL"
 "imageio-ffmpeg" = "imageio_ffmpeg"
 "opencv-python-headless" = "cv2"
+"skia-python" = "skia"
+"open-clip-torch" = "open_clip"
+"scenedetect-headless" = "scenedetect"
+"thorvg-python" = "thorvg_python"
+OpenTimelineIO = "opentimelineio"
 fonttools = "fontTools"
 "python-bidi" = "bidi"
 "faster-whisper" = "faster_whisper"

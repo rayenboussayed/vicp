@@ -9,13 +9,14 @@ import builtins
 import importlib
 import json
 import sys
+import types
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 from PIL import Image
 
-from vicp.core.sandbox import ALLOWED_IMPORTS
+from vicp.core.sandbox import ALLOWED_IMPORTS, DENIED_ATTRS, DENIED_NAMES
 
 SAFE_BUILTINS = (
     "abs",
@@ -83,14 +84,92 @@ def limit_resources(memory_mb: int, cpu_s: int) -> bool:
     return True
 
 
+class _ModuleProxy(types.ModuleType):
+    """Mediated view of an imported module handed to custom functions.
+
+    Attribute access delegates to the real module (so lazy package
+    ``__getattr__`` hooks such as scipy's run in trusted code), except:
+
+    * names in ``DENIED_ATTRS`` are refused, and
+    * submodule attributes are refused unless ``"parent.attr"`` is itself in
+      ``ALLOWED_IMPORTS`` - this closes assignment walks like
+      ``s = scipy; io = s.io`` reaching ``scipy.io.wavfile`` file I/O, which
+      no static check can see once the import name is bound.
+    """
+
+    def __init__(self, real: types.ModuleType) -> None:
+        super().__init__(real.__name__)
+        self.__dict__["_real"] = real
+
+    def __getattr__(self, item: str) -> Any:
+        if item in DENIED_ATTRS:
+            raise AttributeError(item)
+        real = self.__dict__["_real"]
+        value = getattr(real, item)
+        if isinstance(value, types.ModuleType) and f"{real.__name__}.{item}" not in ALLOWED_IMPORTS:
+            raise AttributeError(item)
+        return value
+
+    def __setattr__(self, key: str, value: Any) -> None:
+        setattr(self.__dict__["_real"], key, value)
+
+    def __repr__(self) -> str:
+        return repr(self.__dict__["_real"])
+
+
+_PROXIES: dict[int, _ModuleProxy] = {}
+
+
+def _mediate(real: types.ModuleType) -> _ModuleProxy:
+    """Wrap a real module in its (cached) proxy, preserving module identity."""
+    proxy = _PROXIES.get(id(real))
+    if proxy is None:
+        proxy = _PROXIES[id(real)] = _ModuleProxy(real)
+    return proxy
+
+
 def guarded_import(name: str, globals_: Any = None, locals_: Any = None, fromlist: Any = (), level: int = 0) -> Any:
     if level or name not in ALLOWED_IMPORTS:
         raise ImportError(f"import of {name!r} is not allowed")
-    return importlib.__import__(name, globals_, locals_, fromlist, level)
+    # Defense in depth behind validate(): a from-import binds each fromlist
+    # name directly, so deny traversal/file primitives and dunder names here too.
+    for imported in fromlist or ():
+        if (
+            not isinstance(imported, str)
+            or imported == "*"
+            or imported.startswith("_")
+            or "__" in imported
+            or imported in DENIED_NAMES
+            or imported in DENIED_ATTRS
+        ):
+            raise ImportError(f"import of {imported!r} is not allowed")
+    real = importlib.__import__(name, globals_, locals_, fromlist, level)
+    # A from-import may smuggle a submodule the allowlist never approved
+    # (from PIL import ImageFont binds the submodule, not a class). Refuse
+    # module-valued fromlist entries unless "parent.attr" is allowlisted.
+    for imported in fromlist or ():
+        value = getattr(real, imported, None)
+        if isinstance(value, types.ModuleType) and f"{name}.{imported}" not in ALLOWED_IMPORTS:
+            raise ImportError(f"import of {imported!r} is not allowed")
+    return _mediate(real)
 
 
 def load(source: str) -> Any:
     safe = {k: getattr(builtins, k) for k in SAFE_BUILTINS} | {"__import__": guarded_import}
+    # Cap total printed output: the parent buffers captured stdout in memory,
+    # so an unbounded print() loop is a server memory DoS within the timeout.
+    budget = [16 * 1024 * 1024]
+
+    def _capped_print(*args: Any, sep: str = " ", end: str = "\n", flush: bool = False) -> None:
+        text = sep.join(str(arg) for arg in args) + end
+        if len(text) > budget[0]:
+            return
+        budget[0] -= len(text)
+        sys.stdout.write(text)
+        if flush:
+            sys.stdout.flush()
+
+    safe["print"] = _capped_print
     scope: dict[str, Any] = {"__builtins__": safe, "__name__": "custom"}
     exec(compile(source, "<custom>", "exec"), scope)  # noqa: S102 - the point of this module; see vicp.sandbox
     return scope["run"]
@@ -123,37 +202,40 @@ def run_job(job: dict[str, Any]) -> Any:
         y = y[:, None] if y.ndim == 1 else y
         ffmpeg.write_wav(job["ffmpeg"], out, np.clip(y, -1, 1))
         return {"seconds": round(len(y) / ffmpeg.SR, 3), "channels": y.shape[1]}
-    return run_frames(run, params, Path(job["input"]), out, job["ffmpeg"])
+    return run_frames(run, params, Path(job["input"]), out, job["ffmpeg"], job["ffprobe"])
 
 
-def run_frames(run: Any, params: dict[str, Any], src: Path, out: Path, ffmpeg_bin: str) -> dict[str, Any]:
+def run_frames(
+    run: Any, params: dict[str, Any], src: Path, out: Path, ffmpeg_bin: str, ffprobe_bin: str
+) -> dict[str, Any]:
     if src.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff"):
         frame = np.array(Image.open(src).convert("RGBA"))  # a writable copy: functions may edit in place
         _as_image(_checked(run(frame, 0.0, params), frame.shape)).save(out)
         return {"frames": 1}
-    from moviepy import VideoFileClip
-    from moviepy.video.io import ffmpeg_writer
+    from vicp.core.media.ffmpeg import RawVideoWriter, VideoFrameReader
 
-    ffmpeg_writer.FFMPEG_BINARY = ffmpeg_bin
-    with VideoFileClip(str(src), audio=False) as clip:
-        size, n = clip.size, 0
-        writer = ffmpeg_writer.FFMPEG_VideoWriter(
-            str(out),
-            size,
-            clip.fps,
-            codec="libx264",
-            preset="veryfast",
-            ffmpeg_params=["-crf", "18"],
-            pixel_format="yuv420p",
+    reader = VideoFrameReader(ffmpeg_bin, ffprobe_bin, src)
+    try:
+        writer = RawVideoWriter(
+            ffmpeg_bin,
+            out,
+            (reader.width, reader.height),
+            round(reader.fps) or 1,
+            "libx264",
+            18,
+            "veryfast",
         )
+        n = 0
         try:
-            for i, frame in enumerate(clip.iter_frames()):
-                result = _checked(run(np.array(frame), i / clip.fps, params), frame.shape)
+            for i, frame in enumerate(reader.iter_frames()):
+                result = _checked(run(np.array(frame), i / reader.fps, params), frame.shape)
                 writer.write_frame(result[..., :3])
                 n += 1
         finally:
             writer.close()
-    return {"frames": n, "fps": clip.fps}
+    finally:
+        reader.close()
+    return {"frames": n, "fps": reader.fps}
 
 
 def _checked(value: Any, shape: tuple[int, ...]) -> np.ndarray[Any, Any]:

@@ -144,3 +144,105 @@ def test_worker_helpers_in_process(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_attack_vectors_blocked(source: str) -> None:
     with pytest.raises(SourceError):
         sandbox.validate("atk_fn", source)
+
+
+@pytest.mark.parametrize(
+    ("source", "message"),
+    [
+        # string.Formatter.get_field performs trusted getattr traversal.
+        (
+            "import string\ndef run(p):\n    return string.Formatter().get_field(p, (), {})",
+            "attribute 'Formatter'",
+        ),
+        ("import string\ndef run(p):\n    return string.Formatter", "attribute 'Formatter'"),
+        ("from string import Formatter\ndef run(p):\n    return Formatter()", "import of 'Formatter'"),
+        ("def run(p):\n    return p.get_field(p, (), {})", "attribute 'get_field'"),
+        (
+            "import string\ndef run(p):\n    return string.Formatter().vformat('{0.x}', (p,), {})",
+            "attribute 'vformat'",
+        ),
+        # Split fragments must not reassemble a dunder name at runtime.
+        (
+            "import string\ndef run(p):\n    return string.Formatter().get_field('__cl' + 'ass__', (), {})",
+            "get_field",
+        ),
+        ("def run(p):\n    return '__cl' + 'ass__'", "string"),
+        ("def run(p):\n    return 'a__b'", "string"),
+        # Bare scipy exposes scipy.io file I/O; explicit submodules stay allowed below.
+        ("import scipy\ndef run(p):\n    pass", "import of 'scipy'"),
+        ("import scipy.io\ndef run(p):\n    pass", "import of 'scipy.io'"),
+        ("from scipy.io import wavfile\ndef run(p):\n    pass", "import from 'scipy.io'"),
+        ("from scipy import io\ndef run(p):\n    pass", "import from 'scipy'"),
+        ("import numpy as np\ndef run(p):\n    return np.loadmat('x')", "attribute 'loadmat'"),
+        ("import numpy as np\ndef run(p):\n    return np.savemat('x', {})", "attribute 'savemat'"),
+        # Pre-existing escapes stay blocked.
+        ("import operator\ndef run(p):\n    return operator.attrgetter('__class__')(p)", "string"),
+        ("def run(p):\n    return '{0.x}'.format(p)", "attribute 'format'"),
+    ],
+)
+def test_traversal_and_file_primitives_blocked(source: str, message: str) -> None:
+    with pytest.raises(SourceError, match=message):
+        sandbox.validate("atk_fn", source)
+
+
+def test_string_and_scipy_submodule_legit_use_validates() -> None:
+    sandbox.validate("str_fn", "import string\ndef run(p):\n    return string.ascii_letters\n")
+    sandbox.validate("sig_fn", "import scipy.signal\ndef run(p):\n    return scipy.signal.lfilter([1], [1], p)\n")
+
+
+def test_worker_guard_blocks_denied_from_imports() -> None:
+    with pytest.raises(ImportError, match="not allowed"):
+        sandbox_worker.guarded_import("string", fromlist=("Formatter",))
+    with pytest.raises(ImportError, match="not allowed"):
+        sandbox_worker.guarded_import("scipy")
+    assert sandbox_worker.guarded_import("string", fromlist=("ascii_letters",)).ascii_letters
+
+
+def test_assignment_walk_to_scipy_io_blocked_statically() -> None:
+    # s = scipy; s.io... splits the chain the depth check cannot see, but the
+    # io attribute itself is denied.
+    src = "import scipy.signal\ndef run(p):\n    s = scipy\n    return s.io.wavfile\n"
+    with pytest.raises(SourceError, match="attribute 'io'"):
+        sandbox.validate("walk_fn", src)
+
+
+def test_worker_module_proxy_blocks_lazy_submodules() -> None:
+    # import scipy.signal binds the scipy package; its lazy io submodule
+    # (wavfile/matlab file I/O) must not be reachable through the proxy.
+    scipy = sandbox_worker.guarded_import("scipy.signal")
+    assert scipy.signal.lfilter is not None  # allowlisted submodule delegates
+    with pytest.raises(AttributeError):
+        _ = scipy.io
+    # Denied attributes are refused even though the real module has them.
+    np_proxy = sandbox_worker.guarded_import("numpy")
+    with pytest.raises(AttributeError):
+        _ = np_proxy.load
+    assert np_proxy.array is np.array
+    assert sandbox_worker.guarded_import("numpy") is np_proxy  # identity cached
+    assert "string" in repr(sandbox_worker.guarded_import("string"))
+    # From-imports may not smuggle non-allowlisted submodules.
+    with pytest.raises(ImportError, match="not allowed"):
+        sandbox_worker.guarded_import("PIL", fromlist=("ImageFont",))
+    with pytest.raises(ImportError, match="not allowed"):
+        sandbox_worker.guarded_import("numpy", fromlist=("random",))
+    assert sandbox_worker.guarded_import("PIL", fromlist=("Image",)).Image is Image
+    # Attribute writes delegate to the real module.
+    string_proxy = sandbox_worker.guarded_import("string")
+    try:
+        string_proxy._vicp_test_marker = 1
+        assert string_proxy._vicp_test_marker == 1
+    finally:
+        import string as _real_string
+
+        delattr(_real_string, "_vicp_test_marker")
+
+
+def test_print_flood_is_capped_in_worker() -> None:
+    src = (
+        "def run(p):\n"
+        "    print('start', flush=True)\n"
+        "    for _ in range(40):\n"
+        "        print(p['s'])\n"
+        "    return {'ok': True}\n"
+    )
+    assert run("data", src, {"s": "x" * 1_000_000}) == {"ok": True}

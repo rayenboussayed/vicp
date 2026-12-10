@@ -202,11 +202,12 @@ def build_server(svc: Service) -> MCPServer:
         output: str = "render.mp4",
         start_f: Annotated[int, Field(ge=0)] = 0,
         end_f: Annotated[int | None, Field(gt=0)] = None,
+        draft: bool = False,
         wait_s: WaitS = 30,
     ) -> Job:
         """Render a stored timeline to H.264/AAC MP4 (parallel segments, GPU encoder when available, -14 LUFS).
-        Use start_f/end_f to render a section."""
-        return await follow(svc.render(session_id, timeline, output, start_f, end_f), wait_s, ctx)
+        Use start_f/end_f to render a section; draft=True renders at half size with the fastest preset for previews."""
+        return await follow(svc.render(session_id, timeline, output, start_f, end_f, draft=draft), wait_s, ctx)
 
     # ---------------------------------------------------------------------------------------------- jobs
     @tool
@@ -404,6 +405,26 @@ def build_server(svc: Service) -> MCPServer:
                 "duration": film.duration(),
             }
         )
+
+    @tool
+    async def text_segment(text: str, language: str = "en") -> list[str]:
+        """Split text into sentences (pySBD, 23 languages) for script lines, per-sentence TTS and pacing."""
+        return await asyncio.to_thread(svc.text_segment, text, language)
+
+    @tool
+    async def film_convert(html: str) -> Timeline:
+        """Convert film.html (OpenFilm subset) into a vicp Timeline you can timeline_save and render."""
+        return await asyncio.to_thread(svc.film_convert, html)
+
+    @tool
+    async def film_export(session_id: SessionId, timeline: str) -> str:
+        """Export a stored timeline as film.html text (durations survive; generators/roles are lossy)."""
+        return await asyncio.to_thread(svc.film_export, session_id, timeline)
+
+    @tool
+    async def nle_export(session_id: SessionId, timeline: str, output: str = "timeline.xml") -> SessionAsset:
+        """Export a stored timeline as FCP7 XML (Premiere/DaVinci Resolve) saved as a session asset. Needs vicp[nle]."""
+        return await asyncio.to_thread(svc.nle_export, session_id, timeline, output)
 
     @tool
     async def profile_list() -> list[dict[str, Any]]:
@@ -838,11 +859,16 @@ def build_server(svc: Service) -> MCPServer:
         )
 
     @tool
-    async def stock_download(url: str, dest: str, max_bytes: int = 209715200) -> dict[str, Any]:
-        """Download a stock media URL to disk with a hard size cap."""
-        from ..core.stock_fetch import download
+    async def stock_download(
+        session_id: SessionId, url: str, name: AssetName, max_bytes: int = 209715200
+    ) -> SessionAsset:
+        """Download a public stock URL into the session as an asset.
 
-        return _jsonable(await asyncio.to_thread(download, url, dest, max_bytes))  # type: ignore[no-any-return]
+        SSRF-checked (public hosts only, redirects re-validated) and hard-capped:
+        ``max_bytes`` is clamped to the server's upload ceiling, and the file
+        lands in the session's uploads - callers name an asset, never a path.
+        """
+        return await asyncio.to_thread(svc.stock_download, session_id, url, name, max_bytes)
 
     # ---------------------------------------------------------------------------------------------- server
     @tool

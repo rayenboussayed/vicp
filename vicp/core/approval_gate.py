@@ -22,5 +22,10 @@ def enforce_approval(stage: dict[str, Any], *, human_gate: bool) -> GateDecision
     return GateDecision(allowed=True)
 
 
+def enforce(stage: dict[str, Any], *, human_gate: bool) -> GateDecision:
+    """Checkpoint-writer entry point: reject unapproved completion of a gated stage."""
+    return enforce_approval(stage, human_gate=human_gate)
+
+
 def can_complete(stage: dict[str, Any], *, human_gate: bool) -> GateDecision:
     return enforce_approval(stage, human_gate=human_gate)

@@ -28,6 +28,32 @@ HAS_BLENDER_BIN = shutil.which("blender") is not None
 needs_blender = pytest.mark.skipif(
     not (HAS_BPY or HAS_BLENDER_BIN), reason="needs bpy wheel or Blender binary (vicp[blender])"
 )
+
+
+# The workbench engine needs a real GL context; a stub/mismatched libEGL
+# crashes the worker process instead of erroring, so probe EGL for real:
+# loadable libEGL whose eglInitialize succeeds on the default display.
+def _egl_works() -> bool:
+    import ctypes
+
+    try:
+        egl = ctypes.CDLL("libEGL.so.1")
+    except OSError:
+        return False
+    egl.eglGetDisplay.restype = ctypes.c_void_p
+    egl.eglInitialize.restype = ctypes.c_int
+    display = egl.eglGetDisplay(None)
+    if not display:
+        return False
+    major = ctypes.c_int(0)
+    minor = ctypes.c_int(0)
+    ok = egl.eglInitialize(ctypes.c_void_p(display), ctypes.byref(major), ctypes.byref(minor))
+    if ok:
+        egl.eglTerminate(ctypes.c_void_p(display))
+    return bool(ok)
+
+
+needs_dri = pytest.mark.skipif(not _egl_works(), reason="workbench GL needs a working EGL")
 needs_tts = pytest.mark.skipif(importlib.util.find_spec("TTS") is None, reason="needs coqui-tts (vicp[tts])")
 
 
@@ -52,6 +78,16 @@ def test_remove_model_refuses_traversal(tmp_path: Path) -> None:
         mm.remove("tts", "..")
     with pytest.raises(ValueError, match="outside the"):
         mm.remove("stt", "..")
+    # "" and "." resolve to the model root itself; the root must never be deleted.
+    with pytest.raises(ValueError, match="outside the"):
+        mm.remove("stt", "")
+    with pytest.raises(ValueError, match="outside the"):
+        mm.remove("tts", "")
+    assert mm.whisper_dir.is_dir() and mm.coqui_dir.is_dir()
+    # Whisper names are gated by the static catalog; absent models are a no-op.
+    with pytest.raises(ValueError, match="unknown whisper"):
+        mm.remove("stt", "no-such-model")
+    mm.remove("stt", "tiny")  # not installed: silently succeeds
 
 
 def test_catalog_and_install_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -232,6 +268,7 @@ def test_blender_renders_every_object_kind(tmp_path: Path, tri: dict[str, str]) 
 
 
 @needs_blender
+@needs_dri
 def test_blender_still_engines_and_binary(tmp_path: Path) -> None:
     still = blender.BlenderScene(
         width=32,

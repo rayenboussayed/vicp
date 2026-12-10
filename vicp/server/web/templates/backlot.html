@@ -1,0 +1,158 @@
+{% extends "base.html" %}
+{% block title %}Backlot board{% endblock %}
+{% block body %}
+<section class="p-6 space-y-4">
+  <h1 class="text-2xl font-bold">Backlot board</h1>
+  <p class="text-sm opacity-70">Live board derived from project files on disk: checkpoint stages, approval gates, costs, decisions and events. Point it at a library folder (one subfolder per project) or a single project folder, then leave it polling.</p>
+
+  <div class="flex gap-2 flex-wrap items-center">
+    <label class="text-sm">Root
+      <input id="root" class="input input-bordered input-sm font-mono w-80 max-w-full" value="." />
+    </label>
+    <button class="btn btn-sm" onclick="refreshBoard()">Refresh</button>
+    <span id="meta" class="text-xs opacity-70"></span>
+  </div>
+
+  <p id="board-error" class="text-error text-sm" hidden></p>
+  <div id="board" class="grid gap-4 md:grid-cols-2"></div>
+</section>
+<script>
+const boardEl = document.getElementById('board');
+const metaEl = document.getElementById('meta');
+const errorEl = document.getElementById('board-error');
+let currentRoot = '.';
+const STATUS_BADGE = {
+  completed: 'badge-success',
+  pending: 'badge-ghost',
+  running: 'badge-warning',
+  awaiting_approval: 'badge-error',
+  awaiting_human: 'badge-error',
+  failed: 'badge-error',
+};
+function isAwaiting(stage) { return stage.status === 'awaiting_approval' || stage.status === 'awaiting_human'; }
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+function money(n) { return '$' + Number(n || 0).toFixed(2); }
+function fmtTs(ts) {
+  if (typeof ts !== 'number') return '';
+  return new Date(ts * 1000).toLocaleString();
+}
+async function fetchBoard() {
+  currentRoot = document.getElementById('root').value || '.';
+  const url = '/api/backlot/board?root=' + encodeURIComponent(currentRoot);
+  try {
+    const r = await fetch(url, {headers: {'HX-Request': 'true'}});
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      errorEl.textContent = 'Could not load board (HTTP ' + r.status + ')' + (data.detail ? ': ' + data.detail : '');
+      errorEl.hidden = false;
+      boardEl.replaceChildren();
+      metaEl.textContent = '';
+      return;
+    }
+    errorEl.hidden = true;
+    errorEl.textContent = '';
+    render(data);
+  } catch (e) {
+    errorEl.textContent = 'Could not load board: ' + e.message;
+    errorEl.hidden = false;
+  }
+}
+function refreshBoard() { fetchBoard(); }
+async function approveStage(project, stage) {
+  try {
+    const r = await fetch('/api/backlot/approve', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'HX-Request': 'true'},
+      body: JSON.stringify({root: currentRoot, project: project, stage: stage, by: 'dashboard'}),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (r.ok) {
+      metaEl.textContent = 'Approved ' + data.stage + ' on ' + data.project + ' → ' + data.status;
+    } else {
+      metaEl.textContent = 'Approve failed (HTTP ' + r.status + ')' + (data.detail ? ': ' + data.detail : '');
+    }
+  } catch (e) {
+    metaEl.textContent = 'Approve failed: ' + e.message;
+  }
+  fetchBoard();
+}
+function renderStageChip(projectName, stage) {
+  const awaiting = isAwaiting(stage);
+  const chip = el('span', 'badge ' + (STATUS_BADGE[stage.status] || 'badge-ghost') + (awaiting ? ' ring-2 ring-error' : ''), '');
+  chip.appendChild(el('span', '', stage.stage));
+  chip.appendChild(el('span', 'opacity-70', ' · ' + stage.status));
+  if (stage.human_gate) chip.appendChild(el('span', 'opacity-70', ' · gate'));
+  if (stage.approved_by) chip.appendChild(el('span', 'opacity-70', ' · by ' + stage.approved_by));
+  if (awaiting) {
+    const btn = el('button', 'btn btn-xs btn-primary ml-1', 'Approve');
+    btn.type = 'button';
+    btn.addEventListener('click', () => approveStage(projectName, stage.stage));
+    const wrap = el('span', 'inline-flex items-center gap-1');
+    wrap.appendChild(chip);
+    wrap.appendChild(btn);
+    return wrap;
+  }
+  return chip;
+}
+function renderProject(project) {
+  const card = el('article', 'card bg-base-100 border border-base-300');
+  const body = el('div', 'card-body gap-2 p-4');
+  const title = el('h2', 'text-xl font-bold', project.name || '');
+  body.appendChild(title);
+  if (project.path) body.appendChild(el('p', 'text-xs font-mono opacity-50 break-all', project.path));
+
+  const chips = el('div', 'flex flex-wrap gap-1 items-center');
+  (project.stages || []).forEach((stage) => chips.appendChild(renderStageChip(project.name, stage)));
+  if (!(project.stages || []).length) chips.appendChild(el('span', 'text-xs opacity-60', 'No checkpoints'));
+  body.appendChild(chips);
+
+  const costs = project.costs || {};
+  body.appendChild(el('p', 'text-sm', money(costs.spent_usd) + ' spent · ' + money(costs.reserved_usd) + ' reserved' + (costs.source ? ' · ' + costs.source : '')));
+  const decisions = project.decisions || {};
+  body.appendChild(el('p', 'text-sm', (decisions.count || 0) + ' decision' + (decisions.count === 1 ? '' : 's') + (decisions.latest_ts ? ' · latest ' + fmtTs(decisions.latest_ts) : '')));
+  const events = project.events || {};
+  body.appendChild(el('p', 'text-sm', (events.count || 0) + ' event' + (events.count === 1 ? '' : 's') + (events.latest_kind ? ' · latest ' + events.latest_kind + (events.latest_ts ? ' ' + fmtTs(events.latest_ts) : '') : '')));
+
+  const film = project.film || {};
+  const filmLine = film.present
+    ? 'film.html · ' + (film.clip_count === null || film.clip_count === undefined ? 'unparsed' : film.clip_count + ' clip' + (film.clip_count === 1 ? '' : 's')) + (film.error ? ' · error: ' + film.error : '')
+    : 'no film.html';
+  body.appendChild(el('p', 'text-sm', filmLine));
+
+  const storyboard = project.storyboard || {};
+  if (storyboard.present) {
+    body.appendChild(el('p', 'text-sm', 'Storyboard · ' + (storyboard.scene_count || 0) + ' scene' + (storyboard.scene_count === 1 ? '' : 's') + (storyboard.title ? ' · ' + storyboard.title : '')));
+    if ((storyboard.titles || []).length) {
+      const list = el('ul', 'list-disc pl-5 text-xs opacity-80');
+      storyboard.titles.forEach((sceneTitle) => list.appendChild(el('li', '', sceneTitle)));
+      body.appendChild(list);
+    }
+  }
+
+  if ((project.errors || []).length) {
+    const list = el('ul', 'text-xs text-error space-y-1');
+    project.errors.forEach((problem) => list.appendChild(el('li', '', problem)));
+    body.appendChild(list);
+  }
+  card.appendChild(body);
+  return card;
+}
+function render(data) {
+  const projects = data.projects || [];
+  metaEl.textContent = projects.length + ' project' + (projects.length === 1 ? '' : 's') + ' under ' + (data.generated_from || currentRoot);
+  boardEl.replaceChildren();
+  if (!projects.length) {
+    boardEl.appendChild(el('p', 'text-sm opacity-70', 'No projects found under this root.'));
+    return;
+  }
+  projects.forEach((project) => boardEl.appendChild(renderProject(project)));
+}
+fetchBoard();
+setInterval(fetchBoard, 5000);
+</script>
+{% endblock %}

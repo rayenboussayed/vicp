@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Edit editor{% endblock %}
-{% block content %}
+{% block body %}
 <section class="p-6 space-y-4">
   <h1 class="text-2xl font-bold">Edit editor</h1>
   <p class="text-sm opacity-70">Timeline, grade, subtitles and VO backed by core media. All local.</p>
@@ -20,6 +20,11 @@
       </div>
       <textarea id="timeline" class="textarea textarea-bordered w-full font-mono text-xs" rows="10"
         placeholder='{"fps":30,"width":1920,"height":1080,"duration_f":300,"layers":[...]}'></textarea>
+      <div class="flex gap-2 flex-wrap">
+        <input id="session" class="input input-sm input-bordered" placeholder="session id" />
+        <input id="tlname" class="input input-sm input-bordered" value="main" placeholder="timeline name" />
+        <button class="btn btn-sm" onclick="saveTimeline()">Save timeline</button>
+      </div>
       <div class="flex gap-2 flex-wrap">
         <input id="layer" class="input input-sm input-bordered" placeholder="layer id" />
         <input id="startf" class="input input-sm input-bordered w-24" type="number" placeholder="start" />
@@ -93,6 +98,14 @@ async function reorderLayers() {
   const ids = (body.layers || []).map(l => l.id).reverse();
   const s = await post('/api/edit/timeline/reorder', {timeline: body, order: ids});
   drawStrip(s); log(s);
+}
+async function saveTimeline() {
+  const sid = document.getElementById('session').value.trim();
+  if (!sid) { log('enter a session id first'); return; }
+  const name = document.getElementById('tlname').value.trim() || 'main';
+  const body = JSON.parse(document.getElementById('timeline').value);
+  const r = await fetch(`/api/sessions/${encodeURIComponent(sid)}/timelines/${encodeURIComponent(name)}`, {method: 'PUT', headers: {'Content-Type': 'application/json', 'HX-Request': 'true'}, body: JSON.stringify({timeline: body})});
+  log(await r.json());
 }
 async function validateGrade() {
   const r = await post('/api/edit/grade/validate', {

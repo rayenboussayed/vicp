@@ -1,9 +1,10 @@
 """Voice enrollment for cloning: validation and the stored voice record.
 
-Enrollment clips live under ``Settings.uploads_dir/voices`` (the same layout a
-future ``UploadStore`` sibling will manage). Sources are session assets resolved
-through :class:`~vicp.assets.AssetStore`; when ``vicp.uploads`` lands, enroll
-should prefer it and fall back here, keeping the on-disk layout unchanged.
+Enrollment clips live under ``Settings.uploads_dir/voices`` - inside the
+``UploadStore`` root but outside its per-session directories, because a
+voice outlives the session it was enrolled from while UploadStore GC is
+session-scoped. Sources are session assets resolved by ``Service.resolve``
+(which routes upload-backed assets through ``UploadStore``).
 """
 
 from __future__ import annotations

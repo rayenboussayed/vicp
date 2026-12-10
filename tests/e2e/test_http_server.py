@@ -105,7 +105,9 @@ def test_editor_pages_render(server: str) -> None:
 
 
 def test_phase3_endpoints_over_http(server: str) -> None:
-    with httpx.Client(base_url=server, follow_redirects=False) as web:
+    # Cookie-authenticated /api mutations require HX-Request (CSRF guard),
+    # exactly like the dashboard's own fetch calls.
+    with httpx.Client(base_url=server, follow_redirects=False, headers={"HX-Request": "true"}) as web:
         web.post("/login", data={"token": TOKEN})
         # providers + gpu
         assert web.get("/api/editors/providers/contracts").json()["providers"]

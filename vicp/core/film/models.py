@@ -30,6 +30,7 @@ class Clip:
     at: float = 0.0
     speed: float = 1.0
     reverse: bool = False
+    loop: bool = False
     volume: float = 1.0
     muted: bool = False
     disabled: bool = False
@@ -46,9 +47,15 @@ class Clip:
     size: str | None = None  # "WxH" for pages
     alt: str | None = None
     title: str | None = None
+    # Explicit on-film duration (seconds) written by film.writer so layer
+    # durations survive round trips the fragment alone cannot express
+    # (looping/frozen video longer than its source range, text clips).
+    dur: float | None = None
 
     def duration_on_film(self) -> float:
         """Duration of this clip on the film timeline (seconds)."""
+        if self.dur is not None and self.dur > 0:
+            return self.dur
         base = self.fragment.duration()
         if base is None:
             return 0.0

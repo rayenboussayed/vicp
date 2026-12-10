@@ -209,8 +209,17 @@ def test_provider_gpu_avatar_endpoints() -> None:
     assert r["ok"] is True
 
 
-def test_stock_fetch_endpoints() -> None:
-    from vicp.server.web.editors import StockFetchBody, stock_download_endpoint
+def test_stock_fetch_endpoints(sync_svc: Service) -> None:
+    # Downloads are session-scoped (asset name, never a server path) and the
+    # URL is SSRF-validated before any fetch: file:// is refused with 400.
+    from fastapi.testclient import TestClient
 
-    r = stock_download_endpoint(StockFetchBody(url="file:///etc/passwd", dest="/tmp/nope.bin"))
-    assert r["ok"] is False
+    from vicp.server.web.app import create_app
+
+    session = sync_svc.create_session("stock")
+    with TestClient(create_app(sync_svc)) as client:
+        r = client.post(
+            "/api/editors/stock/download",
+            json={"session_id": session.id, "url": "file:///etc/passwd", "name": "x.bin"},
+        )
+    assert r.status_code == 400

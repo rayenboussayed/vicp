@@ -3,13 +3,30 @@
 Uses only the standard library (urllib) so it works offline-first: the search
 functions call public APIs and return canonical URLs; ``download`` streams a
 file with a hard size cap. Network failures return structured errors.
+
+Outbound URLs are SSRF-checked before any fetch: only http(s), no embedded
+credentials, no non-public IP literals (including non-canonical numeric
+hosts), and every DNS-resolved address must be public. Redirects are
+re-validated at every hop. Downloads land in a temp file next to the
+destination and are atomically renamed over it only on complete success,
+so a failed fetch never truncates a pre-existing destination.
 """
 
 from __future__ import annotations
 
+import contextlib
+import http.client
+import ipaddress
 import json
+import os
+import re
+import socket
+import ssl
+import tempfile
+import time
 import urllib.parse
 import urllib.request
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -17,16 +34,197 @@ from typing import Any
 _UA = "vicp/0.4 (+https://github.com/rayenboussayed/vicp)"
 _TIMEOUT = 30
 _ALLOWED_SCHEMES = ("https", "http")
+_MAX_REDIRECTS = 5
+_MAX_JSON_BYTES = 8 * 1024 * 1024
+# Hosts made only of these characters are treated as (possibly non-canonical)
+# numeric addresses, never as DNS names: resolvers using inet_aton semantics
+# would interpret e.g. "2130706433" or "0x7f000001" as 127.0.0.1.
+_NUMERIC_HOST_RE = re.compile(r"[0-9a-fx.]+")
+
+
+def _is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    # is_global alone still reports multicast addresses as global, so exclude
+    # them explicitly; private/loopback/link-local/reserved/unspecified are
+    # already not global.
+    return ip.is_global and not ip.is_multicast
+
+
+def _check_host_literal(host: str) -> bool:
+    """Reject non-public IP literals and non-canonical numeric hosts (no DNS).
+
+    Returns True when ``host`` is a public IP literal, False for a DNS name
+    (resolution is ``_assert_public_host``'s job).
+    """
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address | None
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        if not _is_public_ip(ip):
+            raise ValueError(f"non-public IP address not allowed: {host}")
+        return True
+    if ":" in host or _NUMERIC_HOST_RE.fullmatch(host.lower()) is not None:
+        raise ValueError(f"suspicious host not allowed: {host}")
+    return False
 
 
 def _validate_url(url: str) -> str:
-    """Only allow http(s) URLs; reject file:, ftp: and custom schemes."""
+    """Scheme, credential and IP-literal checks only (no DNS resolution).
+
+    The fetch entry points additionally run ``_assert_public_host`` on the
+    host (see ``_validate_public_url``); keeping this DNS-free lets literal-IP
+    rejection be exercised without any network.
+    """
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme not in _ALLOWED_SCHEMES:
         raise ValueError(f"unsupported URL scheme: {parsed.scheme!r}")
-    if not parsed.netloc:
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("URLs with embedded credentials are not allowed")
+    host = parsed.hostname
+    if not host:
         raise ValueError("URL has no host")
+    _check_host_literal(host)
     return url
+
+
+def _resolve_public_ips(host: str) -> list[str]:
+    """Resolve ``host`` and return its public addresses (deduped, order kept).
+
+    Every resolved address must be public; DNS failure rejects (an
+    unresolvable name is treated the same as a non-public one). The pinned
+    HTTP handlers below dial the first returned address, so the address
+    checked here is the address connected to (no DNS-rebinding TOCTOU).
+    """
+    if not host:
+        raise ValueError("URL has no host")
+    if _check_host_literal(host):
+        return [host]
+    try:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError) as exc:
+        raise ValueError(f"cannot resolve host: {host}") from exc
+    if not infos:
+        raise ValueError(f"cannot resolve host: {host}")
+    ips: list[str] = []
+    for info in infos:
+        addr = str(info[4][0])
+        try:
+            ip = ipaddress.ip_address(addr)
+        except ValueError as exc:
+            raise ValueError(f"unparsable resolved address for host {host}: {addr}") from exc
+        if not _is_public_ip(ip):
+            raise ValueError(f"host resolves to a non-public address: {host} -> {addr}")
+        if addr not in ips:
+            ips.append(addr)
+    return ips
+
+
+def _assert_public_host(host: str) -> None:
+    """Require ``host`` to resolve only to public addresses (see _resolve_public_ips)."""
+    _resolve_public_ips(host)
+
+
+def _validate_public_url(url: str) -> str:
+    """Full validation for an outbound fetch: literal checks, then DNS."""
+    validated = _validate_url(url)
+    host = urllib.parse.urlparse(validated).hostname
+    _assert_public_host(host or "")
+    return validated
+
+
+class _ValidatedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Re-validate every redirect target (including DNS) before following it."""
+
+    max_redirections = _MAX_REDIRECTS
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        # urllib joins relative Location values against the original URL
+        # before calling this, so newurl is absolute here.
+        _validate_public_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    """HTTP connection that dials a pre-validated IP instead of re-resolving ``host``.
+
+    ``host`` stays the original hostname (Host header, and for HTTPS the TLS
+    server_hostname/certificate check), so pinning does not change virtual
+    hosting or certificate verification - it only removes the second DNS
+    lookup whose answer could differ (rebinding).
+    """
+
+    pinned_ip: str = ""
+    # Present at runtime (set by HTTPConnection.__init__); missing from stubs.
+    source_address: tuple[str, int] | None
+
+    def connect(self) -> None:
+        self.sock = socket.create_connection((self.pinned_ip, self.port), self.timeout, self.source_address)
+        with contextlib.suppress(OSError):  # TCP_NODELAY is advisory
+            self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPS counterpart of _PinnedHTTPConnection (no proxy tunnelling: none is installed)."""
+
+    pinned_ip: str = ""
+    source_address: tuple[str, int] | None
+    _context: ssl.SSLContext  # present at runtime; missing from stubs
+
+    def connect(self) -> None:
+        raw = socket.create_connection((self.pinned_ip, self.port), self.timeout, self.source_address)
+        with contextlib.suppress(OSError):  # TCP_NODELAY is advisory
+            raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
+
+
+def _pinned_subclass(base: type, req: urllib.request.Request) -> Any:  # Any: see do_open notes
+    """Subclass ``base`` bound to the first validated public IP for ``req``'s host."""
+    host = urllib.parse.urlparse(req.full_url).hostname or ""
+    pinned_ip = _resolve_public_ips(host)[0]
+    return type(f"Pinned{base.__name__}", (base,), {"pinned_ip": pinned_ip})
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    """HTTP handler that resolves+validates the request host and dials the pinned IP."""
+
+    # Typeshed's do_open protocol does not admit the pinned subclasses
+    # (HTTPS needs context kwargs the HTTP protocol omits), hence Any below.
+    def do_open(self, http_class: Any, req: urllib.request.Request, **http_conn_args: Any) -> http.client.HTTPResponse:
+        return super().do_open(_pinned_subclass(_PinnedHTTPConnection, req), req, **http_conn_args)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    """HTTPS handler that resolves+validates the request host and dials the pinned IP."""
+
+    def do_open(self, http_class: Any, req: urllib.request.Request, **http_conn_args: Any) -> http.client.HTTPResponse:
+        return super().do_open(_pinned_subclass(_PinnedHTTPSConnection, req), req, **http_conn_args)
+
+
+def _build_opener() -> urllib.request.OpenerDirector:
+    """Opener with explicit handlers only.
+
+    No environment proxies (ProxyHandler({}) disables them - a proxy would
+    resolve names in its own DNS view, defeating the public-IP checks) and
+    no file:/ftp:/data: handlers (unreachable after validation, and unwanted
+    if a parser mismatch ever let one through).
+    """
+    opener = urllib.request.OpenerDirector()
+    opener.add_handler(urllib.request.ProxyHandler({}))
+    opener.add_handler(_PinnedHTTPHandler())
+    opener.add_handler(_PinnedHTTPSHandler())
+    opener.add_handler(_ValidatedRedirectHandler())
+    opener.add_handler(urllib.request.HTTPErrorProcessor())
+    opener.add_handler(urllib.request.UnknownHandler())
+    return opener
 
 
 @dataclass
@@ -39,10 +237,15 @@ class StockHit:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
-def _get_json(url: str) -> Any:
-    req = urllib.request.Request(_validate_url(url), headers={"User-Agent": _UA})  # noqa: S310 - scheme validated
-    with urllib.request.urlopen(req, timeout=_TIMEOUT) as resp:  # noqa: S310 - scheme validated above
-        return json.loads(resp.read().decode("utf-8"))
+def _get_json(url: str, max_bytes: int = _MAX_JSON_BYTES) -> Any:
+    validated = _validate_public_url(url)
+    req = urllib.request.Request(validated, headers={"User-Agent": _UA})  # noqa: S310 - scheme/host validated
+    opener = _build_opener()
+    with opener.open(req, timeout=_TIMEOUT) as resp:
+        raw = resp.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            raise ValueError("response exceeds size cap")
+        return json.loads(raw.decode("utf-8"))
 
 
 def nasa_search(query: str, limit: int = 10) -> list[StockHit]:
@@ -99,28 +302,59 @@ def wikimedia_search(query: str, limit: int = 10) -> list[StockHit]:
     return hits
 
 
+def iter_download_chunks(url: str, max_bytes: int = 200 * 1024 * 1024, deadline_s: float = 300.0) -> Iterator[bytes]:
+    """Yield a URL's body in 1 MiB chunks under a hard size cap and total deadline.
+
+    The URL is validated before anything is fetched, and the connection is
+    pinned to a validated public IP (see _PinnedHTTPConnection); exceeding
+    ``max_bytes`` (ValueError) or ``deadline_s`` (TimeoutError) mid-stream
+    lets a caller streaming into a temp file discard it whole.
+    """
+    validated = _validate_public_url(url)
+    req = urllib.request.Request(validated, headers={"User-Agent": _UA})  # noqa: S310 - scheme/host validated
+    written = 0
+    started = time.monotonic()
+    with _build_opener().open(req, timeout=_TIMEOUT) as resp:
+        while True:
+            chunk = resp.read(1 << 20)
+            if not chunk:
+                break
+            if time.monotonic() - started > deadline_s:
+                raise TimeoutError("download exceeded its time budget")
+            written += len(chunk)
+            if written > max_bytes:
+                raise ValueError("size cap exceeded")
+            yield chunk
+
+
 def download(url: str, dest: str | Path, max_bytes: int = 200 * 1024 * 1024) -> dict[str, Any]:
-    """Stream a URL to disk with a hard size cap."""
+    """Stream a URL to disk with a hard size cap.
+
+    The URL is validated before the destination is touched. Bytes go to a
+    temp file in the destination directory and are atomically renamed over
+    ``dest`` only after a complete, in-cap download, so failures leave any
+    pre-existing destination content intact.
+    """
     target = Path(dest)
-    target.parent.mkdir(parents=True, exist_ok=True)
     try:
-        validated = _validate_url(url)
+        _validate_public_url(url)
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
-    req = urllib.request.Request(validated, headers={"User-Agent": _UA})  # noqa: S310 - scheme validated
+    target.parent.mkdir(parents=True, exist_ok=True)
     written = 0
+    tmp_path: Path | None = None
     try:
-        with urllib.request.urlopen(req, timeout=_TIMEOUT) as resp, target.open("wb") as out:  # noqa: S310
-            while True:
-                chunk = resp.read(1 << 20)
-                if not chunk:
-                    break
+        fd, tmp_name = tempfile.mkstemp(dir=str(target.parent), prefix=f"{target.name}.", suffix=".part")
+        tmp_path = Path(tmp_name)
+        with os.fdopen(fd, "wb") as out:
+            for chunk in iter_download_chunks(url, max_bytes):
                 written += len(chunk)
-                if written > max_bytes:
-                    target.unlink(missing_ok=True)
-                    return {"ok": False, "error": "size cap exceeded"}
                 out.write(chunk)
-    except (OSError, ValueError) as exc:
-        target.unlink(missing_ok=True)
+        tmp_path.replace(target)
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
         return {"ok": False, "error": str(exc)}
+    assert tmp_path is not None  # the try block assigned it before any return path
+    tmp_path.unlink(missing_ok=True)  # already renamed over dest; missing_ok is a no-op safeguard
     return {"ok": True, "path": str(target), "bytes": written}

@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import unicodedata
 from pathlib import Path
+from typing import Literal
 
 from fontTools.ttLib import TTFont
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, features
@@ -103,7 +104,23 @@ def text_direction(text: str, direction: str = "auto") -> str | None:
     return "rtl" if rtl else "ltr"
 
 
-def wrap(text: str, font: FontType, max_px: float, direction: str | None) -> list[str]:
+def _split_long(word: str, font: FontType, max_px: float, direction: str | None) -> list[str]:
+    """Maximal character chunks of ``word`` fitting ``max_px``; a chunk is never empty (one character
+    wider than ``max_px`` stays whole, since nothing narrower exists to emit)."""
+    chunks: list[str] = []
+    chunk = ""
+    for char in word:
+        trial = chunk + char
+        if chunk and font.getlength(trial, direction=direction) > max_px:
+            chunks.append(chunk)
+            chunk = char
+        else:
+            chunk = trial
+    chunks.append(chunk)
+    return chunks
+
+
+def _break_lines(text: str, font: FontType, max_px: float, direction: str | None, *, break_long: bool) -> list[str]:
     lines: list[str] = []
     for paragraph in text.split("\n"):
         line = ""
@@ -114,8 +131,77 @@ def wrap(text: str, font: FontType, max_px: float, direction: str | None) -> lis
                 line = word
             else:
                 line = trial
+            if break_long and font.getlength(line, direction=direction) > max_px:
+                chunks = _split_long(line, font, max_px, direction)
+                lines.extend(chunks[:-1])
+                line = chunks[-1]
         lines.append(line)
     return lines
+
+
+def wrap(text: str, font: FontType, max_px: float, direction: str | None) -> list[str]:
+    """Greedy word wrap of already-loaded ``font``; a word wider than ``max_px`` keeps its own line whole."""
+    return _break_lines(text, font, max_px, direction, break_long=False)
+
+
+def text_width(text: str, font: str, size: int, direction: str | None = None) -> float:
+    """Advance width in px of ``text`` set in ``font`` (a path, see :func:`find_font`) at ``size`` px."""
+    return load_font(font, size).getlength(text, direction=direction)
+
+
+def text_break_lines(text: str, font: str, size: int, max_width: float, direction: str | None = None) -> list[str]:
+    """Greedy word wrap at ``size`` px; unlike :func:`wrap`, a word wider than ``max_width`` is broken by
+    characters, so no returned line exceeds ``max_width`` (except a single character wider than it)."""
+    return _break_lines(text, load_font(font, size), max_width, direction, break_long=True)
+
+
+def text_fit(
+    text: str,
+    font: str,
+    size: int,
+    max_width: float,
+    max_lines: int,
+    overflow: Literal["ellipsis", "clip", "shrink"],
+    direction: str | None = None,
+) -> tuple[list[str], int]:
+    """Wrap ``text`` in ``font`` at ``size`` px to at most ``max_lines`` lines of ``max_width`` px.
+
+    Returns ``(lines, chosen_size)``. ``overflow`` decides what happens when the text needs more
+    lines: ``"shrink"`` reduces the size (one px at a time, floor 1) until it fits - at size 1 the
+    lines are returned as-is even if they still overflow; ``"clip"`` hard-truncates to the first
+    ``max_lines`` lines; ``"ellipsis"`` keeps the first ``max_lines`` lines and truncates the last
+    of them with "…" until it fits ``max_width``. Lines come from :func:`text_break_lines`, so they
+    fit ``max_width`` even in ``shrink``/``clip`` modes.
+    """
+    if size < 1:
+        raise ValueError("size must be at least 1")
+    if max_lines < 1:
+        raise ValueError("max_lines must be at least 1")
+    if max_width <= 0:
+        raise ValueError("max_width must be positive")
+    mode: str = overflow  # widened: Literal is static-only, and mypy flags a wildcard after an exhaustive match
+    match mode:
+        case "shrink":
+            chosen = size
+            lines = text_break_lines(text, font, chosen, max_width, direction)
+            while len(lines) > max_lines and chosen > 1:
+                chosen -= 1
+                lines = text_break_lines(text, font, chosen, max_width, direction)
+            return lines, chosen
+        case "clip":
+            return text_break_lines(text, font, size, max_width, direction)[:max_lines], size
+        case "ellipsis":
+            lines = text_break_lines(text, font, size, max_width, direction)
+            if len(lines) <= max_lines:
+                return lines, size
+            kept = lines[:max_lines]
+            last = kept[-1].rstrip()
+            while last and text_width(last + "…", font, size, direction) > max_width:
+                last = last[:-1].rstrip()
+            kept[-1] = f"{last}…" if text_width(f"{last}…", font, size, direction) <= max_width else ""
+            return kept, size
+        case _:
+            raise ValueError(f"unknown overflow {overflow!r}: expected 'ellipsis', 'clip' or 'shrink'")
 
 
 def render_text(spec: TextSource, frame_w: int, frame_h: int, font_path: str, chars: int | None = None) -> Image.Image:

@@ -476,19 +476,6 @@ def avatar_bundle_endpoint(body: AvatarBundleBody) -> dict[str, Any]:
     return build_avatar_bundle(scenes)
 
 
-class StockFetchBody(BaseModel):
-    url: str
-    dest: str
-    max_bytes: int = 200 * 1024 * 1024
-
-
-@router.post("/stock/download")
-def stock_download_endpoint(body: StockFetchBody) -> dict[str, Any]:
-    from ...core.stock_fetch import download
-
-    return download(body.url, body.dest, body.max_bytes)
-
-
 class StockSearchBody(BaseModel):
     query: str
     limit: int = 10

@@ -21,6 +21,11 @@ from . import ffmpeg
 
 PACE_FPS = 30
 
+# A one-frame pop must clear the hard-cut bar (the pace_stats cut level) on both sides to fail QC.
+POP_THRESHOLD = 25.0
+
+_ONION_DECAY = 0.5  # alpha multiplier per step older than the newest frame in onion_sheet
+
 
 def _gray_frames(ff: str, path: Path, vertical: bool) -> NDArray[np.float32]:
     w, h = (36, 64) if vertical else (64, 36)
@@ -88,6 +93,45 @@ def flash_scan(luma: NDArray[np.floating], fps: int = PACE_FPS, jump: float = 25
     return {"flashes": len(flashes), "max_flashes_per_s": int(per_s.max())}
 
 
+def one_frame_pops(diffs: list[float], threshold: float) -> list[int]:
+    """Frame indices shown for exactly one frame (a pop/insert glitch), from consecutive-frame diffs.
+
+    ``diffs[k]`` is the mean absolute difference between frame ``k`` and frame ``k + 1``. The classic
+    test needs ``diff(prev, next)`` low while both steps through frame ``i`` are high, but only
+    consecutive diffs are available here, so this approximates it: frame ``i`` is a pop when
+    ``diffs[i - 1]`` (into ``i``) and ``diffs[i]`` (out of ``i``) both exceed ``threshold``, the two
+    are comparable (within 4x: a flash returns to near the original, so both steps are similar in
+    magnitude), and the neighbouring diffs ``diffs[i - 2]`` / ``diffs[i + 1]`` are at or below
+    ``threshold`` when present (the scene is otherwise still). Sustained motion and ordinary cuts
+    fail at least one clause, so they are not reported.
+    """
+    pops: list[int] = []
+    for i in range(1, len(diffs)):
+        into, outof = diffs[i - 1], diffs[i]
+        if into <= threshold or outof <= threshold:
+            continue
+        lo, hi = min(into, outof), max(into, outof)
+        if lo <= 0 or hi > 4 * lo:
+            continue
+        if i >= 2 and diffs[i - 2] > threshold:
+            continue
+        if i + 1 < len(diffs) and diffs[i + 1] > threshold:
+            continue
+        pops.append(i)
+    return pops
+
+
+def _pops_gate_ok(pops: list[int], duration_s: float) -> bool:
+    """Pop gate with the same allowance as flashes (max 3 events per second).
+
+    A permitted single-frame flash is also a one-frame pop, so a zero-tolerance
+    pop gate would contradict ``flash_safe``; pops fail the report only above
+    the flash rate. Limitation (documented in one_frame_pops): two consecutive
+    distinct inserts are indistinguishable from a cut by consecutive diffs.
+    """
+    return len(pops) <= max(1, math.ceil(3 * duration_s))
+
+
 def loudness(ff: str, path: Path) -> dict[str, float | None]:
     log = ffmpeg.run(
         [ff, "-hide_banner", "-nostats", "-i", str(path), "-af", "ebur128=peak=true", "-f", "null", "-"]
@@ -141,6 +185,7 @@ def report(
     loud = loudness(ff, path) if a else {"integrated_lufs": None, "true_peak_dbtp": None}
     bf = black_and_freeze(ff, path)
     flashes = flash_scan(luma)
+    pops = one_frame_pops([float(x) for x in diff[1:]], POP_THRESHOLD)  # diff[1:] is the between-frames sequence
     lufs, peak = loud["integrated_lufs"], loud["true_peak_dbtp"]
     gates = {
         "duration_in_window": min_s <= dur <= max_s,
@@ -153,6 +198,7 @@ def report(
         "no_black_over_0.5s": not bf["black_starts"],
         "no_freeze_over_2s": not bf["freeze_starts"],
         "flash_safe": flashes["max_flashes_per_s"] <= 3,
+        "no_one_frame_pops": _pops_gate_ok(pops, dur),
     }
     return {
         "file": path.name,
@@ -163,6 +209,7 @@ def report(
         **loud,
         **bf,
         **flashes,
+        "pops": pops,
         "pace": pace_stats(diff, luma),
         "gates": gates,
         "pass": all(gates.values()),
@@ -193,3 +240,28 @@ def contact_sheet(ff: str, ffprobe: str, path: Path, cols: int = 4, rows: int = 
     buf = io.BytesIO()
     sheet.save(buf, "PNG")
     return buf.getvalue()
+
+
+def onion_sheet(frames: list[Image.Image]) -> Image.Image:
+    """Onion-skin composite of successive frames (oldest first, newest last) as one RGBA image.
+
+    Every frame's alpha is scaled by ``_ONION_DECAY`` per step older than the newest (factor 1.0, i.e.
+    full opacity as given, for the newest frame), then the frames are alpha-composited oldest-first
+    onto a transparent canvas, so the accumulated alpha is at least that of any single scaled frame.
+    Semi-transparent frames therefore show older frames ghosting through; a fully opaque newest frame
+    covers everything below it. Frames must share one size.
+    """
+    if not frames:
+        raise ValueError("onion_sheet needs at least one frame")
+    size = frames[0].size
+    if any(frame.size != size for frame in frames[1:]):
+        raise ValueError("all onion_sheet frames must have the same size")
+    out = Image.new("RGBA", size)
+    for index, frame in enumerate(frames):
+        layer = frame.convert("RGBA")
+        age = len(frames) - 1 - index
+        if age:
+            factor = _ONION_DECAY**age
+            layer.putalpha(layer.getchannel("A").point([round(value * factor) for value in range(256)]))
+        out = Image.alpha_composite(out, layer)
+    return out

@@ -47,11 +47,10 @@ def parse_transcript(text: str) -> list[TranscriptCue]:
             continue
         if "-->" not in block:
             continue
-        # drop numeric index line
-        if lines[0].strip().isdigit():
+        # Drop a numeric index line (only when a timing line follows it -
+        # a lone digit line cannot contain "-->", handled above).
+        if len(lines) > 1 and lines[0].strip().isdigit():
             lines = lines[1:]
-        if not lines:
-            continue
         timing = lines[0]
         if "-->" not in timing:
             continue

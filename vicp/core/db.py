@@ -200,6 +200,12 @@ class Store:
             # SQLite, so set it here or session deletes will not cascade. busy_timeout: wait 5 s
             # on lock contention instead of raising SQLITE_BUSY to a worker thread.
             self._conn.execute("PRAGMA journal_mode=WAL")
+            # NORMAL in WAL mode: commits stay atomic and consistent, only a
+            # power loss can roll back the last transaction(s). FULL fsyncs per
+            # commit (~100ms measured on overlay filesystems), which makes the
+            # per-call action log unusable; sessions/blobs are rebuildable
+            # content-addressed work product, so NORMAL is the right trade.
+            self._conn.execute("PRAGMA synchronous=NORMAL")
             self._conn.execute("PRAGMA foreign_keys=ON")
             self._conn.execute("PRAGMA busy_timeout=5000")
             self._conn.executescript(SCHEMA)

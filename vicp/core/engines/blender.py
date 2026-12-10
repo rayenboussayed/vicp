@@ -122,7 +122,7 @@ def run(
     cmd = (
         [blender, "-b", "--factory-startup", "--python-exit-code", "1", "-P", str(WORKER), "--", str(job)]
         if blender
-        else [sys.executable, "-m", "vicp.engines.blender_worker", str(job)]
+        else [sys.executable, "-m", "vicp.core.engines.blender_worker", str(job)]
     )
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
     lines = [ln for ln in proc.stdout.splitlines() if ln.startswith("VICP_RESULT ")]

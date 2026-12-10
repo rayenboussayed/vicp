@@ -6,21 +6,21 @@ stays in the job queue.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter
 from pydantic import BaseModel
 
 from ...core.film.parser import parse_film
 
-router = APIRouter(prefix="/api/screening", tags=["screening"])
+if TYPE_CHECKING:
+    from ...core.service import Service
 
 
 class FilmBody(BaseModel):
     html: str
 
 
-@router.post("/film/inspect")
 def inspect_film(body: FilmBody) -> dict[str, Any]:
     film = parse_film(body.html)
     return {
@@ -36,11 +36,13 @@ class PointBody(BaseModel):
     html: str
     x: float
     y: float
+    # Seconds on the film timeline; when given, clips live at that moment win.
+    t: float | None = None
 
 
-@router.post("/point")
 def point_at_region(body: PointBody) -> dict[str, Any]:
     film = parse_film(body.html)
+    fallback: dict[str, Any] | None = None
     for track in film.tracks:
         for clip in track.clips:
             left = clip.left if clip.left is not None else 0.0
@@ -48,11 +50,14 @@ def point_at_region(body: PointBody) -> dict[str, Any]:
             width = clip.width if clip.width is not None else float(film.width)
             height = clip.height if clip.height is not None else float(film.height)
             if left <= body.x <= left + width and top <= body.y <= top + height:
-                return {"clip_id": clip.clip_id, "tag": clip.tag, "at": clip.at}
-    return {"clip_id": None, "tag": None, "at": None}
+                hit = {"clip_id": clip.clip_id, "tag": clip.tag, "at": clip.at}
+                if fallback is None:
+                    fallback = hit
+                if body.t is not None and clip.at <= body.t < clip.end_on_film():
+                    return hit
+    return fallback if fallback is not None else {"clip_id": None, "tag": None, "at": None}
 
 
-@router.post("/film/timeline")
 def film_timeline(body: FilmBody) -> dict[str, Any]:
     """Return a flat timeline strip: every clip with its time range and box."""
     film = parse_film(body.html)
@@ -65,6 +70,8 @@ def film_timeline(body: FilmBody) -> dict[str, Any]:
                     "clip_id": clip.clip_id,
                     "tag": clip.tag,
                     "at": clip.at,
+                    "duration": clip.duration_on_film(),
+                    "end": clip.end_on_film(),
                     "left": clip.left,
                     "top": clip.top,
                     "width": clip.width,
@@ -72,3 +79,20 @@ def film_timeline(body: FilmBody) -> dict[str, Any]:
                 }
             )
     return {"duration": film.duration(), "width": film.width, "height": film.height, "clips": clips}
+
+
+def make_router(svc: Service | None) -> APIRouter:
+    """Build the screening router.
+
+    Mirrors ``edit_editor.make_router``: the current endpoints are pure film
+    parsing, so ``svc`` is accepted now for future session-backed lookups.
+    """
+    _ = svc
+    router = APIRouter(prefix="/api/screening", tags=["screening"])
+    router.post("/film/inspect")(inspect_film)
+    router.post("/point")(point_at_region)
+    router.post("/film/timeline")(film_timeline)
+    return router
+
+
+router = make_router(None)

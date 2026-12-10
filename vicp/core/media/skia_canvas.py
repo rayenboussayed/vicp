@@ -197,7 +197,9 @@ class SkiaCanvas:
         font_path: str | None = None,
         align: str = "left",
     ) -> None:
-        typeface = skia.Typeface.MakeFromFile(font_path) if font_path else skia.Typeface()
+        # MakeFromName: the parameterless Typeface() (and MakeDefault) emit a
+        # DeprecationWarning in current skia-python bindings.
+        typeface = skia.Typeface.MakeFromFile(font_path) if font_path else skia.Typeface.MakeFromName("DejaVu Sans")
         font = skia.Font(typeface, size)
         paint = self._paint(color, skia.Paint.kFill_Style)
         blob = skia.TextBlob(text, font)
@@ -213,7 +215,7 @@ class SkiaCanvas:
     ) -> None:
         paint = self._paint(color, skia.Paint.kFill_Style)
         paint.setMaskFilter(skia.MaskFilter.MakeBlur(skia.kNormal_BlurStyle, sigma))
-        self._canvas.drawRoundRect(skia.RRect.MakeRectXY(skia.Rect(x, y, x + w, y + h), 4, 4), paint)
+        self._canvas.drawRoundRect(skia.Rect(x, y, x + w, y + h), 4, 4, paint)
 
     def save_png(self, path: str) -> None:
         img = self._surface.makeImageSnapshot()
@@ -223,18 +225,26 @@ class SkiaCanvas:
         w = w or self.width
         h = h or self.height
         try:
-            canvas = skia.SVGCanvas.Make(skia.Rect(0, 0, w, h), path)
+            # Current bindings take a WStream (not a path); the canvas must be
+            # deleted before flushing so buffered SVG is written out.
+            stream = skia.FILEWStream(path)
+            canvas = skia.SVGCanvas.Make(skia.Rect(0, 0, w, h), stream)
             canvas.drawImage(self._surface.makeImageSnapshot(), 0, 0)
+            del canvas
+            stream.flush()
         except Exception:  # pragma: no cover
             self.save_png(path.replace(".svg", ".png"))
 
     def save_pdf(self, path: str) -> None:
         try:
-            doc = skia.PDFDocument.Make(path)
+            stream = skia.FILEWStream(path)
+            doc = skia.PDF.MakeDocument(stream)
             page = doc.beginPage(self.width, self.height)
             page.drawImage(self._surface.makeImageSnapshot(), 0, 0)
             doc.endPage()
             doc.close()
+            del page, doc
+            stream.flush()
         except Exception:  # pragma: no cover
             self.save_png(path.replace(".pdf", ".png"))
 

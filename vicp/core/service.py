@@ -11,8 +11,10 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import shutil
 import subprocess
+import tempfile
 import time
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
@@ -31,12 +33,17 @@ from .config import PoolName, RuntimeConfig, Settings
 from .db import Function, Job, JobStatus, JsonValue, NotFoundError, Session, SessionAsset, Store
 from .engines import blender, speech
 from .engines.models import Engine, ModelInfo, ModelManager
+from .film.convert import film_to_timeline
+from .film.parser import parse_film
+from .film.writer import timeline_to_film
 from .jobs import JobContext, JobManager, ModelCache
 from .log import traced
 from .media import audio, captions, ffmpeg, qc, render
 from .media.compositor import Compositor
 from .media.text import RAQM
 from .schemas import Effect, TextSource, Timeline
+from .stock_fetch import iter_download_chunks
+from .text_segment import segment_sentences
 from .uploads import UploadStore
 from .voices import Voice, check_consent, check_duration, check_extension, sample_duration, voice_dest
 
@@ -45,7 +52,8 @@ RUNTIME_KEY = "runtime"
 # (frame/data kinds resolve their extension from the input at call time).
 OUTPUT_EXT: dict[str, str | None] = {"frame": None, "audio": "wav", "image": "png", "data": None}
 # Local renders are already on disk; do not re-enforce the upload cap when
-# saving them back to the blob store (1 TiB effectively means no limit).
+# saving them back to the blob store. 1 TiB is a sanity bound only; operators
+# who need a hard disk-usage ceiling set VICP_LOCAL_SAVE_MAX_MB.
 LOCAL_SAVE_MAX_BYTES = 1 << 40
 # nvidia-smi spawns a process per health() call; cache the probe briefly.
 _GPU_TTL_S = 10.0
@@ -312,6 +320,28 @@ class Service:
             session_id, name, blob.sha256, {"storage": "uploads", "path": rel, "source": "upload"}
         )
 
+    def stock_download(self, session_id: str, url: str, name: str, max_bytes: int = 200 * 1024 * 1024) -> SessionAsset:
+        """Fetch public stock media straight into a session (SSRF-checked, size-capped).
+
+        The destination is confined to the session's uploads by construction:
+        callers name an asset, never a server path. ``max_bytes`` is clamped
+        to the configured upload ceiling so no caller can raise it.
+        """
+        check_name(name)
+        self.store.get_session(session_id)
+        if max_bytes <= 0:
+            raise ValueError("max_bytes must be > 0")
+        cap = min(max_bytes, self.settings.max_upload_mb << 20)
+        with self.uploads.writer(session_id, name, cap) as writer:
+            for chunk in iter_download_chunks(url, cap):
+                writer.write(chunk)
+            info = writer.commit()
+        blob = self.store.put_blob(info.sha256, info.size, info.ext, info.kind)
+        rel = f"{session_id}/{name}"
+        return self.store.link_asset(
+            session_id, name, blob.sha256, {"storage": "uploads", "path": rel, "source": "stock"}
+        )
+
     def resolve(self, session_id: str, ref: str) -> Path:
         if ref.startswith("sha256:"):
             return self.assets.blob_path(self.store.get_blob(ref.removeprefix("sha256:")))
@@ -345,8 +375,15 @@ class Service:
         return dest
 
     def save_output(self, session_id: str, name: str, path: Path, meta: dict[str, JsonValue]) -> SessionAsset:
-        """Persist a locally rendered file to the blob store without upload limits."""
-        blob = self.assets.ingest_file(path, LOCAL_SAVE_MAX_BYTES, Path(name).suffix)
+        """Persist a locally rendered file to the blob store.
+
+        The upload cap does not apply (the file was produced locally), but an
+        operator-set ``local_save_max_mb`` caps it; ingest streams and refuses
+        an oversized file instead of filling the data volume.
+        """
+        cap_mb = self.settings.local_save_max_mb
+        max_bytes = cap_mb * 1024 * 1024 if cap_mb > 0 else LOCAL_SAVE_MAX_BYTES
+        blob = self.assets.ingest_file(path, max_bytes, Path(name).suffix)
         return self.store.link_asset(session_id, name, blob.sha256, meta)
 
     @staticmethod
@@ -373,7 +410,7 @@ class Service:
     def render_frame(self, session_id: str, name: str, frame: int) -> Image.Image:
         tl = self.get_timeline(session_id, name)
         mapping = self.asset_map(session_id, tl)
-        comp = Compositor(tl, lambda ref: Path(mapping[ref]), self.settings.ffmpeg)
+        comp = Compositor(tl, lambda ref: Path(mapping[ref]), self.settings.ffmpeg, self.settings.ffprobe)
         try:
             return Image.fromarray(comp.frame(min(max(frame, 0), tl.duration_f - 1)))
         finally:
@@ -393,6 +430,39 @@ class Service:
             blob.sha256,
             {"source": "still", "timeline": name, "frame": frame},
         )
+
+    def text_segment(self, text: str, language: str = "en") -> list[str]:
+        """Split text into sentences (pySBD) for script lines, TTS chunking and pacing."""
+        return segment_sentences(text, language)
+
+    def film_convert(self, html: str) -> Timeline:
+        """Parse film.html (OpenFilm subset) and convert it to a Timeline."""
+        return film_to_timeline(parse_film(html))
+
+    def film_export(self, session_id: str, timeline: str) -> str:
+        """Serialize a stored timeline back to film.html (see film.writer for the lossy edges)."""
+        return timeline_to_film(self.get_timeline(session_id, timeline))
+
+    def nle_export(self, session_id: str, timeline: str, output: str = "timeline.xml") -> SessionAsset:
+        """Export a stored timeline as FCP7 XML (Premiere/DaVinci) saved as a session asset.
+
+        Media references are asset names under the session uploads directory
+        (relink them in the NLE); generator layers travel as metadata only.
+        Needs the ``nle`` extra.
+        """
+        from .export_nle import export_fcp7_xml  # lazy: optional extra
+
+        tl = self.get_timeline(session_id, timeline)
+        out_name = self.output_name(output, "xml")
+        self.settings.work_dir.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(dir=self.settings.work_dir, prefix="nle-", suffix=".xml")
+        os.close(fd)
+        tmp = Path(tmp_name)
+        try:
+            export_fcp7_xml(tl, tmp, media_dir=str(self.settings.uploads_dir / session_id))
+            return self.save_output(session_id, out_name, tmp, {"source": "nle", "timeline": timeline})
+        finally:
+            tmp.unlink(missing_ok=True)
 
     # ------------------------------------------------------------------------------------------ jobs
     def _work_file(self, job_id: str, suffix: str) -> Path:
@@ -421,7 +491,15 @@ class Service:
         return self.jobs.submit(pool, kind, {**params, "output": output}, work, session_id)
 
     @traced("render")
-    def render(self, session_id: str, timeline: str, output: str, start_f: int = 0, end_f: int | None = None) -> Job:
+    def render(
+        self,
+        session_id: str,
+        timeline: str,
+        output: str,
+        start_f: int = 0,
+        end_f: int | None = None,
+        draft: bool = False,
+    ) -> Job:
         # Local snapshots: the timeline object plus the runtime/settings in force at submit time.
         timeline_obj, runtime, settings = self.get_timeline(session_id, timeline), self.runtime, self.settings
         mapping, out_name = self.asset_map(session_id, timeline_obj), self.output_name(output, "mp4")
@@ -442,6 +520,7 @@ class Service:
                     loudness_lufs=runtime.loudness_lufs,
                     start_f=start_f,
                     end_f=end_f,
+                    draft=draft,
                 )
                 return render.render(spec, out, ctx.progress)
             finally:
@@ -452,7 +531,7 @@ class Service:
             "render",
             session_id,
             out_name,
-            {"timeline": timeline, "start_f": start_f, "end_f": end_f},
+            {"timeline": timeline, "start_f": start_f, "end_f": end_f, "draft": draft},
             make,
         )
 
@@ -540,9 +619,12 @@ class Service:
     ) -> Voice:
         """Enroll a cloning voice from a session asset.
 
-        The sample is validated (WAV/MP3/M4A, 3s-120s) and copied under
-        ``uploads/voices``. Without ``UploadStore`` (sibling task) the source
-        is resolved through the session :class:`~vicp.assets.AssetStore`.
+        The sample is validated (WAV/MP3/M4A, 3s-120s) and streamed under
+        ``uploads/voices`` (the ``UploadStore`` root, but outside its
+        per-session dirs: a voice must outlive the session it was enrolled
+        from, while UploadStore GC is session-scoped). The copy is atomic:
+        a temp file in the same directory is replaced over the destination,
+        so a failed copy never truncates the previously enrolled sample.
         """
         check_consent(consent)
         check_name(name)
@@ -551,12 +633,23 @@ class Service:
         check_duration(sample_duration(self.settings.ffprobe, src))
         dest = voice_dest(self.settings.uploads_dir, name, ext)
         dest.parent.mkdir(parents=True, exist_ok=True)
+        # Remember (do not yet delete) a previous sample under a different
+        # extension: it is unlinked only after the new sample is in place
+        # and saved, so a failed re-enroll never loses the working voice.
+        old_path: Path | None = None
         with contextlib.suppress(NotFoundError):
             old = self.store.get_voice(name)
-            old_path = Path(old.sample_path)
-            if old_path != dest:
-                old_path.unlink(missing_ok=True)
-        shutil.copyfile(src, dest)
+            if Path(old.sample_path) != dest:
+                old_path = Path(old.sample_path)
+        fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
+        tmp = Path(tmp_name)
+        try:
+            with src.open("rb") as fin, os.fdopen(fd, "wb") as fout:
+                shutil.copyfileobj(fin, fout, length=1024 * 1024)
+            tmp.replace(dest)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
         voice = Voice(
             id=name,
             name=name,
@@ -567,7 +660,10 @@ class Service:
             note=note,
             created_at=time.time(),
         )
-        return self.store.save_voice(voice)
+        saved = self.store.save_voice(voice)
+        if old_path is not None:
+            old_path.unlink(missing_ok=True)
+        return saved
 
     def voice_list(self) -> list[Voice]:
         """All enrolled voices, ordered by name."""
@@ -717,6 +813,7 @@ class Service:
                     ffmpeg=self.settings.ffmpeg,
                     timeout_s=runtime.eval_timeout_s,
                     memory_mb=runtime.eval_memory_mb,
+                    ffprobe=self.settings.ffprobe,
                 )
                 if tmp is None or out_name is None:
                     return {"result": result}
@@ -810,8 +907,8 @@ class Service:
         result = apply_lut(src, lut_path, dest)
         if not result.get("ok"):
             return result
-        blob = self.assets.ingest_file(dest, 1 << 40, "video")
-        return {"ok": True, "asset": self.output_name(output, "mp4"), "sha256": blob.sha256, **result}
+        saved = self.save_output(session_id, self.output_name(output, "mp4"), dest, {"source": "color_grade"})
+        return {"ok": True, "asset": saved.name, "sha256": saved.sha256, **result}
 
     def silence_cut(self, session_id: str, asset: str) -> dict[str, Any]:
         from .silence_cutter import cut_plan, detect_silence
@@ -892,8 +989,8 @@ class Service:
         result = enhance(src, dest, denoise=denoise, normalize_lufs=normalize_lufs)
         if not result.get("ok"):
             return result
-        blob = self.assets.ingest_file(dest, 1 << 40, "audio")
-        return {"ok": True, "asset": self.output_name(output, "wav"), "sha256": blob.sha256, **result}
+        saved = self.save_output(session_id, self.output_name(output, "wav"), dest, {"source": "audio_enhance"})
+        return {"ok": True, "asset": saved.name, "sha256": saved.sha256, **result}
 
     def enhance_image(
         self, session_id: str, asset: str, op: str, output: str | None = None, **kwargs: Any
@@ -925,8 +1022,8 @@ class Service:
         result = apply_reframe(src, dest, plan.ffmpeg_crop())
         if not result.get("ok"):
             return result
-        blob = self.assets.ingest_file(dest, 1 << 40, "video")
-        return {"ok": True, "asset": self.output_name(output, "mp4"), "sha256": blob.sha256, **result}
+        saved = self.save_output(session_id, self.output_name(output, "mp4"), dest, {"source": "finish_reframe"})
+        return {"ok": True, "asset": saved.name, "sha256": saved.sha256, **result}
 
     def finish_silence_cut(self, session_id: str, asset: str, output: str) -> dict[str, Any]:
         from .media.finish import apply_silence_cut
@@ -959,8 +1056,8 @@ class Service:
         result = apply_silence_cut(src, dest, ranges)
         if not result.get("ok"):
             return result
-        blob = self.assets.ingest_file(dest, 1 << 40, "video")
-        return {"ok": True, "asset": self.output_name(output, "mp4"), "sha256": blob.sha256, "ranges": ranges, **result}
+        saved = self.save_output(session_id, self.output_name(output, "mp4"), dest, {"source": "finish_silence_cut"})
+        return {"ok": True, "asset": saved.name, "sha256": saved.sha256, "ranges": ranges, **result}
 
     def finish_audio_mix(
         self, session_id: str, video: str, tracks: list[dict[str, Any]], output: str
@@ -976,5 +1073,5 @@ class Service:
         result = apply_audio_mix(src, resolved, dest)
         if not result.get("ok"):
             return result
-        blob = self.assets.ingest_file(dest, 1 << 40, "video")
-        return {"ok": True, "asset": self.output_name(output, "mp4"), "sha256": blob.sha256, **result}
+        saved = self.save_output(session_id, self.output_name(output, "mp4"), dest, {"source": "finish_audio_mix"})
+        return {"ok": True, "asset": saved.name, "sha256": saved.sha256, **result}

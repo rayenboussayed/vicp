@@ -1,0 +1,341 @@
+"""Pre-compose gate, slideshow-risk thresholds, media probe and reference analysis."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from vicp.core.delivery_promise import PROMISES, DeliveryPromise, PromiseType, classify_promise
+from vicp.core.precompose import GateResult, precompose_gate
+from vicp.core.qc.probe import inspect_media
+from vicp.core.qc.slideshow import slideshow_risk_score
+from vicp.core.reference.analysis import ReferenceAnalysis, analyze_reference, propose_concepts
+
+
+def _motion_ok() -> DeliveryPromise:
+    return PROMISES[PromiseType.MOTION_LED]
+
+
+# --- precompose_gate: happy path and promise blockers -----------------------------------
+
+
+def test_gate_ok_when_promise_satisfied() -> None:
+    result = precompose_gate(promise=_motion_ok(), motion_ratio=0.9)
+    assert result.ok is True
+    assert result.blockers == []
+    assert result.warnings == []
+
+
+def test_gate_ok_at_exact_min_motion_ratio() -> None:
+    # validate_promise uses `<`, so sitting exactly on the minimum passes.
+    result = precompose_gate(promise=_motion_ok(), motion_ratio=0.7)
+    assert result.ok is True
+    assert result.blockers == []
+
+
+def test_gate_blocks_below_min_motion_ratio() -> None:
+    result = precompose_gate(promise=_motion_ok(), motion_ratio=0.1)
+    assert result.ok is False
+    assert result.blockers == ["motion_ratio 0.10 < min 0.70"]
+
+
+def test_gate_blocks_missing_source_media() -> None:
+    result = precompose_gate(promise=PROMISES[PromiseType.SOURCE_LED], motion_ratio=0.9, has_source=False)
+    assert result.ok is False
+    assert result.blockers == ["source media required but missing"]
+
+
+def test_gate_blocks_missing_avatar() -> None:
+    result = precompose_gate(promise=PROMISES[PromiseType.AVATAR_PRESENTER], motion_ratio=0.9, has_avatar=False)
+    assert result.ok is False
+    assert result.blockers == ["avatar required but missing"]
+
+
+def test_gate_blocks_missing_screen_capture() -> None:
+    result = precompose_gate(promise=PROMISES[PromiseType.SCREEN_DEMO], motion_ratio=0.9, has_screen=False)
+    assert result.ok is False
+    assert result.blockers == ["screen capture required but missing"]
+
+
+def test_gate_passes_when_all_required_inputs_present() -> None:
+    promise = DeliveryPromise(
+        PromiseType.HYBRID,
+        min_motion_ratio=0.5,
+        requires_source_media=True,
+        requires_avatar=True,
+        requires_screen_capture=True,
+    )
+    result = precompose_gate(promise=promise, motion_ratio=0.5, has_source=True, has_avatar=True, has_screen=True)
+    assert result.ok is True
+    assert result.blockers == []
+
+
+def test_gate_accumulates_multiple_promise_blockers() -> None:
+    promise = DeliveryPromise(
+        PromiseType.HYBRID,
+        min_motion_ratio=0.5,
+        requires_source_media=True,
+        requires_avatar=True,
+    )
+    result = precompose_gate(promise=promise, motion_ratio=0.0)
+    assert result.ok is False
+    assert result.blockers == [
+        "motion_ratio 0.00 < min 0.50",
+        "source media required but missing",
+        "avatar required but missing",
+    ]
+
+
+# --- precompose_gate: renderer and slideshow --------------------------------------------
+
+
+def test_gate_blocks_when_renderer_family_missing() -> None:
+    result = precompose_gate(promise=_motion_ok(), motion_ratio=0.9, renderer_available=False)
+    assert result.ok is False
+    assert result.blockers == ["renderer family missing"]
+    assert result.warnings == []
+
+
+def test_gate_blocks_on_critical_slideshow_risk() -> None:
+    risk = {"repetition": 1.0, "decorative_visuals": 1.0, "weak_motion": 1.0, "typography_overreliance": 0.75}
+    result = precompose_gate(promise=_motion_ok(), motion_ratio=0.9, slideshow_risk=risk)
+    assert result.ok is False
+    assert result.blockers == ["slideshow risk critical (0.75)"]
+    assert result.warnings == []
+
+
+def test_gate_warns_only_on_high_slideshow_risk() -> None:
+    risk = {"repetition": 1.0, "decorative_visuals": 1.0, "weak_motion": 0.5}
+    result = precompose_gate(promise=_motion_ok(), motion_ratio=0.9, slideshow_risk=risk)
+    assert result.ok is True
+    assert result.blockers == []
+    assert result.warnings == ["slideshow risk high (0.5)"]
+
+
+def test_gate_ignores_medium_and_low_slideshow_risk() -> None:
+    medium = {"repetition": 1.0, "decorative_visuals": 0.25}
+    low = {"repetition": 0.2}
+    for risk in (medium, low):
+        result = precompose_gate(promise=_motion_ok(), motion_ratio=0.9, slideshow_risk=risk)
+        assert result.ok is True
+        assert result.blockers == []
+        assert result.warnings == []
+
+
+def test_gate_without_slideshow_risk_adds_nothing() -> None:
+    result = precompose_gate(promise=_motion_ok(), motion_ratio=0.9, slideshow_risk=None)
+    assert result.ok is True
+    assert result.blockers == [] and result.warnings == []
+
+
+def test_gate_blocker_order_promise_then_slideshow_then_renderer() -> None:
+    risk = {"repetition": 1.0, "decorative_visuals": 1.0, "weak_motion": 1.0, "typography_overreliance": 0.75}
+    result = precompose_gate(promise=_motion_ok(), motion_ratio=0.0, slideshow_risk=risk, renderer_available=False)
+    assert result.ok is False
+    assert result.blockers == [
+        "motion_ratio 0.00 < min 0.70",
+        "slideshow risk critical (0.75)",
+        "renderer family missing",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected"),
+    [
+        ({"has_screen_capture": True, "has_avatar": True}, PromiseType.SCREEN_DEMO),
+        ({"has_avatar": True, "data_heavy": True}, PromiseType.AVATAR_PRESENTER),
+        ({"data_heavy": True, "teacher_led": True}, PromiseType.DATA_EXPLAINER),
+        ({"teacher_led": True, "has_source_media": True}, PromiseType.TEACHER_EXPLAINER),
+        ({"has_source_media": True}, PromiseType.SOURCE_LED),
+        ({}, PromiseType.MOTION_LED),
+    ],
+)
+def test_classify_promise_priority_order(kwargs: dict[str, bool], expected: PromiseType) -> None:
+    assert classify_promise(**kwargs).promise_type is expected
+
+
+def test_gate_result_defaults_are_independent_lists() -> None:
+    first = GateResult(ok=True)
+    second = GateResult(ok=False)
+    assert first.blockers == [] and first.warnings == []
+    first.blockers.append("x")
+    first.warnings.append("y")
+    assert second.blockers == [] and second.warnings == []
+
+
+# --- slideshow_risk_score thresholds ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected_score", "expected_level"),
+    [
+        ({}, 0.0, "low"),
+        ({"repetition": 1.0, "decorative_visuals": 0.2}, 0.24, "low"),  # just below medium
+        ({"repetition": 1.0, "decorative_visuals": 0.25}, 0.25, "medium"),  # medium boundary
+        ({"repetition": 1.0, "decorative_visuals": 1.0, "weak_motion": 0.45}, 0.49, "medium"),  # below high
+        ({"repetition": 1.0, "decorative_visuals": 1.0, "weak_motion": 0.5}, 0.5, "high"),  # high boundary
+        (
+            {"repetition": 1.0, "decorative_visuals": 1.0, "weak_motion": 1.0, "typography_overreliance": 0.745},
+            0.749,
+            "high",
+        ),  # just below critical
+        (
+            {"repetition": 1.0, "decorative_visuals": 1.0, "weak_motion": 1.0, "typography_overreliance": 0.75},
+            0.75,
+            "critical",
+        ),  # critical boundary
+        (
+            {
+                "repetition": 1.0,
+                "decorative_visuals": 1.0,
+                "weak_motion": 1.0,
+                "typography_overreliance": 1.0,
+                "unsupported_cinematic_claims": 1.0,
+            },
+            1.0,
+            "critical",
+        ),
+    ],
+)
+def test_slideshow_level_thresholds(kwargs: dict[str, float], expected_score: float, expected_level: str) -> None:
+    risk = slideshow_risk_score(**kwargs)
+    assert risk.score == expected_score
+    assert risk.level == expected_level
+
+
+def test_slideshow_shot_intent_reduces_risk() -> None:
+    # without shot_intent this set scores 1.0 (critical); -0.3*1.0 drops it to high.
+    worst = {
+        "repetition": 1.0,
+        "decorative_visuals": 1.0,
+        "weak_motion": 1.0,
+        "typography_overreliance": 1.0,
+        "unsupported_cinematic_claims": 1.0,
+    }
+    with_intent = slideshow_risk_score(**worst, shot_intent=1.0)  # type: ignore[arg-type]
+    assert with_intent.score == 0.7
+    assert with_intent.level == "high"
+    assert with_intent.dimensions["shot_intent"] == 1.0
+
+
+def test_slideshow_risk_clamped_at_zero_and_one() -> None:
+    assert slideshow_risk_score(shot_intent=1.0).score == 0.0
+    over = slideshow_risk_score(
+        repetition=2.0,
+        decorative_visuals=2.0,
+        weak_motion=2.0,
+        typography_overreliance=2.0,
+        unsupported_cinematic_claims=2.0,
+    )
+    assert over.score == 1.0
+    assert over.level == "critical"
+
+
+def test_slideshow_dimensions_record_all_six_inputs() -> None:
+    risk = slideshow_risk_score(repetition=0.1, shot_intent=0.2)
+    assert risk.dimensions == {
+        "repetition": 0.1,
+        "decorative_visuals": 0.0,
+        "weak_motion": 0.0,
+        "shot_intent": 0.2,
+        "typography_overreliance": 0.0,
+        "unsupported_cinematic_claims": 0.0,
+    }
+
+
+# --- inspect_media (qc/probe) --------------------------------------------------------------
+
+
+def test_inspect_media_happy_path_real_clip(media: dict[str, Path]) -> None:
+    facts = inspect_media(media["clip"])
+    assert {s["codec_type"] for s in facts["streams"]} == {"video", "audio"}
+    assert facts["format"]["format_name"]
+
+
+def test_inspect_media_missing_file_returns_empty_dict(tmp_path: Path) -> None:
+    # Real ffprobe exits non-zero for a nonexistent input.
+    assert inspect_media(tmp_path / "does-not-exist.mp4") == {}
+
+
+def test_inspect_media_accepts_string_path(media: dict[str, Path]) -> None:
+    assert inspect_media(str(media["clip"]))["streams"]
+
+
+def test_inspect_media_no_ffprobe_returns_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    assert inspect_media("anything.mp4") == {}
+
+
+def _fake_run_returning(stdout: str, returncode: int = 0) -> Any:
+    def fake_run(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args=["ffprobe"], returncode=returncode, stdout=stdout, stderr="")
+
+    return fake_run
+
+
+@pytest.mark.parametrize(
+    ("stdout", "returncode", "expected"),
+    [
+        ('{"format": {"duration": "1.0"}}', 0, {"format": {"duration": "1.0"}}),
+        ("", 0, {}),  # empty stdout is parsed as "{}"
+        ("[1, 2]", 0, {}),  # valid JSON but not an object
+        ('"just a string"', 0, {}),
+        ("not json {", 0, {}),  # JSONDecodeError branch
+        ('{"format": {}}', 1, {}),  # non-zero exit wins over stdout
+    ],
+)
+def test_inspect_media_mocked_ffprobe_outcomes(
+    monkeypatch: pytest.MonkeyPatch, stdout: str, returncode: int, expected: dict[str, Any]
+) -> None:
+    monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/ffprobe")
+    monkeypatch.setattr(subprocess, "run", _fake_run_returning(stdout, returncode))
+    assert inspect_media("clip.mp4") == expected
+
+
+def test_inspect_media_oserror_returns_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*_args: object, **_kwargs: object) -> None:
+        raise OSError("exec failed")
+
+    monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/ffprobe")
+    monkeypatch.setattr(subprocess, "run", boom)
+    assert inspect_media("clip.mp4") == {}
+
+
+def test_inspect_media_timeout_returns_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    def hang(*_args: object, **_kwargs: object) -> None:
+        raise subprocess.TimeoutExpired(cmd="ffprobe", timeout=30)
+
+    monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/ffprobe")
+    monkeypatch.setattr(subprocess, "run", hang)
+    assert inspect_media("clip.mp4") == {}
+
+
+# --- analyze_reference ---------------------------------------------------------------------
+
+
+def test_analyze_reference_on_real_clip(media: dict[str, Path]) -> None:
+    analysis = analyze_reference(media["clip"])
+    assert isinstance(analysis, ReferenceAnalysis)
+    assert analysis.path == str(media["clip"])
+    assert {s["codec_type"] for s in analysis.facts["streams"]} == {"video", "audio"}
+    assert analysis.concepts == []
+    assert analysis.estimated_cost_usd == 0.0
+
+
+def test_analyze_reference_on_missing_file(tmp_path: Path) -> None:
+    missing = tmp_path / "nope.mp4"
+    analysis = analyze_reference(missing)
+    assert analysis.path == str(missing)
+    assert analysis.facts == {}
+
+
+def test_propose_concepts_scaffold() -> None:
+    concepts = propose_concepts(ReferenceAnalysis(path="x.mp4"), "Cats")
+    assert [c["id"] for c in concepts] == ["keep_pacing", "new_angle", "budget"]
+    assert concepts[0]["title"] == "Cats: keep pacing, change topic"
+    assert json.loads(json.dumps(concepts)) == concepts

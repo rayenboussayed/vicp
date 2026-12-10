@@ -11,7 +11,7 @@ from typing import Any
 
 from vicp.core.budget import Budget
 from vicp.core.pipelines.checkpoint import Checkpoint, CheckpointStore
-from vicp.core.pipelines.manifest import PipelineManifest
+from vicp.core.pipelines.manifest import PipelineManifest, Stage
 from vicp.core.providers import ProviderSpec, select_provider
 
 
@@ -38,6 +38,25 @@ class PipelineRunner:
         self.budget = budget or Budget()
         self.providers = providers or {}
 
+    def _apply_gate(self, cp: Checkpoint, stage: Stage, *, stop_on_gate: bool) -> tuple[Checkpoint, str]:
+        # Persist the manifest gate on the checkpoint so save() can enforce
+        # it. Returns a non-empty message when the stage must not run yet.
+        cp.human_gate = stage.human_gate
+        if not stage.human_gate or cp.approved:
+            return cp, ""
+        if stop_on_gate:
+            cp.status = "awaiting_approval"
+            self.store.save(cp)
+            return cp, "awaiting approval"
+        # stop_on_gate=False is the caller's auto-policy: record approval
+        # before execution (approve() loads from disk, so persist first).
+        cp.status = "pending"
+        self.store.save(cp)
+        approved_cp = self.store.approve(stage.name, by="auto-policy")
+        if approved_cp is None:
+            return cp, "auto-policy approval failed"
+        return approved_cp, ""
+
     def run(
         self,
         handlers: dict[str, Callable[[Checkpoint], StageResult]],
@@ -54,6 +73,11 @@ class PipelineRunner:
             handler = handlers.get(stage.name)
             if handler is None:
                 results.append(StageResult(stage=stage.name, ok=False, message="no handler"))
+                break
+            # Gate before any provider spend or handler execution.
+            cp, gate_message = self._apply_gate(cp, stage, stop_on_gate=stop_on_gate)
+            if gate_message:
+                results.append(StageResult(stage=stage.name, ok=False, message=gate_message))
                 break
             # scored provider selection + budget enforcement
             chosen_provider: str | None = None
@@ -92,10 +116,6 @@ class PipelineRunner:
             results.append(
                 StageResult(stage=stage.name, ok=res.ok, message=res.message, data=res.data, provider=chosen_provider)
             )
-            if stage.human_gate and stop_on_gate and not cp.approved:
-                cp.status = "awaiting_approval"
-                self.store.save(cp)
-                break
             if not res.ok:
                 break
         return results

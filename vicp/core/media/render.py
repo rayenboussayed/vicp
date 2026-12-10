@@ -2,10 +2,10 @@
 
 Frames are a pure function of the frame index, so the frame range splits into contiguous segments rendered by
 separate processes (true parallelism, no GIL) and joined without re-encoding. Workers are plain
-``python -m vicp.media.render`` subprocesses rather than multiprocessing children: they never re-import the
+``python -m vicp.core.media.render`` subprocesses rather than multiprocessing children: they never re-import the
 host program's ``__main__``, a crash surfaces with its traceback instead of hanging a pool, and cancelling a job
-terminates them at once. Each segment is encoded through MoviePy's ffmpeg writer with the encoder chosen at
-start-up (a GPU encoder when one really works, else x264).
+terminates them at once. Each segment is encoded by piping raw frames to ffmpeg directly, with the encoder
+chosen at start-up (a GPU encoder when one really works, else x264).
 """
 
 from __future__ import annotations
@@ -22,13 +22,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from moviepy.video.io import ffmpeg_writer
-
 from ..schemas import Timeline
 from . import audio, ffmpeg
 from .compositor import Compositor
 
 Progress = Callable[[float, str], None]
+
+# RuntimeConfig.preset's default. A draft render may swap this sentinel for "ultrafast": it is the one
+# value that means "not explicitly chosen", so an explicitly configured preset is never overridden.
+_DEFAULT_PRESET = "veryfast"
 
 
 @dataclass(frozen=True)
@@ -47,19 +49,39 @@ class RenderSpec:
     loudness_lufs: float = -14.0  # used when the timeline does not set its own target
     start_f: int = 0
     end_f: int | None = None
+    draft: bool = False  # half-resolution, fastest-preset preview; audio is still mixed at full rate
 
 
 def _resolver(assets: dict[str, str]) -> Callable[[str], Path]:
     return lambda ref: Path(assets[ref])
 
 
+def _draft_timeline(tl: Timeline) -> Timeline:
+    """Half-resolution copy for draft renders: even dimensions (yuv420p), never below 2px.
+
+    ``model_copy`` bypasses the ``ge=16`` field minimums on purpose, so drafts below that floor work.
+    Layer positions are fractions of the frame, so only the raster size changes.
+    """
+
+    def half(dim: int) -> int:
+        return max(2, dim // 2 // 2 * 2)
+
+    return tl.model_copy(update={"width": half(tl.width), "height": half(tl.height)})
+
+
+def _effective_preset(spec: RenderSpec) -> str:
+    """Preset a segment is actually encoded with: drafts swap the default sentinel for "ultrafast"."""
+    return "ultrafast" if spec.draft and spec.preset == _DEFAULT_PRESET else spec.preset
+
+
 def render_segment(spec: RenderSpec, a: int, b: int, out: Path, threads: int, progress: Path | None = None) -> None:
     """Encode frames [a, b) to ``out``; the number of frames done is written to ``progress`` as it goes."""
     tl = Timeline.model_validate_json(spec.timeline_json)
-    ffmpeg_writer.FFMPEG_BINARY = spec.ffmpeg  # moviepy reads its binary from a module global
-    comp = Compositor(tl, _resolver(spec.assets), spec.ffmpeg)
+    if spec.draft:
+        tl = _draft_timeline(tl)
+    preset = _effective_preset(spec)
+    comp = Compositor(tl, _resolver(spec.assets), spec.ffmpeg, spec.ffprobe)
     params = [
-        *ffmpeg.encoder_args(spec.encoder, spec.crf, spec.preset),
         "-g",
         str(tl.fps * 2),
         "-colorspace",
@@ -69,15 +91,16 @@ def render_segment(spec: RenderSpec, a: int, b: int, out: Path, threads: int, pr
         "-color_trc",
         "bt709",
     ]
-    writer = ffmpeg_writer.FFMPEG_VideoWriter(
-        str(out),
+    writer = ffmpeg.RawVideoWriter(
+        spec.ffmpeg,
+        out,
         (tl.width, tl.height),
         tl.fps,
-        codec=spec.encoder,
-        preset=spec.preset,
-        threads=threads,
-        ffmpeg_params=params,
-        pixel_format="yuv420p",
+        spec.encoder,
+        spec.crf,
+        preset,
+        threads,
+        params,
     )
     try:
         for f in range(a, b):
@@ -120,7 +143,7 @@ def render_video(spec: RenderSpec, start: int, end: int, work: Path, progress: P
                     [
                         sys.executable,
                         "-m",
-                        "vicp.media.render",
+                        "vicp.core.media.render",
                         str(spec_file),
                         str(a),
                         str(b),
@@ -172,11 +195,12 @@ def render(spec: RenderSpec, out: Path, progress: Progress) -> dict[str, Any]:
     progress(0.95, "loudness and mux")
     target = spec.loudness_lufs if tl.loudness_lufs is None else tl.loudness_lufs
     ffmpeg.mux(spec.ffmpeg, video, wav, out, duration, target)
+    size_tl = _draft_timeline(tl) if spec.draft else tl  # report the size the video was actually rendered at
     return {
         "frames": total,
         "duration_s": round(duration, 3),
         "fps": tl.fps,
-        "size": [tl.width, tl.height],
+        "size": [size_tl.width, size_tl.height],
         "segments": segments,
         "encoder": spec.encoder,
         "render_s": round(render_s, 2),

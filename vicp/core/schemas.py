@@ -74,6 +74,39 @@ class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class CubicBezierEase(Strict):
+    """CSS ``cubic-bezier(x1, y1, x2, y2)`` easing.
+
+    ``x1``/``x2`` must lie in [0, 1] (so the curve stays a function of time);
+    ``y1``/``y2`` may leave [0, 1] to overshoot, as in CSS.
+    """
+
+    x1: float = Field(ge=0, le=1)
+    y1: float
+    x2: float = Field(ge=0, le=1)
+    y2: float
+
+
+class SpringEase(Strict):
+    """Damped-spring easing toward 1 (fframes-style), mass/stiffness/damping all > 0.
+
+    When ``duration_s`` is omitted, the segment maps onto the spring's computed
+    settle time (the moment it stays within 0.1% of the target). An explicit
+    ``duration_s`` shorter than the settle time snaps to the end value at the
+    segment boundary (the spring is still overshooting there).
+    """
+
+    mass: float = Field(gt=0)
+    stiffness: float = Field(gt=0)
+    damping: float = Field(gt=0)
+    duration_s: float | None = Field(None, gt=0)
+
+
+# An ease is either a named curve or a parametric spec. Named curves keep
+# existing timelines valid; the specs add bezier/spring without new names.
+EaseSpec = Ease | CubicBezierEase | SpringEase
+
+
 class Word(Strict):
     """One word with its timing in seconds, as produced by speech-to-text."""
 
@@ -101,13 +134,13 @@ class Keyframe(Strict):
     scale: float | None = Field(None, ge=0)
     rotation: float | None = None
     opacity: float | None = Field(None, ge=0, le=1)
-    ease: Ease = Field("inOutCubic", description="Ease of the segment that ends at this keyframe")
+    ease: EaseSpec = Field("inOutCubic", description="Ease of the segment that ends at this keyframe")
 
 
 class Motion(Strict):
     type: MotionType
     frames: int = Field(6, ge=1, le=600)
-    ease: Ease | None = None
+    ease: EaseSpec | None = None
 
 
 class Idle(Strict):
@@ -132,10 +165,27 @@ class VideoSource(Strict):
     kind: Literal["video"] = "video"
     asset: AssetRef
     start_s: float = Field(0.0, ge=0, description="Offset into the source")
+    end_s: float | None = Field(
+        None, ge=0, description="End of the source range (seconds); None plays to the end of the asset"
+    )
     speed: float = Field(1.0, gt=0, le=16)
+    reverse: bool = False
     loop: bool = False
     audio: bool = Field(True, description="Mix the clip's own sound")
     volume_db: float = 0.0
+
+    @model_validator(mode="after")
+    def _range(self) -> VideoSource:
+        if self.end_s is not None and self.end_s <= self.start_s:
+            raise ValueError("end_s must be greater than start_s")
+        return self
+
+
+class LottieSource(Strict):
+    kind: Literal["lottie"] = "lottie"
+    asset: AssetRef
+    speed: float = Field(1.0, gt=0, le=16)
+    loop: bool = False
 
 
 class ColorSource(Strict):
@@ -191,7 +241,14 @@ class ParticlesSource(Strict):
 
 
 Source = Annotated[
-    ImageSource | VideoSource | ColorSource | GradientSource | TextSource | ShapeSource | ParticlesSource,
+    ImageSource
+    | VideoSource
+    | LottieSource
+    | ColorSource
+    | GradientSource
+    | TextSource
+    | ShapeSource
+    | ParticlesSource,
     Field(discriminator="kind"),
 ]
 
@@ -209,6 +266,7 @@ class Layer(Strict):
     idle: Idle | None = None
     effects: list[Effect] = Field(default_factory=list)
     blend: Literal["normal", "add", "screen", "multiply"] = "normal"
+    enabled: bool = True
 
     @model_validator(mode="after")
     def _order(self) -> Layer:

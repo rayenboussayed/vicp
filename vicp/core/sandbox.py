@@ -33,7 +33,11 @@ FunctionKind = Literal["frame", "audio", "image", "data"]
 # String-based attribute access (operator.attrgetter, format strings) can smuggle
 # dunder/file/process names past the AST Name/Attribute checks, so string
 # literals are scanned too. Keep in sync with DENIED_NAMES/DENIED_ATTRS.
-_DUNDER_RE = re.compile(r"__\w+__")
+# Any "__" is rejected, not only whole dunder names, so fragments such as
+# "__cl" + "ass__" cannot be concatenated into a dunder name at runtime.
+# This is a tripwire only: chr()/bytes()/caller params can still build such
+# strings dynamically, which is why every dynamic-attribute sink stays denied
+# and imported modules are mediated at runtime (sandbox_worker._ModuleProxy).
 # operator.attrgetter/itemgetter/methodcaller turn strings into attribute access.
 DYNAMIC_ATTR_FNS = frozenset({"attrgetter", "itemgetter", "methodcaller"})
 SIGNATURES: dict[str, str] = {
@@ -63,7 +67,8 @@ ALLOWED_IMPORTS = frozenset(
         "fractions",
         "decimal",
         "numpy",
-        "scipy",
+        # No bare "scipy": the package exposes scipy.io (wavfile/matlab file
+        # I/O) as an attribute; only the explicit DSP submodules are allowed.
         "scipy.signal",
         "scipy.ndimage",
         "scipy.interpolate",
@@ -114,6 +119,19 @@ DENIED_ATTRS = frozenset(
         "savetxt",
         "savez",
         "savez_compressed",
+        # scipy.io file I/O, reachable if a scipy submodule leaks it. The
+        # runtime module proxy blocks the submodule itself; these names are
+        # the static layer of the same defence.
+        "loadmat",
+        "savemat",
+        "io",
+        "wavfile",
+        "mmread",
+        "mmwrite",
+        "loadarff",
+        "netcdf_file",
+        "hb_read",
+        "hb_write",
         "fromfile",
         "tofile",
         "memmap",
@@ -131,6 +149,12 @@ DENIED_ATTRS = frozenset(
         "subprocess",
         "format",
         "format_map",
+        # string.Formatter.get_field does trusted getattr traversal on
+        # format-field strings, so the class and its traversal entry points
+        # are denied like str.format itself.
+        "Formatter",
+        "get_field",
+        "vformat",
         "mro",
         "show",
         "DataSource",
@@ -190,7 +214,12 @@ def validate(name: str, source: str) -> None:
                     for alias in names:
                         if alias.name == "*":
                             errors.append(f"line {node.lineno}: star import is not allowed")
-                        elif alias.name.startswith("_") or alias.name in DENIED_NAMES or alias.name in DENIED_ATTRS:
+                        elif (
+                            alias.name.startswith("_")
+                            or "__" in alias.name
+                            or alias.name in DENIED_NAMES
+                            or alias.name in DENIED_ATTRS
+                        ):
                             errors.append(f"line {node.lineno}: import of {alias.name!r} is not allowed")
             case ast.Name(id=ident) if ident.startswith("__") or ident in DENIED_NAMES:
                 errors.append(f"line {node.lineno}: name {ident!r} is not allowed")
@@ -204,8 +233,9 @@ def validate(name: str, source: str) -> None:
                 errors.append(f"line {node.lineno}: global/nonlocal is not allowed")
             case ast.Constant(value=value) if isinstance(value, str):
                 # H1: operator.attrgetter("__class__") and "{0.__class__}".format
-                # reach attributes through string literals, not AST names.
-                if _DUNDER_RE.search(value) or value in DENIED_ATTRS or value in DENIED_NAMES:
+                # reach attributes through string literals, not AST names. Any "__"
+                # is rejected so split fragments cannot reassemble a dunder name.
+                if "__" in value or value in DENIED_ATTRS or value in DENIED_NAMES:
                     errors.append(f"line {node.lineno}: string {value!r} is not allowed")
     if not any(isinstance(n, ast.FunctionDef) and n.name == "run" for n in tree.body):
         errors.append("define a top-level function named run")
@@ -246,6 +276,7 @@ def execute(
     ffmpeg: str,
     timeout_s: float,
     memory_mb: int,
+    ffprobe: str = "ffprobe",
 ) -> Any:
     """Run a validated function in a child process; returns its JSON result (data) or output metadata."""
     # Defense in depth: stored functions are validated at create_function time,
@@ -258,6 +289,7 @@ def execute(
         "input": str(input_path) if input_path else None,
         "output": str(output_path) if output_path else None,
         "ffmpeg": ffmpeg,
+        "ffprobe": ffprobe,
         "memory_mb": memory_mb,
         "cpu_s": int(timeout_s) + 1,
     }
@@ -268,7 +300,7 @@ def execute(
         **{k: v for k, v in os.environ.items() if k.startswith("COVERAGE_")},
     }
     with tempfile.TemporaryDirectory(prefix="vicp-sandbox-") as cwd:
-        cmd = [*_no_network_prefix(), sys.executable, "-I", "-m", "vicp.sandbox_worker"]
+        cmd = [*_no_network_prefix(), sys.executable, "-I", "-m", "vicp.core.sandbox_worker"]
         try:
             proc = subprocess.run(
                 cmd,

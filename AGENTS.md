@@ -1,8 +1,11 @@
 # vicp — agent notes
 
-Battery-included MCP video server. `Service` (`vicp/service.py`) implements every
-operation once; MCP tools (`vicp/mcp_server.py`) and the dashboard (`vicp/web/`)
-are thin callers. Timelines are integer frames at fixed fps; sizes/positions are
+Battery-included MCP video server. `Service` (`vicp/core/service.py`) implements every
+operation once; MCP tools (`vicp/server/mcp_server.py`) and the dashboard
+(`vicp/server/web/`) are thin callers. Pure logic lives in `vicp/core/` (never
+imports `vicp/server` or framework libs - enforced by import-linter contracts in
+`pyproject.toml`); old flat import paths (`vicp.service` etc.) are shims, removed
+in v0.5.0. Timelines are integer frames at fixed fps; sizes/positions are
 fractions of the frame.
 
 ## Setup
@@ -11,9 +14,10 @@ fractions of the frame.
   `requires-python = >=3.12,<3.15`). CI and `Dockerfile` pin 3.13.
 - System packages for local install: `ffmpeg`, `espeak-ng`, fonts with needed
   coverage (`fonts-noto-core` for Arabic).
-- Install (README's `.[all,dev]` is stale — there is no `all` extra):
-  `pip install -e ".[dev,stt]" "imageio-ffmpeg>=0.4,<1"` (add `tts`/`blender`
-  extras as needed; PyTorch comes separately via torch-backend install).
+- Install: `pip install -e ".[dev,stt]" "imageio-ffmpeg>=0.4,<1"` (add
+  `tts`/`blender`/`graphics` extras as needed, plus `nle` (OpenTimelineIO),
+  `clip` (corpus embeddings), `analysis` (PySceneDetect), `lottie` (thorvg);
+  PyTorch comes separately via torch-backend install). There is no `all` extra.
 - Pre-commit hooks run `language: system`, so **activate `.venv` before
   committing** or mypy/vulture/deptry/pytest run against the wrong env.
 - `cp .env.example .env`, set `VICP_TOKEN` (`vicp token` prints one) before
@@ -48,12 +52,13 @@ idle machine.
   after `bpy`.
 - Sandbox custom functions run under `python -I` with restricted builtins and
   rlimits; on a shared host turn `eval_enabled` off.
-- Deps: `pillow<12` until moviepy lifts its cap; `opentelemetry-api<1.46`
-  until fastapi fixes its positional `get_logger` call; coqui-tts needs the
-  explicit `six` pin. Don't bump these majors blindly.
+- Deps: no MoviePy (direct ffmpeg pipes in `media/ffmpeg.py`); `pillow>=13,<14`; `opentelemetry-api<1.47`
+  ceiling (fastapi >=0.166 fixed its positional `get_logger` call); coqui-tts
+  needs the explicit `six` pin; `bpy>=5.3.0,<5.4` ships cp313 wheels only.
+  Don't bump these majors blindly.
 - Graphics: optional `skia` backend (`VICP_GRAPHICS_BACKEND=skia`, `.[graphics]` extra) for
   anti-aliased vector paths, harfbuzz text shaping, filters and SVG/PDF export. Falls back to
   Pillow when skia cannot import (needs system `libegl1`). `Compositor.backend` reports the
-  active one; `vicp/media/skia_canvas.py` is the integration point. Don't make skia a hard dep.
+  active one; `vicp/core/media/skia_canvas.py` is the integration point. Don't make skia a hard dep.
 - CI (`ci.yml`) triggers on `push` to `main` and every `pull_request`, with
   `cancel-in-progress`. Concurrency group is per-ref.

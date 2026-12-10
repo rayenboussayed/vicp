@@ -61,14 +61,13 @@ def reorder(tl: Timeline, order: list[str]) -> Timeline:
 
 
 def set_enabled(tl: Timeline, layer_id: str, enabled: bool) -> Timeline:
-    """Enable/disable a layer using the sign of ``z`` as a reversible marker.
+    """Enable/disable a layer via its ``enabled`` flag; timing and ``z`` are kept.
 
-    Timelines have no explicit enabled flag, so a disabled layer is pushed to a
-    negative ``z``; the renderer skips negative-z layers while timing is kept.
+    The compositor skips disabled layers' picture and the mixer skips their
+    own soundtrack, so a disabled layer renders (and sounds) as absent.
     """
     layer = find_layer(tl, layer_id)
-    z = abs(layer.z) if enabled else -abs(layer.z) - 1
-    updated = layer.model_copy(update={"z": z})
+    updated = layer.model_copy(update={"enabled": enabled})
     return _replace_layers(tl, [updated if item.id == layer_id else item for item in tl.layers])
 
 
@@ -107,7 +106,14 @@ def summary(tl: Timeline) -> dict[str, Any]:
         "size": [tl.width, tl.height],
         "duration_f": tl.duration_f,
         "layers": [
-            {"id": layer.id, "start_f": layer.start_f, "end_f": layer.end_f, "z": layer.z, "kind": layer.source.kind}
+            {
+                "id": layer.id,
+                "start_f": layer.start_f,
+                "end_f": layer.end_f,
+                "z": layer.z,
+                "enabled": layer.enabled,
+                "kind": layer.source.kind,
+            }
             for layer in tl.layers
         ],
         "audio": [

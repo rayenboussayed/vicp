@@ -9,7 +9,7 @@ from vicp.server.web.pipeline_editor import PIPELINE_HANDLERS, list_pipelines
 
 
 def test_analysis_pipeline_runs(tmp_path: Path) -> None:
-    manifest = load_manifest(Path("pipeline_defs/analysis.yaml"))
+    manifest = load_manifest(Path("vicp/core/pipeline_defs/analysis.yaml"))
     store = CheckpointStore(tmp_path / "analysis")
     store.save(
         Checkpoint(

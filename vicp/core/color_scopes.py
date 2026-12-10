@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import bisect
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -85,14 +86,12 @@ def curve_lut(points: list[tuple[float, float]]) -> list[int]:
         elif x >= xs[-1]:
             y = ys[-1]
         else:
-            for j in range(len(xs) - 1):
-                if xs[j] <= x <= xs[j + 1]:
-                    span = xs[j + 1] - xs[j]
-                    t = 0.0 if span == 0 else (x - xs[j]) / span
-                    y = ys[j] + (ys[j + 1] - ys[j]) * t
-                    break
-            else:
-                y = x
+            # bisect_left lands on the first segment containing x (earlier
+            # duplicate-x segments claim their endpoint first, matching a
+            # linear scan); its span is always > 0 in this branch.
+            j = bisect.bisect_left(xs, x) - 1
+            span = xs[j + 1] - xs[j]
+            y = ys[j] + (ys[j + 1] - ys[j]) * ((x - xs[j]) / span)
         lut.append(round(max(0.0, min(1.0, y)) * 255))
     return lut
 

@@ -1,93 +1,724 @@
-"""Stage handlers for the animated explainer pipeline.
+"""Stage handlers for the pipeline manifests.
 
-Each handler is a pure function over a Checkpoint that performs real core work
-and returns a StageResult. Heavy I/O (asset gen) is stubbed with deterministic
-scaffolds so the pipeline runs end-to-end without API keys.
+Each handler is a pure function over a Checkpoint that performs real core
+work and returns a StageResult. Handlers never claim outputs they did not
+produce: planning stages label their output as a scaffold, processing
+stages either run the real core tool on caller-supplied inputs or return
+``ok=False`` with a ``blocked: ...`` reason, and compose stages only
+report success after actually rendering a timeline to a file on disk and
+running QC on that file.
 """
 
 from __future__ import annotations
 
+import shutil
+from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
+from vicp.core.audio_analysis import analyze_audio
+from vicp.core.catalog import asset_refs
 from vicp.core.pipelines.checkpoint import Checkpoint
 from vicp.core.pipelines.runner import StageResult
 from vicp.core.profiles import get_profile
-from vicp.core.qc import slideshow_risk_score
+from vicp.core.qc import SlideshowRisk, inspect_media, slideshow_risk_score
+from vicp.core.scene_detect import detect_scenes
+from vicp.core.schemas import Captions, ImageSource, Layer, Timeline, Transform, VideoSource, Word
+from vicp.core.silence_cutter import cut_plan, detect_silence
+from vicp.core.stock_fetch import StockHit, download, nasa_search, wikimedia_search
+
+_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".svg"}
+_VIDEO_SUFFIXES = {".mp4", ".mov", ".webm", ".mkv"}
+_MEDIA_SUFFIXES = _IMAGE_SUFFIXES | _VIDEO_SUFFIXES | {".mp3", ".wav"}
 
 
-def research_handler(cp: Checkpoint) -> StageResult:
-    topic = cp.data.get("topic", "topic")
-    cp.data["research"] = {"topic": topic, "sources": [], "brief": f"research brief for {topic}"}
-    return StageResult(stage="research", ok=True, data=cp.data)
+def _blocked(stage: str, cp: Checkpoint, reason: str) -> StageResult:
+    return StageResult(stage=stage, ok=False, message=f"blocked: {reason}", data=cp.data)
 
 
-def proposal_handler(cp: Checkpoint) -> StageResult:
-    topic = cp.data.get("topic", "topic")
-    cp.data["proposal"] = {"concepts": [f"concept A for {topic}", f"concept B for {topic}"], "chosen": "concept A"}
-    return StageResult(stage="proposal", ok=True, data=cp.data)
+def _str_or_none(value: object) -> str | None:
+    return value.strip() if isinstance(value, str) and value.strip() else None
 
 
-def script_handler(cp: Checkpoint) -> StageResult:
-    topic = cp.data.get("topic", "topic")
+def _int_or_default(value: object, default: int) -> int:
+    try:
+        return int(str(value))
+    except ValueError:
+        return default
+
+
+def _float_or_default(value: object, default: float) -> float:
+    try:
+        return float(str(value))
+    except ValueError:
+        return default
+
+
+def _even_dim(value: int) -> int:
+    clamped = max(16, min(7680, value))
+    return clamped if clamped % 2 == 0 else clamped - 1
+
+
+def _existing_path(value: object) -> Path | None:
+    text = _str_or_none(value)
+    if text is None:
+        return None
+    path = Path(text)
+    return path if path.is_file() else None
+
+
+def _existing_dir(value: object) -> Path | None:
+    if isinstance(value, Path):
+        return value if value.is_dir() else None
+    text = _str_or_none(value)
+    if text is None:
+        return None
+    path = Path(text)
+    return path if path.is_dir() else None
+
+
+def _data_dict(cp: Checkpoint, key: str) -> dict[str, Any]:
+    value = cp.data.get(key)
+    if isinstance(value, dict):
+        return {str(k): v for k, v in value.items()}
+    return {}
+
+
+def _data_list(cp: Checkpoint, key: str) -> list[Any]:
+    value = cp.data.get(key)
+    return list(value) if isinstance(value, list) else []
+
+
+def _dict_list(value: object) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    result: list[dict[str, Any]] = []
+    for item in value:
+        if isinstance(item, dict):
+            result.append({str(k): v for k, v in item.items()})
+    return result
+
+
+def _topic_or_none(cp: Checkpoint) -> str | None:
+    return _str_or_none(cp.data.get("topic"))
+
+
+def _hit_to_dict(hit: object) -> dict[str, Any] | None:
+    if isinstance(hit, StockHit):
+        return {
+            "source": hit.source,
+            "title": hit.title,
+            "url": hit.url,
+            "thumb": hit.thumb,
+            "license": hit.license,
+        }
+    if isinstance(hit, Mapping):
+        return {
+            "source": _str_or_none(hit.get("source")) or "",
+            "title": _str_or_none(hit.get("title")) or "",
+            "url": _str_or_none(hit.get("url")) or "",
+            "license": _str_or_none(hit.get("license")) or "",
+        }
+    return None
+
+
+def _search_stock(topic: str, limit: int) -> tuple[list[dict[str, Any]], list[str]]:
+    """Run both keyless stock searches; failures are noted, never faked into hits."""
+    hits: list[dict[str, Any]] = []
+    errors: list[str] = []
+    for name, search in (("nasa", nasa_search), ("wikimedia", wikimedia_search)):
+        try:
+            results = search(topic, limit=limit)
+        except Exception as exc:  # patched/real backends may raise; record, don't invent hits
+            errors.append(f"{name}_search failed: {exc}")
+            continue
+        for hit in results:
+            converted = _hit_to_dict(hit)
+            if converted is not None:
+                hits.append(converted)
+    return hits, errors
+
+
+def _inspect_source(cp: Checkpoint) -> tuple[dict[str, Any] | None, list[str]]:
+    """Probe cp.data['source'] when present; a missing file is an error note, not a guess."""
+    if _str_or_none(cp.data.get("source")) is None:
+        return None, []
+    path = _existing_path(cp.data.get("source"))
+    if path is None:
+        return None, [f"source not found: {cp.data.get('source')}"]
+    return inspect_media(path), []
+
+
+def _media_duration_s(info: Mapping[str, Any]) -> float:
+    raw_format = info.get("format")
+    fmt: dict[Any, Any] = raw_format if isinstance(raw_format, dict) else {}
+    try:
+        return float(fmt.get("duration", 0) or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _stock_hits(cp: Checkpoint) -> list[dict[str, Any]]:
+    from_research = _dict_list(_data_dict(cp, "research").get("hits"))
+    if from_research:
+        return from_research
+    return _dict_list(cp.data.get("stock_hits"))
+
+
+def _provided_lines(cp: Checkpoint) -> list[str] | None:
+    candidates: list[object] = [cp.data.get("script_lines"), cp.data.get("lines")]
+    script = cp.data.get("script")
+    if isinstance(script, dict):
+        candidates.append(script.get("lines"))
+    for candidate in candidates:
+        if isinstance(candidate, list):
+            lines = [item.strip() for item in candidate if isinstance(item, str) and item.strip()]
+            if lines:
+                return lines
+    text = cp.data.get("text")
+    if isinstance(text, str) and text.strip():
+        # Paragraph script: segment into spoken lines with pySBD.
+        from vicp.core.text_segment import segment_sentences
+
+        raw_language = cp.data.get("language")
+        language = raw_language if isinstance(raw_language, str) else "en"
+        try:
+            lines = segment_sentences(text, language)
+        except ValueError:
+            return None  # unsupported language: fall back to the scaffold
+        assert lines  # nonempty stripped text always yields at least one segment
+        return lines
+    return None
+
+
+def _script_result(cp: Checkpoint, scaffold_lines: list[str]) -> StageResult:
+    provided = _provided_lines(cp)
+    lines = provided if provided is not None else scaffold_lines
     cp.data["script"] = {
-        "lines": [f"Hook about {topic}", f"Body about {topic}", f"CTA about {topic}"],
-        "word_count": 30,
+        "lines": lines,
+        "word_count": sum(len(line.split()) for line in lines),
+        "scaffold": provided is None,
+        "note": (
+            "template scaffold - supply script via cp.data['script_lines'] to use real lines"
+            if provided is None
+            else "caller-provided lines used verbatim"
+        ),
     }
     return StageResult(stage="script", ok=True, data=cp.data)
 
 
+def _slideshow_risk(scene_count: int, durations: list[float]) -> SlideshowRisk:
+    # Documented heuristic: unknown/steadier pacing reads riskier; more planned
+    # scenes with shot intent read less so. Defaults are neutral when no real
+    # durations are available yet (scene_plan before edit).
+    weak_motion = 0.4
+    if durations:
+        avg = sum(durations) / len(durations)
+        weak_motion = 0.6 if avg >= 5 else 0.2
+    shot_intent = 0.7 if scene_count > 1 else 0.3
+    return slideshow_risk_score(decorative_visuals=0.2, weak_motion=weak_motion, shot_intent=shot_intent)
+
+
+def _download_stock_hits(
+    hits: list[dict[str, Any]], dest_dir: Path, prefix: str, id_key: str, ids: list[Any]
+) -> tuple[list[dict[str, Any]], list[str]]:
+    assets: list[dict[str, Any]] = []
+    errors: list[str] = []
+    for i, hit in enumerate(hits):
+        url = _str_or_none(hit.get("url"))
+        if url is None:
+            errors.append(f"hit {i}: missing url")
+            continue
+        parsed = urlparse(url)
+        # Reject non-http(s) schemes (e.g. file://) here, before download() runs.
+        if parsed.scheme not in ("http", "https"):
+            errors.append(f"hit {i}: unsupported url scheme {parsed.scheme!r}")
+            continue
+        suffix = Path(parsed.path).suffix.lower()
+        if suffix not in _IMAGE_SUFFIXES | _VIDEO_SUFFIXES:
+            suffix = ".bin"
+        dest = dest_dir / f"{prefix}_{i}{suffix}"
+        result = download(url, dest)
+        if not result.get("ok") or not dest.is_file():
+            errors.append(f"hit {i}: download failed: {result.get('error', 'unknown error')}")
+            continue
+        kind = "image" if suffix in _IMAGE_SUFFIXES else "video" if suffix in _VIDEO_SUFFIXES else "file"
+        assets.append(
+            {
+                id_key: ids[i] if i < len(ids) else i,
+                "path": str(dest),
+                "name": dest.name,
+                "bytes": dest.stat().st_size,
+                "url": url,
+                "title": hit.get("title", ""),
+                "source": hit.get("source", ""),
+                "license": hit.get("license", ""),
+                "kind": kind,
+            }
+        )
+    return assets, errors
+
+
+def _assets_stage(cp: Checkpoint, stage: str, entries: list[dict[str, Any]], prefix: str, id_key: str) -> StageResult:
+    project_dir = _str_or_none(cp.data.get("project_dir"))
+    if project_dir is None:
+        return _blocked(stage, cp, "no project_dir in cp.data; downloads need a destination directory")
+    hits = _stock_hits(cp)
+    if not hits:
+        return _blocked(stage, cp, "no stock hits; run research/search first or supply cp.data['stock_hits']")
+    ids = [entry.get("id", i) for i, entry in enumerate(entries)]
+    assets, errors = _download_stock_hits(hits, Path(project_dir) / "assets", prefix, id_key, ids)
+    if not assets:
+        return _blocked(stage, cp, "all stock downloads failed: " + "; ".join(errors))
+    cp.data["assets"] = assets
+    if errors:
+        cp.data["asset_errors"] = errors
+    return StageResult(stage=stage, ok=True, data=cp.data)
+
+
+def _existing_asset_entries(cp: Checkpoint) -> list[Path]:
+    paths: list[Path] = []
+    for entry in _data_list(cp, "assets"):
+        if isinstance(entry, dict):
+            path = _existing_path(entry.get("path"))
+        elif isinstance(entry, str):
+            path = _existing_path(entry)
+        else:
+            path = None
+        if path is not None:
+            paths.append(path)
+    return paths
+
+
+def _parse_words(value: object) -> list[Word]:
+    words: list[Word] = []
+    if not isinstance(value, list):
+        return words
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        text = _str_or_none(item.get("w")) or _str_or_none(item.get("text"))
+        start = _float_or_default(item.get("start"), -1.0)
+        end = _float_or_default(item.get("end"), -1.0)
+        if text is None or start < 0 or end < start:
+            continue
+        words.append(Word(w=text, start=start, end=end))
+    return words
+
+
+def _transcript_segments(cp: Checkpoint) -> list[Any] | None:
+    raw = cp.data.get("transcript")
+    if isinstance(raw, list):
+        return raw
+    if isinstance(raw, dict):
+        segments = raw.get("segments")
+        if isinstance(segments, list):
+            return segments
+    segments = _data_dict(cp, "transcribe").get("segments")
+    return segments if isinstance(segments, list) else None
+
+
+def _words_from_data(cp: Checkpoint) -> list[Word] | None:
+    direct = _parse_words(cp.data.get("words"))
+    if direct:
+        return direct
+    segments = _transcript_segments(cp)
+    if segments:
+        flattened: list[Word] = []
+        for segment in segments:
+            if isinstance(segment, dict):
+                flattened.extend(_parse_words(segment.get("words")))
+        if flattened:
+            return flattened
+    return None
+
+
+def _timeline_asset_map(cp: Checkpoint, tl: Timeline) -> tuple[dict[str, str], list[str]]:
+    mapping: dict[str, str] = {}
+    for path in _existing_asset_entries(cp):
+        mapping[path.name] = str(path)
+        mapping[str(path)] = str(path)
+    for ref, dest in _data_dict(cp, "asset_map").items():
+        existing = _existing_path(dest)
+        if existing is not None:
+            mapping[ref] = str(existing)
+            mapping[existing.name] = str(existing)
+    missing: list[str] = []
+    for ref in sorted(asset_refs(tl)):
+        if ref in mapping:
+            continue
+        direct = _existing_path(ref)
+        if direct is not None:
+            mapping[ref] = str(direct)
+            mapping[direct.name] = str(direct)
+        else:
+            missing.append(ref)
+    return mapping, missing
+
+
+def _render_compose(cp: Checkpoint, output_name: str) -> StageResult:
+    """Render cp.data['timeline'] for real, then run real QC; never claim unrun success."""
+    raw = cp.data.get("timeline")
+    if not isinstance(raw, dict):
+        return _blocked("compose", cp, "no timeline in cp.data['timeline']")
+    try:
+        tl = Timeline.model_validate(raw)
+    except Exception as exc:
+        return _blocked("compose", cp, f"invalid timeline: {exc}")
+    max_frames = _int_or_default(cp.data.get("max_render_frames"), 900)
+    if tl.duration_f > max_frames:
+        return _blocked("compose", cp, f"timeline duration {tl.duration_f}f exceeds max_render_frames={max_frames}")
+    project_dir = _str_or_none(cp.data.get("project_dir"))
+    if project_dir is None:
+        return _blocked("compose", cp, "no project_dir in cp.data; rendered output needs a destination")
+    asset_map, missing = _timeline_asset_map(cp, tl)
+    if missing:
+        return _blocked("compose", cp, f"timeline assets missing on disk: {', '.join(missing)}")
+    ff = _str_or_none(cp.data.get("ffmpeg")) or shutil.which("ffmpeg")
+    ffprobe_bin = _str_or_none(cp.data.get("ffprobe")) or shutil.which("ffprobe")
+    if ff is None or ffprobe_bin is None:
+        return _blocked("compose", cp, "ffmpeg/ffprobe not found")
+    out = Path(project_dir) / "renders" / output_name
+    out.parent.mkdir(parents=True, exist_ok=True)
+
+    def _progress(_fraction: float, _message: str) -> None:
+        return None
+
+    try:
+        # Heavy render stack imports lazily (PLC0415 is ignored project-wide).
+        from vicp.core.media import ffmpeg as media_ffmpeg
+        from vicp.core.media import qc as media_qc
+        from vicp.core.media.render import RenderSpec
+        from vicp.core.media.render import render as render_file
+        from vicp.core.self_review import self_review
+
+        spec = RenderSpec(
+            timeline_json=tl.model_dump_json(),
+            assets=asset_map,
+            ffmpeg=ff,
+            ffprobe=ffprobe_bin,
+            encoder=media_ffmpeg.pick_encoder(ff, _str_or_none(cp.data.get("encoder")) or "auto"),
+            crf=_int_or_default(cp.data.get("crf"), 23),
+            preset=_str_or_none(cp.data.get("preset")) or "ultrafast",
+            workers=max(1, _int_or_default(cp.data.get("render_workers"), 1)),
+            work_dir=str(out.parent / "work"),
+            loudness_lufs=_float_or_default(cp.data.get("loudness_lufs"), -14.0),
+            draft=False,
+        )
+        render_result = render_file(spec, out, _progress)
+    except Exception as exc:
+        cp.data["compose"] = {"output": str(out), "ok": False, "error": str(exc)}
+        return StageResult(stage="compose", ok=False, message=f"blocked: render failed: {exc}", data=cp.data)
+    if not out.is_file() or out.stat().st_size == 0:
+        cp.data["compose"] = {"output": str(out), "ok": False, "error": "render produced no output file"}
+        return _blocked("compose", cp, "render produced no output file")
+    try:
+        qc_report = media_qc.report(ff, ffprobe_bin, out)
+    except Exception as exc:
+        qc_report = {"pass": False, "error": f"qc report failed: {exc}"}
+    try:
+        review = self_review(out, has_subtitles=tl.captions is not None, require_subtitles=tl.captions is not None)
+        review_data: dict[str, Any] = {"ok": review.ok, "issues": review.issues}
+    except Exception as exc:
+        review_data = {"ok": False, "issues": [f"self-review failed: {exc}"]}
+    qc_passed = bool(qc_report.get("pass"))
+    cp.data["compose"] = {
+        "output": str(out),
+        "ok": qc_passed and review_data["ok"],
+        "render": render_result,
+        "qc": qc_report,
+        "qc_passed": qc_passed,
+        "self_review": review_data,
+    }
+    cp.data["qc"] = qc_report
+    if not qc_passed:
+        failed_gates = [name for name, passed in (qc_report.get("gates") or {}).items() if not passed]
+        detail = ", ".join(failed_gates) or str(qc_report.get("error", "qc failed"))
+        return StageResult(stage="compose", ok=False, message=f"rendered {out} but QC failed: {detail}", data=cp.data)
+    if not review_data["ok"]:
+        return StageResult(
+            stage="compose",
+            ok=False,
+            message=f"rendered {out} but self-review failed: {review_data['issues']}",
+            data=cp.data,
+        )
+    return StageResult(stage="compose", ok=True, data=cp.data)
+
+
+def _voice_clips_result(cp: Checkpoint, stage: str, dest_key: str) -> StageResult:
+    clips: list[str] = []
+    for key in ("voice_clips", "tts_clips"):
+        for entry in _data_list(cp, key):
+            path = _existing_path(entry)
+            if path is not None:
+                clips.append(str(path))
+        if clips:
+            break
+    if not clips:
+        return _blocked(
+            stage, cp, "no existing voice clip files; supply cp.data['voice_clips'] (TTS is not run by this handler)"
+        )
+    cp.data[dest_key] = {"clips": clips, "language": _str_or_none(cp.data.get("language")) or "en"}
+    return StageResult(stage=stage, ok=True, data=cp.data)
+
+
+def _lipsync_result(cp: Checkpoint, stage: str, dest_key: str) -> StageResult:
+    for key in ("avatar_video", "dubbed_video"):
+        path = _existing_path(cp.data.get(key))
+        if path is not None:
+            cp.data[dest_key] = {
+                "video": str(path),
+                "model": _str_or_none(cp.data.get("lip_sync_model")) or "provider-supplied",
+                "note": "video supplied by caller; lip-sync was not rendered by this handler",
+            }
+            return StageResult(stage=stage, ok=True, data=cp.data)
+    return _blocked(
+        stage, cp, "no existing avatar video; supply cp.data['avatar_video'] (lip-sync is not rendered here)"
+    )
+
+
+def _transcript_result(cp: Checkpoint, stage: str) -> StageResult:
+    segments = _transcript_segments(cp)
+    if segments is not None:
+        cp.data["transcribe"] = {"segments": segments, "count": len(segments), "source": "caller-provided"}
+        return StageResult(stage=stage, ok=True, data=cp.data)
+    source = _existing_path(cp.data.get("source"))
+    if source is None:
+        return _blocked(
+            stage, cp, "no transcript segments and no source media; supply cp.data['transcript'] or an existing source"
+        )
+    # Real audio analysis runs, but it is not a transcript: record it and block honestly.
+    analysis = analyze_audio(source)
+    cp.data["transcribe"] = {
+        "source": str(source),
+        "duration_s": _media_duration_s(inspect_media(source)),
+        "segments": [],
+        "audio_analysis": {
+            "ok": analysis.ok,
+            "lufs": analysis.lufs,
+            "true_peak_db": analysis.true_peak_db,
+            "clipping": analysis.clipping,
+            "silence_ratio": analysis.silence_ratio,
+            "errors": analysis.errors,
+        },
+        "note": "STT transcription not run by this handler; audio analysis recorded instead",
+    }
+    return _blocked(stage, cp, "no transcript segments; STT not run by this handler (supply cp.data['transcript'])")
+
+
+def _captions_result(cp: Checkpoint, stage: str, default_style: str) -> StageResult:
+    words = _words_from_data(cp)
+    if words is None:
+        return _blocked(stage, cp, "no word timings; supply cp.data['words'] or transcript segments with words")
+    cp.data["captions"] = {
+        "words": [w.model_dump() for w in words],
+        "count": len(words),
+        "style": _str_or_none(cp.data.get("caption_style")) or default_style,
+    }
+    return StageResult(stage=stage, ok=True, data=cp.data)
+
+
+def _analyze_source_scenes(cp: Checkpoint) -> dict[str, Any] | None:
+    """Real scene detection on cp.data['source']; None when no existing source file."""
+    source = _existing_path(cp.data.get("source"))
+    if source is None:
+        return None
+    duration = _media_duration_s(inspect_media(source))
+    detection = detect_scenes(source)
+    scene_list: list[dict[str, Any]] = [{"start": s.start_s, "end": s.end_s} for s in detection.scenes]
+    # detect_scenes reports up to the last cut; append the real tail to the probed duration.
+    if duration > 0 and (not scene_list or float(scene_list[-1]["end"]) < duration - 1e-6):
+        last_end = float(scene_list[-1]["end"]) if scene_list else 0.0
+        scene_list.append({"start": last_end, "end": duration})
+    return {
+        "source": str(source),
+        "duration_s": duration,
+        "scenes": len(scene_list),
+        "scene_count": len(scene_list),
+        "scene_list": scene_list,
+    }
+
+
+def _non_silent_ranges(cp: Checkpoint) -> list[tuple[float, float]] | None:
+    source = _existing_path(cp.data.get("source"))
+    if source is None:
+        return None
+    duration = _media_duration_s(inspect_media(source))
+    return cut_plan(detect_silence(source), duration)
+
+
+def _rank_ranges(ranges: list[tuple[float, float]], limit: int) -> list[dict[str, Any]]:
+    # Deterministic heuristic, documented as such: prefer ~30s ranges.
+    candidates = [
+        {
+            "id": i,
+            "start": start,
+            "end": end,
+            "score": round(max(0.0, 1.0 - abs((end - start) - 30.0) / 30.0), 3),
+        }
+        for i, (start, end) in enumerate(ranges)
+    ]
+    candidates.sort(key=lambda c: float(c["score"]), reverse=True)
+    return candidates[:limit]
+
+
+def research_handler(cp: Checkpoint) -> StageResult:
+    topic = _topic_or_none(cp)
+    if topic is None:
+        return _blocked("research", cp, "no topic in cp.data['topic']")
+    hits, errors = _search_stock(topic, _int_or_default(cp.data.get("search_limit"), 5))
+    info, source_errors = _inspect_source(cp)
+    errors.extend(source_errors)
+    cp.data["research"] = {
+        "topic": topic,
+        "hits": hits,
+        "sources": hits,
+        "errors": errors,
+        "brief": f"{len(hits)} stock hits for {topic}",
+    }
+    if info:
+        cp.data["source_media"] = info
+    return StageResult(stage="research", ok=True, data=cp.data)
+
+
+def proposal_handler(cp: Checkpoint) -> StageResult:
+    topic = _topic_or_none(cp) or "topic"
+    provided = cp.data.get("proposal_concepts")
+    concepts = (
+        [c for c in provided if isinstance(c, str) and c.strip()]
+        if isinstance(provided, list)
+        else [f"concept A for {topic}", f"concept B for {topic}"]
+    )
+    cp.data["proposal"] = {
+        "concepts": concepts,
+        "chosen": concepts[0] if concepts else "concept A",
+        "scaffold": not isinstance(provided, list) or not concepts,
+        "note": "template scaffold - supply cp.data['proposal_concepts'] to use real concepts",
+    }
+    return StageResult(stage="proposal", ok=True, data=cp.data)
+
+
+def script_handler(cp: Checkpoint) -> StageResult:
+    topic = _topic_or_none(cp) or "topic"
+    return _script_result(cp, [f"Hook about {topic}", f"Body about {topic}", f"CTA about {topic}"])
+
+
 def scene_plan_handler(cp: Checkpoint) -> StageResult:
-    lines = cp.data.get("script", {}).get("lines", [])
-    cp.data["scene_plan"] = {"scenes": [{"id": i, "line": ln} for i, ln in enumerate(lines)]}
-    risk = slideshow_risk_score(shot_intent=0.8)
+    lines = _provided_lines(cp)
+    if lines is None:
+        return _blocked("scene_plan", cp, "no script lines in cp.data['script'] or cp.data['script_lines']")
+    durations_raw = cp.data.get("scene_durations_s")
+    durations: list[float] = []
+    scenes: list[dict[str, Any]] = []
+    for i, line in enumerate(lines):
+        scene: dict[str, Any] = {"id": i, "line": line}
+        if isinstance(durations_raw, list) and i < len(durations_raw):
+            duration = _float_or_default(durations_raw[i], 0.0)
+            if duration > 0:
+                scene["duration_s"] = duration
+                durations.append(duration)
+        scenes.append(scene)
+    cp.data["scene_plan"] = {"scenes": scenes}
+    risk = _slideshow_risk(len(scenes), durations)
     cp.data["slideshow_risk"] = risk.score
+    cp.data["slideshow_risk_detail"] = {"score": risk.score, "level": risk.level, "dimensions": risk.dimensions}
     return StageResult(stage="scene_plan", ok=True, data=cp.data)
 
 
 def assets_handler(cp: Checkpoint) -> StageResult:
-    scenes = cp.data.get("scene_plan", {}).get("scenes", [])
-    cp.data["assets"] = [
-        {"scene": s["id"], "image": f"img_{s['id']}.png", "audio": f"vo_{s['id']}.wav"} for s in scenes
-    ]
-    return StageResult(stage="assets", ok=True, data=cp.data)
+    scenes = _dict_list(_data_dict(cp, "scene_plan").get("scenes"))
+    return _assets_stage(cp, "assets", scenes, "asset", "scene")
 
 
 def edit_handler(cp: Checkpoint) -> StageResult:
-    profile = get_profile("youtube_1080p")
-    cp.data["edit"] = {"profile": profile.name if profile else None, "timeline": "timeline.json"}
+    profile_name = _str_or_none(cp.data.get("profile")) or "youtube_1080p"
+    profile = get_profile(profile_name)
+    fps = max(1, min(120, _int_or_default(cp.data.get("fps"), profile.fps if profile else 30)))
+    width = _even_dim(_int_or_default(cp.data.get("width"), profile.width if profile else 1920))
+    height = _even_dim(_int_or_default(cp.data.get("height"), profile.height if profile else 1080))
+    seconds_per_asset = _float_or_default(cp.data.get("scene_duration_s"), 2.0)
+    if seconds_per_asset <= 0:
+        seconds_per_asset = 2.0
+    assets = _existing_asset_entries(cp)
+    usable = [p for p in assets if p.suffix.lower() in _IMAGE_SUFFIXES | _VIDEO_SUFFIXES]
+    if not usable:
+        return _blocked("edit", cp, "no downloaded asset files on disk (image/video) to build a timeline from")
+    layers: list[Layer] = []
+    durations: list[float] = []
+    cursor = 0
+    frames_each = max(1, round(seconds_per_asset * fps))
+    for i, path in enumerate(usable):
+        source: ImageSource | VideoSource = (
+            ImageSource(asset=path.name)
+            if path.suffix.lower() in _IMAGE_SUFFIXES
+            else VideoSource(asset=path.name, audio=False)
+        )
+        layers.append(
+            Layer(
+                id=f"asset_{i}",
+                start_f=cursor,
+                end_f=cursor + frames_each,
+                source=source,
+                transform=Transform(width=1.0, height=1.0, fit="cover"),
+            )
+        )
+        cursor += frames_each
+        durations.append(frames_each / fps)
+    words = _words_from_data(cp)
+    timeline = Timeline(
+        fps=fps,
+        width=width,
+        height=height,
+        duration_f=cursor,
+        layers=layers,
+        captions=Captions(words=words) if words else None,
+    )
+    cp.data["timeline"] = timeline.model_dump(mode="json")
+    risk = _slideshow_risk(len(layers), durations)
+    cp.data["slideshow_risk"] = risk.score
+    cp.data["slideshow_risk_detail"] = {"score": risk.score, "level": risk.level, "dimensions": risk.dimensions}
+    cp.data["edit"] = {
+        "profile": profile.name if profile else None,
+        "timeline": cp.data["timeline"],
+        "asset_refs": [p.name for p in usable],
+        "note": "session catalog validation skipped: assets are files on disk, not session assets",
+    }
     return StageResult(stage="edit", ok=True, data=cp.data)
 
 
 def compose_handler(cp: Checkpoint) -> StageResult:
-    cp.data["compose"] = {"output": "final.mp4", "qc": "passed"}
-    return StageResult(stage="compose", ok=True, data=cp.data)
+    return _render_compose(cp, "final.mp4")
 
 
 def avatar_script_handler(cp: Checkpoint) -> StageResult:
-    topic = cp.data.get("topic", "topic")
-    cp.data["script"] = {"lines": [f"Welcome to {topic}", f"Today we discuss {topic}"], "word_count": 12}
-    return StageResult(stage="script", ok=True, data=cp.data)
+    topic = _topic_or_none(cp) or "topic"
+    return _script_result(cp, [f"Welcome to {topic}", f"Today we discuss {topic}"])
 
 
 def avatar_select_handler(cp: Checkpoint) -> StageResult:
-    cp.data["avatar"] = {"id": "avatar-1", "voice_id": "voice-1", "style": "professional"}
+    provided = _data_dict(cp, "avatar")
+    avatar_id = _str_or_none(cp.data.get("avatar_id")) or _str_or_none(provided.get("id")) or "avatar-1"
+    cp.data["avatar"] = {
+        "id": avatar_id,
+        "voice_id": _str_or_none(provided.get("voice_id")) or "voice-1",
+        "style": _str_or_none(provided.get("style")) or "professional",
+        "scaffold": not provided and _str_or_none(cp.data.get("avatar_id")) is None,
+        "note": "selection plan only; no avatar provider was called",
+    }
     return StageResult(stage="avatar_select", ok=True, data=cp.data)
 
 
 def avatar_voice_handler(cp: Checkpoint) -> StageResult:
-    lines = cp.data.get("script", {}).get("lines", [])
-    cp.data["voice"] = {"clips": [f"vo_{i}.wav" for i in range(len(lines))], "language": "en"}
-    return StageResult(stage="voice", ok=True, data=cp.data)
+    return _voice_clips_result(cp, "voice", "voice")
 
 
 def avatar_lipsync_handler(cp: Checkpoint) -> StageResult:
-    cp.data["lip_sync"] = {"video": "avatar_lipsync.mp4", "model": "sync-2.0"}
-    return StageResult(stage="lip_sync", ok=True, data=cp.data)
+    return _lipsync_result(cp, "lip_sync", "lip_sync")
 
 
 def avatar_compose_handler(cp: Checkpoint) -> StageResult:
-    cp.data["compose"] = {"output": "avatar_final.mp4", "qc": "passed"}
-    return StageResult(stage="compose", ok=True, data=cp.data)
+    return _render_compose(cp, "avatar_final.mp4")
 
 
 HANDLERS: dict[str, Any] = {
@@ -102,14 +733,23 @@ HANDLERS: dict[str, Any] = {
 
 
 def cinematic_research_handler(cp: Checkpoint) -> StageResult:
-    topic = cp.data.get("topic", "topic")
-    cp.data["research"] = {"topic": topic, "references": [], "mood": "cinematic"}
+    topic = _topic_or_none(cp)
+    if topic is None:
+        return _blocked("research", cp, "no topic in cp.data['topic']")
+    hits, errors = _search_stock(topic, _int_or_default(cp.data.get("search_limit"), 5))
+    cp.data["research"] = {"topic": topic, "references": hits, "hits": hits, "errors": errors, "mood": "cinematic"}
     return StageResult(stage="research", ok=True, data=cp.data)
 
 
 def cinematic_concept_handler(cp: Checkpoint) -> StageResult:
-    topic = cp.data.get("topic", "topic")
-    cp.data["concept"] = {"title": f"{topic} trailer", "logline": f"A cinematic take on {topic}", "tone": "epic"}
+    topic = _topic_or_none(cp) or "topic"
+    cp.data["concept"] = {
+        "title": f"{topic} trailer",
+        "logline": f"A cinematic take on {topic}",
+        "tone": "epic",
+        "scaffold": True,
+        "note": "template scaffold - supply a real concept via cp.data['concept'] before asset generation",
+    }
     return StageResult(stage="concept", ok=True, data=cp.data)
 
 
@@ -119,109 +759,179 @@ def cinematic_storyboard_handler(cp: Checkpoint) -> StageResult:
             {"id": 1, "desc": "wide establishing"},
             {"id": 2, "desc": "hero close-up"},
             {"id": 3, "desc": "title card"},
-        ]
+        ],
+        "scaffold": True,
+        "note": "template scaffold storyboard; no shots were generated",
     }
     return StageResult(stage="storyboard", ok=True, data=cp.data)
 
 
 def cinematic_asset_gen_handler(cp: Checkpoint) -> StageResult:
-    shots = cp.data.get("storyboard", {}).get("shots", [])
-    cp.data["assets"] = [{"shot": s["id"], "clip": f"shot_{s['id']}.mp4"} for s in shots]
-    return StageResult(stage="asset_gen", ok=True, data=cp.data)
+    shots = _dict_list(_data_dict(cp, "storyboard").get("shots"))
+    return _assets_stage(cp, "asset_gen", shots, "shot", "shot")
 
 
 def cinematic_compose_handler(cp: Checkpoint) -> StageResult:
-    cp.data["compose"] = {"output": "cinematic_final.mp4", "qc": "passed"}
-    return StageResult(stage="compose", ok=True, data=cp.data)
+    return _render_compose(cp, "cinematic_final.mp4")
 
 
 def clip_ingest_handler(cp: Checkpoint) -> StageResult:
-    source = cp.data.get("source", "source.mp4")
-    cp.data["ingest"] = {"source": source, "duration_s": 120.0, "scenes": 12}
+    data = _analyze_source_scenes(cp)
+    if data is None:
+        return _blocked("ingest", cp, "no existing source media in cp.data['source'] for scene detection")
+    cp.data["ingest"] = data
     return StageResult(stage="ingest", ok=True, data=cp.data)
 
 
 def clip_rank_handler(cp: Checkpoint) -> StageResult:
-    scenes = cp.data.get("ingest", {}).get("scenes", 0)
-    cp.data["rank"] = {"candidates": [{"id": i, "score": round(0.9 - i * 0.05, 2)} for i in range(min(scenes, 5))]}
+    scene_list = _dict_list(_data_dict(cp, "ingest").get("scene_list"))
+    ranges = [(float(s.get("start", 0) or 0), float(s.get("end", 0) or 0)) for s in scene_list]
+    if not ranges:
+        return _blocked("rank", cp, "no scenes from ingest to rank")
+    cp.data["rank"] = {"candidates": _rank_ranges(ranges, _int_or_default(cp.data.get("rank_limit"), 5))}
     return StageResult(stage="rank", ok=True, data=cp.data)
 
 
 def clip_cut_handler(cp: Checkpoint) -> StageResult:
-    cands = cp.data.get("rank", {}).get("candidates", [])
-    cp.data["cut"] = {"clips": [{"id": c["id"], "start": c["id"] * 10.0, "end": c["id"] * 10.0 + 30.0} for c in cands]}
+    candidates = _dict_list(_data_dict(cp, "rank").get("candidates"))
+    if not candidates:
+        return _blocked("cut", cp, "no ranked candidates to cut")
+    cp.data["cut"] = {"clips": [{"id": c.get("id"), "start": c.get("start"), "end": c.get("end")} for c in candidates]}
     return StageResult(stage="cut", ok=True, data=cp.data)
 
 
 def clip_caption_handler(cp: Checkpoint) -> StageResult:
-    clips = cp.data.get("cut", {}).get("clips", [])
-    cp.data["caption"] = {"clips": [{"id": c["id"], "captions": "auto"} for c in clips]}
+    words = _words_from_data(cp)
+    if words is None:
+        return _blocked("caption", cp, "no word timings; supply cp.data['words'] or transcript segments with words")
+    clips = _dict_list(_data_dict(cp, "cut").get("clips"))
+    cp.data["caption"] = {
+        "words": [w.model_dump() for w in words],
+        "clips": [{"id": c.get("id")} for c in clips],
+    }
     return StageResult(stage="caption", ok=True, data=cp.data)
 
 
 def clip_compose_handler(cp: Checkpoint) -> StageResult:
-    cp.data["compose"] = {"outputs": ["clip_0.mp4", "clip_1.mp4"], "qc": "passed"}
-    return StageResult(stage="compose", ok=True, data=cp.data)
+    return _render_compose(cp, "final.mp4")
 
 
 def podcast_transcribe_handler(cp: Checkpoint) -> StageResult:
-    source = cp.data.get("source", "podcast.mp3")
-    cp.data["transcribe"] = {"source": source, "segments": 20, "duration_s": 3600.0}
+    source = _existing_path(cp.data.get("source"))
+    if source is None:
+        return _blocked("transcribe", cp, "no existing source media in cp.data['source'] for audio analysis")
+    analysis = analyze_audio(source)
+    cp.data["transcribe"] = {
+        "source": str(source),
+        "duration_s": _media_duration_s(inspect_media(source)),
+        "ok": analysis.ok,
+        "lufs": analysis.lufs,
+        "true_peak_db": analysis.true_peak_db,
+        "clipping": analysis.clipping,
+        "silence_ratio": analysis.silence_ratio,
+        "errors": analysis.errors,
+    }
+    if not analysis.ok or analysis.lufs is None:
+        return _blocked(
+            "transcribe", cp, "audio analysis failed: " + "; ".join(analysis.errors or ["no loudness measured"])
+        )
     return StageResult(stage="transcribe", ok=True, data=cp.data)
 
 
 def podcast_highlights_handler(cp: Checkpoint) -> StageResult:
-    segs = cp.data.get("transcribe", {}).get("segments", 0)
-    cp.data["highlights"] = [{"id": i, "score": round(0.95 - i * 0.05, 2)} for i in range(min(segs, 8))]
+    ranges = _non_silent_ranges(cp)
+    if ranges is None:
+        return _blocked("highlights", cp, "no existing source media in cp.data['source'] for highlight detection")
+    if not ranges:
+        return _blocked("highlights", cp, "no non-silent ranges detected in source")
+    cp.data["highlights"] = _rank_ranges(ranges, _int_or_default(cp.data.get("rank_limit"), 8))
     return StageResult(stage="highlights", ok=True, data=cp.data)
 
 
 def podcast_selects_handler(cp: Checkpoint) -> StageResult:
-    highs = cp.data.get("highlights", [])
-    cp.data["selects"] = [{"id": h["id"]} for h in highs[:4]]
+    highlights = _dict_list(cp.data.get("highlights"))
+    if not highlights:
+        return _blocked("selects", cp, "no highlights to select from")
+    cp.data["selects"] = [{"id": h.get("id"), "start": h.get("start"), "end": h.get("end")} for h in highlights[:4]]
     return StageResult(stage="selects", ok=True, data=cp.data)
 
 
 def podcast_audiogram_handler(cp: Checkpoint) -> StageResult:
-    cp.data["audiogram"] = {"format": "1:1", "waveform": True}
+    cp.data["audiogram"] = {
+        "format": _str_or_none(cp.data.get("audiogram_format")) or "1:1",
+        "waveform": True,
+        "scaffold": True,
+        "note": "audiogram layout plan only; render via compose with a real timeline",
+    }
     return StageResult(stage="audiogram", ok=True, data=cp.data)
 
 
 def podcast_compose_handler(cp: Checkpoint) -> StageResult:
-    cp.data["compose"] = {"outputs": ["podcast_highlight.mp4"], "qc": "passed"}
-    return StageResult(stage="compose", ok=True, data=cp.data)
+    return _render_compose(cp, "final.mp4")
 
 
 def screen_demo_capture_handler(cp: Checkpoint) -> StageResult:
-    url = cp.data.get("url", "https://example.com")
-    cp.data["capture"] = {"url": url, "frames": 1200, "duration_s": 60.0}
+    source = _existing_path(cp.data.get("source")) or _existing_path(cp.data.get("capture_file"))
+    if source is None:
+        return _blocked(
+            "capture", cp, "no existing screen recording in cp.data['source']; capture is not executed by this handler"
+        )
+    duration = _media_duration_s(inspect_media(source))
+    fps = max(1, _int_or_default(cp.data.get("fps"), 30))
+    cp.data["capture"] = {
+        "source": str(source),
+        "url": _str_or_none(cp.data.get("url")),
+        "duration_s": duration,
+        "frames": round(duration * fps),
+        "estimated_frames": True,
+    }
     return StageResult(stage="capture", ok=True, data=cp.data)
 
 
 def screen_demo_cut_handler(cp: Checkpoint) -> StageResult:
-    frames = cp.data.get("capture", {}).get("frames", 0)
-    cp.data["cut"] = {"kept_frames": int(frames * 0.6)}
+    ranges = _non_silent_ranges(cp)
+    if ranges is None:
+        return _blocked("cut", cp, "no existing source media in cp.data['source'] for silence cutting")
+    cp.data["cut"] = {
+        "kept_ranges": [[start, end] for start, end in ranges],
+        "kept_s": round(sum(end - start for start, end in ranges), 3),
+    }
     return StageResult(stage="cut", ok=True, data=cp.data)
 
 
 def screen_demo_zoom_handler(cp: Checkpoint) -> StageResult:
-    cp.data["zoom"] = {"focus_pushes": 5, "cursor_clicks": 8}
+    cp.data["zoom"] = {
+        "focus_pushes": _int_or_default(cp.data.get("focus_pushes"), 5),
+        "cursor_clicks": _int_or_default(cp.data.get("cursor_clicks"), 8),
+        "scaffold": True,
+        "note": "zoom plan only; no pixels were zoomed by this handler",
+    }
     return StageResult(stage="zoom", ok=True, data=cp.data)
 
 
 def screen_demo_captions_handler(cp: Checkpoint) -> StageResult:
-    cp.data["captions"] = {"style": "step_chips", "count": 6}
-    return StageResult(stage="captions", ok=True, data=cp.data)
+    return _captions_result(cp, "captions", "step_chips")
 
 
 def screen_demo_compose_handler(cp: Checkpoint) -> StageResult:
-    cp.data["compose"] = {"output": "screen_demo.mp4", "qc": "passed"}
-    return StageResult(stage="compose", ok=True, data=cp.data)
+    return _render_compose(cp, "screen_demo.mp4")
 
 
 def animation_research_handler(cp: Checkpoint) -> StageResult:
-    topic = cp.data.get("topic", "topic")
-    cp.data["research"] = {"topic": topic, "motion_style": "kinetic", "palette": "bold"}
+    topic = _topic_or_none(cp)
+    if topic is None:
+        return _blocked("research", cp, "no topic in cp.data['topic']")
+    hits, errors = _search_stock(topic, _int_or_default(cp.data.get("search_limit"), 5))
+    cp.data["research"] = {
+        "topic": topic,
+        "hits": hits,
+        "sources": hits,
+        "errors": errors,
+        "motion_style": "kinetic",
+        "palette": "bold",
+        "scaffold": True,
+        "note": "motion_style/palette are template choices; hits are real stock search results",
+    }
     return StageResult(stage="research", ok=True, data=cp.data)
 
 
@@ -231,64 +941,89 @@ def animation_storyboard_handler(cp: Checkpoint) -> StageResult:
             {"id": 1, "type": "title"},
             {"id": 2, "type": "kinetic_text"},
             {"id": 3, "type": "outro"},
-        ]
+        ],
+        "scaffold": True,
+        "note": "template scaffold storyboard; no graphics were generated",
     }
     return StageResult(stage="storyboard", ok=True, data=cp.data)
 
 
 def animation_asset_gen_handler(cp: Checkpoint) -> StageResult:
-    shots = cp.data.get("storyboard", {}).get("shots", [])
-    cp.data["assets"] = [{"shot": s["id"], "graphic": f"gfx_{s['id']}.svg"} for s in shots]
-    return StageResult(stage="asset_gen", ok=True, data=cp.data)
+    shots = _dict_list(_data_dict(cp, "storyboard").get("shots"))
+    return _assets_stage(cp, "asset_gen", shots, "gfx", "shot")
 
 
 def animation_compose_handler(cp: Checkpoint) -> StageResult:
-    cp.data["compose"] = {"output": "animation.mp4", "qc": "passed"}
-    return StageResult(stage="compose", ok=True, data=cp.data)
+    return _render_compose(cp, "animation.mp4")
 
 
 def hybrid_source_ingest_handler(cp: Checkpoint) -> StageResult:
-    source = cp.data.get("source", "footage.mp4")
-    cp.data["source_ingest"] = {"source": source, "scenes": 8, "duration_s": 90.0}
+    data = _analyze_source_scenes(cp)
+    if data is None:
+        return _blocked("source_ingest", cp, "no existing source media in cp.data['source'] for scene detection")
+    cp.data["source_ingest"] = data
     return StageResult(stage="source_ingest", ok=True, data=cp.data)
 
 
 def hybrid_support_visuals_handler(cp: Checkpoint) -> StageResult:
-    scenes = cp.data.get("source_ingest", {}).get("scenes", 0)
-    cp.data["support_visuals"] = [{"scene": i, "graphic": f"overlay_{i}.png"} for i in range(min(scenes, 4))]
+    ingest = _data_dict(cp, "source_ingest")
+    scenes = _int_or_default(ingest.get("scenes"), 0)
+    if scenes <= 0:
+        return _blocked("support_visuals", cp, "no ingested scenes to plan support visuals for")
+    cp.data["support_visuals"] = [
+        {"scene": i, "planned_overlay": f"overlay_{i}.png", "scaffold": True, "note": "planned overlay, not rendered"}
+        for i in range(min(scenes, 4))
+    ]
     return StageResult(stage="support_visuals", ok=True, data=cp.data)
 
 
 def hybrid_compose_handler(cp: Checkpoint) -> StageResult:
-    cp.data["compose"] = {"output": "hybrid.mp4", "qc": "passed"}
-    return StageResult(stage="compose", ok=True, data=cp.data)
+    return _render_compose(cp, "hybrid.mp4")
 
 
 def character_animation_design_handler(cp: Checkpoint) -> StageResult:
-    name = cp.data.get("character", "hero")
-    cp.data["character_design"] = {"name": name, "style": "cartoon", "sheet": f"{name}_sheet.svg"}
+    name = _str_or_none(cp.data.get("character")) or "hero"
+    cp.data["character_design"] = {
+        "name": name,
+        "style": _str_or_none(cp.data.get("style")) or "cartoon",
+        "planned_sheet": f"{name}_sheet.svg",
+        "scaffold": True,
+        "note": "design plan only; no character sheet was rendered",
+    }
     return StageResult(stage="character_design", ok=True, data=cp.data)
 
 
 def character_animation_rig_handler(cp: Checkpoint) -> StageResult:
-    cp.data["rig_plan"] = {"rig": "svg_rig", "poses": ["idle", "walk", "talk"], "bones": 12}
+    cp.data["rig_plan"] = {
+        "rig": "svg_rig",
+        "poses": ["idle", "walk", "talk"],
+        "bones": 12,
+        "scaffold": True,
+        "note": "rig plan only; no rig was built by this handler",
+    }
     return StageResult(stage="rig_plan", ok=True, data=cp.data)
 
 
 def character_animation_scene_handler(cp: Checkpoint) -> StageResult:
-    cp.data["scene_plan"] = {"scenes": [{"id": 1, "action": "idle"}, {"id": 2, "action": "walk"}]}
+    cp.data["scene_plan"] = {
+        "scenes": [{"id": 1, "action": "idle"}, {"id": 2, "action": "walk"}],
+        "scaffold": True,
+        "note": "template scaffold scene plan",
+    }
     return StageResult(stage="scene_plan", ok=True, data=cp.data)
 
 
 def character_animation_assets_handler(cp: Checkpoint) -> StageResult:
-    scenes = cp.data.get("scene_plan", {}).get("scenes", [])
-    cp.data["assets"] = [{"scene": s["id"], "rig": "hero_rig.svg"} for s in scenes]
+    rig_asset = _existing_path(cp.data.get("rig_asset"))
+    if rig_asset is None:
+        return _blocked("assets", cp, "no existing rig asset in cp.data['rig_asset']; assets are not generated here")
+    scenes = _dict_list(_data_dict(cp, "scene_plan").get("scenes"))
+    cp.data["assets"] = [{"scene": s.get("id"), "path": str(rig_asset), "rig_asset": rig_asset.name} for s in scenes]
     return StageResult(stage="assets", ok=True, data=cp.data)
 
 
 def character_animation_compose_handler(cp: Checkpoint) -> StageResult:
-    cp.data["compose"] = {"output": "character_animation.mp4", "qc": "passed"}
-    return StageResult(stage="compose", ok=True, data=cp.data)
+    return _render_compose(cp, "character_animation.mp4")
 
 
 AVATAR_HANDLERS: dict[str, Any] = {
@@ -352,31 +1087,34 @@ CLIP_FACTORY_HANDLERS: dict[str, Any] = {
 
 
 def localization_transcribe_handler(cp: Checkpoint) -> StageResult:
-    source = cp.data.get("source", "source.mp4")
-    cp.data["transcribe"] = {"source": source, "language": "en", "segments": 12}
-    return StageResult(stage="transcribe", ok=True, data=cp.data)
+    return _transcript_result(cp, "transcribe")
 
 
 def localization_translate_handler(cp: Checkpoint) -> StageResult:
-    target = cp.data.get("target_language", "es")
-    cp.data["translate"] = {"target": target, "segments": cp.data.get("transcribe", {}).get("segments", 0)}
+    translations = cp.data.get("translations")
+    if translations is None:
+        return _blocked(
+            "translate", cp, "no translations in cp.data['translations']; translation is not run by this handler"
+        )
+    segments = _transcript_segments(cp) or []
+    cp.data["translate"] = {
+        "target": _str_or_none(cp.data.get("target_language")) or "es",
+        "segments": len(segments),
+        "translations": translations,
+    }
     return StageResult(stage="translate", ok=True, data=cp.data)
 
 
 def localization_tts_handler(cp: Checkpoint) -> StageResult:
-    target = cp.data.get("translate", {}).get("target", "es")
-    cp.data["tts"] = {"language": target, "clips": ["vo_es_0.wav", "vo_es_1.wav"]}
-    return StageResult(stage="tts", ok=True, data=cp.data)
+    return _voice_clips_result(cp, "tts", "tts")
 
 
 def localization_lipsync_handler(cp: Checkpoint) -> StageResult:
-    cp.data["lipsync"] = {"video": "dubbed.mp4", "model": "sync-2.0"}
-    return StageResult(stage="lipsync", ok=True, data=cp.data)
+    return _lipsync_result(cp, "lipsync", "lipsync")
 
 
 def localization_compose_handler(cp: Checkpoint) -> StageResult:
-    cp.data["compose"] = {"output": "localized_final.mp4", "qc": "passed"}
-    return StageResult(stage="compose", ok=True, data=cp.data)
+    return _render_compose(cp, "localized_final.mp4")
 
 
 LOCALIZATION_HANDLERS: dict[str, Any] = {
@@ -389,56 +1127,103 @@ LOCALIZATION_HANDLERS: dict[str, Any] = {
 
 
 def talking_head_transcribe_handler(cp: Checkpoint) -> StageResult:
-    source = cp.data.get("source", "talk.mp4")
-    cp.data["transcribe"] = {"source": source, "segments": 15}
-    return StageResult(stage="transcribe", ok=True, data=cp.data)
+    return _transcript_result(cp, "transcribe")
 
 
 def talking_head_selects_handler(cp: Checkpoint) -> StageResult:
-    segs = cp.data.get("transcribe", {}).get("segments", 0)
-    cp.data["selects"] = [{"id": i, "score": round(0.9 - i * 0.04, 2)} for i in range(min(segs, 6))]
+    segments = _transcript_segments(cp)
+    if not segments:
+        return _blocked("selects", cp, "no transcript segments to select from")
+    selects: list[dict[str, Any]] = []
+    for i, segment in enumerate(segments[:6]):
+        if isinstance(segment, dict):
+            selects.append(
+                {"index": i, "start": segment.get("start"), "end": segment.get("end"), "text": segment.get("text")}
+            )
+        else:
+            selects.append({"index": i, "text": str(segment)})
+    cp.data["selects"] = selects
     return StageResult(stage="selects", ok=True, data=cp.data)
 
 
 def talking_head_grade_handler(cp: Checkpoint) -> StageResult:
-    cp.data["grade"] = {"look": "cinematic", "lut": "beach.ctf"}
+    cp.data["grade"] = {
+        "look": _str_or_none(cp.data.get("grade_look")) or "cinematic",
+        "lut": _str_or_none(cp.data.get("lut")) or "beach.ctf",
+        "scaffold": True,
+        "note": "grade plan only; no pixels were graded by this handler",
+    }
     return StageResult(stage="grade", ok=True, data=cp.data)
 
 
 def talking_head_captions_handler(cp: Checkpoint) -> StageResult:
-    cp.data["captions"] = {"style": "word_by_word", "count": 12}
-    return StageResult(stage="captions", ok=True, data=cp.data)
+    return _captions_result(cp, "captions", "word_by_word")
 
 
 def talking_head_compose_handler(cp: Checkpoint) -> StageResult:
-    cp.data["compose"] = {"output": "talking_head.mp4", "qc": "passed"}
-    return StageResult(stage="compose", ok=True, data=cp.data)
+    return _render_compose(cp, "talking_head.mp4")
 
 
 def documentary_montage_corpus_handler(cp: Checkpoint) -> StageResult:
-    cp.data["corpus"] = {"sources": ["pexels", "archive_org", "nasa"], "clips": 42}
+    raw_dir = cp.data.get("corpus_dir")
+    if raw_dir is not None:
+        dir_path = _existing_dir(raw_dir)
+        if dir_path is None:
+            return _blocked("corpus", cp, f"corpus_dir is not an existing directory: {raw_dir}")
+        clips = sum(1 for p in dir_path.iterdir() if p.is_file() and p.suffix.lower() in _MEDIA_SUFFIXES)
+        cp.data["corpus"] = {
+            "sources": ["nasa", "wikimedia"],
+            "clips": clips,
+            "corpus_dir": str(dir_path),
+            "note": "local media files counted in corpus_dir; stock sources are searched by the search stage",
+        }
+        return StageResult(stage="corpus", ok=True, data=cp.data)
+    cp.data["corpus"] = {
+        "sources": ["nasa", "wikimedia"],
+        "clips": 0,
+        "note": "no local corpus_dir configured; corpus stage lists searchable stock sources only",
+    }
     return StageResult(stage="corpus", ok=True, data=cp.data)
 
 
 def documentary_montage_search_handler(cp: Checkpoint) -> StageResult:
-    cp.data["search"] = {"query": cp.data.get("topic", "topic"), "hits": 8}
+    topic = _topic_or_none(cp)
+    if topic is None:
+        return _blocked("search", cp, "no topic in cp.data['topic']")
+    hits, errors = _search_stock(topic, _int_or_default(cp.data.get("search_limit"), 5))
+    cp.data["search"] = {"query": topic, "hits": hits, "count": len(hits), "errors": errors}
     return StageResult(stage="search", ok=True, data=cp.data)
 
 
 def documentary_montage_select_handler(cp: Checkpoint) -> StageResult:
-    hits = cp.data.get("search", {}).get("hits", 0)
-    cp.data["select"] = [{"id": i} for i in range(min(hits, 5))]
-    return StageResult(stage="select", ok=True, data=cp.data)
+    search = _data_dict(cp, "search")
+    hits = search.get("hits")
+    if isinstance(hits, list):
+        if not hits:
+            return _blocked("select", cp, "no search hits to select from")
+        cp.data["select"] = [
+            {"id": i, "url": hit.get("url") if isinstance(hit, dict) else None} for i, hit in enumerate(hits[:5])
+        ]
+        return StageResult(stage="select", ok=True, data=cp.data)
+    if isinstance(hits, int):
+        # Legacy seeded shape: an integer hit count with no URLs to reference.
+        cp.data["select"] = [{"id": i} for i in range(min(hits, 5))]
+        return StageResult(stage="select", ok=True, data=cp.data)
+    return _blocked("select", cp, "no search hits to select from")
 
 
 def documentary_montage_grade_handler(cp: Checkpoint) -> StageResult:
-    cp.data["grade"] = {"look": "filmic", "lut": "doc.ctf"}
+    cp.data["grade"] = {
+        "look": "filmic",
+        "lut": "doc.ctf",
+        "scaffold": True,
+        "note": "grade plan only; no pixels were graded by this handler",
+    }
     return StageResult(stage="grade", ok=True, data=cp.data)
 
 
 def documentary_montage_compose_handler(cp: Checkpoint) -> StageResult:
-    cp.data["compose"] = {"output": "doc_montage.mp4", "qc": "passed"}
-    return StageResult(stage="compose", ok=True, data=cp.data)
+    return _render_compose(cp, "doc_montage.mp4")
 
 
 TALKING_HEAD_HANDLERS: dict[str, Any] = {
@@ -473,6 +1258,7 @@ def audio_mix_handler(cp: Checkpoint) -> StageResult:
     """Plan a multi-track audio mix (ducking + fades) for the compose stage."""
     from vicp.core.audio_mixer import MixPlan, Track
 
+    scaffold = "audio_tracks" not in cp.data
     tracks = cp.data.get("audio_tracks") or [
         {"path": "vo.wav", "gain_db": 0.0},
         {"path": "music.wav", "gain_db": -18.0, "duck_under": "vo", "duck_amount_db": -12.0},
@@ -489,15 +1275,25 @@ def audio_mix_handler(cp: Checkpoint) -> StageResult:
             for t in tracks
         ]
     )
-    cp.data["audio_mix"] = {"filter": plan.ffmpeg_filter(), "tracks": len(plan.tracks)}
+    cp.data["audio_mix"] = {
+        "filter": plan.ffmpeg_filter(),
+        "tracks": len(plan.tracks),
+        "scaffold": scaffold,
+        "note": (
+            "default track names are placeholders; supply cp.data['audio_tracks'] with real paths"
+            if scaffold
+            else "mix planned from caller-provided audio_tracks"
+        ),
+    }
     return StageResult(stage="audio_mix", ok=True, data=cp.data)
 
 
 def silence_cut_handler(cp: Checkpoint) -> StageResult:
     """Detect silence and record a cut plan for the edit stage."""
-    from vicp.core.silence_cutter import cut_plan, detect_silence
-
     source = cp.data.get("source")
+    if _str_or_none(source) is not None and _existing_path(source) is None:
+        cp.data["silence_cut"] = {"intervals": [], "kept_ranges": [], "error": f"source not found: {source}"}
+        return _blocked("silence_cut", cp, f"source not found: {source}")
     duration = float(cp.data.get("duration_s", 0.0))
     intervals = detect_silence(source) if source else cp.data.get("silence_intervals", [])
     cp.data["silence_cut"] = {
@@ -532,11 +1328,12 @@ POLISH_HANDLERS: dict[str, Any] = {
 
 # --- Analysis pipeline: scene detect, audio analysis, pacing, image metrics ---
 def analyze_scenes_handler(cp: Checkpoint) -> StageResult:
-    from vicp.core.scene_detect import detect_scenes
-
     source = cp.data.get("source")
     existing = cp.data.get("scenes", {})
     if source:
+        if _existing_path(source) is None:
+            cp.data["scenes"] = {"count": 0, "scenes": [], "error": f"source not found: {source}"}
+            return _blocked("scenes", cp, f"source not found: {source}")
         detection = detect_scenes(source)
         cp.data["scenes"] = {
             "count": detection.count,
@@ -548,9 +1345,17 @@ def analyze_scenes_handler(cp: Checkpoint) -> StageResult:
 
 
 def analyze_audio_handler(cp: Checkpoint) -> StageResult:
-    from vicp.core.audio_analysis import analyze_audio
-
     source = cp.data.get("source")
+    if source and _existing_path(source) is None:
+        cp.data["audio_analysis"] = {
+            "ok": False,
+            "lufs": None,
+            "true_peak_db": None,
+            "clipping": False,
+            "silence_ratio": 0.0,
+            "errors": [f"source not found: {source}"],
+        }
+        return _blocked("audio_analysis", cp, f"source not found: {source}")
     r = analyze_audio(source) if source else None
     cp.data["audio_analysis"] = {
         "ok": r.ok if r else False,
@@ -588,37 +1393,54 @@ ANALYSIS_HANDLERS: dict[str, Any] = {
 def avatar_select_handler2(cp: Checkpoint) -> StageResult:
     from vicp.core.avatar import Avatar
 
-    avatar = Avatar(id=cp.data.get("avatar_id", "avatar-1"), provider=cp.data.get("provider", "heygen"))
+    provided_provider = _str_or_none(cp.data.get("provider"))
+    avatar = Avatar(
+        id=_str_or_none(cp.data.get("avatar_id")) or "avatar-1", provider=provided_provider or "unspecified"
+    )
     errors = avatar.validate()
-    cp.data["avatar"] = {**avatar.__dict__, "valid": not errors, "errors": errors}
+    cp.data["avatar"] = {
+        **avatar.__dict__,
+        "valid": not errors,
+        "errors": errors,
+        "scaffold": provided_provider is None,
+        "note": "avatar selection validated as a plan; no avatar provider was called",
+    }
     return StageResult(stage="avatar_select", ok=not errors, message="; ".join(errors), data=cp.data)
 
 
 def avatar_voice_handler2(cp: Checkpoint) -> StageResult:
-    lines = cp.data.get("script", {}).get("lines", [])
-    cp.data["voice"] = {"clips": [f"vo_{i}.wav" for i in range(len(lines))], "language": "en"}
-    return StageResult(stage="voice", ok=True, data=cp.data)
+    return _voice_clips_result(cp, "voice", "voice")
 
 
 def avatar_lipsync_handler2(cp: Checkpoint) -> StageResult:
     from vicp.core.avatar import LipSyncPlan, estimate_duration_s
 
-    fps = int(cp.data.get("fps", 30))
-    clips = cp.data.get("voice", {}).get("clips") or ["vo.wav"]
+    raw_clips = _data_dict(cp, "voice").get("clips")
+    entries: list[Any] = raw_clips if isinstance(raw_clips, list) else []
+    clips = [str(path) for entry in entries if (path := _existing_path(entry)) is not None]
+    if not clips:
+        return _blocked(
+            "lip_sync", cp, "no existing voice clips; supply clips via the voice stage (TTS is not run here)"
+        )
+    fps = _int_or_default(cp.data.get("fps"), 30)
     plan = LipSyncPlan(
-        avatar_id=cp.data.get("avatar", {}).get("id", "avatar-1"),
+        avatar_id=_str_or_none(_data_dict(cp, "avatar").get("id")) or "avatar-1",
         audio_asset=clips[0],
         start_f=0,
-        end_f=int(cp.data.get("duration_f", fps * 5)),
+        end_f=_int_or_default(cp.data.get("duration_f"), fps * 5),
     )
     errors = plan.validate()
-    cp.data["lip_sync"] = {**plan.__dict__, "duration_s": estimate_duration_s(plan, fps), "valid": not errors}
+    cp.data["lip_sync"] = {
+        **plan.__dict__,
+        "duration_s": estimate_duration_s(plan, fps),
+        "valid": not errors,
+        "note": "lip-sync plan only; no lip-sync render was executed by this handler",
+    }
     return StageResult(stage="lip_sync", ok=not errors, message="; ".join(errors), data=cp.data)
 
 
 def avatar_compose_handler2(cp: Checkpoint) -> StageResult:
-    cp.data["compose"] = {"output": "avatar_final.mp4", "qc": "passed"}
-    return StageResult(stage="compose", ok=True, data=cp.data)
+    return _render_compose(cp, "avatar_final.mp4")
 
 
 # --- Character animation pipeline: design, rig, poses, actions, QA ---
@@ -626,8 +1448,8 @@ def character_design_handler(cp: Checkpoint) -> StageResult:
     from vicp.core.character import CharacterDesign
 
     design = CharacterDesign(
-        id=cp.data.get("character_id", "c1"),
-        name=cp.data.get("character_name", "Hero"),
+        id=_str_or_none(cp.data.get("character_id")) or "c1",
+        name=_str_or_none(cp.data.get("character_name")) or "Hero",
         palette=cp.data.get("palette", ["#ffffff", "#111111"]),
     )
     errors = design.validate()
@@ -639,7 +1461,7 @@ def character_rig_handler(cp: Checkpoint) -> StageResult:
     from vicp.core.character import RigPart, RigPlan
 
     parts = [RigPart(name=n) for n in cp.data.get("rig_parts", ["root", "torso", "head", "arm_l", "arm_r"])]
-    rig = RigPlan(character_id=cp.data.get("character_design", {}).get("id", "c1"), parts=parts)
+    rig = RigPlan(character_id=_data_dict(cp, "character_design").get("id", "c1"), parts=parts)
     errors = rig.validate()
     cp.data["rig"] = {
         "character_id": rig.character_id,
@@ -655,7 +1477,7 @@ def character_poses_handler(cp: Checkpoint) -> StageResult:
 
     names = cp.data.get("pose_names", ["idle", "walk", "wave"])
     poses = PoseLibrary(
-        character_id=cp.data.get("character_design", {}).get("id", "c1"),
+        character_id=_data_dict(cp, "character_design").get("id", "c1"),
         poses=[Pose(name=n) for n in names],
     )
     cp.data["poses"] = {
@@ -668,10 +1490,10 @@ def character_poses_handler(cp: Checkpoint) -> StageResult:
 def character_actions_handler(cp: Checkpoint) -> StageResult:
     from vicp.core.character import Action, ActionTimeline
 
-    pose_names = [p["name"] for p in cp.data.get("poses", {}).get("poses", [])] or ["idle"]
-    fps = int(cp.data.get("fps", 30))
+    pose_names = [p["name"] for p in _dict_list(_data_dict(cp, "poses").get("poses"))] or ["idle"]
+    fps = _int_or_default(cp.data.get("fps"), 30)
     actions = [Action(pose=name, start_f=i * fps, end_f=(i + 1) * fps) for i, name in enumerate(pose_names)]
-    timeline = ActionTimeline(character_id=cp.data.get("character_design", {}).get("id", "c1"), actions=actions)
+    timeline = ActionTimeline(character_id=_data_dict(cp, "character_design").get("id", "c1"), actions=actions)
     errors = timeline.validate()
     cp.data["actions"] = {
         "character_id": timeline.character_id,
@@ -685,10 +1507,21 @@ def character_actions_handler(cp: Checkpoint) -> StageResult:
 def character_qa_handler(cp: Checkpoint) -> StageResult:
     from vicp.core.character import CharacterQA
 
-    qa = CharacterQA(character_id=cp.data.get("character_design", {}).get("id", "c1"), verdict="pass")
+    # Verdict is derived from earlier stages' validation flags, not asserted.
+    failing = [
+        key
+        for key in ("character_design", "rig", "actions")
+        if key in cp.data and _data_dict(cp, key).get("valid") is not True
+    ]
+    verdict = "fail" if failing else "pass"
+    qa = CharacterQA(
+        character_id=_data_dict(cp, "character_design").get("id", "c1"),
+        verdict=verdict,
+        notes=[f"stage {key} not valid" for key in failing],
+    )
     errors = qa.validate()
     cp.data["character_qa"] = {**qa.__dict__, "valid": not errors, "errors": errors}
-    return StageResult(stage="qa", ok=not errors, message="; ".join(errors), data=cp.data)
+    return StageResult(stage="qa", ok=verdict == "pass", message="; ".join(errors), data=cp.data)
 
 
 AVATAR_ARTIFACT_HANDLERS: dict[str, Any] = {

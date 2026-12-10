@@ -1,8 +1,8 @@
 # vicp
 
 A battery-included MCP server that lets any AI agent make videos: animated explainers, kinetic titles, voice-overs,
-captions, sound design and 3D, rendered to delivery-ready MP4. Built on MoviePy, Pillow, Blender (bpy), coqui-tts,
-faster-whisper and pyo, with a FastAPI + daisyUI + htmx dashboard for the operator.
+captions, sound design and 3D, rendered to delivery-ready MP4. Built on ffmpeg (direct pipes, no MoviePy), Pillow,
+Blender (bpy), coqui-tts, faster-whisper and pyo, with a FastAPI + daisyUI + htmx dashboard for the operator.
 
 ```
 agent ──MCP──▶ tools ──▶ Service ──▶ job queues (render, tts, stt, audio, blender, eval, install)
@@ -25,7 +25,7 @@ docker compose -f docker-compose.yaml -f compose.gpu.yaml up -d --build   # NVID
 ```bash
 # Local (Python 3.13 for Blender's bpy wheel; 3.12+ otherwise)
 uv venv --python 3.13 && uv pip install --torch-backend=auto torch torchaudio torchcodec
-uv pip install -e ".[all,dev]"
+uv pip install -e ".[dev,stt,tts,blender,graphics]"
 vicp serve                 # dashboard + MCP over streamable HTTP on 127.0.0.1:8765
 vicp stdio                 # MCP over stdio, for clients that launch servers themselves
 ```
@@ -68,9 +68,11 @@ its inputs, result, error and duration) is stored per session in SQLite.
 | Area | Tools |
 | --- | --- |
 | Sessions and assets | `session_create`, `session_info`, `session_list`, `asset_import` (base64 up to 3 MiB or a path under `VICP_IMPORT_ROOTS`), `asset_list`; big files: `PUT /api/sessions/{id}/assets/{name}` streamed |
-| Discovery | `catalog_get`: 29 video effects, 20 audio effects, 21 sound effects and music beds (all with JSON-schema parameters), 10 transitions, 15 enter/exit motions, 8 idle motions, 23 eases, 7 sources, custom function kinds, a style guide |
+| Discovery | `catalog_get`: 29 video effects, 20 audio effects, 21 sound effects and music beds (all with JSON-schema parameters), 10 transitions, 15 enter/exit motions, 8 idle motions, 23 eases, 7 sources, custom function kinds, a style guide; `text_segment` (pySBD sentence splitting, 23 languages) |
 | Timeline | `timeline_save` (validated, returns style warnings), `timeline_get`, `preview_frame` (one frame as an image, no encoding), `still_save` |
-| Render | `render` (parallel segments, GPU encoder when one really works, two-pass loudness to -14 LUFS), `job_status`, `job_cancel` |
+| Film interchange | `film_parse`, `film_convert` (film.html → Timeline), `film_export` (Timeline → film.html), `nle_export` (Timeline → FCP7 XML for Premiere/DaVinci, needs the `nle` extra) |
+| Stock | `stock_search`, `stock_download` (SSRF-checked download straight into a session asset) |
+| Render | `render` (parallel segments, GPU encoder when one really works, two-pass loudness to -14 LUFS; `draft=True` for half-size previews), `job_status`, `job_cancel` |
 | Audio | `tts` (coqui-tts, voice cloning with XTTS), `stt` (faster-whisper word timings), `sfx`, `audio_effects`, `captions_export` (SRT, VTT, ASS) |
 | 3D | `blender_render`: primitives, 3D text, glTF/OBJ/STL models, PBR materials, lights, keyframed look-at camera, HDRI; stills or animations |
 | Checking | `inspect_frame`, `contact_sheet` (frame numbers burned in), `quality_check` (spec, length, A/V sync, loudness, true peak, black/freeze, flashes, pacing) |
@@ -165,14 +167,14 @@ Inside Docker's default seccomp profile the sandbox has no network namespace; it
 pytest                         # unit, integration, e2e (real HTTP server), perf, memory, real-model round trip
 pytest -m "not models"         # skip the ~215 MB model download
 pytest --cov                   # 100% line and branch coverage, child processes included
-ruff check src tests && mypy src   # strict
+ruff check vicp tests && ruff format --check vicp tests && mypy vicp tests   # strict
 ```
 
 ## Compatibility notes (found while building this)
 
-- MoviePy 2.2.1 requires `pillow<12`; Pillow is pinned to 11.3 until MoviePy lifts the cap. The code already avoids
-  APIs Pillow 13 removed (`Image.fromarray(..., mode)`).
-- MoviePy 2.2.1 assigns `ndarray.shape`, deprecated in NumPy 2.5 (warning filtered in tests).
+- No MoviePy: frame decode/encode use direct ffmpeg pipes (`VideoFrameReader`/`RawVideoWriter`), which lifts
+  MoviePy's old `pillow<12` cap - Pillow 13 is used (the code avoids APIs Pillow 13 removed, e.g.
+  `Image.fromarray(..., mode)` and `Image.getdata()`).
 - coqui-tts 0.28.0 imports `six` without declaring it; the `tts` extra adds it. PyTorch is installed separately.
 - faster-whisper 1.2.1 passes an argument PyAV 19 removed; audio is decoded with ffmpeg instead.
 - pyo 1.1.0's `Harmonizer` outputs NaN; pitch shifting uses its phase vocoder. pyo's server is a process

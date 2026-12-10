@@ -53,7 +53,7 @@ def cut_plan(intervals: list[dict[str, float]], total_duration: float) -> list[t
         return [(0.0, total_duration)] if total_duration > 0 else []
     kept: list[tuple[float, float]] = []
     cursor = 0.0
-    for iv in sorted(intervals, key=lambda x: x["start"]):
+    for iv in sorted(intervals, key=lambda x: x.get("start", 0.0)):
         s = iv.get("start", 0.0)
         e = iv.get("end", s)
         if s > cursor:

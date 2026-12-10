@@ -1,4 +1,7 @@
-"""Integration: character animation pipeline runs end-to-end."""
+"""Integration: character animation pipeline with a real rig asset file.
+
+Compose honestly blocks: no timeline is seeded, so no render is claimed.
+"""
 
 from __future__ import annotations
 
@@ -9,8 +12,8 @@ from vicp.core.pipelines import CHARACTER_ANIMATION_HANDLERS, CheckpointStore, P
 from vicp.core.providers import ProviderSpec
 
 
-def test_character_animation_pipeline_runs(tmp_path: Path) -> None:
-    manifest = load_manifest(Path("pipeline_defs/character_animation.yaml"))
+def test_character_animation_pipeline_runs(tmp_path: Path, media: dict[str, Path]) -> None:
+    manifest = load_manifest(Path("vicp/core/pipeline_defs/character_animation.yaml"))
     store = CheckpointStore(tmp_path)
     budget = Budget(cap_usd=10.0, mode=BudgetMode.CAP)
     providers = {
@@ -19,11 +22,17 @@ def test_character_animation_pipeline_runs(tmp_path: Path) -> None:
     runner = PipelineRunner(manifest, store, budget=budget, providers=providers)
     from vicp.core.pipelines import Checkpoint
 
-    store.save(Checkpoint(stage=manifest.stages[0].name, data={"character": "hero"}))
+    store.save(
+        Checkpoint(
+            stage=manifest.stages[0].name,
+            data={"character": "hero", "rig_asset": str(media["head"])},
+        )
+    )
     res = runner.run(CHARACTER_ANIMATION_HANDLERS, stop_on_gate=False)
     for r in res:
         if r.ok:
             store.approve(r.stage)
     assert len(res) == len(manifest.stages)
-    assert all(r.ok for r in res)
+    assert all(r.ok for r in res[:-1])
+    assert not res[-1].ok and "timeline" in res[-1].message
     assert budget.spent_usd > 0

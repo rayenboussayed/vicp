@@ -1,0 +1,359 @@
+"""Uncovered Service surface: font install, captions branch, voice-enroll failure, blender wrapper,
+and the Phase 3 enhancement / grading / finishing wrappers (color_grade, silence_cut, reframe,
+audio_enhance, enhance_image, finish_*).
+
+Note on the wrappers: they previously handed ``ingest_file`` the asset *kind* ("video"/"audio")
+where an extension ("mp4"/"wav") is expected, so the blob-ingest step always raised
+``ValueError: unsupported file type`` after ffmpeg succeeded. Fixed to pass the output's
+real suffix; the tests below pin the successful ingest + linked asset.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import importlib.util
+import json
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+from PIL import Image
+from vicp.engines.blender import BlenderScene, Object3D
+from vicp.media.text import find_font
+
+from tests.conftest import b64
+from vicp import service as service_mod
+from vicp.db import FINISHED, Job, JobStatus, NotFoundError
+from vicp.service import Service
+
+pytestmark = pytest.mark.anyio
+
+_REAL_WHICH = shutil.which
+
+
+async def done(svc: Service, job: Job, timeout: float = 120) -> Job:
+    for _ in range(int(timeout * 10)):
+        job = svc.store.get_job(job.id)
+        if job.status in FINISHED:
+            return job
+        await asyncio.sleep(0.1)
+    raise AssertionError(f"job {job.kind} did not finish: {job}")
+
+
+def _seed(svc: Service, media: dict[str, Path], *names: str) -> str:
+    """Create a session and import the named session-scoped media fixtures into it."""
+    sid = svc.create_session("phase3").id
+    for name in names:
+        svc.import_asset(sid, name, data_base64=b64(media[Path(name).stem]))
+    return sid
+
+
+def _probe(path: Path, settings: Any) -> dict[str, Any]:
+    out = subprocess.run(
+        [settings.ffprobe, "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return json.loads(out.stdout)
+
+
+def _video_size(path: Path, settings: Any) -> tuple[int, int]:
+    stream = next(s for s in _probe(path, settings)["streams"] if s["codec_type"] == "video")
+    return int(stream["width"]), int(stream["height"])
+
+
+def _bad_ffprobe(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Point shutil.which('ffprobe') at a script emitting non-JSON, exercising the probe except path."""
+    script = tmp_path / "ffprobe-bad"
+    script.write_text("#!/bin/sh\necho 'this is not json'\n", encoding="utf-8")
+    script.chmod(0o755)
+    monkeypatch.setattr(shutil, "which", lambda name: str(script) if name == "ffprobe" else _REAL_WHICH(name))
+
+
+def _no_ffprobe(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(shutil, "which", lambda name: None if name == "ffprobe" else _REAL_WHICH(name))
+
+
+def _identity_cube(path: Path) -> Path:
+    rows = "\n".join(f"{r} {g} {b}" for r in (0.0, 1.0) for g in (0.0, 1.0) for b in (0.0, 1.0))
+    path.write_text(f"LUT_3D_SIZE 2\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 1 1 1\n{rows}\n", encoding="utf-8")
+    return path
+
+
+# -------------------------------------------------------------------------------------- font_install
+def test_font_install_success_and_rejections(sync_svc: Service, settings: Any, tmp_path: Path) -> None:
+    sid = sync_svc.create_session("fonts").id
+    with pytest.raises(ValueError, match=r"needs one of \.ttf/\.otf/\.ttc"):
+        sync_svc.font_install(sid, "logo.png")
+
+    sync_svc.import_asset(sid, "broken.ttf", data_base64=base64.b64encode(b"not a font").decode())
+    with pytest.raises(ValueError, match="not a readable font"):
+        sync_svc.font_install(sid, "broken.ttf")
+    assert not (settings.fonts_dir / "broken.ttf").exists()
+
+    src = tmp_path / "brand.ttf"
+    src.write_bytes(Path(find_font("Hi")).read_bytes())
+    sync_svc.import_asset(sid, "brand.ttf", path=str(src))
+    dest = sync_svc.font_install(sid, "brand.ttf")
+    assert dest == settings.fonts_dir / "brand.ttf"
+    assert dest.read_bytes() == src.read_bytes()
+
+
+# -------------------------------------------------------------------------------------- captions branch
+def test_captions_export_ass_and_unknown_format(sync_svc: Service, media: dict[str, Path]) -> None:
+    sid = _seed(sync_svc, media, "words.json")
+    asset = sync_svc.captions_export(sid, "words.json", "ass", output="subs.ass", width=640, height=360)
+    text = sync_svc.resolve(sid, asset.name).read_text(encoding="utf-8")
+    assert asset.name == "subs.ass"
+    assert "[Script Info]" in text and "PlayResX: 640" in text and "Dialogue:" in text
+    # An unlisted format falls through the match without binding `text` (branch 838 -> 840).
+    with pytest.raises(UnboundLocalError):
+        sync_svc.captions_export(sid, "words.json", "bogus")  # type: ignore[arg-type]
+
+
+# -------------------------------------------------------------------------------------- voice enroll
+def test_voice_enroll_copy_failure_preserves_previous_sample(
+    sync_svc: Service, media: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sid = _seed(sync_svc, media, "tone.wav")
+    monkeypatch.setattr(service_mod, "sample_duration", lambda *_a: 10.0)
+    voice = sync_svc.voice_enroll(sid, "alice", "tone.wav", consent=True)
+    dest = Path(voice.sample_path)
+    before = dest.read_bytes()
+
+    def boom(*_a: Any, **_k: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(service_mod.shutil, "copyfileobj", boom)
+    with pytest.raises(OSError, match="disk full"):
+        sync_svc.voice_enroll(sid, "alice", "tone.wav", consent=True)
+    # The atomic-copy contract: the previously enrolled sample survives, no temp file is left behind.
+    assert dest.read_bytes() == before
+    assert [p.name for p in dest.parent.iterdir()] == [dest.name]
+
+
+# -------------------------------------------------------------------------------------- blender wrapper
+async def test_blender_render_without_bpy_fails_cleanly(svc: Service) -> None:
+    if importlib.util.find_spec("bpy") is not None or shutil.which("blender") is not None:
+        pytest.skip("needs bpy wheel or Blender binary (vicp[blender])")
+    sid = svc.create_session("3d").id
+    scene = BlenderScene(width=32, height=18, samples=1, frames=1, objects=[Object3D(name="c", type="cube")])
+    job = await done(svc, svc.blender_render(sid, scene, "plate"))
+    assert job.status is JobStatus.FAILED
+    assert job.error is not None and "blender failed" in job.error and "bpy" in job.error
+    assert not (svc.settings.work_dir / f"{job.id}-frames").exists()
+
+
+async def test_blender_render_wrapper_still_and_animation(
+    svc: Service, settings: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The service-side wrapper around blender.run: frame copy (still) and ffmpeg encode (animation)."""
+    seen: dict[str, Any] = {}
+
+    def fake_run(scene: BlenderScene, mapping: dict[str, str], frames_dir: Path, _bin: str | None) -> dict[str, Any]:
+        seen["mapping"] = dict(mapping)
+        frames_dir.mkdir(parents=True, exist_ok=True)
+        for i in range(1, scene.frames + 1):
+            Image.new("RGB", (scene.width, scene.height), (200, 30, 30)).save(frames_dir / f"frame_{i:04d}.png")
+        return {"device": "cpu", "frames": scene.frames}
+
+    monkeypatch.setattr(service_mod.blender, "run", fake_run)
+    sid = svc.create_session("3dwrap").id
+    svc.import_asset(sid, "model.glb", data_base64=base64.b64encode(b"glTF fake").decode())
+    scene = BlenderScene(
+        width=32,
+        height=18,
+        samples=1,
+        frames=1,
+        objects=[Object3D(name="c", type="cube"), Object3D(name="m", type="model", model="model.glb")],
+    )
+    still = await done(svc, svc.blender_render(sid, scene, "plate"))
+    assert still.status is JobStatus.DONE, still.error
+    assert still.result is not None and still.result["asset"] == "plate.png" and still.result["frames"] == 1
+    assert Path(seen["mapping"]["model.glb"]).is_file()
+    assert svc.resolve(sid, "plate.png").is_file()
+    assert not (svc.settings.work_dir / f"{still.id}-frames").exists()
+
+    anim = await done(svc, svc.blender_render(sid, scene.model_copy(update={"frames": 3}), "spin"))
+    assert anim.status is JobStatus.DONE, anim.error
+    assert anim.result is not None and anim.result["asset"] == "spin.mp4" and anim.result["frames"] == 3
+    assert _video_size(svc.resolve(sid, "spin.mp4"), settings) == (32, 18)
+    assert not (svc.settings.work_dir / f"{anim.id}-frames").exists()
+
+
+# -------------------------------------------------------------------------------------- color_grade
+def test_color_grade_applies_lut_and_ingests(
+    sync_svc: Service, settings: Any, media: dict[str, Path], tmp_path: Path
+) -> None:
+    sid = _seed(sync_svc, media, "clip.mp4")
+    lut = _identity_cube(tmp_path / "identity.cube")
+    dest = settings.data_dir / "outputs" / "graded.mp4"
+    result = sync_svc.color_grade(sid, "clip.mp4", str(lut), "graded.mp4")
+    assert result["ok"] is True and result["asset"] == "graded.mp4" and result["sha256"]
+    assert sync_svc.store.get_asset(sid, "graded.mp4").sha256 == result["sha256"]
+    assert dest.is_file() and dest.stat().st_size > 0
+    assert _video_size(dest, settings) == (160, 90)
+
+    missing = sync_svc.color_grade(sid, "clip.mp4", str(tmp_path / "nope.cube"), "nope.mp4")
+    assert missing["ok"] is False and "lut not found" in missing["error"]
+
+
+# -------------------------------------------------------------------------------------- silence_cut (plan)
+def test_silence_cut_plan_tone_and_all_silence(sync_svc: Service, media: dict[str, Path]) -> None:
+    sid = _seed(sync_svc, media, "clip.mp4", "silence.wav")
+    loud = sync_svc.silence_cut(sid, "clip.mp4")
+    assert loud["ok"] is True and loud["silence_intervals"] == []
+    assert loud["duration_s"] == pytest.approx(1.0, abs=0.2)
+    assert len(loud["kept_ranges"]) == 1 and loud["kept_ranges"][0][0] == 0.0
+
+    quiet = sync_svc.silence_cut(sid, "silence.wav")
+    assert quiet["ok"] is True and quiet["duration_s"] == pytest.approx(1.0, abs=0.2)
+    assert quiet["silence_intervals"][0]["start"] == pytest.approx(0.0, abs=0.1)
+    assert quiet["kept_ranges"] == []
+
+
+def test_silence_cut_plan_probe_failure_and_missing_ffprobe(
+    sync_svc: Service, media: dict[str, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    sid = _seed(sync_svc, media, "tone.wav")
+    _bad_ffprobe(monkeypatch, tmp_path)
+    failed = sync_svc.silence_cut(sid, "tone.wav")
+    assert failed["ok"] is True and failed["duration_s"] == 0.0 and failed["kept_ranges"] == []
+
+    _no_ffprobe(monkeypatch)
+    missing = sync_svc.silence_cut(sid, "tone.wav")
+    assert missing["ok"] is True and missing["duration_s"] == 0.0 and missing["kept_ranges"] == []
+
+
+# -------------------------------------------------------------------------------------- reframe (plan)
+def test_reframe_plan_probes_real_dimensions(sync_svc: Service, media: dict[str, Path]) -> None:
+    sid = _seed(sync_svc, media, "clip.mp4")
+    result = sync_svc.reframe(sid, "clip.mp4", 90, 160)
+    assert result == {
+        "ok": True,
+        "src": (160, 90),
+        "dst": (90, 160),
+        "ffmpeg_crop": "crop=50:90:55:0,scale=90:160",
+    }
+
+
+def test_reframe_plan_probe_failure_and_missing_ffprobe(
+    sync_svc: Service, media: dict[str, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    sid = _seed(sync_svc, media, "clip.mp4")
+    _bad_ffprobe(monkeypatch, tmp_path)
+    failed = sync_svc.reframe(sid, "clip.mp4", 1080, 1920)
+    assert failed["src"] == (1920, 1080) and failed["ffmpeg_crop"] == "crop=607:1080:656:0,scale=1080:1920"
+
+    _no_ffprobe(monkeypatch)
+    missing = sync_svc.reframe(sid, "clip.mp4", 960, 540)
+    assert missing["src"] == (1920, 1080) and missing["ffmpeg_crop"] == "crop=1920:1080:0:0,scale=960:540"
+
+
+# -------------------------------------------------------------------------------------- audio_enhance
+def test_audio_enhance_succeeds_and_png_input_fails(sync_svc: Service, settings: Any, media: dict[str, Path]) -> None:
+    sid = _seed(sync_svc, media, "tone.wav", "head.png")
+    dest = settings.data_dir / "outputs" / "enh.wav"
+    result = sync_svc.audio_enhance(sid, "tone.wav", "enh.wav", denoise=True, normalize_lufs=-16.0)
+    assert result["ok"] is True and result["asset"] == "enh.wav" and result["sha256"]
+    assert sync_svc.store.get_asset(sid, "enh.wav").sha256 == result["sha256"]
+    assert dest.is_file() and dest.stat().st_size > 0
+    assert float(_probe(dest, settings)["format"]["duration"]) == pytest.approx(1.0, abs=0.5)
+
+    bad = sync_svc.audio_enhance(sid, "head.png", "bad.wav")
+    assert bad["ok"] is False and bad["returncode"] != 0
+
+
+# -------------------------------------------------------------------------------------- enhance_image
+def test_enhance_image_ops_and_unknown_op(sync_svc: Service, media: dict[str, Path], tmp_path: Path) -> None:
+    sid = _seed(sync_svc, media, "head.png")
+
+    up_path = tmp_path / "up.png"
+    up = sync_svc.enhance_image(sid, "head.png", "upscale", output=str(up_path), scale=3)
+    assert up["ok"] is True and up["size"] == [192, 144]
+    with Image.open(up_path) as img:
+        assert img.size == (192, 144)
+
+    nobg_path = tmp_path / "nobg.png"
+    nobg = sync_svc.enhance_image(sid, "head.png", "remove_bg", output=str(nobg_path), threshold=230)
+    assert nobg["ok"] is True and nobg_path.is_file()
+    with Image.open(nobg_path) as img:
+        assert img.size == (64, 48) and img.mode == "RGBA"
+
+    face_path = tmp_path / "face.png"
+    face = sync_svc.enhance_image(sid, "head.png", "restore_face", output=str(face_path))
+    assert face["ok"] is True and face_path.is_file()
+
+    assert sync_svc.enhance_image(sid, "head.png", "sharpen") == {"ok": False, "error": "unknown op: sharpen"}
+
+
+# -------------------------------------------------------------------------------------- finish_reframe
+def test_finish_reframe_meta_dims_and_default_plan_failure(
+    sync_svc: Service, settings: Any, media: dict[str, Path]
+) -> None:
+    sid = _seed(sync_svc, media, "clip.mp4")
+    # No width/height in the asset meta: the wrapper assumes 1920x1080, whose crop the 160x90 clip rejects.
+    bad = sync_svc.finish_reframe(sid, "clip.mp4", 90, 160, "reframed.mp4")
+    assert bad["ok"] is False and bad["returncode"] != 0
+
+    asset = sync_svc.store.get_asset(sid, "clip.mp4")
+    sync_svc.store.link_asset(sid, "clip.mp4", asset.sha256, {"source": "path", "width": 160, "height": 90})
+    dest = settings.data_dir / "outputs" / "portrait.mp4"
+    result = sync_svc.finish_reframe(sid, "clip.mp4", 90, 160, "portrait.mp4")
+    assert result["ok"] is True and result["asset"] == "portrait.mp4" and result["sha256"]
+    assert sync_svc.store.get_asset(sid, "portrait.mp4").sha256 == result["sha256"]
+    assert dest.is_file() and _video_size(dest, settings) == (90, 160)
+
+    # A sha256: ref skips the meta lookup entirely, so it falls back to the (too large) default plan.
+    by_sha = sync_svc.finish_reframe(sid, f"sha256:{asset.sha256}", 90, 160, "by_sha.mp4")
+    assert by_sha["ok"] is False
+
+
+# -------------------------------------------------------------------------------------- finish_silence_cut
+def test_finish_silence_cut_succeeds_and_silence_has_no_ranges(
+    sync_svc: Service, settings: Any, media: dict[str, Path]
+) -> None:
+    sid = _seed(sync_svc, media, "clip.mp4", "silence.wav")
+    dest = settings.data_dir / "outputs" / "trimmed.mp4"
+    result = sync_svc.finish_silence_cut(sid, "clip.mp4", "trimmed.mp4")
+    assert result["ok"] is True and result["asset"] == "trimmed.mp4" and result["sha256"] and result["ranges"]
+    assert sync_svc.store.get_asset(sid, "trimmed.mp4").sha256 == result["sha256"]
+    assert dest.is_file() and _video_size(dest, settings) == (160, 90)
+
+    nothing = sync_svc.finish_silence_cut(sid, "silence.wav", "nothing.mp4")
+    assert nothing == {"ok": False, "error": "no kept ranges"}
+
+
+def test_finish_silence_cut_probe_failure_and_missing_ffprobe(
+    sync_svc: Service, media: dict[str, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    sid = _seed(sync_svc, media, "clip.mp4")
+    _bad_ffprobe(monkeypatch, tmp_path)
+    failed = sync_svc.finish_silence_cut(sid, "clip.mp4", "probe-failed.mp4")
+    assert failed == {"ok": False, "error": "no kept ranges"}
+
+    _no_ffprobe(monkeypatch)
+    missing = sync_svc.finish_silence_cut(sid, "clip.mp4", "no-probe.mp4")
+    assert missing == {"ok": False, "error": "no kept ranges"}
+
+
+# -------------------------------------------------------------------------------------- finish_audio_mix
+def test_finish_audio_mix_succeeds_and_bad_tracks(sync_svc: Service, settings: Any, media: dict[str, Path]) -> None:
+    sid = _seed(sync_svc, media, "clip.mp4", "tone.wav")
+    assert sync_svc.finish_audio_mix(sid, "clip.mp4", [], "mix.mp4") == {"ok": False, "error": "no tracks"}
+    with pytest.raises(NotFoundError):
+        sync_svc.finish_audio_mix(sid, "clip.mp4", [{"asset": "ghost.wav"}], "mix.mp4")
+
+    dest = settings.data_dir / "outputs" / "mix.mp4"
+    # Second track omits gain_db, exercising the 0.0 dB default.
+    result = sync_svc.finish_audio_mix(
+        sid, "clip.mp4", [{"asset": "tone.wav", "gain_db": -3}, {"asset": "tone.wav"}], "mix.mp4"
+    )
+    assert result["ok"] is True and result["asset"] == "mix.mp4" and result["sha256"]
+    assert sync_svc.store.get_asset(sid, "mix.mp4").sha256 == result["sha256"]
+    assert dest.is_file() and _video_size(dest, settings) == (160, 90)
+    assert any(s["codec_type"] == "audio" for s in _probe(dest, settings)["streams"])

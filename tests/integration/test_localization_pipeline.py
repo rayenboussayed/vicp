@@ -1,4 +1,7 @@
-"""Integration: localization pipeline runs end-to-end."""
+"""Integration: localization pipeline runs on real seeded inputs.
+
+Compose honestly blocks: no timeline is seeded, so no render is claimed.
+"""
 
 from __future__ import annotations
 
@@ -14,8 +17,8 @@ from vicp.core.pipelines import (
 from vicp.core.providers import ProviderSpec
 
 
-def test_localization_pipeline_runs(tmp_path: Path) -> None:
-    manifest = load_manifest(Path("pipeline_defs/localization.yaml"))
+def test_localization_pipeline_runs(tmp_path: Path, media: dict[str, Path]) -> None:
+    manifest = load_manifest(Path("vicp/core/pipeline_defs/localization.yaml"))
     store = CheckpointStore(tmp_path)
     budget = Budget(cap_usd=10.0, mode=BudgetMode.CAP)
     providers = {
@@ -24,11 +27,23 @@ def test_localization_pipeline_runs(tmp_path: Path) -> None:
     runner = PipelineRunner(manifest, store, budget=budget, providers=providers)
     from vicp.core.pipelines import Checkpoint
 
-    store.save(Checkpoint(stage=manifest.stages[0].name, data={"source": "video.mp4", "target_language": "es"}))
+    store.save(
+        Checkpoint(
+            stage=manifest.stages[0].name,
+            data={
+                "transcript": [{"text": "hola", "start": 0.0, "end": 1.0}],
+                "translations": ["hello"],
+                "target_language": "en",
+                "tts_clips": [str(media["tone"])],
+                "dubbed_video": str(media["clip"]),
+            },
+        )
+    )
     res = runner.run(LOCALIZATION_HANDLERS, stop_on_gate=False)
     for r in res:
         if r.ok:
             store.approve(r.stage)
     assert len(res) == len(manifest.stages)
-    assert all(r.ok for r in res)
+    assert all(r.ok for r in res[:-1])
+    assert not res[-1].ok and "timeline" in res[-1].message
     assert budget.spent_usd > 0

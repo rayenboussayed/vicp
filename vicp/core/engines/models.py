@@ -139,13 +139,25 @@ class ModelManager:
 
     def remove(self, engine: Engine, name: str) -> None:
         # M1: names come from the dashboard form; resolve and confine the delete
-        # to this engine's directory so "../../..." cannot escape it. Legitimate
-        # catalog names always resolve inside; anything else is refused.
-        root = self.whisper_dir if engine == "stt" else self.coqui_dir / "tts"
+        # to a strict child of this engine's directory so "../../..." and
+        # "" / "." (which resolve to the directory itself) cannot escape or
+        # wipe the whole model root. Whisper names additionally must be in the
+        # static catalog; coqui names are dynamic (the catalog is empty when
+        # coqui-tts is not installed), so confinement is their only gate -
+        # that is what lets a downloaded model be deleted after uninstalling
+        # the extra. Filesystem errors surface instead of being ignored.
+        root = (self.whisper_dir if engine == "stt" else self.coqui_dir / "tts").resolve()
         target = self.path(engine, name).resolve()
-        if target != root.resolve() and root.resolve() not in target.parents:
+        if root not in target.parents:
             raise ValueError(f"refusing to remove {name!r}: outside the {engine} model directory")
-        shutil.rmtree(target, ignore_errors=True)
+        if engine == "stt" and name not in WHISPER:
+            raise ValueError(f"unknown whisper model {name!r}; choose from {', '.join(WHISPER)}")
+        if not target.exists():
+            return  # idempotent: removing an absent model is a no-op
+        if target.is_dir():
+            shutil.rmtree(target)
+        else:  # a stray file/symlink where a model dir was expected
+            target.unlink()
 
 
 def torch_device(preference: str) -> str:

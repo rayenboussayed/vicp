@@ -1,4 +1,4 @@
-"""pyo renderer, run as ``python -m vicp.engines.pyo_worker`` with a JSON job on stdin.
+"""pyo renderer, run as ``python -m vicp.core.engines.pyo_worker`` with a JSON job on stdin.
 
 pyo's Server is a process-wide singleton, so every render gets a fresh process: jobs never share DSP state and
 several can run at once. The server runs in offline mode (no audio device), faster than real time.

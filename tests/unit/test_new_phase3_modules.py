@@ -359,24 +359,6 @@ def test_approval_gate() -> None:
     assert r3.allowed is True
 
 
-def test_voice_enroll_upload() -> None:
-    import tempfile
-    from pathlib import Path
-
-    from vicp.core.db import Store
-    from vicp.core.uploads import UploadStore
-    from vicp.core.voice_enroll_upload import enroll_voice
-
-    with tempfile.TemporaryDirectory() as d:
-        store = Store(Path(d) / "db.sqlite")
-        us = UploadStore(Path(d) / "uploads", store)
-        sample = Path(d) / "sample.wav"
-        sample.write_bytes(b"RIFF" + b"\x00" * 10)
-        r = enroll_voice(us, "sess1", "sample.wav", sample)
-        assert r["ok"] is True
-        assert Path(r["path"]).exists()
-
-
 def test_storyboard_gate() -> None:
 
     from vicp.core.storyboard_gate import (
@@ -714,7 +696,7 @@ def test_polish_pipeline_manifest() -> None:
 
     from vicp.core.pipelines.manifest import load_manifest
 
-    m = load_manifest(Path("pipeline_defs/polish.yaml"))
+    m = load_manifest(Path("vicp/core/pipeline_defs/polish.yaml"))
     assert m.name == "polish"
     assert [s.name for s in m.stages] == ["audio_mix", "silence_cut", "reframe"]
 
@@ -801,7 +783,9 @@ def test_timeline_edit_operations() -> None:
     r = reorder(tl, ["b", "a"])
     assert [layer.id for layer in r.layers] == ["b", "a"]
     d = set_enabled(tl, "a", False)
-    assert d.layers[0].z < 0
+    # Disabled is a real flag the renderers honor (the old negative-z marker
+    # was never read by either renderer; z/timing are preserved).
+    assert d.layers[0].enabled is False and d.layers[0].z == 0
     g = set_audio_gain(tl, 0, -6.0)
     assert g.audio[0].volume_db == -6.0
     f = add_fade(tl, 0, 0.5, 1.0)

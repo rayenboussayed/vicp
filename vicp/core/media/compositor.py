@@ -10,24 +10,29 @@ layer pixel ``p`` is ``T + R · S · (p - a)`` with ``a`` the anchor in layer pi
 
 from __future__ import annotations
 
+import importlib
+import importlib.util
 import json
 import math
 import os
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NamedTuple
 
 import numpy as np
-from moviepy import VideoFileClip
 from numpy.typing import NDArray
 from PIL import Image, ImageDraw, ImageFilter
 
 from ..config import skia_available
 from ..schemas import (
     ColorSource,
+    Ease,
+    EaseSpec,
     GradientSource,
     ImageSource,
     Layer,
+    LottieSource,
     ParticlesSource,
     ShapeSource,
     TextSource,
@@ -41,7 +46,7 @@ from .easing import ease
 from .fx import EFFECTS, FxTime
 from .text import find_font, load_font, render_text, text_direction
 
-DEFAULT_EASE = {"pop": "outBack", "drop": "outBounce"}
+DEFAULT_EASE: dict[str, Ease] = {"pop": "outBack", "drop": "outBounce"}
 FULL_FRAME = (ColorSource, GradientSource, ParticlesSource)
 Resolver = Callable[[str], Path]
 
@@ -57,16 +62,34 @@ class State(NamedTuple):
     blur: float = 0.0
 
 
-def interpolate(points: list[tuple[int, float, str]], rel: int) -> float:
+class _LottieEntry(NamedTuple):
+    """One loaded lottie asset: thorvg engine/animation/picture/canvas plus its reported metadata.
+
+    The canvas owns the picture (a thorvg paint belongs to one canvas), and the
+    entry keeps Python references to all of them so none is GC-freed mid-render;
+    entries are created per asset path and reused for every frame, mirroring how
+    ``_videos`` clips are kept open by :meth:`Compositor._video_frame`.
+    """
+
+    engine: Any
+    animation: Any
+    picture: Any
+    canvas: Any
+    size: tuple[int, int]
+    total_frame: float
+    duration_s: float
+
+
+def interpolate(points: list[tuple[int, float, EaseSpec]], rel: int) -> float:
     """Value at ``rel`` from (frame, value, ease) points sorted by frame; held after the last point.
 
     Keyframe tracks always start with a ``(0, base, "linear")`` anchor so a
     layer with no keyframes for a property simply holds its base transform.
     """
     prev_frame, value = points[0][0], points[0][1]
-    for frame, val, name in points[1:]:
+    for frame, val, spec in points[1:]:
         if rel < frame:
-            return value + (val - value) * ease(name, (rel - prev_frame) / (frame - prev_frame))
+            return value + (val - value) * ease(spec, (rel - prev_frame) / (frame - prev_frame))
         prev_frame, value = frame, val
     return value
 
@@ -244,9 +267,121 @@ def _particle_geometry(
     return x, y, radius, alpha
 
 
+def _source_time(layer_t: float, src: VideoSource, duration_s: float, frame_s: float = 0.0) -> float:
+    """Source time for a layer-local time ``layer_t`` (seconds into the layer).
+
+    Pure mapping, no decoding: forward plays ``start_s + t * speed`` and
+    reverse plays ``end - t * speed``, both inside ``[start_s, end]`` where
+    ``end`` is ``end_s`` or the asset duration. ``frame_s`` (half a source
+    frame, passed by ``_video_frame``) keeps the freeze point just inside the
+    last decodable frame when the range ends at the asset end, matching the
+    previous clamp; a loop wraps inside the range instead of freezing.
+    """
+    start = src.start_s
+    range_end = duration_s if src.end_s is None else min(src.end_s, duration_s)
+    # Freeze just inside the final frame only when playback reaches the asset end.
+    limit = range_end - frame_s if range_end >= duration_s else range_end
+    travelled = layer_t * src.speed
+    if src.loop:
+        if src.end_s is not None:
+            # Explicit range: wrap inside it (frame-exact independent of asset length).
+            span = limit - start
+            if span <= 0:
+                return limit
+            offset = travelled % span
+            return limit - offset if src.reverse else start + offset
+        if duration_s <= 0:
+            return 0.0
+        if src.reverse:
+            if limit <= 0:
+                return 0.0
+            return limit - (travelled % limit)
+        # No explicit range: keep the legacy whole-asset wrap exactly
+        # ((start + t*speed) % duration) so saved loop timelines stay
+        # frame-identical; wrapping inside [start, limit] would shed half a
+        # source frame per loop and drift.
+        return (start + travelled) % duration_s
+    if src.reverse:
+        return max(limit - travelled, min(start, limit))
+    return min(start + travelled, limit)
+
+
+def _lottie_frame_index(
+    total_frame: float, duration_s: float, t: float, speed: float, loop: bool, fallback_fps: float
+) -> float:
+    """Animation frame (float, for thorvg ``set_frame``) at layer-local time ``t`` seconds.
+
+    Pure mapping like :func:`_source_time`: the animation's own frame rate is
+    ``total_frame / duration`` when thorvg reported both, else the timeline fps.
+    Loop wraps inside the animation; without it playback freezes on the last
+    frame, so a finished lottie stays posed instead of disappearing.
+    """
+    fps = total_frame / duration_s if duration_s > 0 and total_frame > 0 else fallback_fps
+    raw = int(max(0.0, t) * fps * speed)
+    frames = math.ceil(total_frame) if total_frame > 0 else 0
+    if frames <= 0:
+        return float(raw)
+    return float(raw % frames if loop else min(raw, frames - 1))
+
+
+def _thorvg_new(module: Any, name: str, engine: Any) -> Any:
+    """Construct a thorvg binding object, passing the Engine when the binding takes one."""
+    cls = getattr(module, name)
+    try:
+        return cls(engine)
+    except TypeError:  # pragma: no cover - parameterless binding constructors
+        return cls()
+
+
+def _thorvg_number(obj: Any, *names: str) -> float:
+    """First numeric reading among ``names`` on a thorvg object; 0.0 when unavailable.
+
+    thorvg-python getters return ``(Result, value)`` tuples; other bindings
+    return the bare value or expose an attribute. 0.0 reads as "unknown" to
+    callers, which then fall back to timeline fps / frame size.
+    """
+    for name in names:
+        value = getattr(obj, name, None)
+        if value is None:
+            continue
+        if callable(value):
+            value = value()
+        if isinstance(value, tuple):
+            value = value[-1] if value else 0.0
+        if isinstance(value, bool):  # bool is an int subclass; never a measurement
+            continue
+        if isinstance(value, int | float):
+            return float(value)
+    return 0.0
+
+
+def _thorvg_size(picture: Any, animation: Any) -> tuple[int, int] | None:
+    """Intrinsic (w, h) of a loaded thorvg picture, or None when unknown.
+
+    thorvg-python's ``get_size()`` returns ``(Result, w, h)``; other bindings
+    use a ``size`` attribute/callable or width/height attributes.
+    """
+    for obj in (picture, animation):
+        for name in ("get_size", "size"):
+            size = getattr(obj, name, None)
+            if callable(size):
+                size = size()
+            if isinstance(size, tuple) and len(size) >= 2:
+                w, h = size[-2], size[-1]
+                if isinstance(w, int | float) and isinstance(h, int | float) and w > 0 and h > 0:
+                    return round(float(w)), round(float(h))
+    raw_w, raw_h = getattr(animation, "width", None), getattr(animation, "height", None)
+    if isinstance(raw_w, int | float) and isinstance(raw_h, int | float) and raw_w > 0 and raw_h > 0:
+        return round(float(raw_w)), round(float(raw_h))
+    return None
+
+
 class Compositor:
-    def __init__(self, tl: Timeline, resolve: Resolver, ffmpeg_bin: str = "ffmpeg") -> None:
+    def __init__(
+        self, tl: Timeline, resolve: Resolver, ffmpeg_bin: str = "ffmpeg", ffprobe_bin: str | None = None
+    ) -> None:
         self.tl, self.resolve, self.ffmpeg = tl, resolve, ffmpeg_bin
+        self.ffprobe = ffprobe_bin or shutil.which("ffprobe") or "ffprobe"
         # Graphics backend: skia when available and requested, else Pillow (default).
         self.backend = (
             "skia"
@@ -263,7 +398,8 @@ class Compositor:
         # typewriter length in practice, not by time; do not add time-varying
         # keys here without an eviction policy.
         self._cache: dict[Any, Image.Image] = {}
-        self._videos: dict[str, Any] = {}
+        self._videos: dict[str, ffmpeg.VideoFrameReader] = {}
+        self._lotties: dict[str, _LottieEntry] = {}  # str(resolved path) -> loaded thorvg entry
         self._energy: dict[str, NDArray[np.float32]] = {}
         self._fonts: dict[tuple[str | None, str], str] = {}
         self._particles: dict[str, NDArray[np.float64]] = {}
@@ -277,6 +413,14 @@ class Compositor:
         for clip in self._videos.values():
             clip.close()
         self._videos.clear()
+        for entry in self._lotties.values():  # pragma: no cover - entries exist only with vicp[lottie]
+            destroy = getattr(entry.canvas, "destroy", None)
+            if destroy is not None:
+                destroy()
+            term = getattr(entry.engine, "term", None) if entry.engine is not None else None
+            if term is not None:
+                term()
+        self._lotties.clear()
 
     @property
     def skia_canvas(self) -> Any:
@@ -311,6 +455,8 @@ class Compositor:
                 return self._cached(layer.id, lambda: Image.open(self.resolve(src.asset)).convert("RGBA"))
             case VideoSource():
                 return self._video_frame(layer.id, src, t)
+            case LottieSource():
+                return self._lottie_frame(src, t)
             case ColorSource():
                 return self._cached(layer.id, lambda: Image.new("RGBA", (self.w, self.h), rgba(src.color)))
             case GradientSource():
@@ -337,12 +483,80 @@ class Compositor:
         # Lazily opened per layer and kept for the render; H.264 seeks are
         # GOP-bound, so long video layers dominate scrub cost — prefer short
         # loops over full decodes (no behavior change, just the cost model).
-        clip = self._videos.get(key)
-        if clip is None:
-            clip = self._videos[key] = VideoFileClip(str(self.resolve(src.asset)), audio=False)
-        local = src.start_s + t * src.speed
-        local = local % clip.duration if src.loop else min(local, clip.duration - 0.5 / clip.fps)
-        return Image.fromarray(clip.get_frame(local)).convert("RGBA")
+        reader = self._videos.get(key)
+        if reader is None:
+            reader = self._videos[key] = ffmpeg.VideoFrameReader(self.ffmpeg, self.ffprobe, self.resolve(src.asset))
+        local = _source_time(t, src, reader.duration, 0.5 / reader.fps if reader.fps else 0.0)
+        return Image.fromarray(reader.frame_at(local)).convert("RGBA")
+
+    def _lottie_frame(self, src: LottieSource, t: float) -> Image.Image:
+        # One loaded thorvg animation per asset path, kept for the render like
+        # _video_frame keeps its clip; the frame is (re)issued on every call so
+        # the result stays a pure function of the timeline frame.
+        path = self.resolve(src.asset)
+        entry = self._lotties.get(str(path))
+        if entry is None:
+            entry = self._lotties[str(path)] = self._lottie_entry(path)
+        idx = _lottie_frame_index(entry.total_frame, entry.duration_s, t, src.speed, src.loop, float(self.tl.fps))
+        set_frame = getattr(entry.animation, "set_frame", None) or getattr(entry.animation, "frame", None)
+        if set_frame is not None:
+            set_frame(idx)
+        canvas = entry.canvas
+        update = getattr(canvas, "update", None)
+        if update is not None:
+            update()
+        try:
+            canvas.draw(True)
+        except TypeError:  # pragma: no cover - bindings whose draw() takes no clear flag
+            canvas.draw()
+        canvas.sync()
+        get_pillow = getattr(canvas, "get_pillow", None)
+        if get_pillow is None:  # pragma: no cover - every thorvg SwCanvas binding ships it
+            raise RuntimeError("thorvg canvas has no get_pillow(); cannot render lottie frames")
+        # Copy out of the canvas buffer: the next frame overwrites it in place.
+        frame: Image.Image = get_pillow()
+        return frame.copy().convert("RGBA")
+
+    def _lottie_entry(self, path: Path) -> _LottieEntry:
+        """Load one lottie asset through thorvg (see :class:`_LottieEntry`).
+
+        thorvg-python 1.1.x (the ``vicp[lottie]`` extra) is importable as
+        ``thorvg_python`` and Engine-based: ``Engine()`` ->
+        ``LottieAnimation(engine).get_picture().load(path)`` ->
+        ``SwCanvas(engine).set_target(w, h)`` + ``canvas.add(picture)``, with
+        ``(Result, value)`` getters. The ``thorvg`` name and the parameterless /
+        ``push`` / ``frame`` spellings are probed defensively so an alias
+        binding works too. Render size is the asset's intrinsic size (like
+        :class:`ImageSource`), falling back to the frame size.
+        """
+        module: Any = None
+        for name in ("thorvg_python", "thorvg"):  # pragma: no branch - alias probe, see docstring
+            if importlib.util.find_spec(name) is not None:
+                module = importlib.import_module(name)
+                break
+        if module is None:
+            raise RuntimeError("thorvg is not installed: pip install 'vicp[lottie]'")
+        engine_factory = getattr(module, "Engine", None)
+        engine = engine_factory() if engine_factory is not None else None
+        animation = _thorvg_new(module, "LottieAnimation", engine)
+        get_picture = getattr(animation, "get_picture", None)
+        picture = get_picture() if get_picture is not None else animation
+        result = picture.load(str(path))
+        success = getattr(getattr(module, "Result", None), "SUCCESS", None)
+        if success is not None and result != success:
+            raise RuntimeError(f"thorvg failed to load lottie asset {path!r} ({result!r})")  # pragma: no cover
+        size = _thorvg_size(picture, animation) or (self.w, self.h)
+        total_frame = _thorvg_number(animation, "get_total_frame", "total_frame")
+        duration_s = _thorvg_number(animation, "get_duration", "duration")
+        canvas = _thorvg_new(module, "SwCanvas", engine)
+        set_target: Any = getattr(canvas, "set_target", None) or getattr(canvas, "target", None)
+        set_target(size[0], size[1])
+        set_size = getattr(picture, "set_size", None)
+        if set_size is not None:
+            set_size(float(size[0]), float(size[1]))
+        add: Any = getattr(canvas, "add", None) or getattr(canvas, "push", None)
+        add(picture)
+        return _LottieEntry(engine, animation, picture, canvas, size, total_frame, duration_s)
 
     def _gradient(self, src: GradientSource, t: float) -> Image.Image:
         # Gradients are smooth: project a quarter-size mask, then upscale.
@@ -491,7 +705,7 @@ class Compositor:
             ("rotation", tr.rotation),
             ("opacity", tr.opacity),
         ):
-            pts = [(0, base, "linear")]
+            pts: list[tuple[int, float, EaseSpec]] = [(0, base, "linear")]
             pts += [
                 (keyframe.f, val, keyframe.ease)
                 for keyframe in layer.keyframes
@@ -617,7 +831,7 @@ class Compositor:
     def frame(self, f: int) -> NDArray[np.uint8]:
         canvas = Image.new("RGBA", (self.w, self.h), rgba(self.tl.background))
         for layer in self.layers:
-            if layer.start_f <= f < layer.end_f:
+            if layer.enabled and layer.start_f <= f < layer.end_f:
                 self.draw_layer(canvas, layer, f)
         if self.captions and self.tl.captions:
             active = self.captions.active(f / self.tl.fps)

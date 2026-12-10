@@ -18,10 +18,9 @@ def _f(v: str | None) -> float | None:
     v = v.strip()
     if not _NUM_RE.match(v):
         return None
-    try:
-        return float(v)
-    except ValueError:
-        return None
+    # The regex admits only strings float() always parses (huge inputs become
+    # inf, they do not raise), so no try/except is needed here.
+    return float(v)
 
 
 def _parse_overrides(raw: str | None) -> list[Override]:
@@ -125,6 +124,7 @@ class _FilmParser(HTMLParser):
             width = _f(style.get("width"))
             height = _f(style.get("height"))
             rotate = _f(style.get("rotate")) or 0.0
+            dur_raw = _f(d.get("dur"))
             clip = Clip(
                 tag=tag,
                 src=base,
@@ -132,6 +132,7 @@ class _FilmParser(HTMLParser):
                 at=float(_f(d.get("at")) or 0.0),
                 speed=float(_f(d.get("speed")) or 1.0),
                 reverse=d.get("reverse", "").lower() in {"1", "true", "yes"},
+                loop=d.get("loop", "").lower() in {"1", "true", "yes"},
                 volume=float(_f(d.get("volume")) or 1.0),
                 muted="muted" in d,
                 disabled="disabled" in d,
@@ -147,6 +148,7 @@ class _FilmParser(HTMLParser):
                 size=d.get("size"),
                 alt=d.get("alt"),
                 title=d.get("title"),
+                dur=dur_raw if dur_raw is not None and dur_raw > 0 else None,
             )
             track.clips.append(clip)
 

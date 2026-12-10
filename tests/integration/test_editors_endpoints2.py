@@ -1,0 +1,354 @@
+"""Integration tests for uncovered editor endpoints (second pass)."""
+
+from __future__ import annotations
+
+import http.client
+import time
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from vicp.core.config import Settings
+from vicp.core.pipelines import Checkpoint, CheckpointStore, pipeline_manifest_path
+from vicp.core.service import Service
+from vicp.server.web import app as web_app
+from vicp.server.web.app import create_app
+
+HX = {"HX-Request": "true"}
+
+
+@pytest.fixture
+def client(sync_svc: Service) -> Iterator[TestClient]:
+    with TestClient(create_app(sync_svc)) as c:
+        yield c
+
+
+def _cube(tmp_path: Path) -> Path:
+    lines = ["LUT_3D_SIZE 2"] + [f"{r} {g} {b}" for r in (0, 1) for g in (0, 1) for b in (0, 1)]
+    path = tmp_path / "grade.cube"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def test_get_profile_unknown_raises_404() -> None:
+    from vicp.server.web.editors import get_profile_endpoint
+
+    assert get_profile_endpoint("tiktok")["width"] == 1080
+    with pytest.raises(HTTPException) as exc:
+        get_profile_endpoint("no-such-profile-xyz")
+    assert exc.value.status_code == 404
+
+
+def test_inspect_media_endpoint(media: dict[str, Path]) -> None:
+    from vicp.server.web.editors import MediaBody, inspect_media_endpoint
+
+    result = inspect_media_endpoint(MediaBody(path=str(media["clip"])))
+    assert result["streams"]
+    assert result["format"]["format_name"]
+
+
+def test_vtt_parse_and_lut_load_endpoints(tmp_path: Path) -> None:
+    from vicp.server.web.editors import LUTBody, VTTBody, lut_load_endpoint, parse_vtt_endpoint
+
+    vtt = parse_vtt_endpoint(
+        VTTBody(text="WEBVTT\n\n00:00:00.000 --> 00:00:01.500\n<00:00:00.000>Hello <00:00:00.500>world\n")
+    )
+    assert vtt["cues"] == [
+        {"start": 0.0, "end": 1.5, "text": "Hello world", "words": [(0.0, 0.5, "Hello"), (0.5, 1.5, "world")]}
+    ]
+    assert lut_load_endpoint(LUTBody(path=str(_cube(tmp_path)))) == {"size": 2}
+    with pytest.raises(HTTPException) as exc:
+        lut_load_endpoint(LUTBody(path=str(tmp_path / "missing.cube")))
+    assert exc.value.status_code == 404
+
+
+def test_precompose_gate_endpoint_valid_blocked_and_unknown() -> None:
+    from vicp.server.web.editors import PrecomposeBody, precompose_gate_endpoint
+
+    ok = precompose_gate_endpoint(PrecomposeBody(promise_type="motion_led", motion_ratio=0.9))
+    assert ok == {"ok": True, "blockers": [], "warnings": []}
+    blocked = precompose_gate_endpoint(PrecomposeBody(promise_type="motion_led", motion_ratio=0.1))
+    assert blocked["ok"] is False
+    assert blocked["blockers"]
+    with pytest.raises(HTTPException) as exc:
+        precompose_gate_endpoint(PrecomposeBody(promise_type="bogus-promise"))
+    assert exc.value.status_code == 400
+
+
+def test_profile_inspect_endpoint_uses_media_profiles() -> None:
+    from vicp.server.web.editors import ProfileBody, profile_inspect_endpoint
+
+    p = profile_inspect_endpoint(ProfileBody(name="tiktok"))
+    assert p["name"] == "tiktok"
+    assert p["width"] == 1080 and p["height"] == 1920
+    assert p["video_codec"] == "libx264" and p["audio_codec"] == "aac"
+    assert p["ffmpeg_output_args"][:2] == ["-c:v", "libx264"]
+    with pytest.raises(HTTPException) as exc:
+        profile_inspect_endpoint(ProfileBody(name="no-such-profile-xyz"))
+    assert exc.value.status_code == 404
+
+
+def test_enhance_endpoints_pillow_fallback(tmp_path: Path, media: dict[str, Path]) -> None:
+    from vicp.server.web.editors import EnhanceBody, remove_bg_endpoint, restore_face_endpoint, upscale_endpoint
+
+    head = str(media["head"])
+    up = upscale_endpoint(EnhanceBody(path=head, scale=2, output=str(tmp_path / "up.png")))
+    assert up["ok"] is True and up["size"] == [128, 96]
+    assert Image.open(tmp_path / "up.png").size == (128, 96)
+
+    nobg = remove_bg_endpoint(EnhanceBody(path=head, output=str(tmp_path / "nobg.png"), threshold=230))
+    assert nobg["ok"] is True
+    assert Image.open(tmp_path / "nobg.png").mode == "RGBA"
+
+    restored = restore_face_endpoint(EnhanceBody(path=head, output=str(tmp_path / "restored.png")))
+    assert restored["ok"] is True
+    assert (tmp_path / "restored.png").is_file()
+
+
+def test_provider_contract_unknown_raises_404() -> None:
+    from vicp.server.web.editors import provider_contract_endpoint
+
+    assert provider_contract_endpoint("fal")["provider"] == "fal"
+    with pytest.raises(HTTPException) as exc:
+        provider_contract_endpoint("no-such-provider-xyz")
+    assert exc.value.status_code == 404
+    assert exc.value.detail == "unknown provider"
+
+
+def test_stock_search_live_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    from vicp.core.stock_fetch import StockHit
+    from vicp.server.web.editors import StockSearchBody, stock_search_live_endpoint
+
+    calls: list[tuple[str, str, int]] = []
+
+    def fake_nasa(query: str, limit: int = 10) -> list[StockHit]:
+        calls.append(("nasa", query, limit))
+        return [
+            StockHit(
+                source="nasa",
+                title="Earth",
+                url="https://example.invalid/nasa-earth",
+                thumb="https://example.invalid/nasa-thumb",
+                license="Public Domain",
+            )
+        ]
+
+    def fake_wikimedia(query: str, limit: int = 10) -> list[StockHit]:
+        calls.append(("wikimedia", query, limit))
+        return [
+            StockHit(
+                source="wikimedia",
+                title="File:Earth.jpg",
+                url="https://example.invalid/wiki-earth",
+                thumb=None,
+                license="CC BY",
+            )
+        ]
+
+    monkeypatch.setattr("vicp.core.stock_fetch.nasa_search", fake_nasa)
+    monkeypatch.setattr("vicp.core.stock_fetch.wikimedia_search", fake_wikimedia)
+    r = stock_search_live_endpoint(StockSearchBody(query="earth", limit=3))
+    assert calls == [("nasa", "earth", 3), ("wikimedia", "earth", 3)]
+    assert [h["source"] for h in r["hits"]] == ["nasa", "wikimedia"]
+    assert r["hits"][0]["title"] == "Earth" and r["hits"][0]["license"] == "Public Domain"
+    assert r["hits"][1]["url"] == "https://example.invalid/wiki-earth" and r["hits"][1]["thumb"] is None
+
+
+def test_validate_grade_valid_and_invalid(tmp_path: Path) -> None:
+    from vicp.server.web.edit_editor import GradeBody, validate_grade
+
+    valid = validate_grade(GradeBody(lut_path=str(_cube(tmp_path)), brightness=1.1, contrast=0.9))
+    assert valid == {"lut_size": 2, "brightness": 1.1, "contrast": 0.9}
+    assert validate_grade(GradeBody(brightness=1.2))["lut_size"] is None
+    with pytest.raises(HTTPException) as exc:
+        validate_grade(GradeBody(lut_path=str(tmp_path / "missing.cube")))
+    assert exc.value.status_code == 404
+
+
+def test_color_lut_inspect_valid_and_invalid(tmp_path: Path) -> None:
+    from vicp.server.web.color_editor import LUTBody, inspect_lut
+
+    assert inspect_lut(LUTBody(path=str(_cube(tmp_path)))) == {"valid": True, "size": 2}
+    assert inspect_lut(LUTBody(path=str(tmp_path / "missing.cube"))) == {"valid": False, "size": 0}
+
+
+def test_finish_silence_cut_success(tmp_path: Path, media: dict[str, Path]) -> None:
+    from vicp.server.web.finish_editor import SilenceBody, silence_cut
+
+    zero = silence_cut(
+        SilenceBody(input_path=str(media["clip"]), output_path=str(tmp_path / "zero.mp4"), duration_s=0.0)
+    )
+    assert zero == {"ok": False, "error": "duration_s required"}
+
+    out = tmp_path / "cut.mp4"
+    r = silence_cut(SilenceBody(input_path=str(media["clip"]), output_path=str(out), duration_s=1.0, intervals=[]))
+    assert r["ok"] is True
+    assert out.is_file() and out.stat().st_size > 0
+
+
+def test_pipeline_run_existing_checkpoint_and_missing_manifest(client: TestClient, tmp_path: Path) -> None:
+    missing = client.post(
+        "/api/pipeline/run",
+        json={"manifest_path": str(tmp_path / "nope.yaml"), "project_dir": str(tmp_path / "proj")},
+    )
+    assert missing.status_code == 404
+    assert missing.json()["detail"] == "manifest not found"
+
+    project_dir = tmp_path / "proj"
+    store = CheckpointStore(project_dir)
+    store.save(
+        Checkpoint(
+            stage="scenes",
+            data={
+                "source": None,
+                "keep_me": "yes",
+                "scenes": {"scenes": [{"start": 0.0, "end": 2.0}, {"start": 2.0, "end": 5.0}]},
+            },
+        )
+    )
+    r = client.post(
+        "/api/pipeline/run",
+        json={
+            "manifest_path": str(pipeline_manifest_path("analysis")),
+            "project_dir": str(project_dir),
+            "topic": "recovered topic",
+            "approve_gates": True,
+            "pipeline": "analysis",
+        },
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert [s["stage"] for s in body["stages"]] == ["scenes", "audio_analysis", "pacing"]
+    assert all(s["ok"] for s in body["stages"])
+    loaded = store.load("scenes")
+    assert loaded is not None
+    assert loaded.data["topic"] == "recovered topic"
+    assert loaded.data["keep_me"] == "yes"
+
+    fresh_dir = tmp_path / "fresh"
+    fresh = client.post(
+        "/api/pipeline/run",
+        json={
+            "manifest_path": str(pipeline_manifest_path("analysis")),
+            "project_dir": str(fresh_dir),
+            "topic": "fresh topic",
+            "approve_gates": True,
+            "pipeline": "analysis",
+        },
+    )
+    assert fresh.status_code == 200
+    assert all(s["ok"] for s in fresh.json()["stages"])
+
+
+def test_login_attempts_eviction(tmp_path: Path) -> None:
+    svc = Service(Settings(data_dir=tmp_path / "data", token="sekrit", allowed_hosts=["testserver"]))
+    original = dict(web_app._LOGIN_ATTEMPTS)
+    try:
+        with TestClient(create_app(svc), follow_redirects=False) as locked:
+            web_app._LOGIN_ATTEMPTS.clear()
+            assert "not valid" in locked.post("/login", data={"token": "wrong"}).text
+
+            web_app._LOGIN_ATTEMPTS.clear()
+            now = time.monotonic()
+            for i in range(1025):
+                web_app._LOGIN_ATTEMPTS[f"seed-{i}"] = (0, now)
+            assert "not valid" in locked.post("/login", data={"token": "wrong"}).text
+            assert "seed-0" not in web_app._LOGIN_ATTEMPTS
+            assert "seed-1024" in web_app._LOGIN_ATTEMPTS
+            assert web_app._LOGIN_ATTEMPTS["testclient"][0] == 1
+            # A recent failure keeps counting (window branch not taken), then
+            # a good token clears the client's entry.
+            assert "not valid" in locked.post("/login", data={"token": "wrong"}).text
+            assert web_app._LOGIN_ATTEMPTS["testclient"][0] == 2
+            assert locked.post("/login", data={"token": "sekrit"}).status_code == 303
+            assert "testclient" not in web_app._LOGIN_ATTEMPTS
+    finally:
+        web_app._LOGIN_ATTEMPTS.clear()
+        web_app._LOGIN_ATTEMPTS.update(original)
+        svc.store.close()
+
+
+def test_model_remove_error_alert(client: TestClient, sync_svc: Service, monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom_value(engine: str, name: str) -> None:
+        raise ValueError(f"no such model: {engine}/{name}")
+
+    def boom_os(engine: str, name: str) -> None:
+        raise OSError(f"disk gone: {engine}/{name}")
+
+    ok = client.post("/ui/models/remove", data={"engine": "stt", "name": "tiny"}, headers=HX)
+    assert ok.status_code == 200 and "Speech to text" in ok.text
+
+    monkeypatch.setattr(sync_svc, "remove_model", boom_value)
+    r = client.post("/ui/models/remove", data={"engine": "stt", "name": "tiny"}, headers=HX)
+    assert r.status_code == 200
+    assert "Could not remove tiny" in r.text and "no such model" in r.text
+    assert r.headers.get("HX-Reswap") == "none"
+
+    monkeypatch.setattr(sync_svc, "remove_model", boom_os)
+    r2 = client.post("/ui/models/remove", data={"engine": "stt", "name": "tiny"}, headers=HX)
+    assert r2.status_code == 200
+    assert "Could not remove tiny" in r2.text and "disk gone" in r2.text
+
+
+def test_config_save_nonint_concurrency(client: TestClient) -> None:
+    valid = client.post("/ui/config", data={"concurrency.tts": "2"}, headers=HX)
+    assert valid.status_code == 200 and "Settings saved" in valid.text
+    r = client.post("/ui/config", data={"crf": "20", "concurrency.tts": "not-a-number"}, headers=HX)
+    assert r.status_code == 200
+    assert "concurrency.tts" in r.text
+    assert "Settings saved" not in r.text
+
+
+def test_stock_download_oserror_is_502(client: TestClient, sync_svc: Service, monkeypatch: pytest.MonkeyPatch) -> None:
+    session = sync_svc.create_session("stock-502")
+    body = {"session_id": session.id, "url": "https://example.invalid/x.png", "name": "x.png"}
+    rejected = client.post(
+        "/api/editors/stock/download",
+        json={"session_id": session.id, "url": "file:///etc/passwd", "name": "x.png"},
+    )
+    assert rejected.status_code == 400
+
+    def boom_os(session_id: str, url: str, name: str, max_bytes: int = 0) -> None:
+        raise OSError(f"upstream gone: {session_id} {url} {name} {max_bytes}")
+
+    monkeypatch.setattr(sync_svc, "stock_download", boom_os)
+    r = client.post("/api/editors/stock/download", json=body)
+    assert r.status_code == 502
+    assert r.json() == {"error": "stock download failed"}
+
+    def boom_http(session_id: str, url: str, name: str, max_bytes: int = 0) -> None:
+        raise http.client.HTTPException(f"bad response: {session_id} {url} {name} {max_bytes}")
+
+    monkeypatch.setattr(sync_svc, "stock_download", boom_http)
+    r2 = client.post("/api/editors/stock/download", json=body)
+    assert r2.status_code == 502
+    assert r2.json() == {"error": "stock download failed"}
+
+    from vicp.core.db import SessionAsset
+
+    def fake_ok(session_id: str, url: str, name: str, max_bytes: int = 0) -> SessionAsset:
+        return SessionAsset(
+            session_id=session_id,
+            name=name,
+            sha256="0" * 64,
+            size=3,
+            ext=".png",
+            kind="image",
+            meta={"url": url, "max_bytes": max_bytes},
+            created_at=0.0,
+        )
+
+    monkeypatch.setattr(sync_svc, "stock_download", fake_ok)
+    ok = client.post("/api/editors/stock/download", json=body)
+    assert ok.status_code == 200
+    assert ok.json()["name"] == "x.png" and ok.json()["size"] == 3
+
+
+def test_backlot_page(client: TestClient) -> None:
+    r = client.get("/ui/backlot")
+    assert r.status_code == 200
+    assert "Backlot board" in r.text

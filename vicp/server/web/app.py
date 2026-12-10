@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import http.client
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -20,7 +21,7 @@ from fastapi import FastAPI, Form, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from mcp.server.transport_security import TransportSecuritySettings
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -28,6 +29,7 @@ from ...core.assets import check_name
 from ...core.config import Encoder, PoolName, Preset
 from ...core.db import JsonValue, NotFoundError
 from ...core.engines.models import Engine
+from ...core.schemas import Timeline
 from ...core.service import Service
 from ..mcp_server import build_server
 
@@ -35,6 +37,18 @@ TEMPLATES = Jinja2Templates(directory=Path(__file__).with_name("templates"))
 COOKIE = "vicp_token"
 EngineForm = Annotated[Engine, Form()]
 NameForm = Annotated[str, Form()]
+
+
+class TimelineSaveBody(BaseModel):
+    timeline: dict[str, Any]
+
+
+class StockDownloadBody(BaseModel):
+    session_id: str
+    url: str
+    name: str
+    max_bytes: int = 200 * 1024 * 1024
+
 
 # M3: per-IP failure counters for the login throttle (count, last-failure time).
 # Entries older than the window simply start over; pruned opportunistically.
@@ -74,19 +88,38 @@ TEMPLATES.env.globals["pool_labels"] = {
 }
 
 
+def _const_eq(a: str, b: str) -> bool:
+    """Constant-time string compare; bytes avoid compare_digest's non-ASCII TypeError."""
+    return hmac.compare_digest(a.encode("utf-8", "surrogatepass"), b.encode("utf-8", "surrogatepass"))
+
+
 class Guard:
     """Pure ASGI middleware (safe with streamed MCP responses): token checks, CSRF, the MCP on/off switch."""
 
     def __init__(self, app: ASGIApp, svc: Service) -> None:
         self.app, self.svc = app, svc
         token = svc.settings.token
-        self.token = token.get_secret_value() if token else None
+        # A blank secret is no token (Settings also normalizes it to None).
+        self.token = token.get_secret_value() if token and token.get_secret_value() else None
 
     def authorized(self, headers: dict[str, str], cookie: str | None) -> bool:
         if self.token is None:
             return True
         bearer = headers.get("authorization", "").removeprefix("Bearer ").strip()
-        return any(hmac.compare_digest(x, self.token) for x in (bearer, cookie or "") if x)
+        return any(_const_eq(x, self.token) for x in (bearer, cookie or "") if x)
+
+    def _hx_required(self, headers: dict[str, str]) -> bool:
+        """True when an /api mutation must carry HX-Request (CSRF).
+
+        With a token: always, unless a valid bearer authenticated the request
+        (browsers cannot attach Authorization cross-site). Without a token
+        (loopback-only mode): only for browser-shaped cross-site requests,
+        identified by Sec-Fetch-Site - scripted loopback clients are unaffected.
+        """
+        bearer = headers.get("authorization", "").removeprefix("Bearer ").strip()
+        if self.token is not None:
+            return not (bearer and _const_eq(bearer, self.token))
+        return headers.get("sec-fetch-site") in {"cross-site", "same-site"}
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -106,6 +139,16 @@ class Guard:
                 response = RedirectResponse("/login", status_code=303)
         elif path.startswith("/ui/") and request.method == "POST" and headers.get("hx-request") != "true":
             response = JSONResponse({"error": "dashboard actions must come from the dashboard"}, status_code=403)
+        elif (
+            path.startswith("/api/")
+            and request.method in {"POST", "PUT", "PATCH", "DELETE"}
+            and self._hx_required(headers)
+            and headers.get("hx-request") != "true"
+        ):
+            # Cookie-authenticated API mutations need htmx's header (CSRF): a
+            # cross-site form cannot set it. Bearer clients are exempt - a
+            # browser cannot attach Authorization cross-site either way.
+            response = JSONResponse({"error": "API actions must carry the HX-Request header"}, status_code=403)
         elif path.startswith("/mcp"):
             await self.svc.refresh_runtime()
             if not self.svc.runtime.mcp_enabled:
@@ -164,7 +207,7 @@ def create_app(svc: Service) -> FastAPI:
     @app.post("/login", response_model=None)
     async def login(request: Request, token: Annotated[str, Form()]) -> Response:
         expected = svc.settings.token
-        if expected and not hmac.compare_digest(token, expected.get_secret_value()):
+        if expected and expected.get_secret_value() and not _const_eq(token, expected.get_secret_value()):
             # M3: weak operator-set tokens get online guessing without a backstop.
             # Throttle failures per client IP with a small exponential delay, but
             # keep the message generic so success and failure stay indistinguishable.
@@ -218,7 +261,7 @@ def create_app(svc: Service) -> FastAPI:
         return page(request, "partials/sessions.html", sessions=svc.store.list_sessions(200))
 
     @app.post("/ui/sessions", response_class=HTMLResponse)
-    async def session_new(request: Request, title: Annotated[str, Form()] = "untitled") -> HTMLResponse:
+    async def session_new(request: Request, title: Annotated[str, Form(max_length=200)] = "untitled") -> HTMLResponse:
         svc.create_session(title)
         return await sessions(request)
 
@@ -265,7 +308,10 @@ def create_app(svc: Service) -> FastAPI:
 
     @app.post("/ui/models/remove", response_class=HTMLResponse)
     async def model_remove(request: Request, engine: EngineForm, name: NameForm) -> HTMLResponse:
-        svc.remove_model(engine, name)
+        try:
+            svc.remove_model(engine, name)
+        except (ValueError, OSError) as exc:
+            return alert(request, f"Could not remove {name}: {exc}", "error")
         return await models(request)
 
     @app.post("/ui/models/unload", response_class=HTMLResponse)
@@ -341,6 +387,29 @@ def create_app(svc: Service) -> FastAPI:
             return JSONResponse({"error": str(exc)}, status_code=400)
         return FileResponse(svc.resolve(session_id, name), filename=name)
 
+    @app.put("/api/sessions/{session_id}/timelines/{name}")
+    async def api_save_timeline(session_id: str, name: str, body: TimelineSaveBody) -> JSONResponse:
+        try:
+            info = svc.save_timeline(session_id, name, Timeline.model_validate(body.timeline))
+        except ValidationError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=422)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        return JSONResponse(info)
+
+    @app.post("/api/editors/stock/download")
+    async def api_stock_download(body: StockDownloadBody) -> JSONResponse:
+        # Session-confined (the editors router has no Service): the caller
+        # names a session asset, never a server path. SSRF + size caps live
+        # in Service.stock_download / stock_fetch.
+        try:
+            asset = await asyncio.to_thread(svc.stock_download, body.session_id, body.url, body.name, body.max_bytes)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        except (OSError, http.client.HTTPException):
+            return JSONResponse({"error": "stock download failed"}, status_code=502)
+        return JSONResponse(asset.model_dump(mode="json"))
+
     # -------------------------------------------------------------------------------- editor pages
     @app.get("/ui/screening", response_class=HTMLResponse)
     async def screening_page(request: Request) -> HTMLResponse:
@@ -358,26 +427,30 @@ def create_app(svc: Service) -> FastAPI:
     async def color_page(request: Request) -> HTMLResponse:
         return page(request, "color.html")
 
+    @app.get("/ui/backlot", response_class=HTMLResponse)
+    async def backlot_page(request: Request) -> HTMLResponse:
+        return page(request, "backlot.html")
+
     # -------------------------------------------------------------------------------- editors/backlot
     from .backlot import router as backlot_router
     from .canvas_editor import router as canvas_router
     from .color_editor import router as color_router
     from .corpus_editor import router as corpus_router
-    from .edit_editor import router as edit_router
+    from .edit_editor import make_router as make_edit_router
     from .editors import router as editors_router
     from .finish_editor import router as finish_router
     from .pipeline_editor import router as pipeline_router
-    from .screening_editor import router as screening_router
+    from .screening_editor import make_router as make_screening_router
 
     app.include_router(backlot_router)
     app.include_router(canvas_router)
     app.include_router(color_router)
     app.include_router(corpus_router)
-    app.include_router(edit_router)
+    app.include_router(make_edit_router(svc))
     app.include_router(editors_router)
     app.include_router(finish_router)
     app.include_router(pipeline_router)
-    app.include_router(screening_router)
+    app.include_router(make_screening_router(svc))
 
     app.mount("/", mcp_app)  # serves /mcp; mounted last so the routes above win
     app.add_middleware(Guard, svc=svc)

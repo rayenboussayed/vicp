@@ -9,7 +9,7 @@ from vicp.server.web.pipeline_editor import PIPELINE_HANDLERS, list_pipelines
 
 
 def test_polish_pipeline_runs(tmp_path: Path) -> None:
-    manifest = load_manifest(Path("pipeline_defs/polish.yaml"))
+    manifest = load_manifest(Path("vicp/core/pipeline_defs/polish.yaml"))
     store = CheckpointStore(tmp_path / "polish")
     from vicp.core.pipelines import Checkpoint
 

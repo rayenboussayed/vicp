@@ -53,6 +53,7 @@ IDLES = {
 SOURCES = {
     "image": "an image asset (PNG with alpha for cut-outs)",
     "video": "a video asset, with offset, speed, loop, sound",
+    "lottie": "a Lottie .json animation asset, with speed and loop (needs the lottie extra)",
     "color": "full-frame solid colour",
     "gradient": "full-frame multi-stop gradient, optionally turning",
     "text": "styled text: outline, glow, pill, wrapping, typewriter reveal, Arabic/Hebrew shaping",
@@ -124,6 +125,10 @@ def catalog(section: str = "all") -> dict[str, Any]:
         "motions": {name: MOTIONS[name] for name in get_args(MotionType)},
         "idles": {name: IDLES[name] for name in get_args(IdleType)},
         "eases": list(get_args(Ease)),
+        "ease_specs": {
+            "cubic_bezier": {"x1": "0..1", "y1": "any float (overshoot allowed)", "x2": "0..1", "y2": "any float"},
+            "spring": {"mass": ">0", "stiffness": ">0", "damping": ">0", "duration_s": "optional, >0"},
+        },
         "sources": SOURCES,
         "function_kinds": SIGNATURES,
         "style": STYLE_GUIDE,

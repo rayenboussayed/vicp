@@ -358,7 +358,7 @@ def run_pyo(op: str, name: str, p: BaseModel, x: F32 | None = None, duration_s: 
             "output": str(dst),
         }
         proc = subprocess.run(
-            [sys.executable, "-m", "vicp.engines.pyo_worker"],
+            [sys.executable, "-m", "vicp.core.engines.pyo_worker"],
             input=json.dumps(job).encode(),
             capture_output=True,
             timeout=600,
@@ -652,10 +652,28 @@ def render_video_layer_audio(
     already-probed maps from the parent when batching layers (see audit N4).
     """
     src = layer.source
-    if not (isinstance(src, VideoSource) and src.audio and ffmpeg.has_audio(ffprobe, resolve(src.asset))):
+    if not (
+        layer.enabled and isinstance(src, VideoSource) and src.audio and ffmpeg.has_audio(ffprobe, resolve(src.asset))
+    ):
         return None
     length = (layer.end_f - layer.start_f) / tl.fps
-    samples = ffmpeg.decode_audio(ff, resolve(src.asset), start_s=src.start_s, duration_s=length * src.speed)
+    requested = length * src.speed
+    # Decode exactly the source segment the picture shows (Compositor._source_time):
+    # forward plays [start_s, min(end, len)), reverse plays the range tail
+    # backwards from its end. Without end_s the range end is the asset end
+    # (probed), so reverse audio cannot drift from the reversed picture.
+    decode_start, decode_len = src.start_s, requested
+    if src.reverse:
+        range_end = src.end_s
+        if range_end is None:
+            range_end = float(ffmpeg.probe(ffprobe, resolve(src.asset))["format"]["duration"])
+        decode_len = min(requested, range_end - src.start_s)
+        decode_start = range_end - decode_len
+    elif src.end_s is not None:
+        decode_len = min(requested, src.end_s - src.start_s)
+    samples = ffmpeg.decode_audio(ff, resolve(src.asset), start_s=decode_start, duration_s=decode_len)
+    if src.reverse:
+        samples = samples[::-1].copy()
     if src.speed != 1:
         samples = speed(samples, Speed(factor=src.speed))
     return samples * db(src.volume_db), round(layer.start_f / tl.fps * SR)

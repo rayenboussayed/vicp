@@ -6,6 +6,7 @@ import functools
 import json
 import re
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -228,6 +229,163 @@ def mux(ffmpeg: str, video: Path, wav: Path, out: Path, duration_s: float, targe
             str(out),
         ]
     )
+
+
+def _fps_from_rate(rate: str) -> float:
+    """Parse an ffprobe frame-rate rational like ``30/1``; 0.0 when unusable."""
+    try:
+        numerator, denominator = rate.split("/", 1)
+        return int(numerator) / max(1, int(denominator))
+    except (ValueError, ZeroDivisionError):
+        return 0.0
+
+
+class VideoFrameReader:
+    """Random-access RGB frame reader over an ffmpeg rawvideo pipe.
+
+    Sequential playback streams without restarting the process; backward or
+    far jumps restart it with an accurate input seek. This replaces the old
+    MoviePy VideoFileClip dependency (which capped Pillow < 12).
+    """
+
+    def __init__(self, ffmpeg: str, ffprobe: str, path: Path) -> None:
+        self._ffmpeg = ffmpeg
+        info = probe(ffprobe, path)
+        video = next((s for s in info.get("streams", []) if s.get("codec_type") == "video"), None)
+        if video is None:
+            raise FFmpegError(f"no video stream in {path.name}")
+        self.width = int(video["width"])
+        self.height = int(video["height"])
+        self.fps = _fps_from_rate(str(video.get("avg_frame_rate") or video.get("r_frame_rate") or ""))
+        fmt_duration = (info.get("format") or {}).get("duration")
+        self.duration = float(fmt_duration) if fmt_duration is not None else float(video.get("duration", 0) or 0)
+        self._path = path
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._next_index = 0
+        self._last: NDArray[np.uint8] | None = None
+
+    def _open(self, start_index: int) -> None:
+        self.close()
+        # _last intentionally survives restarts: a seek past EOF freezes on it.
+        # -threads 1: threaded rawvideo encoder init fails under the sandbox
+        # worker's RLIMIT_AS (moviepy's reader also decoded single-threaded).
+        args = [self._ffmpeg, "-v", "error", "-threads", "1"]
+        if start_index > 0 and self.fps > 0:
+            args += ["-ss", f"{start_index / self.fps:.6f}"]
+        args += ["-i", str(self._path), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+        self._proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        self._next_index = start_index
+
+    def _read_frame(self) -> NDArray[np.uint8] | None:
+        assert self._proc is not None
+        assert self._proc.stdout is not None
+        raw = self._proc.stdout.read(self.width * self.height * 3)
+        if len(raw) < self.width * self.height * 3:
+            return None
+        self._next_index += 1
+        frame = np.frombuffer(raw, np.uint8).reshape(self.height, self.width, 3).copy()
+        self._last = frame
+        return frame
+
+    def frame_at(self, t: float) -> NDArray[np.uint8]:
+        """Frame shown at source time ``t`` seconds (floor to the frame grid)."""
+        if self.fps <= 0:
+            raise FFmpegError(f"unknown frame rate for {self._path.name}")
+        index = max(0, int(t * self.fps))
+        if self._proc is None or index < self._next_index or index - self._next_index > 120:
+            self._open(index)
+        while self._next_index < index and self._read_frame() is not None:
+            pass
+        frame = self._read_frame()
+        if frame is not None:
+            return frame
+        if self._last is not None:  # past the last frame: freeze-frame clamp
+            return self._last
+        raise FFmpegError(f"no frame at {t:.3f} s in {self._path.name}")
+
+    def iter_frames(self) -> Iterator[NDArray[np.uint8]]:
+        """Yield every frame from the start, sequentially (single pipe)."""
+        if self._proc is None:
+            self._open(0)
+        while (frame := self._read_frame()) is not None:
+            yield frame
+
+    def close(self) -> None:
+        if self._proc is not None:
+            assert self._proc.stdout is not None
+            self._proc.stdout.close()
+            self._proc.terminate()
+            self._proc.wait()
+            self._proc = None
+
+    def __enter__(self) -> VideoFrameReader:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.close()
+
+
+class RawVideoWriter:
+    """Encode raw RGB frames piped to ffmpeg stdin (replaces MoviePy's writer)."""
+
+    def __init__(
+        self,
+        ffmpeg: str,
+        out: Path,
+        size: tuple[int, int],
+        fps: int,
+        encoder: str,
+        crf: int,
+        preset: str,
+        threads: int = 0,
+        extra_args: list[str] | None = None,
+    ) -> None:
+        args = [
+            ffmpeg,
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-s",
+            f"{size[0]}x{size[1]}",
+            "-r",
+            str(fps),
+            "-i",
+            "-",
+            "-an",
+            "-c:v",
+            encoder,
+            *encoder_args(encoder, crf, preset),
+        ]
+        if threads > 0:
+            args += ["-threads", str(threads)]
+        args += [*(extra_args or []), "-pix_fmt", "yuv420p", str(out)]
+        self._proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        self._closed = False
+
+    def write_frame(self, frame: NDArray[np.uint8]) -> None:
+        assert self._proc.stdin is not None
+        self._proc.stdin.write(np.ascontiguousarray(frame[..., :3], np.uint8).tobytes())
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        assert self._proc.stdin is not None
+        self._proc.stdin.close()
+        stderr = self._proc.stderr.read().decode(errors="replace") if self._proc.stderr else ""
+        returncode = self._proc.wait()
+        if returncode:
+            raise FFmpegError(f"ffmpeg encode failed ({returncode}): {stderr[-800:]}")
+
+    def __enter__(self) -> RawVideoWriter:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.close()
 
 
 def frame_png(ffmpeg: str, video: Path, t: float, width: int | None = None) -> bytes:

@@ -19,7 +19,15 @@ from vicp.core.pipelines.handlers import (
     SCREEN_DEMO_HANDLERS,
     TALKING_HEAD_HANDLERS,
 )
-from vicp.core.pipelines.manifest import PipelineManifest, Stage, load_manifest
+from vicp.core.pipelines.manifest import (
+    PIPELINE_DEFS_DIR,
+    PipelineManifest,
+    Stage,
+    list_pipeline_names,
+    load_manifest,
+    pipeline_defs_dir,
+    pipeline_manifest_path,
+)
 from vicp.core.pipelines.runner import PipelineRunner, StageResult
 
 __all__ = [
@@ -35,6 +43,7 @@ __all__ = [
     "HANDLERS",
     "HYBRID_HANDLERS",
     "LOCALIZATION_HANDLERS",
+    "PIPELINE_DEFS_DIR",
     "PODCAST_HANDLERS",
     "POLISH_HANDLERS",
     "SCREEN_DEMO_HANDLERS",
@@ -45,5 +54,8 @@ __all__ = [
     "PipelineRunner",
     "Stage",
     "StageResult",
+    "list_pipeline_names",
     "load_manifest",
+    "pipeline_defs_dir",
+    "pipeline_manifest_path",
 ]

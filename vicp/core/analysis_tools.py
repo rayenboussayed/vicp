@@ -6,8 +6,9 @@ and visual-QA result aggregation. No framework dependencies.
 
 from __future__ import annotations
 
-import re
 from typing import Any
+
+from vicp.core.text_segment import segment_sentences
 
 __all__ = [
     "frame_sampler_plan",
@@ -30,13 +31,8 @@ def transcript_stats(text: str) -> dict[str, Any]:
     words = text.split()
     word_count = len(words)
     stripped = text.strip()
-    if not stripped:
-        sentence_count = 0
-    else:
-        parts = re.split(r"[.!?]+", stripped)
-        sentence_count = sum(1 for part in parts if part.strip())
-        if sentence_count == 0:
-            sentence_count = 1
+    # pySBD segmentation: a regex split miscounts abbreviations/decimals.
+    sentence_count = len(segment_sentences(stripped)) if stripped else 0
     avg_word_length = sum(len(word) for word in words) / word_count if word_count else 0.0
     reading_time_s = word_count / _READING_WPM * 60.0
     return {

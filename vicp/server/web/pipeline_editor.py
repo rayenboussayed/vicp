@@ -27,10 +27,13 @@ from ...core.pipelines import (
     SCREEN_DEMO_HANDLERS,
     TALKING_HEAD_HANDLERS,
     CheckpointStore,
+    PipelineManifest,
     PipelineRunner,
     load_manifest,
+    pipeline_defs_dir,
 )
 from ...core.providers import ProviderSpec
+from ...core.providers.adapters import all_providers
 
 router = APIRouter(prefix="/api/pipeline", tags=["pipeline"])
 
@@ -57,7 +60,20 @@ PIPELINE_HANDLERS: dict[str, dict[str, Any]] = {
 
 
 def _defs_dir() -> Path:
-    return Path(__file__).resolve().parents[3] / "pipeline_defs"
+    # Manifests ship inside the package (vicp/core/pipeline_defs/), so this
+    # resolves correctly in a source checkout, a wheel install, and Docker.
+    return pipeline_defs_dir()
+
+
+def _providers_by_stage(manifest: PipelineManifest) -> dict[str, list[ProviderSpec]]:
+    catalog = all_providers()
+    providers: dict[str, list[ProviderSpec]] = {}
+    for stage in manifest.stages:
+        matched = [p for p in catalog if p.capabilities & set(stage.tools)]
+        # Stages without a catalog-backed tool keep the generic catalog so
+        # provider selection/budget bookkeeping still uses real providers.
+        providers[stage.name] = matched or catalog
+    return providers
 
 
 @router.get("/list")
@@ -68,6 +84,8 @@ def list_pipelines() -> dict[str, Any]:
 
 
 class RunBody(BaseModel):
+    """approve_gates=True approves gates under the auto-policy before execution; False stops at gates."""
+
     manifest_path: str
     project_dir: str
     topic: str = "topic"
@@ -84,10 +102,7 @@ def run_pipeline(body: RunBody) -> dict[str, Any]:
     handlers = PIPELINE_HANDLERS.get(body.pipeline or manifest.name, HANDLERS)
     store = CheckpointStore(Path(body.project_dir))
     budget = Budget(cap_usd=10.0, mode=BudgetMode.CAP)
-    providers = {
-        s.name: [ProviderSpec(name=f"{s.name}-provider", capabilities={s.name}, cost_per_unit=0.1)]
-        for s in manifest.stages
-    }
+    providers = _providers_by_stage(manifest)
     runner = PipelineRunner(manifest, store, budget=budget, providers=providers)
     cp0 = store.load(manifest.stages[0].name)
     if cp0 is None:
@@ -98,11 +113,9 @@ def run_pipeline(body: RunBody) -> dict[str, Any]:
     else:
         cp0.data = {**(cp0.data or {}), "topic": body.topic}
         store.save(cp0)
+    # approve_gates=True maps to stop_on_gate=False: the runner records
+    # auto-policy approval before executing a gated stage. False pauses.
     results = runner.run(handlers, stop_on_gate=not body.approve_gates)
-    if body.approve_gates:
-        for r in results:
-            if r.ok:
-                store.approve(r.stage)
     return {
         "stages": [{"stage": r.stage, "ok": r.ok, "provider": r.provider, "message": r.message} for r in results],
         "budget_spent": budget.spent_usd,

@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from vicp.core.audio_analysis import analyze_audio
 from vicp.core.delivery_promise import DeliveryPromise, validate_promise
 
 
@@ -42,12 +43,30 @@ def _ffprobe(path: Path) -> dict[str, Any]:
         return {}
 
 
+def _frame_count(stream: dict[str, Any], duration_s: float) -> int:
+    """Frames in a probed video stream: nb_frames tag, else avg_frame_rate x duration."""
+    nb_frames = stream.get("nb_frames")
+    try:
+        if nb_frames:
+            return int(nb_frames)
+    except (TypeError, ValueError):
+        pass
+    rate = str(stream.get("avg_frame_rate", ""))
+    try:
+        numerator, denominator = rate.split("/", 1)
+        fps = int(numerator) / max(1, int(denominator))
+    except (ValueError, ZeroDivisionError):
+        return 0
+    return round(fps * duration_s) if fps > 0 else 0
+
+
 def self_review(
     path: str | Path,
     *,
     promise: DeliveryPromise | None = None,
     motion_ratio: float = 0.0,
     has_subtitles: bool = False,
+    require_subtitles: bool = False,
     min_duration_s: float = 0.0,
 ) -> SelfReviewReport:
     p = Path(path)
@@ -67,8 +86,16 @@ def self_review(
     audio_streams = [s for s in streams if s.get("codec_type") == "audio"]
     if not video_streams:
         report.issues.append("no video stream")
+    else:
+        report.frame_count = _frame_count(video_streams[0], dur)
     if not audio_streams:
         report.issues.append("no audio stream")
+    else:
+        # Informational levels (qc.report gates loudness/true-peak for delivery).
+        analysis = analyze_audio(p)
+        if analysis.ok:
+            report.audio_silence = analysis.silence_ratio >= 0.99
+            report.audio_clipping = analysis.clipping
     # black-frame / freeze detection via ffmpeg (best effort)
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is not None and p.exists():
@@ -88,7 +115,7 @@ def self_review(
         issues = validate_promise(promise, motion_ratio=motion_ratio)
         report.issues.extend(issues)
     report.subtitle_present = has_subtitles
-    if not has_subtitles:
+    if require_subtitles and not has_subtitles:
         report.issues.append("subtitles missing")
     report.ok = not report.issues
     return report

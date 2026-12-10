@@ -46,7 +46,7 @@ def _ffmpeg() -> str:
     found = shutil.which("ffmpeg")
     if found:
         return found
-    import imageio_ffmpeg  # shipped with moviepy: a static ffmpeg when the system has none
+    import imageio_ffmpeg  # static ffmpeg binary from the imageio-ffmpeg package when the system has none
 
     return str(imageio_ffmpeg.get_ffmpeg_exe())
 
@@ -67,12 +67,31 @@ class Settings(BaseSettings):
     import_roots: list[Path] = Field(default_factory=list, description="Server folders asset_import may read")
     max_upload_mb: int = Field(default=4096, ge=1)
     inline_upload_mb: int = Field(default=3, ge=1, le=3, description="Base64 imports; MCP caps bodies at 4 MiB")
+    local_save_max_mb: int = Field(
+        default=0,
+        ge=0,
+        description="Cap (MiB) for persisting locally rendered outputs to the blob store; "
+        "0 = no cap beyond the 1 TiB sanity bound",
+    )
 
     @field_validator("data_dir", mode="after")
     @classmethod
     def _expand(cls, value: Path) -> Path:
         """Expand user home and resolve symlinks for the data directory."""
         return value.expanduser().resolve()
+
+    @field_validator("token", mode="after")
+    @classmethod
+    def _empty_token_is_unset(cls, value: SecretStr | None) -> SecretStr | None:
+        """A blank token (the stock .env.example default) means no token.
+
+        Without this, ``VICP_TOKEN=`` in a copied .env yields ``SecretStr("")``:
+        falsy in the Guard (auth open) yet non-None at the public-bind check,
+        so the server could start on 0.0.0.0 with no authentication at all.
+        """
+        if value is not None and not value.get_secret_value().strip():
+            return None
+        return value
 
     @property
     def db_path(self) -> Path:
