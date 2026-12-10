@@ -757,6 +757,48 @@ def build_server(svc: Service) -> MCPServer:
         return _jsonable(await asyncio.to_thread(svc.ffmpeg_freeze, session_id, asset, output, at_s, hold_s, mode))  # type: ignore[no-any-return]
 
     @tool
+    async def delivery_check(
+        session_id: SessionId,
+        asset: AssetName,
+        platform: str,
+        max_duration_s: float | None = None,
+        max_mb: float | None = None,
+        content: bool = False,
+    ) -> dict[str, Any]:
+        """Measure a finished asset against a platform delivery spec (rows: pass/warn/fail per gate)."""
+        return _jsonable(  # type: ignore[no-any-return]
+            await asyncio.to_thread(svc.delivery_check, session_id, asset, platform, max_duration_s, max_mb, content)
+        )
+
+    @tool
+    async def ffmpeg_export(
+        session_id: SessionId,
+        asset: AssetName,
+        output: str,
+        preset: str,
+        fit: Literal["pad", "crop", "stretch"] = "pad",
+        normalize: bool = True,
+    ) -> dict[str, Any]:
+        """Encode a delivery preset (youtube/reels/tiktok/shorts/x/linkedin/facebook/h265/prores/copy)."""
+        return _jsonable(await asyncio.to_thread(svc.ffmpeg_export, session_id, asset, output, preset, fit, normalize))  # type: ignore[no-any-return]
+
+    @tool
+    async def ffmpeg_proxy(
+        session_id: SessionId,
+        asset: AssetName,
+        output: str,
+        width: int | None = None,
+        scale: float | None = None,
+        quality: int = 30,
+        fps: float | None = None,
+        no_audio: bool = False,
+    ) -> dict[str, Any]:
+        """Make a small low-bitrate proxy of a video asset for analysis/preview."""
+        return _jsonable(  # type: ignore[no-any-return]
+            await asyncio.to_thread(svc.ffmpeg_proxy, session_id, asset, output, width, scale, quality, fps, no_audio)
+        )
+
+    @tool
     async def analysis_scenes(path: str, threshold: float = 0.3) -> dict[str, Any]:
         """Detect scene boundaries in a video."""
         from ..core.scene_detect import detect_scenes

@@ -525,6 +525,27 @@ async def test_ffmpeg_tools(svc: Service, media: dict[str, Path]) -> None:
             == "frz.mp4"
         )
 
+        checked = await call(c, "delivery_check", session_id=sid, asset="clip.mp4", platform="custom")
+        assert checked["platform"] == "custom" and isinstance(checked["rows"], list)
+        assert (
+            asset_of(
+                await call(
+                    c,
+                    "ffmpeg_export",
+                    session_id=sid,
+                    asset="clip.mp4",
+                    output="export.mp4",
+                    preset="x",
+                    normalize=False,
+                )
+            )
+            == "export.mp4"
+        )
+        assert (
+            asset_of(await call(c, "ffmpeg_proxy", session_id=sid, asset="clip.mp4", output="proxy.mp4", width=80))
+            == "proxy.mp4"
+        )
+
         names = {a["name"] for a in unwrap(await call(c, "asset_list", session_id=sid))}
         assert {
             "cut.mp4",
@@ -536,4 +557,6 @@ async def test_ffmpeg_tools(svc: Service, media: dict[str, Path]) -> None:
             "rev.mp4",
             "pad.mp4",
             "frz.mp4",
+            "export.mp4",
+            "proxy.mp4",
         } <= names

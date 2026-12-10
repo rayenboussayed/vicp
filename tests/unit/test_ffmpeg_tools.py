@@ -355,3 +355,321 @@ def test_freeze_frame_validation(tmp_path: Path, media: dict[str, Path], monkeyp
     )
     with pytest.raises(ValueError, match="measurable frame rate"):
         tools.freeze_frame(clip, out, ffmpeg_bin=FF, ffprobe_bin=FP)
+
+
+# -------------------------------------------------------------------------------------- delivery
+
+
+def test_delivery_tables() -> None:
+    from vicp.core.delivery import get_preset, list_platforms, list_presets, resolve_platform, safe_margins_px
+
+    assert resolve_platform("IG") == "reels"
+    assert resolve_platform("youtube-shorts") == "shorts"
+    assert resolve_platform("Twitter") == "x"
+    with pytest.raises(ValueError, match="unknown platform"):
+        resolve_platform("myspace")
+    assert list_platforms() == sorted(list_platforms())
+    margins = safe_margins_px("tiktok", 1080, 1920)
+    assert margins["bottom"] == round(0.22 * 1920) and margins["right"] == round(0.17 * 1080)
+    with pytest.raises(ValueError, match="positive"):
+        safe_margins_px("tiktok", 0, 1920)
+    assert get_preset("yt-shorts").name == "shorts"
+    assert get_preset("copy").copy_stream is True
+    with pytest.raises(ValueError, match="unknown export preset"):
+        get_preset("8k-raw")
+    assert "youtube" in list_presets()
+
+
+def _rows(result: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {row["name"]: row for row in result["rows"]}
+
+
+def test_delivery_check_real_clip(media: dict[str, Path]) -> None:
+    custom = tools.delivery_check(
+        media["clip"], "custom", max_duration_s=5.0, max_mb=50.0, ffmpeg_bin=FF, ffprobe_bin=FP
+    )
+    assert custom["ok"] is True and custom["platform"] == "custom"
+    assert _rows(custom)["duration"]["status"] == "pass" and _rows(custom)["duration"]["basis"] == "caller"
+    assert _rows(custom)["file_size"]["basis"] == "caller"
+
+    short = tools.delivery_check(media["clip"], "custom", max_duration_s=0.5, ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert short["ok"] is False and _rows(short)["duration"]["status"] == "fail"
+
+    yt = tools.delivery_check(media["clip"], "youtube", ffmpeg_bin=FF, ffprobe_bin=FP)
+    rows = _rows(yt)
+    assert yt["ok"] is False  # 90p is below YouTube's 720p floor
+    assert rows["video_stream"]["status"] == "pass"
+    assert rows["aspect"]["status"] == "pass"  # 16:9 allowed
+    assert rows["min_height"]["status"] == "fail"
+    assert rows["video_codec"]["status"] == "pass"
+    assert "hdr" not in rows  # YouTube allows HDR; no SDR row is emitted
+    assert rows["duration"]["basis"] == "guidance"
+
+    tik = tools.delivery_check(media["clip"], "tiktok", ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert _rows(tik)["hdr"]["status"] == "pass" and _rows(tik)["aspect"]["status"] == "fail"
+
+    silent = tools.delivery_check(media["silent"], "youtube", ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert _rows(silent)["loudness"]["status"] == "fail"
+
+    podcast = tools.delivery_check(media["tone"], "podcast", ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert "loudness" in _rows(podcast) and podcast["platform"] == "podcast"
+
+    with pytest.raises(ValueError, match="unknown platform"):
+        tools.delivery_check(media["clip"], "myspace", ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="max_duration_s"):
+        tools.delivery_check(media["clip"], "custom", max_duration_s=0, ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="max_mb"):
+        tools.delivery_check(media["clip"], "custom", max_mb=0, ffmpeg_bin=FF, ffprobe_bin=FP)
+
+
+def _fake_delivery_probe(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    duration: float,
+    height: int = 1920,
+    transfer: str = "bt709",
+    fps_rate: str = "30/1",
+    codec: str = "h264",
+) -> None:
+    info = {
+        "format": {"duration": str(duration)},
+        "streams": [
+            {
+                "index": 0,
+                "codec_type": "video",
+                "codec_name": codec,
+                "width": 1080,
+                "height": height,
+                "avg_frame_rate": fps_rate,
+                "color_transfer": transfer,
+                "duration": str(duration),
+            },
+            {"index": 1, "codec_type": "audio", "codec_name": "aac", "sample_rate": "48000"},
+        ],
+    }
+    monkeypatch.setattr(ffmpeg_mod, "probe", lambda *_a: info)
+    monkeypatch.setattr(ffmpeg_mod, "probe_summary", lambda *_a: {"duration_s": duration})
+
+
+def test_delivery_check_guidance_warns_and_hdr_fake_probe(
+    tmp_path: Path, media: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_delivery_probe(monkeypatch, duration=200.0)
+    monkeypatch.setattr(tools.qc, "loudness", lambda *_a: {"integrated_lufs": -14.0, "true_peak_dbtp": -2.0})
+    real_stat = Path.stat
+
+    def fake_stat(self: Path, **kwargs: Any) -> Any:
+        result = real_stat(self, **kwargs)
+        return SimpleNamespace(
+            st_mode=result.st_mode,
+            st_ino=result.st_ino,
+            st_dev=result.st_dev,
+            st_nlink=result.st_nlink,
+            st_uid=result.st_uid,
+            st_gid=result.st_gid,
+            st_size=700 * 1024 * 1024,
+            st_atime=result.st_atime,
+            st_mtime=result.st_mtime,
+            st_ctime=result.st_ctime,
+            st_atime_ns=result.st_atime_ns,
+            st_mtime_ns=result.st_mtime_ns,
+            st_ctime_ns=result.st_ctime_ns,
+        )
+
+    monkeypatch.setattr(Path, "stat", fake_stat)
+    warned = tools.delivery_check(media["clip"], "x", ffmpeg_bin=FF, ffprobe_bin=FP)
+    rows = _rows(warned)
+    assert warned["ok"] is True  # guidance limits warn, never fail
+    assert rows["duration"]["status"] == "warn" and rows["file_size"]["status"] == "warn"
+    assert rows["loudness"]["status"] == "pass" and rows["true_peak"]["status"] == "pass"
+    monkeypatch.undo()
+
+    _fake_delivery_probe(monkeypatch, duration=10.0, transfer="smpte2084")
+    monkeypatch.setattr(tools.qc, "loudness", lambda *_a: {"integrated_lufs": None, "true_peak_dbtp": None})
+    hdr = tools.delivery_check(media["clip"], "tiktok", ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert _rows(hdr)["hdr"]["status"] == "fail"
+    assert _rows(hdr)["loudness"]["status"] == "fail"
+    assert hdr["ok"] is False
+
+    _fake_delivery_probe(monkeypatch, duration=10.0)
+    monkeypatch.setattr(tools.qc, "loudness", lambda *_a: {"integrated_lufs": -14.0, "true_peak_dbtp": 0.5})
+    peak = tools.delivery_check(media["clip"], "youtube", ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert _rows(peak)["true_peak"]["status"] == "fail"
+
+
+def test_delivery_check_content_rows(tmp_path: Path, media: dict[str, Path]) -> None:
+    black = tmp_path / "black.mp4"
+    ffmpeg_run(
+        "-f",
+        "lavfi",
+        "-i",
+        "color=black:size=160x90:rate=30:duration=1",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:duration=1",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-shortest",
+        str(black),
+    )
+    checked = tools.delivery_check(black, "custom", content=True, ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert _rows(checked)["black_frames"]["status"] == "fail"
+
+    clean = tools.delivery_check(media["clip"], "custom", content=True, ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert _rows(clean)["black_frames"]["status"] == "pass"
+    assert _rows(clean)["freeze_frames"]["status"] == "pass"
+
+
+def test_export_presets(tmp_path: Path, media: dict[str, Path]) -> None:
+    clip = _make_clip(tmp_path / "src.mp4", seconds=1.0)
+    reels = tools.export_preset(
+        clip, tmp_path / "reels.mp4", "reels", fit="pad", normalize=False, ffmpeg_bin=FF, ffprobe_bin=FP
+    )
+    assert reels["ok"] is True and reels["preset"] == "reels" and reels["normalized"] is False
+    assert (_video(tmp_path / "reels.mp4")["width"], _video(tmp_path / "reels.mp4")["height"]) == (1080, 1920)
+
+    cropped = tools.export_preset(
+        clip, tmp_path / "x.mp4", "x", fit="crop", normalize=False, ffmpeg_bin=FF, ffprobe_bin=FP
+    )
+    assert cropped["ok"] is True and (_video(tmp_path / "x.mp4")["width"], _video(tmp_path / "x.mp4")["height"]) == (
+        1280,
+        720,
+    )
+
+    stretched = tools.export_preset(
+        clip, tmp_path / "fb.mp4", "facebook", fit="stretch", normalize=False, ffmpeg_bin=FF, ffprobe_bin=FP
+    )
+    assert stretched["ok"] is True and (
+        _video(tmp_path / "fb.mp4")["width"],
+        _video(tmp_path / "fb.mp4")["height"],
+    ) == (1920, 1080)
+
+    copied = tools.export_preset(clip, tmp_path / "copy.mp4", "copy", ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert copied["ok"] is True and copied["normalized"] is False and _has_audio(tmp_path / "copy.mp4")
+
+    pro = tools.export_preset(
+        media["silent"], tmp_path / "master.mov", "prores", normalize=False, ffmpeg_bin=FF, ffprobe_bin=FP
+    )
+    assert pro["ok"] is True and _video(tmp_path / "master.mov")["codec_name"] == "prores"
+
+    with pytest.raises(ValueError, match="unsupported fit"):
+        tools.export_preset(clip, tmp_path / "y.mp4", "reels", fit="squash", ffmpeg_bin=FF, ffprobe_bin=FP)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="unknown export preset"):
+        tools.export_preset(clip, tmp_path / "y.mp4", "8k-raw", ffmpeg_bin=FF, ffprobe_bin=FP)
+
+
+def test_export_normalize_and_silence(tmp_path: Path) -> None:
+    clip = _make_clip(tmp_path / "src.mp4", seconds=1.0)
+    normed = tools.export_preset(clip, tmp_path / "norm.mp4", "x", normalize=True, ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert normed["normalized"] is True and _has_audio(tmp_path / "norm.mp4")
+
+    silent_audio = tmp_path / "silent-audio.mp4"
+    ffmpeg_run(
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=160x90:rate=30:duration=1",
+        "-f",
+        "lavfi",
+        "-i",
+        "anullsrc=r=48000:cl=stereo",
+        "-t",
+        "1",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-shortest",
+        str(silent_audio),
+    )
+    quiet = tools.export_preset(
+        silent_audio, tmp_path / "quiet.mp4", "x", normalize=True, ffmpeg_bin=FF, ffprobe_bin=FP
+    )
+    assert quiet["normalized"] is True and _has_audio(tmp_path / "quiet.mp4")
+
+
+def test_make_proxy(tmp_path: Path, media: dict[str, Path]) -> None:
+    clip = _make_clip(tmp_path / "src.mp4", seconds=1.0)
+    by_width = tools.make_proxy(clip, tmp_path / "p1.mp4", width=80, ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert by_width["ok"] is True and _video(tmp_path / "p1.mp4")["width"] == 80
+    tools.make_proxy(clip, tmp_path / "p2.mp4", scale=0.5, ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert (_video(tmp_path / "p2.mp4")["width"], _video(tmp_path / "p2.mp4")["height"]) == (80, 44)
+    capped = tools.make_proxy(clip, tmp_path / "p3.mp4", fps=10, no_audio=True, ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert capped["ok"] is True and not _has_audio(tmp_path / "p3.mp4")
+    plain = tools.make_proxy(media["silent"], tmp_path / "p4.mp4", ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert plain["quality"] == 30 and (_video(tmp_path / "p4.mp4")["width"]) == 160
+    with pytest.raises(ValueError, match="only one of width and scale"):
+        tools.make_proxy(clip, tmp_path / "x.mp4", width=80, scale=0.5, ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="width must be positive"):
+        tools.make_proxy(clip, tmp_path / "x.mp4", width=0, ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="scale must be"):
+        tools.make_proxy(clip, tmp_path / "x.mp4", scale=9.0, ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="quality"):
+        tools.make_proxy(clip, tmp_path / "x.mp4", quality=99, ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="fps must be positive"):
+        tools.make_proxy(clip, tmp_path / "x.mp4", fps=0, ffmpeg_bin=FF, ffprobe_bin=FP)
+
+
+def test_delivery_check_fps_codec_and_freeze_failures(
+    tmp_path: Path, media: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_delivery_probe(monkeypatch, duration=10.0, fps_rate="120/1", codec="vp9")
+    monkeypatch.setattr(tools.qc, "loudness", lambda *_a: {"integrated_lufs": -14.0, "true_peak_dbtp": -2.0})
+    bad = tools.delivery_check(media["clip"], "tiktok", ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert _rows(bad)["frame_rate"]["status"] == "fail"
+    assert _rows(bad)["video_codec"]["status"] == "fail"
+    assert bad["ok"] is False
+    monkeypatch.undo()
+
+    frozen = tmp_path / "frozen.mp4"
+    ffmpeg_run(
+        "-f",
+        "lavfi",
+        "-i",
+        "color=red:size=64x36:rate=30:duration=3",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        str(frozen),
+    )
+    checked = tools.delivery_check(frozen, "custom", content=True, ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert _rows(checked)["freeze_frames"]["status"] == "fail"
+    assert _rows(checked)["black_frames"]["status"] == "pass"
+
+
+def test_encode_failure_removes_partial_and_silent_multi_cut(tmp_path: Path, media: dict[str, Path]) -> None:
+    out = tmp_path / "bad.mp4"
+    with pytest.raises(FFmpegError):
+        tools.cut_ranges(
+            media["clip"], [(0.0, 0.5)], out, video_codec="no_such_encoder_xyz", ffmpeg_bin=FF, ffprobe_bin=FP
+        )
+    assert not out.exists()
+
+    silent_multi = tools.cut_ranges(
+        media["silent"], [(0.0, 0.4), (0.5, 0.9)], tmp_path / "sm.mp4", ffmpeg_bin=FF, ffprobe_bin=FP
+    )
+    assert silent_multi["ok"] is True and not _has_audio(tmp_path / "sm.mp4")
+
+
+def test_concat_fade_without_audio_and_pad_end_only_silent(tmp_path: Path, media: dict[str, Path]) -> None:
+    faded = tools.concat_media(
+        [media["silent"], media["silent"]],
+        tmp_path / "fade-silent.mp4",
+        transition="fade",
+        transition_duration_s=0.25,
+        ffmpeg_bin=FF,
+        ffprobe_bin=FP,
+    )
+    assert faded["ok"] is True and not _has_audio(tmp_path / "fade-silent.mp4")
+
+    padded = tools.pad_timeline(media["silent"], tmp_path / "pad-end.mp4", end_s=0.5, ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert padded["ok"] is True and _duration(tmp_path / "pad-end.mp4") == pytest.approx(1.5, abs=0.12)
+    assert not _has_audio(tmp_path / "pad-end.mp4")

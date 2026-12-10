@@ -99,7 +99,8 @@ captions already real). New in this round: shared safety helpers
 | fit/silence/loudness/caption basics | REAL (pre-existing) |
 | insert/background/sequence/metadata/grid/waveform/sphere/stabilize/speedramp/loop/broll | NOT YET (next clusters) |
 | audio typed dynamics/EQ/gain-envelope, sync/drift, multicam | NOT YET |
-| color HDR→SDR/legalize, graphics/overlay brands, export presets/proxy, batch, doctor/contract, review report | PARTIAL/NOT YET (profiles + QC exist; delivery matrix pending) |
+| delivery presets export (youtube/reels/tiktok/shorts/x/linkedin/facebook/h265/av1/prores/copy), proxy, platform `delivery_check` (spec table + safe zones in `core/delivery.py`) | REAL `ffmpeg_export`, `ffmpeg_proxy`, `delivery_check` |
+| color HDR→SDR/legalize, graphics/overlay brands, batch, doctor/contract, review report | PARTIAL/NOT YET |
 
 ## Packaging
 

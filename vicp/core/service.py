@@ -1313,3 +1313,84 @@ class Service:
                 ffprobe_bin=self.settings.ffprobe,
             ),
         )
+
+    def delivery_check(
+        self,
+        session_id: str,
+        asset: str,
+        platform: str,
+        max_duration_s: float | None = None,
+        max_mb: float | None = None,
+        content: bool = False,
+    ) -> dict[str, Any]:
+        from .media.ffmpeg_tools import delivery_check as check_delivery
+
+        return check_delivery(
+            self.resolve(session_id, asset),
+            platform,
+            max_duration_s=max_duration_s,
+            max_mb=max_mb,
+            content=content,
+            ffmpeg_bin=self.settings.ffmpeg,
+            ffprobe_bin=self.settings.ffprobe,
+        )
+
+    def ffmpeg_export(
+        self,
+        session_id: str,
+        asset: str,
+        output: str,
+        preset: str,
+        fit: Literal["pad", "crop", "stretch"] = "pad",
+        normalize: bool = True,
+    ) -> dict[str, Any]:
+        from .media.ffmpeg_tools import export_preset
+
+        src = self.resolve(session_id, asset)
+        return self._ffmpeg_tool(
+            session_id,
+            output,
+            "mp4",
+            "ffmpeg_export",
+            lambda dest: export_preset(
+                src,
+                dest,
+                preset,
+                fit=fit,
+                normalize=normalize,
+                ffmpeg_bin=self.settings.ffmpeg,
+                ffprobe_bin=self.settings.ffprobe,
+            ),
+        )
+
+    def ffmpeg_proxy(
+        self,
+        session_id: str,
+        asset: str,
+        output: str,
+        width: int | None = None,
+        scale: float | None = None,
+        quality: int = 30,
+        fps: float | None = None,
+        no_audio: bool = False,
+    ) -> dict[str, Any]:
+        from .media.ffmpeg_tools import make_proxy
+
+        src = self.resolve(session_id, asset)
+        return self._ffmpeg_tool(
+            session_id,
+            output,
+            "mp4",
+            "ffmpeg_proxy",
+            lambda dest: make_proxy(
+                src,
+                dest,
+                width=width,
+                scale=scale,
+                quality=quality,
+                fps=fps,
+                no_audio=no_audio,
+                ffmpeg_bin=self.settings.ffmpeg,
+                ffprobe_bin=self.settings.ffprobe,
+            ),
+        )

@@ -8,14 +8,17 @@ partial output on failure, and returns a probe summary of the written file.
 from __future__ import annotations
 
 import math
+import os
 import re
 import shutil
+import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from . import ffmpeg
+from ..delivery import PLATFORMS, ExportPreset, get_preset, resolve_platform
+from . import ffmpeg, qc
 
 _CROP_RE = re.compile(r"crop=(\d+):(\d+):(\d+):(\d+)")
 
@@ -661,3 +664,361 @@ def freeze_frame(
         args += ["-map", "[aout]"]
     args += [*_codec_args(dest, info.has_audio, video_codec, audio_codec, crf, preset), str(dest)]
     return _encode(fp, args, [src], dest, overwrite)
+
+
+# -------------------------------------------------------------------------------------- delivery exports
+
+
+def _fit_expr(target_w: int | None, target_h: int | None, target_fps: float | None, fit: str) -> str | None:
+    parts: list[str] = []
+    if target_w is not None and target_h is not None:
+        if fit == "pad":
+            parts.append(
+                f"scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
+                f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
+            )
+        elif fit == "crop":
+            parts.append(
+                f"scale={target_w}:{target_h}:force_original_aspect_ratio=increase,crop={target_w}:{target_h},setsar=1"
+            )
+        else:  # stretch
+            parts.append(f"scale={target_w}:{target_h},setsar=1")
+    if target_fps is not None:
+        parts.append(f"fps={target_fps:g}")
+    return ",".join(parts) if parts else None
+
+
+def export_preset(
+    input_path: str | Path,
+    output_path: str | Path,
+    preset: str,
+    *,
+    fit: Literal["pad", "crop", "stretch"] = "pad",
+    normalize: bool = True,
+    ffmpeg_bin: str | None = None,
+    ffprobe_bin: str | None = None,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """Encode a delivery preset (platform frame/codecs), optionally loudness-normalized to its platform target."""
+    if fit not in ("pad", "crop", "stretch"):
+        raise ValueError(f"unsupported fit: {fit!r}")
+    chosen: ExportPreset = get_preset(preset)
+    ff = _default_ffmpeg(ffmpeg_bin)
+    fp = _default_ffprobe(ffprobe_bin)
+    src, dest = Path(input_path), Path(output_path)
+    info = _media_info(fp, src)
+    if chosen.copy_stream:
+        result = _encode(
+            fp, [ff, "-y", "-v", "error", "-i", str(src), "-map", "0", "-c", "copy", str(dest)], [src], dest, overwrite
+        )
+        return {**result, "preset": chosen.name, "fit": fit, "normalized": False}
+    platform = PLATFORMS[chosen.platform] if chosen.platform is not None else None
+    do_normalize = bool(normalize and info.has_audio and platform is not None and platform.target_lufs is not None)
+    fit_expr = _fit_expr(chosen.width, chosen.height, chosen.fps, fit)
+    if do_normalize:
+        assert platform is not None
+        assert platform.target_lufs is not None
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        fd, wav_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.stem}-", suffix=".wav")
+        os.close(fd)
+        wav = Path(wav_name)
+        wav.unlink()
+        try:
+            ffmpeg.write_wav(ff, wav, ffmpeg.decode_audio(ff, src))
+            measured = ffmpeg.measure_loudness(ff, wav, platform.target_lufs)
+            if measured is not None:
+                audio_chain = (
+                    f"loudnorm=I={platform.target_lufs:g}:TP={platform.true_peak_db:g}:LRA=11:"
+                    f"measured_I={measured['input_i']}:measured_TP={measured['input_tp']}:"
+                    f"measured_LRA={measured['input_lra']}:measured_thresh={measured['input_thresh']}:"
+                    f"offset={measured['target_offset']}:linear=true,aresample=48000,asetpts=PTS-STARTPTS"
+                )
+            else:
+                audio_chain = "asetpts=PTS-STARTPTS"
+            video_chain = f"[0:v]{fit_expr + ',' if fit_expr else ''}setpts=PTS-STARTPTS[vout]"
+            graph = f"{video_chain};[0:a]{audio_chain}[aout]"
+            args = [
+                ff,
+                "-y",
+                "-v",
+                "error",
+                "-i",
+                str(src),
+                "-filter_complex",
+                graph,
+                "-map",
+                "[vout]",
+                "-map",
+                "[aout]",
+                *chosen.video_args,
+                *chosen.audio_args,
+                str(dest),
+            ]
+            result = _encode(fp, args, [src], dest, overwrite)
+        finally:
+            wav.unlink(missing_ok=True)
+        return {**result, "preset": chosen.name, "fit": fit, "normalized": True}
+    args = [ff, "-y", "-v", "error", "-i", str(src)]
+    if fit_expr:
+        args += ["-vf", fit_expr]
+    args += ["-map", "0:v:0"]
+    if info.has_audio:
+        args += ["-map", "0:a:0", *chosen.video_args, *chosen.audio_args]
+    else:
+        args += ["-an", *chosen.video_args]
+    args += [str(dest)]
+    result = _encode(fp, args, [src], dest, overwrite)
+    return {**result, "preset": chosen.name, "fit": fit, "normalized": False}
+
+
+def make_proxy(
+    input_path: str | Path,
+    output_path: str | Path,
+    *,
+    width: int | None = None,
+    scale: float | None = None,
+    quality: int = 30,
+    fps: float | None = None,
+    no_audio: bool = False,
+    ffmpeg_bin: str | None = None,
+    ffprobe_bin: str | None = None,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """Small low-bitrate proxy for analysis/preview, optionally resized or fps-capped."""
+    if width is not None and scale is not None:
+        raise ValueError("pass only one of width and scale")
+    if width is not None and width <= 0:
+        raise ValueError("width must be positive")
+    if scale is not None and not 0 < scale <= 4:
+        raise ValueError("scale must be within (0, 4]")
+    if not 0 <= quality <= 51:
+        raise ValueError("quality (CRF) must be within 0..51")
+    if fps is not None and fps <= 0:
+        raise ValueError("fps must be positive")
+    ff = _default_ffmpeg(ffmpeg_bin)
+    fp = _default_ffprobe(ffprobe_bin)
+    src, dest = Path(input_path), Path(output_path)
+    info = _media_info(fp, src)
+    parts: list[str] = []
+    if width is not None:
+        parts.append(f"scale={width}:-2")
+    elif scale is not None:
+        # Even dimensions (yuv420p): trunc to a multiple of two after scaling.
+        parts.append(f"scale='trunc(iw*{scale:g}/2)*2':'trunc(ih*{scale:g}/2)*2'")
+    if fps is not None:
+        parts.append(f"fps={fps:g}")
+    args = [ff, "-y", "-v", "error", "-i", str(src), "-vf", ",".join(parts) if parts else "null", "-map", "0:v:0"]
+    if info.has_audio and not no_audio:
+        args += ["-map", "0:a:0", "-c:a", "copy"]
+    else:
+        args += ["-an"]
+    args += ["-c:v", "libx264", "-preset", "veryfast", "-crf", str(quality), "-pix_fmt", "yuv420p", str(dest)]
+    result = _encode(fp, args, [src], dest, overwrite)
+    result["quality"] = quality
+    return result
+
+
+def _check_row(name: str, status: str, detail: str, fix: str | None = None, basis: str | None = None) -> dict[str, Any]:
+    return {"name": name, "status": status, "detail": detail, "fix": fix, "basis": basis}
+
+
+def delivery_check(
+    input_path: str | Path,
+    platform: str,
+    *,
+    max_duration_s: float | None = None,
+    max_mb: float | None = None,
+    content: bool = False,
+    ffmpeg_bin: str | None = None,
+    ffprobe_bin: str | None = None,
+) -> dict[str, Any]:
+    """Measure a finished file against a platform spec (encoding facts fail; upload limits only warn)."""
+    canonical = resolve_platform(platform)
+    spec = PLATFORMS[canonical]
+    if max_duration_s is not None and max_duration_s <= 0:
+        raise ValueError("max_duration_s must be positive")
+    if max_mb is not None and max_mb <= 0:
+        raise ValueError("max_mb must be positive")
+    ff = _default_ffmpeg(ffmpeg_bin)
+    fp = _default_ffprobe(ffprobe_bin)
+    path = Path(input_path)
+    info = ffmpeg.probe(fp, path)
+    summary = ffmpeg.probe_summary(fp, path)
+    video = next((s for s in info.get("streams", []) if s.get("codec_type") == "video"), None)
+    audio = next((s for s in info.get("streams", []) if s.get("codec_type") == "audio"), None)
+    duration = float((info.get("format") or {}).get("duration") or (video or {}).get("duration") or 0)
+    size = path.stat().st_size if path.exists() else 0
+    rows: list[dict[str, Any]] = []
+    if spec.width is not None:
+        rows.append(
+            _check_row(
+                "video_stream",
+                "pass" if video is not None else "fail",
+                "video stream present" if video is not None else "no video stream",
+                None if video is not None else "deliver a file with a picture",
+            )
+        )
+    else:
+        rows.append(_check_row("video_stream", "pass", "audio destination; video is optional"))
+    if max_duration_s is not None:
+        ok = duration <= max_duration_s
+        rows.append(
+            _check_row(
+                "duration",
+                "pass" if ok else "fail",
+                f"{duration:.2f}s vs your {max_duration_s:g}s limit",
+                None if ok else "trim to your length limit",
+                "caller",
+            )
+        )
+    elif spec.max_duration_s is not None:
+        ok = duration <= spec.max_duration_s
+        rows.append(
+            _check_row(
+                "duration",
+                "pass" if ok else "warn",
+                f"{duration:.2f}s vs {spec.title} limit {spec.max_duration_s:g}s",
+                None if ok else "check the current upload limit before posting",
+                "guidance",
+            )
+        )
+    else:
+        rows.append(_check_row("duration", "pass", "no duration limit"))
+    max_bytes_caller = int(max_mb * 1024 * 1024) if max_mb is not None else None
+    if max_bytes_caller is not None:
+        ok = size <= max_bytes_caller
+        rows.append(
+            _check_row(
+                "file_size",
+                "pass" if ok else "fail",
+                f"{size} bytes vs your {max_mb:g} MiB limit",
+                None if ok else "re-export at a lower bitrate",
+                "caller",
+            )
+        )
+    elif spec.max_bytes is not None:
+        ok = size <= spec.max_bytes
+        rows.append(
+            _check_row(
+                "file_size",
+                "pass" if ok else "warn",
+                f"{size} bytes vs {spec.title} limit {spec.max_bytes}",
+                None if ok else "check the current upload limit before posting",
+                "guidance",
+            )
+        )
+    else:
+        rows.append(_check_row("file_size", "pass", "no size limit"))
+    if video is not None and spec.aspects:
+        width_v, height_v = int(video["width"]), int(video["height"])
+        ratio = width_v / height_v if height_v else 0.0
+        allowed = [w / h for w, h in spec.aspects]
+        ok = any(abs(ratio - a) / a <= 0.02 for a in allowed)
+        rows.append(
+            _check_row(
+                "aspect",
+                "pass" if ok else "fail",
+                f"{width_v}x{height_v} ratio {ratio:.3f}",
+                None if ok else "reframe to an allowed aspect",
+            )
+        )
+    if video is not None and spec.min_height:
+        ok = int(video["height"]) >= spec.min_height
+        rows.append(
+            _check_row(
+                "min_height",
+                "pass" if ok else "fail",
+                f"height {video['height']} vs min {spec.min_height}",
+                None if ok else "deliver at the platform frame size",
+            )
+        )
+    if video is not None and spec.fps_max is not None:
+        rate = ffmpeg._fps_from_rate(str(video.get("avg_frame_rate") or video.get("r_frame_rate") or ""))
+        ok = 0 < rate <= spec.fps_max
+        rows.append(
+            _check_row(
+                "frame_rate",
+                "pass" if ok else "fail",
+                f"fps {rate:g} vs max {spec.fps_max:g}",
+                None if ok else "conform to a constant frame rate",
+            )
+        )
+    if video is not None and spec.codecs:
+        codec = str(video.get("codec_name") or "")
+        ok = codec in spec.codecs
+        rows.append(
+            _check_row(
+                "video_codec",
+                "pass" if ok else "fail",
+                f"codec {codec}",
+                None if ok else f"use one of {', '.join(spec.codecs)}",
+            )
+        )
+    if video is not None and spec.sdr_only:
+        transfer = str(video.get("color_transfer") or "")
+        hdr = transfer in {"smpte2084", "arib-std-b67"}
+        rows.append(
+            _check_row(
+                "hdr",
+                "fail" if hdr else "pass",
+                "HDR transfer detected" if hdr else "SDR",
+                "tone-map to SDR BT.709 for this destination" if hdr else None,
+            )
+        )
+    if spec.target_lufs is not None:
+        if audio is None:
+            rows.append(_check_row("loudness", "fail", "no audio stream", "add a soundtrack"))
+            rows.append(_check_row("true_peak", "fail", "no audio stream", "add a soundtrack"))
+        else:
+            loud = qc.loudness(ff, path)
+            lufs, peak = loud["integrated_lufs"], loud["true_peak_dbtp"]
+            if lufs is None:
+                rows.append(
+                    _check_row("loudness", "fail", "could not measure loudness (silence?)", "raise the programme level")
+                )
+            else:
+                ok = abs(lufs - spec.target_lufs) <= spec.lufs_tolerance
+                rows.append(
+                    _check_row(
+                        "loudness",
+                        "pass" if ok else "fail",
+                        f"{lufs:.1f} LUFS vs target {spec.target_lufs:g} ±{spec.lufs_tolerance:g}",
+                        None if ok else "normalize loudness to the platform target",
+                    )
+                )
+            peak_ok = peak is None or peak <= spec.true_peak_db + 0.1
+            rows.append(
+                _check_row(
+                    "true_peak",
+                    "pass" if peak_ok else "fail",
+                    f"true peak {peak} dBTP vs ceiling {spec.true_peak_db:g}",
+                    None if peak_ok else "limit true peak before delivery",
+                )
+            )
+    if content:
+        found = qc.black_and_freeze(ff, path)
+        rows.append(
+            _check_row(
+                "black_frames",
+                "pass" if not found["black_starts"] else "fail",
+                f"{len(found['black_starts'])} black spans",
+                None if not found["black_starts"] else "remove black spans",
+            )
+        )
+        rows.append(
+            _check_row(
+                "freeze_frames",
+                "pass" if not found["freeze_starts"] else "fail",
+                f"{len(found['freeze_starts'])} freeze spans",
+                None if not found["freeze_starts"] else "remove frozen spans",
+            )
+        )
+    passed = all(row["status"] != "fail" for row in rows)
+    return {
+        "ok": passed,
+        "pass": passed,
+        "platform": canonical,
+        "rows": rows,
+        "probe": summary,
+        "duration_s": round(duration, 3),
+    }
