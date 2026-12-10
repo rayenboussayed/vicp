@@ -357,3 +357,9 @@ def test_finish_audio_mix_succeeds_and_bad_tracks(sync_svc: Service, settings: A
     assert sync_svc.store.get_asset(sid, "mix.mp4").sha256 == result["sha256"]
     assert dest.is_file() and _video_size(dest, settings) == (160, 90)
     assert any(s["codec_type"] == "audio" for s in _probe(dest, settings)["streams"])
+
+
+def test_sequence_clip_confined_to_import_roots(sync_svc: Service) -> None:
+    session = sync_svc.create_session("seq")
+    with pytest.raises(PermissionError, match="VICP_IMPORT_ROOTS"):
+        sync_svc.sequence_clip(session.id, "/etc", "*.png", "out.mp4")

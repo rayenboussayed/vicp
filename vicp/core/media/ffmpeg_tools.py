@@ -7,6 +7,7 @@ partial output on failure, and returns a probe summary of the written file.
 
 from __future__ import annotations
 
+import itertools
 import math
 import os
 import re
@@ -16,6 +17,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
+
+from PIL import Image
 
 from ..delivery import PLATFORMS, ExportPreset, get_preset, resolve_platform
 from . import ffmpeg, qc
@@ -1022,3 +1025,385 @@ def delivery_check(
         "probe": summary,
         "duration_s": round(duration, 3),
     }
+
+
+# -------------------------------------------------------------------------------------- generators
+
+
+def _even(value: float) -> int:
+    """Nearest even integer >= 2 (yuv420p-safe)."""
+    rounded = round(value)
+    if rounded % 2:
+        rounded += 1
+    return max(2, rounded)
+
+
+def _parse_hex_color(value: str) -> str:
+    """'0xRRGGBB' / '#RRGGBB' / 'RRGGBB' -> '0xRRGGBB' (ffmpeg colour syntax)."""
+    text = value.strip().lower().removeprefix("0x").removeprefix("#")
+    if len(text) not in (6, 8) or any(ch not in "0123456789abcdef" for ch in text):
+        raise ValueError(f"invalid colour {value!r}: use 0xRRGGBB")
+    return f"0x{text}"
+
+
+def make_background(
+    output_path: str | Path,
+    *,
+    duration_s: float,
+    width: int,
+    height: int,
+    fps: float = 30.0,
+    color: str | None = None,
+    gradient: tuple[str, str] | None = None,
+    angle_deg: float = 0.0,
+    transparent: bool = False,
+    ffmpeg_bin: str | None = None,
+    ffprobe_bin: str | None = None,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """Generate a silent background clip: solid colour, two-colour gradient, or a transparent canvas."""
+    if duration_s <= 0:
+        raise ValueError("duration_s must be positive")
+    if width < 2 or height < 2:
+        raise ValueError("width and height must be at least 2")
+    if fps <= 0:
+        raise ValueError("fps must be positive")
+    if transparent and (color is not None or gradient is not None):
+        raise ValueError("pass transparent=True alone, not with color or gradient")
+    if color is not None and gradient is not None:
+        raise ValueError("pass color or gradient, not both")
+    if not transparent and color is None and gradient is None:
+        raise ValueError("pass color, gradient or transparent")
+    ff = _default_ffmpeg(ffmpeg_bin)
+    fp = _default_ffprobe(ffprobe_bin)
+    dest = Path(output_path)
+    w, h, frames = _even(width), _even(height), max(1, round(duration_s * fps))
+    source = f"color=c=black@0.0:s={w}x{h}:r={fps:g}:d={duration_s:.6f},format=rgba"
+    if transparent:
+        # Alpha line: ProRes 4444 in .mov (the editing-master default), VP9
+        # with alpha elsewhere (webm/mkv).
+        if dest.suffix.lower() == ".mov":
+            codec_args = ["-c:v", "prores_ks", "-profile:v", "4", "-pix_fmt", "yuva444p10le"]
+        else:
+            codec_args = ["-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-b:v", "0", "-crf", "20"]
+        args = [ff, "-y", "-v", "error", "-f", "lavfi", "-i", source, *codec_args, "-an", str(dest)]
+    elif gradient is not None:
+        _require_filter(ff, "gradients")
+        c0, c1 = _parse_hex_color(gradient[0]), _parse_hex_color(gradient[1])
+        graph = _gradient_source(w, h, fps, c0, c1, angle_deg)
+        args = [
+            ff,
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            f"{graph},format=yuv420p,trim=duration={duration_s:.6f}",
+            "-r",
+            f"{fps:g}",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "18",
+            "-an",
+            str(dest),
+        ]
+    else:
+        assert color is not None
+        c = _parse_hex_color(color)
+        args = [
+            ff,
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=c={c}:s={w}x{h}:r={fps:g}:d={duration_s:.6f}",
+            "-frames:v",
+            str(frames),
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "18",
+            "-pix_fmt",
+            "yuv420p",
+            "-an",
+            str(dest),
+        ]
+    return _encode(fp, args, [], dest, overwrite)
+
+
+def _gradient_source(w: int, h: int, fps: float, c0: str, c1: str, angle_deg: float) -> str:
+    """A static `gradients` source covering the frame at any angle (seeded, no rotation)."""
+    rad = math.radians(angle_deg)
+    cos_a, sin_a = math.cos(rad), math.sin(rad)
+    side = _even(2 * math.ceil((math.hypot(w, h) + 4) / 2))
+    half = (w * abs(cos_a) + h * abs(sin_a)) / 2
+    mid = side / 2
+    x0, y0 = round(mid - half * cos_a), round(mid - half * sin_a)
+    x1, y1 = round(mid + half * cos_a), round(mid + half * sin_a)
+    # gradients defaults to a random seed and a slow rotation per frame; pin
+    # both so the background is deterministic and truly static.
+    return (
+        f"gradients=s={side}x{side}:r={fps:g}:c0={c0}:c1={c1}:x0={x0}:y0={y0}:x1={x1}:y1={y1}"
+        f":seed=0:speed=1e-05,crop={w}:{h}:{(side - w) // 2}:{(side - h) // 2}"
+    )
+
+
+def still_to_clip(
+    image_path: str | Path,
+    output_path: str | Path,
+    *,
+    duration_s: float,
+    width: int | None = None,
+    height: int | None = None,
+    fps: float = 30.0,
+    zoom: Literal["in", "out"] | None = None,
+    zoom_amount: float = 1.3,
+    pan: Literal["left", "right", "up", "down"] | None = None,
+    ffmpeg_bin: str | None = None,
+    ffprobe_bin: str | None = None,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """Turn a still image into a silent constant-frame-rate clip (optional Ken Burns zoom/pan)."""
+    if duration_s <= 0:
+        raise ValueError("duration_s must be positive")
+    if fps <= 0:
+        raise ValueError("fps must be positive")
+    if (width is None) != (height is None):
+        raise ValueError("width and height must be given together")
+    if width is not None and (width < 2 or height is None or height < 2):
+        raise ValueError("width and height must be at least 2")
+    if zoom is not None and zoom not in ("in", "out"):
+        raise ValueError(f"unsupported zoom: {zoom!r}")
+    if zoom_amount <= 1.0:
+        raise ValueError("zoom_amount must be > 1.0")
+    if pan is not None and zoom is None:
+        raise ValueError("pan needs zoom (it drifts the window the zoom exposes)")
+    ff = _default_ffmpeg(ffmpeg_bin)
+    fp = _default_ffprobe(ffprobe_bin)
+    src, dest = Path(image_path), Path(output_path)
+    if not src.is_file():
+        raise FileNotFoundError(f"image not found: {src}")
+    width_img, height_img = Image.open(src).size
+    target_w = width if width is not None else _even(width_img)
+    target_h = height if height is not None else _even(height_img)
+    frames = max(1, round(duration_s * fps))
+    scale = f"scale={target_w}:{target_h}:force_original_aspect_ratio=increase,crop={target_w}:{target_h}"
+    if zoom is not None:
+        # zoompan renders at the output size; "z" ramps linearly across frames.
+        step = (zoom_amount - 1) / frames
+        z_expr = f"1+{step:.8f}*on" if zoom == "in" else f"{zoom_amount}-{step:.8f}*on"
+        if pan is None:
+            x_expr, y_expr = "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"
+        else:
+            x_expr, y_expr = {
+                "left": ("(iw-iw/zoom)*(1-on/{frames})", "ih/2-(ih/zoom/2)"),
+                "right": ("(iw-iw/zoom)*on/{frames}", "ih/2-(ih/zoom/2)"),
+                "up": ("iw/2-(iw/zoom/2)", "(ih-ih/zoom)*(1-on/{frames})"),
+                "down": ("iw/2-(iw/zoom/2)", "(ih-ih/zoom)*on/{frames}"),
+            }[pan]
+            x_expr, y_expr = x_expr.format(frames=frames), y_expr.format(frames=frames)
+        filter_expr = (
+            f"{scale},zoompan=z='{z_expr}':x='{x_expr}':y='{y_expr}':d=1:s={target_w}x{target_h}:fps={fps:g},setsar=1"
+        )
+    else:
+        filter_expr = f"{scale},setsar=1"
+    args = [
+        ff,
+        "-y",
+        "-v",
+        "error",
+        "-loop",
+        "1",
+        "-framerate",
+        f"{fps:g}",
+        "-i",
+        str(src),
+        "-vf",
+        filter_expr,
+        "-frames:v",
+        str(frames),
+        "-r",
+        f"{fps:g}",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "18",
+        "-pix_fmt",
+        "yuv420p",
+        "-an",
+        str(dest),
+    ]
+    return _encode(fp, args, [src], dest, overwrite)
+
+
+def sequence_to_video(
+    frames_dir: str | Path,
+    pattern: str,
+    output_path: str | Path,
+    *,
+    fps: float = 30.0,
+    ffmpeg_bin: str | None = None,
+    ffprobe_bin: str | None = None,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """Turn a numbered image sequence or glob into a video (natural name order)."""
+    if fps <= 0:
+        raise ValueError("fps must be positive")
+    if not pattern:
+        raise ValueError("pattern must not be empty")
+    ff = _default_ffmpeg(ffmpeg_bin)
+    fp = _default_ffprobe(ffprobe_bin)
+    directory, dest = Path(frames_dir), Path(output_path)
+    if not directory.is_dir():
+        raise FileNotFoundError(f"frames directory not found: {directory}")
+    if "%" in pattern:
+        # printf-style: resolve the first frame so a typo fails here, not inside ffmpeg.
+        first = directory / (pattern % 1)
+        if not first.is_file():
+            raise FileNotFoundError(f"first frame not found: {first}")
+        input_args = ["-start_number", "1", "-framerate", f"{fps:g}", "-i", str(directory / pattern)]
+    else:
+        matched = sorted(
+            directory.glob(pattern),
+            key=lambda p: [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", p.name)],
+        )
+        if not matched:
+            raise FileNotFoundError(f"no files match {pattern!r} in {directory}")
+        listing = dest.with_suffix(".frames.txt")
+        # Images carry no duration metadata: the concat demuxer needs an
+        # explicit per-file duration (and the last file repeated) or it drops
+        # frames. One frame per image at the requested rate.
+        frame_s = 1 / fps
+        entries = "".join(f"file '{(directory / p.name).resolve()}'\nduration {frame_s:.6f}\n" for p in matched)
+        listing.write_text(entries + f"file '{(directory / matched[-1].name).resolve()}'\n", encoding="utf-8")
+        input_args = ["-f", "concat", "-safe", "0", "-i", str(listing)]
+    args = [
+        ff,
+        "-y",
+        "-v",
+        "error",
+        *input_args,
+        # Odd frame sizes are common in PNG sequences; yuv420p needs even.
+        "-vf",
+        "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "18",
+        "-pix_fmt",
+        "yuv420p",
+        "-an",
+        str(dest),
+    ]
+    try:
+        return _encode(fp, args, [], dest, overwrite)
+    finally:
+        if "%" not in pattern:
+            listing.unlink(missing_ok=True)
+
+
+_CHAPTER_CONTAINERS = {".mp4", ".m4v", ".m4a", ".mov", ".mkv", ".mka", ".webm"}
+_TAG_KEYS = ("title", "artist", "album", "comment", "date", "genre")
+
+
+def parse_chapters(text: str) -> list[tuple[float, str]]:
+    """Parse `TIME TITLE` lines (H:MM:SS.mmm / MM:SS / seconds); sorted, duplicates rejected."""
+    chapters: list[tuple[float, str]] = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        time_token, _, title = stripped.partition(" ")
+        title = title.strip()
+        if not title:
+            raise ValueError(f"chapter line {number}: missing title: {line!r}")
+        if ":" in time_token:
+            pieces = time_token.split(":")
+            if len(pieces) > 3 or any(not p.replace(".", "", 1).isdigit() for p in pieces):
+                raise ValueError(f"chapter line {number}: bad time {time_token!r}")
+            seconds = 0.0
+            for piece in pieces:
+                seconds = seconds * 60 + float(piece)
+        else:
+            try:
+                seconds = float(time_token)
+            except ValueError as exc:
+                raise ValueError(f"chapter line {number}: bad time {time_token!r}") from exc
+        chapters.append((seconds, title))
+    chapters.sort()
+    for (prev, _), (this, _) in itertools.pairwise(chapters):
+        if this - prev < 1.0:
+            raise ValueError("chapters must be at least 1 s apart")
+    return chapters
+
+
+def write_metadata(
+    input_path: str | Path,
+    output_path: str | Path,
+    *,
+    chapters: list[tuple[float, str]] | None = None,
+    tags: dict[str, str] | None = None,
+    clear_chapters: bool = False,
+    ffmpeg_bin: str | None = None,
+    ffprobe_bin: str | None = None,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """Write container chapters and title/artist/... tags, copying every stream bit for bit."""
+    ff = _default_ffmpeg(ffmpeg_bin)
+    fp = _default_ffprobe(ffprobe_bin)
+    src, dest = Path(input_path), Path(output_path)
+    if (chapters or clear_chapters) and dest.suffix.lower() not in _CHAPTER_CONTAINERS:
+        raise ValueError(f"container {dest.suffix} cannot hold chapters; use one of {sorted(_CHAPTER_CONTAINERS)}")
+    bad_keys = sorted(set(tags or {}) - set(_TAG_KEYS))
+    if bad_keys:
+        raise ValueError(f"unsupported tag keys: {bad_keys}; use {list(_TAG_KEYS)}")
+    duration = _media_info(fp, src).duration_s
+    meta_file: Path | None = None
+    # Inputs first, then every output option: -map between two -i flags would
+    # be read as an input option of the next input.
+    inputs = ["-i", str(src)]
+    output_args = ["-map", "0"]
+    if chapters or clear_chapters:
+        if chapters:
+            meta_lines = [";FFmetadata"]  # exact header the ffmetadata demuxer requires
+            # Chapter n ends where n+1 starts; the last ends at the file duration.
+            for index, (start, title) in enumerate(chapters):
+                chapter_end = chapters[index + 1][0] if index + 1 < len(chapters) else duration
+                meta_lines += [
+                    "[CHAPTER]",
+                    "TIMEBASE=1/1000",
+                    f"START={round(start * 1000)}",
+                    f"END={round(chapter_end * 1000)}",
+                    f"title={title}",
+                ]
+            fd, meta_name = tempfile.mkstemp(dir=src.parent, prefix=f".{src.stem}-", suffix=".ffmeta")
+            os.close(fd)
+            meta_file = Path(meta_name)
+            meta_file.write_text("\n".join(meta_lines) + "\n", encoding="utf-8")
+            # The .ffmeta extension is not auto-detected: name the demuxer.
+            inputs += ["-f", "ffmetadata", "-i", str(meta_file)]
+            output_args += ["-map_metadata", "1", "-map_chapters", "1"]
+        else:
+            output_args += ["-map_chapters", "-1"]
+    for key, value in (tags or {}).items():
+        output_args += ["-metadata", f"{key}={value}"]
+    args = [ff, "-y", "-v", "error", *inputs, *output_args, "-c", "copy", "-movflags", "+faststart", str(dest)]
+    try:
+        result = _encode(fp, args, [src], dest, overwrite)
+    finally:
+        if meta_file is not None:
+            meta_file.unlink(missing_ok=True)
+    result["chapters_written"] = len(chapters or [])
+    return result

@@ -799,6 +799,83 @@ def build_server(svc: Service) -> MCPServer:
         )
 
     @tool
+    async def background_clip(
+        session_id: SessionId,
+        output: str,
+        duration_s: float,
+        width: int,
+        height: int,
+        fps: float = 30.0,
+        color: str | None = None,
+        gradient: list[str] | None = None,
+        angle_deg: float = 0.0,
+        transparent: bool = False,
+    ) -> dict[str, Any]:
+        """Generate a background asset: solid color, two-color gradient (list of two colors), or transparent."""
+        return _jsonable(  # type: ignore[no-any-return]
+            await asyncio.to_thread(
+                svc.background_clip,
+                session_id,
+                output,
+                duration_s,
+                width,
+                height,
+                fps,
+                color,
+                gradient,
+                angle_deg,
+                transparent,
+            )
+        )
+
+    @tool
+    async def still_clip(
+        session_id: SessionId,
+        asset: AssetName,
+        output: str,
+        duration_s: float,
+        width: int | None = None,
+        height: int | None = None,
+        fps: float = 30.0,
+        zoom: Literal["in", "out"] | None = None,
+        zoom_amount: float = 1.3,
+        pan: Literal["left", "right", "up", "down"] | None = None,
+    ) -> dict[str, Any]:
+        """Turn an image asset into a silent clip; optional Ken Burns zoom/pan."""
+        return _jsonable(  # type: ignore[no-any-return]
+            await asyncio.to_thread(
+                svc.still_clip, session_id, asset, output, duration_s, width, height, fps, zoom, zoom_amount, pan
+            )
+        )
+
+    @tool
+    async def sequence_clip(
+        session_id: SessionId,
+        frames_dir: str,
+        pattern: str,
+        output: str,
+        fps: float = 30.0,
+    ) -> dict[str, Any]:
+        """Assemble a numbered PNG sequence (e.g. 'frame_%04d.png' or '*.png') from a folder into a video asset."""
+        return _jsonable(  # type: ignore[no-any-return]
+            await asyncio.to_thread(svc.sequence_clip, session_id, frames_dir, pattern, output, fps)
+        )
+
+    @tool
+    async def metadata_write(
+        session_id: SessionId,
+        asset: AssetName,
+        output: str,
+        chapters_text: str = "",
+        tags: dict[str, str] | None = None,
+        clear_chapters: bool = False,
+    ) -> dict[str, Any]:
+        """Write chapters ('TIME TITLE' lines) and title/artist tags, streams copied."""
+        return _jsonable(  # type: ignore[no-any-return]
+            await asyncio.to_thread(svc.metadata_write, session_id, asset, output, chapters_text, tags, clear_chapters)
+        )
+
+    @tool
     async def analysis_scenes(path: str, threshold: float = 0.3) -> dict[str, Any]:
         """Detect scene boundaries in a video."""
         from ..core.scene_detect import detect_scenes

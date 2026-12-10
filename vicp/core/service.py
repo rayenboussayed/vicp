@@ -1394,3 +1394,134 @@ class Service:
                 ffprobe_bin=self.settings.ffprobe,
             ),
         )
+
+    def background_clip(
+        self,
+        session_id: str,
+        output: str,
+        duration_s: float,
+        width: int,
+        height: int,
+        fps: float = 30.0,
+        color: str | None = None,
+        gradient: list[str] | None = None,
+        angle_deg: float = 0.0,
+        transparent: bool = False,
+    ) -> dict[str, Any]:
+        """Generate a background asset (solid, gradient or transparent) - no input needed."""
+        from .media.ffmpeg_tools import make_background
+
+        pair = (gradient[0], gradient[1]) if gradient is not None else None
+        return self._ffmpeg_tool(
+            session_id,
+            output,
+            "mp4",
+            "background_clip",
+            lambda dest: make_background(
+                dest,
+                duration_s=duration_s,
+                width=width,
+                height=height,
+                fps=fps,
+                color=color,
+                gradient=pair,
+                angle_deg=angle_deg,
+                transparent=transparent,
+                ffmpeg_bin=self.settings.ffmpeg,
+                ffprobe_bin=self.settings.ffprobe,
+            ),
+        )
+
+    def still_clip(
+        self,
+        session_id: str,
+        asset: str,
+        output: str,
+        duration_s: float,
+        width: int | None = None,
+        height: int | None = None,
+        fps: float = 30.0,
+        zoom: Literal["in", "out"] | None = None,
+        zoom_amount: float = 1.3,
+        pan: Literal["left", "right", "up", "down"] | None = None,
+    ) -> dict[str, Any]:
+        """Turn an image asset into a silent clip (optional Ken Burns zoom/pan)."""
+        from .media.ffmpeg_tools import still_to_clip
+
+        src = self.resolve(session_id, asset)
+        return self._ffmpeg_tool(
+            session_id,
+            output,
+            "mp4",
+            "still_clip",
+            lambda dest: still_to_clip(
+                src,
+                dest,
+                duration_s=duration_s,
+                width=width,
+                height=height,
+                fps=fps,
+                zoom=zoom,
+                zoom_amount=zoom_amount,
+                pan=pan,
+                ffmpeg_bin=self.settings.ffmpeg,
+                ffprobe_bin=self.settings.ffprobe,
+            ),
+        )
+
+    def sequence_clip(
+        self,
+        session_id: str,
+        frames_dir: str,
+        pattern: str,
+        output: str,
+        fps: float = 30.0,
+    ) -> dict[str, Any]:
+        """Assemble a numbered image sequence from a server folder into an asset.
+
+        ``frames_dir`` is confined to ``VICP_IMPORT_ROOTS`` like ``asset_import(path=...)``.
+        """
+        from .media.ffmpeg_tools import sequence_to_video
+
+        directory = Path(frames_dir).expanduser().resolve()
+        if not any(directory.is_relative_to(root.expanduser().resolve()) for root in self.settings.import_roots):
+            raise PermissionError("path is outside the server's VICP_IMPORT_ROOTS")
+        return self._ffmpeg_tool(
+            session_id,
+            output,
+            "mp4",
+            "sequence_clip",
+            lambda dest: sequence_to_video(
+                directory, pattern, dest, fps=fps, ffmpeg_bin=self.settings.ffmpeg, ffprobe_bin=self.settings.ffprobe
+            ),
+        )
+
+    def metadata_write(
+        self,
+        session_id: str,
+        asset: str,
+        output: str,
+        chapters_text: str = "",
+        tags: dict[str, str] | None = None,
+        clear_chapters: bool = False,
+    ) -> dict[str, Any]:
+        """Write chapters (``TIME TITLE`` lines) and title/artist/... tags onto a copy of an asset."""
+        from .media.ffmpeg_tools import parse_chapters, write_metadata
+
+        src = self.resolve(session_id, asset)
+        chapters = parse_chapters(chapters_text) if chapters_text.strip() else None
+        return self._ffmpeg_tool(
+            session_id,
+            output,
+            Path(asset).suffix.lstrip(".") or "mp4",
+            "metadata_write",
+            lambda dest: write_metadata(
+                src,
+                dest,
+                chapters=chapters,
+                tags=tags,
+                clear_chapters=clear_chapters,
+                ffmpeg_bin=self.settings.ffmpeg,
+                ffprobe_bin=self.settings.ffprobe,
+            ),
+        )

@@ -673,3 +673,228 @@ def test_concat_fade_without_audio_and_pad_end_only_silent(tmp_path: Path, media
     padded = tools.pad_timeline(media["silent"], tmp_path / "pad-end.mp4", end_s=0.5, ffmpeg_bin=FF, ffprobe_bin=FP)
     assert padded["ok"] is True and _duration(tmp_path / "pad-end.mp4") == pytest.approx(1.5, abs=0.12)
     assert not _has_audio(tmp_path / "pad-end.mp4")
+
+
+# -------------------------------------------------------------------------------------- generators
+
+
+def test_make_background_solid_gradient_transparent(tmp_path: Path) -> None:
+    solid = tools.make_background(
+        tmp_path / "solid.mp4", duration_s=0.5, width=65, height=37, color="#3366ff", ffmpeg_bin=FF, ffprobe_bin=FP
+    )
+    assert solid["ok"] is True
+    video = _video(tmp_path / "solid.mp4")
+    assert (video["width"], video["height"]) == (66, 38)  # evened
+    png = ffmpeg_mod.frame_png(FF, tmp_path / "solid.mp4", 0.0)
+    from io import BytesIO
+
+    from PIL import Image
+
+    assert Image.open(BytesIO(png)).getpixel((2, 2))[:3] == pytest.approx((0x33, 0x66, 0xFF), abs=8)
+
+    gradient = tools.make_background(
+        tmp_path / "grad.mp4",
+        duration_s=0.5,
+        width=64,
+        height=36,
+        gradient=("0xff0000", "0x0000ff"),
+        angle_deg=45,
+        ffmpeg_bin=FF,
+        ffprobe_bin=FP,
+    )
+    assert gradient["ok"] is True and _duration(tmp_path / "grad.mp4") == pytest.approx(0.5, abs=0.1)
+
+    alpha = tools.make_background(
+        tmp_path / "alpha.mov", duration_s=0.3, width=64, height=36, transparent=True, ffmpeg_bin=FF, ffprobe_bin=FP
+    )
+    assert alpha["ok"] is True and _video(tmp_path / "alpha.mov")["codec_name"] == "prores"
+    webm = tools.make_background(
+        tmp_path / "alpha.webm", duration_s=0.3, width=64, height=36, transparent=True, ffmpeg_bin=FF, ffprobe_bin=FP
+    )
+    assert webm["ok"] is True and _video(tmp_path / "alpha.webm")["codec_name"] == "vp9"
+
+
+def test_make_background_validation(tmp_path: Path) -> None:
+    out = tmp_path / "b.mp4"
+    cases: list[tuple[dict[str, Any], str]] = [
+        ({"duration_s": 0, "width": 64, "height": 36, "color": "#fff000"}, "duration_s"),
+        ({"duration_s": 1, "width": 1, "height": 36, "color": "#fff000"}, "at least 2"),
+        ({"duration_s": 1, "width": 64, "height": 36, "color": "#fff000", "fps": 0}, "fps"),
+        (
+            {"duration_s": 1, "width": 64, "height": 36, "transparent": True, "color": "#fff000"},
+            "transparent=True alone",
+        ),
+        (
+            {"duration_s": 1, "width": 64, "height": 36, "color": "#fff000", "gradient": ("#ff0000", "#00ff00")},
+            "not both",
+        ),
+        ({"duration_s": 1, "width": 64, "height": 36}, "pass color, gradient or transparent"),
+        ({"duration_s": 1, "width": 64, "height": 36, "color": "blue"}, "invalid colour"),
+    ]
+    for kwargs, message in cases:
+        with pytest.raises(ValueError, match=message):
+            tools.make_background(out, ffmpeg_bin=FF, ffprobe_bin=FP, **kwargs)
+
+
+def test_still_to_clip_plain_and_ken_burns(tmp_path: Path, media: dict[str, Path]) -> None:
+    plain = tools.still_to_clip(media["head"], tmp_path / "plain.mp4", duration_s=0.5, ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert plain["ok"] is True
+    video = _video(tmp_path / "plain.mp4")
+    assert (video["width"], video["height"]) == (64, 48)  # native, evened
+    assert not _has_audio(tmp_path / "plain.mp4")
+
+    sized = tools.still_to_clip(
+        media["head"], tmp_path / "sized.mp4", duration_s=0.5, width=160, height=90, ffmpeg_bin=FF, ffprobe_bin=FP
+    )
+    assert sized["ok"] is True and (
+        _video(tmp_path / "sized.mp4")["width"],
+        _video(tmp_path / "sized.mp4")["height"],
+    ) == (160, 90)
+
+    for zoom, pan in (("in", None), ("out", None), ("in", "left"), ("in", "right"), ("in", "up"), ("in", "down")):
+        out = tmp_path / f"kb-{zoom}-{pan}.mp4"
+        result = tools.still_to_clip(
+            media["head"],
+            out,
+            duration_s=0.4,
+            width=64,
+            height=48,
+            zoom=zoom,
+            pan=pan,
+            ffmpeg_bin=FF,
+            ffprobe_bin=FP,  # type: ignore[arg-type]
+        )
+        assert result["ok"] is True
+
+
+def test_still_to_clip_validation(tmp_path: Path, media: dict[str, Path]) -> None:
+    out = tmp_path / "x.mp4"
+    with pytest.raises(ValueError, match="duration_s"):
+        tools.still_to_clip(media["head"], out, duration_s=0, ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="fps"):
+        tools.still_to_clip(media["head"], out, duration_s=1, fps=0, ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="given together"):
+        tools.still_to_clip(media["head"], out, duration_s=1, width=64, ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="at least 2"):
+        tools.still_to_clip(media["head"], out, duration_s=1, width=1, height=48, ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="unsupported zoom"):
+        tools.still_to_clip(media["head"], out, duration_s=1, zoom="sideways", ffmpeg_bin=FF, ffprobe_bin=FP)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="zoom_amount"):
+        tools.still_to_clip(media["head"], out, duration_s=1, zoom="in", zoom_amount=1.0, ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="pan needs zoom"):
+        tools.still_to_clip(media["head"], out, duration_s=1, pan="left", ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(FileNotFoundError, match="image not found"):
+        tools.still_to_clip(tmp_path / "gone.png", out, duration_s=1, ffmpeg_bin=FF, ffprobe_bin=FP)
+
+
+def test_sequence_to_video_numbered_and_glob(tmp_path: Path) -> None:
+    from PIL import Image
+
+    frames = tmp_path / "frames"
+    frames.mkdir()
+    for index in range(1, 6):
+        Image.new("RGB", (64, 36), (index * 40, 10, 10)).save(frames / f"frame_{index:04d}.png")
+    numbered = tools.sequence_to_video(
+        frames, "frame_%04d.png", tmp_path / "numbered.mp4", fps=10, ffmpeg_bin=FF, ffprobe_bin=FP
+    )
+    assert numbered["ok"] is True and _duration(tmp_path / "numbered.mp4") == pytest.approx(0.5, abs=0.15)
+
+    for index in range(1, 11):
+        Image.new("RGB", (32, 18), (10, index * 20, 10)).save(frames / f"shot_{index}.png")
+    # Odd-sized frames (common PNG output) are conformed to even dimensions.
+    for index in range(1, 4):
+        Image.new("RGB", (33, 19), (0, index * 30, 0)).save(frames / f"odd_{index}.png")
+    odd = tools.sequence_to_video(frames, "odd_*.png", tmp_path / "odd.mp4", fps=5, ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert odd["ok"] is True and (_video(tmp_path / "odd.mp4")["width"], _video(tmp_path / "odd.mp4")["height"]) == (
+        32,
+        18,
+    )
+
+    globbed = tools.sequence_to_video(
+        frames, "shot_*.png", tmp_path / "globbed.mp4", fps=5, ffmpeg_bin=FF, ffprobe_bin=FP
+    )
+    assert globbed["ok"] is True
+    assert not (tmp_path / "globbed.frames.txt").exists()  # concat list cleaned up
+    # Natural order: shot_10 comes after shot_2 (not lexicographic before it).
+    probe_info = _info(tmp_path / "globbed.mp4")
+    assert float(probe_info["format"]["duration"]) == pytest.approx(2.0, abs=0.3)
+
+
+def test_sequence_to_video_validation(tmp_path: Path) -> None:
+    frames = tmp_path / "frames"
+    frames.mkdir()
+    with pytest.raises(ValueError, match="fps"):
+        tools.sequence_to_video(frames, "*.png", tmp_path / "x.mp4", fps=0, ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="pattern"):
+        tools.sequence_to_video(frames, "", tmp_path / "x.mp4", ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(FileNotFoundError, match="directory not found"):
+        tools.sequence_to_video(tmp_path / "gone", "*.png", tmp_path / "x.mp4", ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(FileNotFoundError, match="first frame not found"):
+        tools.sequence_to_video(frames, "frame_%04d.png", tmp_path / "x.mp4", ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(FileNotFoundError, match="no files match"):
+        tools.sequence_to_video(frames, "*.png", tmp_path / "x.mp4", ffmpeg_bin=FF, ffprobe_bin=FP)
+
+
+def test_parse_chapters() -> None:
+    assert tools.parse_chapters("0:00 Intro\n1:30 Middle\n# comment\n\n01:03:00.500 Outro\n") == [
+        (0.0, "Intro"),
+        (90.0, "Middle"),
+        (3780.5, "Outro"),
+    ]
+    assert tools.parse_chapters("5.5 Five seconds\n") == [(5.5, "Five seconds")]
+    with pytest.raises(ValueError, match="missing title"):
+        tools.parse_chapters("0:10\n")
+    with pytest.raises(ValueError, match="bad time"):
+        tools.parse_chapters("1:2:3:4 Bad\n")
+    with pytest.raises(ValueError, match="bad time"):
+        tools.parse_chapters("abc Bad\n")
+    with pytest.raises(ValueError, match="at least 1 s apart"):
+        tools.parse_chapters("0:00 A\n0:00 B\n")
+
+
+def test_write_metadata_chapters_and_tags(tmp_path: Path, media: dict[str, Path]) -> None:
+    from vicp.core.media.ffmpeg import run as ffmpeg_run_args
+
+    tagged = tools.write_metadata(
+        media["clip"],
+        tmp_path / "tagged.mp4",
+        chapters=[(0.0, "Intro"), (0.4, "Body")],
+        tags={"title": "Episode 1", "artist": "vicp"},
+        ffmpeg_bin=FF,
+        ffprobe_bin=FP,
+    )
+    assert tagged["ok"] is True and tagged["chapters_written"] == 2
+    out = ffmpeg_run_args([FF, "-v", "error", "-i", str(tmp_path / "tagged.mp4"), "-f", "ffmetadata", "-"])
+    text = out.stdout.decode()
+    assert "title=Episode 1" in text and "artist=vicp" in text
+    assert "START=400" in text and "END=1000" in text  # last chapter ends at duration
+
+    cleared = tools.write_metadata(
+        tmp_path / "tagged.mp4",
+        tmp_path / "cleared.mp4",
+        clear_chapters=True,
+        tags={"comment": "no chapters"},
+        ffmpeg_bin=FF,
+        ffprobe_bin=FP,
+    )
+    assert cleared["ok"] is True and cleared["chapters_written"] == 0
+
+    tags_only = tools.write_metadata(
+        media["clip"], tmp_path / "tags-only.mp4", tags={"title": "Just a title"}, ffmpeg_bin=FF, ffprobe_bin=FP
+    )
+    assert tags_only["ok"] is True and tags_only["chapters_written"] == 0
+
+    with pytest.raises(ValueError, match="cannot hold chapters"):
+        tools.write_metadata(media["clip"], tmp_path / "x.wav", chapters=[(0.0, "A")], ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="unsupported tag keys"):
+        tools.write_metadata(media["clip"], tmp_path / "x.mp4", tags={"bogus": "x"}, ffmpeg_bin=FF, ffprobe_bin=FP)
+
+
+def test_filter_listing_failure_is_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A failing ffmpeg probe must read as "no filters known", never as fake ones.
+    class _Failed:
+        returncode = 1
+        stdout = ""
+
+    monkeypatch.setattr(ffmpeg_mod.subprocess, "run", lambda *_a, **_k: _Failed())
+    assert ffmpeg_mod.has_filter("/fake/ffmpeg-probe-fails", "xfade") is False

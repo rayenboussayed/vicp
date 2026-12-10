@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 from mcp import Client
+from PIL import Image
 
 from tests.conftest import b64
 from vicp import mcp_server
@@ -462,11 +463,12 @@ async def test_text_segment_tool(svc: Service) -> None:
         assert list(german_list) == ["Guten Morgen.", "Wie geht es?"]
 
 
-async def test_ffmpeg_tools(svc: Service, media: dict[str, Path]) -> None:
+async def test_ffmpeg_tools(svc: Service, media: dict[str, Path], tmp_path: Path) -> None:
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         sid = (await call(c, "session_create", title="ffmpeg-tools"))["id"]
         await call(c, "asset_import", session_id=sid, name="clip.mp4", data_base64=b64(media["clip"]))
         await call(c, "asset_import", session_id=sid, name="silent.mp4", data_base64=b64(media["silent"]))
+        await call(c, "asset_import", session_id=sid, name="head.png", data_base64=b64(media["head"]))
 
         def asset_of(result: Any) -> str:
             assert result["ok"] is True and result["sha256"]
@@ -545,6 +547,65 @@ async def test_ffmpeg_tools(svc: Service, media: dict[str, Path]) -> None:
             asset_of(await call(c, "ffmpeg_proxy", session_id=sid, asset="clip.mp4", output="proxy.mp4", width=80))
             == "proxy.mp4"
         )
+        assert (
+            asset_of(
+                await call(
+                    c,
+                    "background_clip",
+                    session_id=sid,
+                    output="bg.mp4",
+                    duration_s=0.4,
+                    width=64,
+                    height=36,
+                    gradient=["0x102030", "0x405060"],
+                    angle_deg=30,
+                )
+            )
+            == "bg.mp4"
+        )
+        assert (
+            asset_of(
+                await call(
+                    c,
+                    "still_clip",
+                    session_id=sid,
+                    asset="head.png",
+                    output="still.mp4",
+                    duration_s=0.4,
+                    width=64,
+                    height=48,
+                )
+            )
+            == "still.mp4"
+        )
+        frames = tmp_path / "frames"
+        frames.mkdir()
+        for index in range(1, 4):
+            Image.new("RGB", (48, 27), (index * 30, 0, 0)).save(frames / f"f_{index:03d}.png")
+        assert (
+            asset_of(
+                await call(
+                    c,
+                    "sequence_clip",
+                    session_id=sid,
+                    frames_dir=str(frames),
+                    pattern="f_*.png",
+                    output="seq.mp4",
+                    fps=10,
+                )
+            )
+            == "seq.mp4"
+        )
+        tagged = await call(
+            c,
+            "metadata_write",
+            session_id=sid,
+            asset="clip.mp4",
+            output="tagged.mp4",
+            chapters_text="0:00 Intro\n0:00:01.000 Body\n",
+            tags={"title": "E2E"},
+        )
+        assert tagged["ok"] is True and tagged["chapters_written"] == 2
 
         names = {a["name"] for a in unwrap(await call(c, "asset_list", session_id=sid))}
         assert {
@@ -559,4 +620,8 @@ async def test_ffmpeg_tools(svc: Service, media: dict[str, Path]) -> None:
             "frz.mp4",
             "export.mp4",
             "proxy.mp4",
+            "bg.mp4",
+            "still.mp4",
+            "seq.mp4",
+            "tagged.mp4",
         } <= names
