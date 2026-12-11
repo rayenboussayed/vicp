@@ -34,7 +34,7 @@ Line numbers are indicative; module paths are the stable reference.
 | Delivery promise / platform checks | `core/delivery_promise.py` | cloned | compose gate + MCP delivery tools |
 | Provider HTTP payloads | `core/providers/http_adapters.py` | cloned | fal submit/status/result, ElevenLabs TTS body |
 | Live Blender socket bridge | `core/engines/blender_socket.py` | cloned | 4 MCP `blender_bridge_*` tools |
-| Image enhancement backends | `core/enhance/tools.py` + `enhance` extra | partial | probing + declared extra, weights downloaded at runtime |
+| Image enhancement backends | `core/enhance/tools.py` + `enhance` extra | cloned | rembg / Real-ESRGAN / GFPGAN branches wired with lazy imports + declared extra; model weights downloaded at runtime (standard for these tools) |
 
 ## fframes (github.com/dmtrKovalenko/fframes)
 

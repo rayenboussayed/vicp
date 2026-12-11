@@ -54,6 +54,58 @@ def available_tools() -> dict[str, bool]:
     }
 
 
+def _optional_module(name: str) -> Any | None:
+    """Import an optional backend, returning None when it is not installed."""
+    try:
+        return importlib.import_module(name)
+    except ImportError:
+        return None
+
+
+def _try_rembg(img: Image.Image) -> Image.Image | None:
+    """Background removal with rembg when installed; never raises."""
+    rembg = _optional_module("rembg")
+    if rembg is None:
+        return None
+    try:
+        out = rembg.remove(img)
+    except Exception:
+        return None
+    return out if isinstance(out, Image.Image) else None
+
+
+def _try_realesrgan(img: Image.Image, weights: str | None, scale: int) -> Image.Image | None:
+    """Upscale with Real-ESRGAN when installed and ``weights`` is given; never raises."""
+    if weights is None:
+        return None
+    realesrgan = _optional_module("realesrgan")
+    if realesrgan is None:
+        return None
+    try:
+        import numpy as np
+
+        upsampler = realesrgan.RealESRGANer(scale=scale, model_path=weights)
+        out, _ = upsampler.enhance(np.asarray(img), outscale=scale)
+        return Image.fromarray(out)
+    except Exception:
+        return None
+
+
+def _try_gfpgan(img: Image.Image, weights: str | None) -> Image.Image | None:
+    """Face restore with GFPGAN when installed and ``weights`` is given; never raises."""
+    if weights is None:
+        return None
+    gfpgan = _optional_module("gfpgan")
+    if gfpgan is None:
+        return None
+    try:
+        restorer = gfpgan.GFPGANer(model_path=weights, upscale=1)
+        _cropped, _restored, pasted = restorer.enhance(img, has_aligned=False, only_center_face=False, paste_back=True)
+    except Exception:
+        return None
+    return pasted if isinstance(pasted, Image.Image) else None
+
+
 def _upscale_spandrel(img: Image.Image, weights: str, scale: int) -> Image.Image:  # pragma: no cover
     """Upscale ``img`` with a spandrel model loaded from ``weights``.
 
@@ -126,6 +178,11 @@ def upscale(path: str, scale: int = 2, output: str | None = None, weights: str |
             tool = "spandrel"  # pragma: no cover - only reached on real spandrel success
         except Exception as exc:
             spandrel_error = str(exc)[:200] or type(exc).__name__
+    if out_img is None:
+        out_img = _try_realesrgan(img, weights, scale)
+        if out_img is not None:
+            tool = "realesrgan"
+            out_img = out_img.resize(new_size, Image.Resampling.LANCZOS)
     if out_img is None and onnx_available():
         key = f"realesrgan_x{scale}" if f"realesrgan_x{scale}" in ENHANCE_MODELS else "realesrgan_x2"
         out_img = run_onnx(img, ENHANCE_MODELS[key], src.parent)
@@ -158,6 +215,11 @@ def remove_background(path: str, output: str | None = None, threshold: int = 230
             dest = Path(output) if output else src.with_name(src.stem + "_nobg.png")
             img.save(dest)
             return {"ok": True, "tool": "onnx-u2net", "path": str(dest)}
+    rembg_img = _try_rembg(img)
+    if rembg_img is not None:
+        dest = Path(output) if output else src.with_name(src.stem + "_nobg.png")
+        rembg_img.save(dest)
+        return {"ok": True, "tool": "rembg", "path": str(dest)}
     # Simple luminance-based keying: make near-white pixels transparent
     data = cast(list[tuple[int, int, int, int]], img.get_flattened_data())  # getdata() deprecated in Pillow 13+
     new_data: list[tuple[int, int, int, int]] = []
@@ -173,8 +235,12 @@ def remove_background(path: str, output: str | None = None, threshold: int = 230
     return {"ok": True, "tool": "pillow-keying", "path": str(dest)}
 
 
-def restore_face(path: str, output: str | None = None) -> dict[str, Any]:
-    """Restore/enhance face. Uses CodeFormer/GFPGAN if available, else sharpen."""
+def restore_face(path: str, output: str | None = None, weights: str | None = None) -> dict[str, Any]:
+    """Restore/enhance a face.
+
+    Tries ONNX GFPGAN when a model is cached, then GFPGAN when installed and
+    ``weights`` points at a model file, else an unsharp mask.
+    """
     src = Path(path)
     if not src.exists():
         return {"ok": False, "error": f"file not found: {path}"}
@@ -188,6 +254,11 @@ def restore_face(path: str, output: str | None = None) -> dict[str, Any]:
             dest = Path(output) if output else src.with_name(src.stem + "_restored.png")
             restored.save(dest)
             return {"ok": True, "tool": "onnx-gfpgan", "path": str(dest)}
+    gfpgan_img = _try_gfpgan(img, weights)
+    if gfpgan_img is not None:
+        dest = Path(output) if output else src.with_name(src.stem + "_restored.png")
+        gfpgan_img.save(dest)
+        return {"ok": True, "tool": "gfpgan", "path": str(dest)}
     # Fallback: unsharp mask
     from PIL import ImageFilter
 

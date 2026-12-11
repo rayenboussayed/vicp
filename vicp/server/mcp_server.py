@@ -666,11 +666,13 @@ def build_server(svc: Service) -> MCPServer:
         )
 
     @tool
-    async def enhance_upscale(path: str, scale: int = 2, output: str | None = None) -> dict[str, Any]:
-        """Upscale an image (Real-ESRGAN if available, else Lanczos)."""
+    async def enhance_upscale(
+        path: str, scale: int = 2, output: str | None = None, weights: str | None = None
+    ) -> dict[str, Any]:
+        """Upscale an image (spandrel/Real-ESRGAN if available, else Lanczos)."""
         from ..core.enhance import upscale
 
-        return _jsonable(await asyncio.to_thread(upscale, path, scale, output))  # type: ignore[no-any-return]
+        return _jsonable(await asyncio.to_thread(upscale, path, scale, output, weights))  # type: ignore[no-any-return]
 
     @tool
     async def enhance_remove_bg(path: str, output: str | None = None, threshold: int = 230) -> dict[str, Any]:
@@ -680,11 +682,11 @@ def build_server(svc: Service) -> MCPServer:
         return _jsonable(await asyncio.to_thread(remove_background, path, output, threshold))  # type: ignore[no-any-return]
 
     @tool
-    async def enhance_restore_face(path: str, output: str | None = None) -> dict[str, Any]:
-        """Restore/enhance a face (CodeFormer/GFPGAN if available, else unsharp)."""
+    async def enhance_restore_face(path: str, output: str | None = None, weights: str | None = None) -> dict[str, Any]:
+        """Restore/enhance a face (GFPGAN if available and weights given, else unsharp)."""
         from ..core.enhance import restore_face
 
-        return _jsonable(await asyncio.to_thread(restore_face, path, output))  # type: ignore[no-any-return]
+        return _jsonable(await asyncio.to_thread(restore_face, path, output, weights))  # type: ignore[no-any-return]
 
     @tool
     async def color_grade(session_id: SessionId, asset: AssetName, lut_path: str, output: str) -> dict[str, Any]:

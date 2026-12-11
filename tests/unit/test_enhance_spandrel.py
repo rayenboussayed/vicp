@@ -186,3 +186,107 @@ def test_upscale_spandrel_real_weights(tmp_path: Path) -> None:
     with Image.open(out) as img:
         assert img.width >= 8
         assert img.height >= 6
+
+
+# ---------------------------------------------------------------------------
+# Optional real backends (rembg / realesrgan / gfpgan): injected fake modules
+# ---------------------------------------------------------------------------
+
+
+def _fake_module(monkeypatch: pytest.MonkeyPatch, name: str, **attrs: object) -> None:
+    import sys
+    import types
+
+    module = types.ModuleType(name)
+    for key, value in attrs.items():
+        setattr(module, key, value)
+    monkeypatch.setitem(sys.modules, name, module)
+
+
+def test_try_rembg_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from vicp.core.enhance.tools import remove_background
+
+    src = _tiny_image(tmp_path / "in.png")
+
+    # Not installed -> fall back to keying.
+    monkeypatch.setitem(__import__("sys").modules, "rembg", None)
+    assert remove_background(str(src), output=str(tmp_path / "a.png"))["tool"] == "pillow-keying"
+
+    # Installed and returns an image -> rembg path.
+    _fake_module(monkeypatch, "rembg", remove=lambda img: Image.new("RGBA", img.size, (0, 0, 0, 0)))
+    out = remove_background(str(src), output=str(tmp_path / "b.png"))
+    assert out["tool"] == "rembg" and (tmp_path / "b.png").exists()
+
+    # Raises -> fall back.
+    _fake_module(monkeypatch, "rembg", remove=lambda img: (_ for _ in ()).throw(RuntimeError("boom")))
+    assert remove_background(str(src), output=str(tmp_path / "c.png"))["tool"] == "pillow-keying"
+
+    # Returns a non-image -> fall back.
+    _fake_module(monkeypatch, "rembg", remove=lambda img: "nope")
+    assert remove_background(str(src), output=str(tmp_path / "d.png"))["tool"] == "pillow-keying"
+
+
+def test_try_gfpgan_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from vicp.core.enhance.tools import restore_face
+
+    src = _tiny_image(tmp_path / "in.png")
+
+    class _Restorer:
+        def __init__(self, **_kw: object) -> None:
+            pass
+
+        def enhance(self, img: Image.Image, **_kw: object) -> tuple[object, object, Image.Image]:
+            return None, None, img.copy()
+
+    # No weights -> unsharp even when installed.
+    _fake_module(monkeypatch, "gfpgan", GFPGANer=_Restorer)
+    assert restore_face(str(src), output=str(tmp_path / "a.png"))["tool"] == "pillow-unsharp"
+
+    # Weights given but gfpgan not installed -> unsharp.
+    monkeypatch.setitem(__import__("sys").modules, "gfpgan", None)
+    assert restore_face(str(src), output=str(tmp_path / "a2.png"), weights="w.pth")["tool"] == "pillow-unsharp"
+    _fake_module(monkeypatch, "gfpgan", GFPGANer=_Restorer)
+
+    # Installed + weights -> gfpgan.
+    out = restore_face(str(src), output=str(tmp_path / "b.png"), weights="w.pth")
+    assert out["tool"] == "gfpgan" and (tmp_path / "b.png").exists()
+
+    class _Broken(_Restorer):
+        def enhance(self, img: Image.Image, **_kw: object) -> tuple[object, object, Image.Image]:
+            raise RuntimeError("boom")
+
+    _fake_module(monkeypatch, "gfpgan", GFPGANer=_Broken)
+    assert restore_face(str(src), output=str(tmp_path / "c.png"), weights="w.pth")["tool"] == "pillow-unsharp"
+
+    class _NonImage(_Restorer):
+        def enhance(self, img: Image.Image, **_kw: object) -> tuple[object, object, Image.Image]:
+            return None, None, "nope"  # type: ignore[return-value]
+
+    _fake_module(monkeypatch, "gfpgan", GFPGANer=_NonImage)
+    assert restore_face(str(src), output=str(tmp_path / "d.png"), weights="w.pth")["tool"] == "pillow-unsharp"
+
+
+def test_try_realesrgan_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import numpy as np
+
+    from vicp.core.enhance.tools import upscale
+
+    src = _tiny_image(tmp_path / "in.png")
+
+    class _Upsampler:
+        def __init__(self, **_kw: object) -> None:
+            pass
+
+        def enhance(self, arr: object, **_kw: object) -> tuple[np.ndarray, None]:
+            return np.asarray(arr), None
+
+    _fake_module(monkeypatch, "realesrgan", RealESRGANer=_Upsampler)
+    out = upscale(str(src), scale=2, output=str(tmp_path / "a.png"), weights="w.pth")
+    assert out["tool"] == "realesrgan" and out["size"] == [16, 12]
+
+    class _Broken(_Upsampler):
+        def enhance(self, arr: object, **_kw: object) -> tuple[np.ndarray, None]:
+            raise RuntimeError("boom")
+
+    _fake_module(monkeypatch, "realesrgan", RealESRGANer=_Broken)
+    assert upscale(str(src), scale=2, output=str(tmp_path / "b.png"), weights="w.pth")["tool"] == "pillow-lanczos"
