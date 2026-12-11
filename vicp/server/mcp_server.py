@@ -259,6 +259,26 @@ def build_server(svc: Service) -> MCPServer:
         return await asyncio.to_thread(svc.shot_recipe_get, recipe_id)
 
     @tool
+    async def blender_bridge_probe(host: str = "127.0.0.1", port: int = 9876) -> dict[str, Any]:
+        """Probe a live Blender MCP bridge socket (local by default)."""
+        return await asyncio.to_thread(svc.blender_bridge_probe, host, port)
+
+    @tool
+    async def blender_bridge_objects(host: str = "127.0.0.1", port: int = 9876) -> list[str]:
+        """List object names in a live Blender session via its bridge socket."""
+        return await asyncio.to_thread(svc.blender_bridge_objects, host, port)
+
+    @tool
+    async def blender_bridge_execute(code: str, host: str = "127.0.0.1", port: int = 9876) -> dict[str, Any]:
+        """Execute Python inside a live Blender session via its bridge socket."""
+        return await asyncio.to_thread(svc.blender_bridge_execute, code, host, port)
+
+    @tool
+    async def blender_bridge_snapshot(path: str, host: str = "127.0.0.1", port: int = 9876) -> dict[str, Any]:
+        """Render a still from a live Blender session to ``path``."""
+        return await asyncio.to_thread(svc.blender_bridge_snapshot, path, host, port)
+
+    @tool
     async def preview_frame(
         session_id: SessionId,
         timeline: str,

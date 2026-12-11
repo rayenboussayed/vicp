@@ -163,6 +163,12 @@ non-ASCII-safe token compare. `SQLite synchronous=NORMAL` under WAL
 - Stock-fetch host validation rejects control characters (NUL truncation bypass).
 - Consolidated the duplicate `NoParams` marker type into `media/fx.py`.
 
+## Live Blender bridge (mcp-for-blender-inspired) — done this round
+
+- `vicp/core/engines/blender_socket.py`: typed JSON-lines TCP client for a live
+  Blender MCP bridge (loopback by default, capped responses, opt-in remote).
+- `Service.blender_bridge_probe/objects/execute/snapshot` + 4 MCP tools.
+
 ## Future suggestions (not implemented)
 
 1. ~~Remove flat import shims in v0.5.0~~ — done (v0.5.0).

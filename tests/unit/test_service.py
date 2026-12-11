@@ -231,6 +231,38 @@ async def test_math_render_asset(svc: Service) -> None:
     assert asset.name == "eq.png" and asset.kind == "image"
 
 
+async def test_blender_bridge_helpers(svc: Service, monkeypatch: pytest.MonkeyPatch) -> None:
+    from vicp.core.engines import blender_socket as bs
+
+    class _Fake:
+        def __init__(self, *_a: object, **_k: object) -> None:
+            pass
+
+        def __enter__(self) -> _Fake:
+            return self
+
+        def __exit__(self, *_a: object) -> None:
+            return None
+
+        def list_objects(self) -> list[str]:
+            return ["Cube"]
+
+        def execute_code(self, code: str) -> dict[str, str]:
+            return {"code": code}
+
+        def snapshot(self, path: str) -> dict[str, str]:
+            return {"path": path}
+
+    monkeypatch.setattr(bs, "BlenderSocketClient", _Fake)
+    assert svc.blender_bridge_objects() == ["Cube"]
+    assert svc.blender_bridge_execute("print(1)") == {"code": "print(1)"}
+    assert svc.blender_bridge_snapshot("/tmp/x.png") == {"path": "/tmp/x.png"}
+
+
+async def test_blender_bridge_probe_offline(svc: Service) -> None:
+    assert svc.blender_bridge_probe("127.0.0.1", 1) == {"available": False}
+
+
 async def test_shot_recipe_list_and_get(svc: Service) -> None:
     items = svc.shot_recipe_list()
     assert len(items) >= 100

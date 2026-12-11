@@ -39,7 +39,7 @@ Status markers: [x] done, [ ] pending, [~] partial.
 - [x] pixelfx — procedural pixel-art effects (fire/rain/snow/sparkles/explosion) as PixelFxSource + render_effect
 - [x] video-shotcraft — 124-shot recipe catalogue (vicp/core/shot_recipes.py) + Service/MCP shot_recipe_list & shot_recipe_get (v0.5.1)
 - [x] video-shotcraft — 124-shot recipe catalogue (vicp/core/shot_recipes.py) + Service/MCP shot_recipe_list & shot_recipe_get (v0.5.1)
-- [x] mcp-for-blender — investigated: live socket/code-exec MCP requiring a running Blender; vicp renders headless via bpy. Interactive socket helpers deferred (out of headless scope).
+- [x] mcp-for-blender — live Blender bridge client (vicp/core/engines/blender_socket.py) + 4 Service/MCP tools: probe/objects/execute/snapshot (v0.5.7)
 - [x] react-three-rapier — investigated: web-only 3D physics for React Three Fiber; not applicable to Python headless render. Deferred.
 
 ## Process requirements

@@ -44,7 +44,7 @@ from .cache import stats as cache_stats
 from .catalog import asset_refs, check_timeline, font_refs
 from .config import PoolName, RuntimeConfig, Settings
 from .db import Function, Job, JobStatus, JsonValue, NotFoundError, Session, SessionAsset, Store
-from .engines import blender, speech
+from .engines import blender, blender_socket, speech
 from .engines.models import Engine, ModelInfo, ModelManager
 from .film.convert import film_to_timeline
 from .film.parser import parse_film
@@ -526,6 +526,25 @@ class Service:
             "energy": r.energy,
             "tags": r.tags,
         }
+
+    def blender_bridge_probe(self, host: str = "127.0.0.1", port: int = 9876) -> dict[str, Any]:
+        """Probe a live Blender MCP bridge socket (local by default)."""
+        return {"available": blender_socket.bridge_available(host, port)}
+
+    def blender_bridge_objects(self, host: str = "127.0.0.1", port: int = 9876) -> list[str]:
+        """List object names in a live Blender session via its bridge socket."""
+        with blender_socket.BlenderSocketClient(host, port) as client:
+            return client.list_objects()
+
+    def blender_bridge_execute(self, code: str, host: str = "127.0.0.1", port: int = 9876) -> dict[str, Any]:
+        """Execute Python inside a live Blender session via its bridge socket."""
+        with blender_socket.BlenderSocketClient(host, port) as client:
+            return client.execute_code(code)
+
+    def blender_bridge_snapshot(self, path: str, host: str = "127.0.0.1", port: int = 9876) -> dict[str, Any]:
+        """Render a still from a live Blender session to ``path``."""
+        with blender_socket.BlenderSocketClient(host, port) as client:
+            return client.snapshot(path)
 
     # ------------------------------------------------------------------------------------------ batch
     def _batch_cache(self, session_id: str) -> dict[str, str]:
