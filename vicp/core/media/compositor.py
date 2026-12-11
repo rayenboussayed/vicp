@@ -26,6 +26,7 @@ from PIL import Image, ImageDraw, ImageFilter
 
 from ..config import skia_available
 from ..math_text import render_math
+from ..pixel_fx import render_effect
 from ..schemas import (
     ColorSource,
     CompoundSource,
@@ -37,6 +38,7 @@ from ..schemas import (
     LottieSource,
     MathSource,
     ParticlesSource,
+    PixelFxSource,
     ShapeSource,
     TextSource,
     Timeline,
@@ -480,6 +482,8 @@ class Compositor:
                 return self._visualizer_frame(src, t)
             case MathSource():
                 return self._math_frame(src)
+            case PixelFxSource():
+                return self._pixel_fx_frame(src, t)
             case CompoundSource():
                 # Compound layers are inlined by expand_compound before render;
                 # reaching the compositor means a caller bypassed that step.
@@ -491,6 +495,12 @@ class Compositor:
         return self._cached(
             (src.expression, src.color, src.size),
             lambda: render_math(src.expression, color=src.color, font_size_px=max(4, round(src.size * self.h))),
+        )
+
+    def _pixel_fx_frame(self, src: PixelFxSource, t: float) -> Image.Image:
+        frame_index = int(t * self.tl.fps)
+        return self._cached(
+            (src.effect, src.seed, frame_index), lambda: render_effect(src.effect, t, self.w, self.h, src.seed)
         )
 
     def _cached(self, key: Any, make: Callable[[], Image.Image]) -> Image.Image:

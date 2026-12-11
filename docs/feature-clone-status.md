@@ -132,6 +132,25 @@ stage-mismatch rejection. Guard: cookie-only `/api` mutations require
 non-ASCII-safe token compare. `SQLite synchronous=NORMAL` under WAL
 (measured ~100 ms/commit → ~0 on overlay filesystems).
 
+## Pixel-art effects (pixelfx-inspired) — done this round
+
+- `vicp/core/pixel_fx.py`: procedural full-frame effects (fire, rain, snow,
+  sparkles, explosion) as pure `render_effect(effect, t, w, h, seed) -> Image`.
+- `PixelFxSource` layer kind + compositor `_pixel_fx_frame` (cached per frame).
+- Catalog entry `pixel_fx`.
+
+## Math text (Manim-style) — done this round
+
+- `vicp/core/math_text.py`: `render_math` via matplotlib mathtext → RGBA.
+- `MathSource` layer kind + compositor `_math_frame`.
+- `Service.math_render` + MCP `math_render` tool.
+
+## Audio analysis (librosa) — done this round
+
+- `vicp/core/audio_analysis.py`: tempo/beats, onsets, chroma, mel, MFCC, pitch,
+  spectral features, HPSS, segmentation, full summary, plus `analyze_audio`.
+- `Service.audio_analyze` + MCP `audio_analyze` tool.
+
 ## Future suggestions (not implemented)
 
 1. Remove flat import shims in v0.5.0 (breaking) once downstream callers migrate.

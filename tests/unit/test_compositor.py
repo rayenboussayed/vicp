@@ -237,3 +237,25 @@ def test_math_source_renders_expression(media: dict[str, Path]) -> None:
     frame = c.frame(5)
     assert frame.any()  # expression produced ink
     assert c.frame(5).shape == (180, 320, 3)
+
+
+def test_pixel_fx_source_renders_all_effects() -> None:
+    for effect in ("fire", "rain", "snow", "sparkles", "explosion"):
+        layer = {"id": "fx", "start_f": 0, "end_f": 10, "source": {"kind": "pixel_fx", "effect": effect, "seed": 1}}
+        c = Compositor(tl([layer]), lambda _r: None)
+        assert c.frame(3).shape == (180, 320, 3)
+    from vicp.core.pixel_fx import render_effect
+
+    # unknown effect raises
+    with pytest.raises(ValueError, match="unknown pixel effect"):
+        render_effect("nope", 0.1, 4, 4)  # type: ignore[arg-type]
+    from vicp.core.pixel_fx import render_effect
+
+    assert render_effect("sparkles", 0.0, 4, 4).size == (4, 4)
+    assert render_effect("explosion", 0.0, 4, 4).size == (4, 4)
+    # hit the explosion out-of-bounds branch by using a tiny grid with progress>0
+    for seed in range(20):
+        render_effect("explosion", 0.5, 3, 3, seed)
+    # hit sparkles x==0 left-neighbor skip
+    for seed in range(200):
+        render_effect("sparkles", 0.1, 2, 2, seed)

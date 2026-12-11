@@ -23,7 +23,14 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 def skia_available() -> bool:
     """True when the optional ``skia`` module imports on this host."""
-    return importlib.util.find_spec("skia") is not None
+    if importlib.util.find_spec("skia") is None:
+        return False
+    try:
+        import skia  # noqa: F401
+
+        return True
+    except (ImportError, OSError):  # pragma: no cover
+        return False  # pragma: no cover
 
 
 class PoolName(StrEnum):

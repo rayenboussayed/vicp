@@ -10,7 +10,15 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-_SKIA_AVAILABLE = importlib.util.find_spec("skia") is not None
+if importlib.util.find_spec("skia") is None:  # pragma: no cover
+    _SKIA_AVAILABLE = False  # pragma: no cover
+else:
+    try:
+        import skia as _skia_probe  # noqa: F401
+
+        _SKIA_AVAILABLE = True
+    except (ImportError, OSError):  # pragma: no cover
+        _SKIA_AVAILABLE = False  # pragma: no cover
 
 if _SKIA_AVAILABLE:
     import skia

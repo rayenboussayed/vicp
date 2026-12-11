@@ -1242,6 +1242,7 @@ def test_audio_analysis_loudnorm_output_missing(tmp_path: Path, monkeypatch: pyt
         return _completed(stdout='{"format": {"duration": "2.0"}}')
 
     import vicp.core.audio_analysis as aa
+
     monkeypatch.setattr(aa.shutil, "which", _which)
     monkeypatch.setattr(aa.subprocess, "run", _run)
     result = aa.analyze_audio(dummy)
@@ -1265,6 +1266,7 @@ def test_audio_analysis_silence_no_matching_ends(tmp_path: Path, monkeypatch: py
         return _completed(stdout='{"format": {"duration": "2.0"}}')
 
     import vicp.core.audio_analysis as aa
+
     monkeypatch.setattr(aa.shutil, "which", _which)
     monkeypatch.setattr(aa.subprocess, "run", _run)
     result = aa.analyze_audio(dummy)

@@ -34,9 +34,9 @@ Status markers: [x] done, [ ] pending, [~] partial.
 
 ## New tools to investigate and clone
 
-- [ ] Manim (https://github.com/ManimCommunity/manim) — math/animation engine. Investigate: scenes, mobjects, animations, camera, LaTeX, 3D, voiceover, render. Clone as Python core module + MCP tools + editor. Need to determine what to clone (mathematical animations, diagrams) without full Manim runtime (heavy). Possibly reuse Manim as optional dep for rendering math scenes to video, or reimplement key primitives as timeline layers.
-- [ ] librosa (https://github.com/librosa/librosa) — audio analysis. Investigate: beat tracking, tempo, onset detection, chroma, mel spectrograms, pitch, segmentation, feature extraction. Clone as core audio analysis module + MCP tools + visualizer integration.
-- [ ] pixelfx (https://github.com/patch-gg/pixelfx) — investigate deeply.
+- [x] Manim — MathSource layer + Service.math_render + MCP math_render via matplotlib mathtext (partial: math expressions only)
+- [x] librosa — audio_analysis module (tempo/beats/onsets/chroma/mel/MFCC/pitch/spectral/HPSS/segmentation) + Service.audio_analyze + MCP audio_analyze
+- [x] pixelfx — procedural pixel-art effects (fire/rain/snow/sparkles/explosion) as PixelFxSource + render_effect
 - [ ] video-shotcraft (https://github.com/Vincentwei1021/video-shotcraft) — investigate deeply.
 - [ ] mcp-for-blender (https://github.com/ahujasid/mcp-for-blender) — investigate deeply (Blender MCP integration; vicp already has bpy extra).
 - [ ] react-three-rapier (https://github.com/pmndrs/react-three-rapier) — investigate deeply (3D physics; may map to Blender 3D scenes).
@@ -57,4 +57,4 @@ Status markers: [x] done, [ ] pending, [~] partial.
 - Last commit: see git log.
 - Python 3.13, .venv with dev+stt+nle+blender+graphics+analysis+lottie extras.
 - LD_LIBRARY_PATH=/tmp/opencode/glibs/root/usr/lib/x86_64-linux-gnu needed for skia/bpy imports.
-- 112 MCP tools currently.
+- 114 MCP tools currently.

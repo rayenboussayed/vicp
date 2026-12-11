@@ -250,6 +250,14 @@ class MathSource(Strict):
     size: float = Field(0.1, gt=0, le=1, description="Font size, fraction of frame height")
 
 
+class PixelFxSource(Strict):
+    """A procedural pixel-art effect rendered full-frame."""
+
+    kind: Literal["pixel_fx"] = "pixel_fx"
+    effect: Literal["fire", "rain", "snow", "sparkles", "explosion"]
+    seed: int = 0
+
+
 class VisualizerSource(Strict):
     """Audio-reactive full-frame graphics (bars, spectrum or oscilloscope)."""
 
@@ -280,6 +288,7 @@ Source = Annotated[
     | TextSource
     | ShapeSource
     | MathSource
+    | PixelFxSource
     | VisualizerSource
     | ParticlesSource,
     Field(discriminator="kind"),
