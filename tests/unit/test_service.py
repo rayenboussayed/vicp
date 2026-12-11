@@ -225,6 +225,12 @@ async def test_plugins_service_reports_ordered_manifests(svc: Service) -> None:
     assert any(error.startswith("bad: entry must be relative") for error in report["errors"])
 
 
+async def test_math_render_asset(svc: Service) -> None:
+    s = svc.create_session("math")
+    asset = svc.math_render(s.id, r"\\alpha^2", "eq.png")
+    assert asset.name == "eq.png" and asset.kind == "image"
+
+
 async def test_graphics_template_adds_layers(svc: Service) -> None:
     s = svc.create_session("graphics")
     svc.save_timeline(s.id, "main", simple())
@@ -265,6 +271,23 @@ async def test_batch_process_cache_force_and_errors(svc: Service, media: dict[st
     assert svc.batch_process(s.id, cut_recipe, dry_run=True)["pending"] == 1  # corrupt cache is ignored
     with pytest.raises(ValueError, match="no session assets match"):
         svc.batch_process(s.id, cut_recipe.model_copy(update={"glob": "*.wav"}))
+
+
+async def test_audio_analyze_kinds(svc: Service, media: dict[str, Path]) -> None:
+    s = svc.create_session("audio")
+    svc.import_asset(s.id, "tone.wav", data_base64=b64(media["tone"]))
+    assert svc.audio_analyze(s.id, "tone.wav", "tempo")["beat_count"] >= 0
+    assert svc.audio_analyze(s.id, "tone.wav", "onsets")["onset_count"] >= 0
+    assert svc.audio_analyze(s.id, "tone.wav", "chroma")["dominant"]
+    assert svc.audio_analyze(s.id, "tone.wav", "mel", n_mels=8)["n_mels"] == 8
+    assert svc.audio_analyze(s.id, "tone.wav", "mfcc", n_mfcc=5)["n_mfcc"] == 5
+    assert svc.audio_analyze(s.id, "tone.wav", "pitch")["voiced_frames"] >= 0
+    assert svc.audio_analyze(s.id, "tone.wav", "spectral")["rms_mean"] is not None
+    assert svc.audio_analyze(s.id, "tone.wav", "hpss")["harmonic_share"] is not None
+    assert svc.audio_analyze(s.id, "tone.wav", "segments", n_segments=3)["n_segments"] >= 1
+    assert svc.audio_analyze(s.id, "tone.wav", "summary")["chroma"]["dominant"]
+    with pytest.raises(ValueError, match="unknown analysis kind"):
+        svc.audio_analyze(s.id, "tone.wav", "nope")
 
 
 async def test_render_sfx_effects_and_captions_jobs(svc: Service, media: dict[str, Path]) -> None:

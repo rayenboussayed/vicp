@@ -1120,7 +1120,9 @@ def test_analysis_handlers_block_on_missing_source(media: dict[str, Path], monke
     monkeypatch.setattr(
         handlers,
         "analyze_audio",
-        lambda path: AudioAnalysis(lufs=-14.0, true_peak_db=-1.5, ok=True),
+        lambda path: AudioAnalysis(
+            lufs=-14.0, true_peak_db=-1.5, lra=0.0, clipping=False, silence_ratio=0.0, errors=[], ok=True
+        ),
     )
     scenes_cp = _cp("scenes", source=str(media["clip"]))
     assert analyze_scenes_handler(scenes_cp).ok

@@ -18,14 +18,26 @@ import tempfile
 import time
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 import psutil
 from fontTools.ttLib import TTFont
 from PIL import Image
 
-from . import __version__, fonts, graphics, sandbox
+from . import __version__, fonts, graphics, math_text, sandbox
 from .assets import KINDS, AssetStore, check_name
+from .audio_analysis import (
+    audio_summary,
+    chroma,
+    harmonic_percussive,
+    mel_spectrogram,
+    mfcc,
+    onset_times,
+    pitch,
+    segment_boundaries,
+    spectral_features,
+    tempo_and_beats,
+)
 from .batch import BATCH_CACHE_DOC, BatchRecipe, plan_batch
 from .cache import bind_store, cached, unbind_store
 from .cache import stats as cache_stats
@@ -407,6 +419,33 @@ class Service:
             "errors": [*manifest_errors, *errors],
         }
 
+    # ------------------------------------------------------------------------------------------ audio analysis
+    _AUDIO_ANALYSIS_KINDS: ClassVar[dict[str, Callable[[str | Path], dict[str, Any]]]] = {
+        "summary": audio_summary,
+        "tempo": tempo_and_beats,
+        "onsets": onset_times,
+        "chroma": chroma,
+        "mel": mel_spectrogram,
+        "mfcc": mfcc,
+        "pitch": pitch,
+        "spectral": spectral_features,
+        "hpss": harmonic_percussive,
+        "segments": segment_boundaries,
+    }
+
+    def audio_analyze(self, session_id: str, asset: str, kind: str = "summary", **kwargs: Any) -> dict[str, Any]:
+        if kind not in self._AUDIO_ANALYSIS_KINDS:
+            raise ValueError(f"unknown analysis kind: {kind!r}")
+        src = self.resolve(session_id, asset)
+        fn = self._AUDIO_ANALYSIS_KINDS[kind]
+        if kind == "mel":
+            return mel_spectrogram(src, n_mels=kwargs.get("n_mels", 64))
+        if kind == "mfcc":
+            return mfcc(src, n_mfcc=kwargs.get("n_mfcc", 13))
+        if kind == "segments":
+            return segment_boundaries(src, n_segments=kwargs.get("n_segments", 8))
+        return fn(src)
+
     # ------------------------------------------------------------------------------------------ documents
     # Generic editor state (canvas board, color grade, ...): named JSON objects per session.
     def save_document(self, session_id: str, name: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -449,6 +488,13 @@ class Service:
         updated = tl.model_copy(update={"layers": [*tl.layers, *layers], "duration_f": max(tl.duration_f, spec.end_f)})
         saved = self.save_timeline(session_id, name, updated)
         return {"template": spec.template, "layer_ids": [layer.id for layer in layers], **saved}
+
+    def math_render(
+        self, session_id: str, expression: str, output: str, color: str = "#ffffff", font_size_px: int = 48
+    ) -> SessionAsset:
+        image = math_text.render_math(expression, color=color, font_size_px=font_size_px)
+        blob = self.assets.ingest_bytes(png_bytes(image), "png")
+        return self.store.link_asset(session_id, self.output_name(output, "png"), blob.sha256, {"source": "math"})
 
     # ------------------------------------------------------------------------------------------ batch
     def _batch_cache(self, session_id: str) -> dict[str, str]:

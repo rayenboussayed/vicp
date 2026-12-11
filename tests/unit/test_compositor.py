@@ -224,3 +224,16 @@ def test_layer_outside_its_frames_is_not_drawn() -> None:
         is None
     )
     assert math.isclose(c.base_scale(t.layers[0], 32, 18)[0], 1.0)
+
+
+def test_math_source_renders_expression(media: dict[str, Path]) -> None:
+    layer = {
+        "id": "eq",
+        "start_f": 0,
+        "end_f": 30,
+        "source": {"kind": "math", "expression": r"\alpha^2", "color": "#ff0000", "size": 0.1},
+    }
+    c = Compositor(tl([layer]), lambda _r: None)
+    frame = c.frame(5)
+    assert frame.any()  # expression produced ink
+    assert c.frame(5).shape == (180, 320, 3)

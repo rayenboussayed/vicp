@@ -55,6 +55,12 @@ clip = ["open-clip-torch>=4.3.0,<4.4"]
 # Accurate scene detection (ContentDetector over opencv-headless);
 # scene_detect.py falls back to its ffmpeg select filter without it.
 analysis = ["scenedetect-headless>=0.7.4,<0.8"]
+# Audio/music analysis via librosa (beat tracking, onsets, chroma, mel, pitch,
+# segmentation). Optional: audio_analysis.py reports a clear error without it.
+audio_analysis = ["librosa>=1.0.1,<1.1"]
+# Math/animation primitives (Manim-style): LaTeX via matplotlib's mathtext and
+# parametric curves. Optional: math_text.py renders through Pillow without it.
+math = ["matplotlib>=3.11.0,<3.12"]
 # Lottie .json animation frames for the compositor (thorvg). LGPL-2.1 binding;
 # frames render through the existing Pillow path. Without it, lottie sources fail soft.
 lottie = ["thorvg-python>=1.1.4,<1.2"]
@@ -210,7 +216,7 @@ ignore_decorators = [
 extend_exclude = ["tests/perf", "tests/e2e", ".agents"]
 # Optional extras and dev tools are imported lazily or only in specific
 # environments; bmesh/mathutils ship inside the bpy wheel.
-per_rule_ignores = { DEP001 = ["bmesh", "mathutils", "open_clip", "thorvg_python", "opentimelineio", "otio_fcp_adapter", "scenedetect", "spandrel"], DEP002 = ["httpx", "pytest", "pytest-cov", "coverage", "ruff", "mypy", "vulture", "deptry", "import-linter", "faster-whisper", "coqui-tts", "six", "jinja2", "python-multipart", "opentelemetry-api", "accelerate", "sentencepiece", "safetensors", "onnxruntime", "huggingface-hub", "open-clip-torch", "scenedetect-headless", "thorvg-python", "OpenTimelineIO", "OpenTimelineIO-Plugins", "spandrel", "pip-audit"], DEP003 = ["imageio-ffmpeg", "starlette"] }
+per_rule_ignores = { DEP001 = ["bmesh", "mathutils", "open_clip", "thorvg_python", "opentimelineio", "otio_fcp_adapter", "scenedetect", "spandrel", "librosa", "matplotlib"], DEP002 = ["httpx", "pytest", "pytest-cov", "coverage", "ruff", "mypy", "vulture", "deptry", "import-linter", "faster-whisper", "coqui-tts", "six", "jinja2", "python-multipart", "opentelemetry-api", "accelerate", "sentencepiece", "safetensors", "onnxruntime", "huggingface-hub", "open-clip-torch", "scenedetect-headless", "thorvg-python", "OpenTimelineIO", "OpenTimelineIO-Plugins", "spandrel", "pip-audit"], DEP003 = ["imageio-ffmpeg", "starlette"] }
 
 [tool.deptry.package_module_name_map]
 Pillow = "PIL"
@@ -219,6 +225,8 @@ Pillow = "PIL"
 "skia-python" = "skia"
 "open-clip-torch" = "open_clip"
 "scenedetect-headless" = "scenedetect"
+"librosa" = "librosa"
+"matplotlib" = "matplotlib"
 "thorvg-python" = "thorvg_python"
 OpenTimelineIO = "opentimelineio"
 fonttools = "fontTools"

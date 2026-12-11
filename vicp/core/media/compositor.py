@@ -25,6 +25,7 @@ from numpy.typing import NDArray
 from PIL import Image, ImageDraw, ImageFilter
 
 from ..config import skia_available
+from ..math_text import render_math
 from ..schemas import (
     ColorSource,
     CompoundSource,
@@ -34,6 +35,7 @@ from ..schemas import (
     ImageSource,
     Layer,
     LottieSource,
+    MathSource,
     ParticlesSource,
     ShapeSource,
     TextSource,
@@ -476,12 +478,20 @@ class Compositor:
                 return self._cached(layer.id, lambda: self._shape(src))
             case VisualizerSource():
                 return self._visualizer_frame(src, t)
+            case MathSource():
+                return self._math_frame(src)
             case CompoundSource():
                 # Compound layers are inlined by expand_compound before render;
                 # reaching the compositor means a caller bypassed that step.
                 raise ValueError(f"compound layer {layer.id!r} was not expanded before render")
             case _:
                 return self._particles_frame(layer.id, src, t)
+
+    def _math_frame(self, src: MathSource) -> Image.Image:
+        return self._cached(
+            (src.expression, src.color, src.size),
+            lambda: render_math(src.expression, color=src.color, font_size_px=max(4, round(src.size * self.h))),
+        )
 
     def _cached(self, key: Any, make: Callable[[], Image.Image]) -> Image.Image:
         if key not in self._cache:

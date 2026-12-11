@@ -104,11 +104,15 @@ def _install_audio_fakes(
 
     def _run(args: object, **_kwargs: object) -> SimpleNamespace:
         parts = [str(a) for a in args]
-        if any("loudnorm" in part for part in parts):
+        if any("loudnorm=" in part for part in parts):
             if loudnorm_exc is not None:
                 raise loudnorm_exc
             return _completed(stderr=loudnorm_stderr)
-        if any("silencedetect" in part for part in parts):
+        silence_hit = any(
+            "silencedetect=" in part or "silencedetect " in part or ("silencedetect" in part and "noise=" in part)
+            for part in parts
+        )
+        if silence_hit:
             if silence_exc is not None:
                 raise silence_exc
             return _completed(stderr=silence_stderr)
@@ -1210,3 +1214,75 @@ def test_approval_gate_can_complete_and_enforce() -> None:
     assert can_complete({"status": "running"}, human_gate=True).allowed is True
     assert enforce({"status": "completed", "approved": False}, human_gate=True).allowed is False
     assert enforce_approval({"status": "running"}, human_gate=True).allowed is True
+
+
+def test_audio_analysis_librosa_missing_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib.util
+
+    from vicp.core import audio_analysis as aa
+
+    monkeypatch.setattr(importlib.util, "find_spec", lambda _name: None)
+    with pytest.raises(ImportError, match="librosa is required"):
+        aa.tempo_and_beats(tmp_path / "x.wav")
+
+
+def test_audio_analysis_loudnorm_output_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    dummy = tmp_path / "a.wav"
+    dummy.write_bytes(b"x")
+
+    def _which(name: str) -> str | None:
+        return "/fake/ffmpeg" if name == "ffmpeg" else "/fake/ffprobe"
+
+    def _run(args: object, **_kwargs: object) -> SimpleNamespace:
+        parts = [str(a) for a in args]
+        if any("loudnorm=" in part for part in parts):
+            return _completed(stderr="prefix {not valid json} suffix")
+        if any("silencedetect=" in part or ("silencedetect" in part and "noise=" in part) for part in parts):
+            return _completed(stderr="")
+        return _completed(stdout='{"format": {"duration": "2.0"}}')
+
+    import vicp.core.audio_analysis as aa
+    monkeypatch.setattr(aa.shutil, "which", _which)
+    monkeypatch.setattr(aa.subprocess, "run", _run)
+    result = aa.analyze_audio(dummy)
+    assert result.lufs is None
+    assert result.errors == ["loudnorm output missing"]
+
+
+def test_audio_analysis_silence_no_matching_ends(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    dummy = tmp_path / "a.wav"
+    dummy.write_bytes(b"x")
+
+    def _which(name: str) -> str | None:
+        return "/fake/ffmpeg" if name == "ffmpeg" else "/fake/ffprobe"
+
+    def _run(args: object, **_kwargs: object) -> SimpleNamespace:
+        parts = [str(a) for a in args]
+        if any("loudnorm=" in part for part in parts):
+            return _completed(stderr='{"input_i": "-14.0", "input_tp": "-0.05", "input_lra": "5.0"}')
+        if any("silencedetect=" in part or ("silencedetect" in part and "noise=" in part) for part in parts):
+            return _completed(stderr="silence_start: 0.0\nsilence_start: 1.0")
+        return _completed(stdout='{"format": {"duration": "2.0"}}')
+
+    import vicp.core.audio_analysis as aa
+    monkeypatch.setattr(aa.shutil, "which", _which)
+    monkeypatch.setattr(aa.subprocess, "run", _run)
+    result = aa.analyze_audio(dummy)
+    assert result.silence_ratio == 0.0
+
+
+def test_math_text_requires_matplotlib(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib.util
+
+    from vicp.core import math_text as mt
+
+    monkeypatch.setattr(importlib.util, "find_spec", lambda _name: None)
+    with pytest.raises(ImportError, match="matplotlib is required"):
+        mt.render_math("x")
+
+
+def test_math_text_no_resize_when_font_size_zero(tmp_path: Path) -> None:
+    from vicp.core import math_text as mt
+
+    img = mt.render_math("x", font_size_px=0)
+    assert img.size[0] > 0

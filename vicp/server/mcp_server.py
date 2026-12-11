@@ -218,6 +218,37 @@ def build_server(svc: Service) -> MCPServer:
         return await asyncio.to_thread(svc.graphics_add, session_id, timeline, spec)
 
     @tool
+    async def audio_analyze(
+        session_id: SessionId,
+        asset: AssetName,
+        kind: Literal[
+            "summary", "tempo", "onsets", "chroma", "mel", "mfcc", "pitch", "spectral", "hpss", "segments"
+        ] = "summary",
+        n_mels: int = 64,
+        n_mfcc: int = 13,
+        n_segments: int = 8,
+    ) -> dict[str, Any]:
+        """Analyze an audio asset with librosa: tempo/beats, onsets, chroma, mel, MFCC, pitch, spectral
+        features, harmonic/percussive split, segmentation, or a full summary. Needs the audio_analysis extra."""
+        kwargs: dict[str, Any] = {}
+        if kind == "mel":
+            kwargs["n_mels"] = n_mels
+        if kind == "mfcc":
+            kwargs["n_mfcc"] = n_mfcc
+        if kind == "segments":
+            kwargs["n_segments"] = n_segments
+        result = await asyncio.to_thread(svc.audio_analyze, session_id, asset, kind, **kwargs)
+        return _jsonable(result)  # type: ignore[no-any-return]
+
+    @tool
+    async def math_render(
+        session_id: SessionId, expression: str, output: str = "math.png", color: str = "#ffffff", font_size_px: int = 48
+    ) -> dict[str, Any]:
+        """Render a math expression (LaTeX/mathtext subset) to a PNG asset. Needs the math extra."""
+        asset = await asyncio.to_thread(svc.math_render, session_id, expression, output, color, font_size_px)
+        return _jsonable(asset)  # type: ignore[no-any-return]
+
+    @tool
     async def preview_frame(
         session_id: SessionId,
         timeline: str,

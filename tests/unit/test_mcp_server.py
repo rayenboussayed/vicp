@@ -26,7 +26,7 @@ async def call(c: Client, tool: str, **args: Any) -> Any:
 async def test_tools_end_to_end(svc: Service, media: dict[str, Path]) -> None:
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         names = {t.name for t in (await c.list_tools()).tools}
-        assert len(names) == 112
+        assert len(names) == 114
         assert {"render", "tts", "function_run", "catalog_get", "film_parse", "profile_list", "corpus_search"} <= names
         assert {"film_convert", "film_export", "nle_export", "text_segment"} <= names
         assert {
@@ -136,6 +136,28 @@ async def test_plugin_list_tool(svc: Service) -> None:
         assert report["plugins"] == [] and report["errors"] == []
 
 
+async def test_audio_analyze_tool(svc: Service, media: dict[str, Path]) -> None:
+    async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
+        sid = (await call(c, "session_create", title="audio"))["id"]
+        await call(c, "asset_import", session_id=sid, name="tone.wav", data_base64=b64(media["tone"]))
+        r = await call(c, "audio_analyze", session_id=sid, asset="tone.wav", kind="mel", n_mels=8)
+        assert r["n_mels"] == 8
+        r = await call(c, "audio_analyze", session_id=sid, asset="tone.wav", kind="mfcc", n_mfcc=5)
+        assert r["n_mfcc"] == 5
+        r = await call(c, "audio_analyze", session_id=sid, asset="tone.wav", kind="segments", n_segments=3)
+        assert r["n_segments"] >= 1
+        r = await call(c, "audio_analyze", session_id=sid, asset="tone.wav", kind="tempo")
+        assert "tempo_bpm" in r
+        assert (await call(c, "audio_analyze", session_id=sid, asset="tone.wav", kind="summary"))["chroma"]["dominant"]
+
+
+async def test_math_render_tool(svc: Service) -> None:
+    async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
+        sid = (await call(c, "session_create", title="math"))["id"]
+        r = await call(c, "math_render", session_id=sid, expression="x^2", output="eq.png")
+        assert r["name"] == "eq.png"
+
+
 async def test_batch_process_tool(svc: Service, media: dict[str, Path]) -> None:
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         sid = (await call(c, "session_create", title="batch"))["id"]
@@ -178,7 +200,7 @@ async def test_contract_describes_the_tool_surface(svc: Service) -> None:
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         full = await call(c, "contract")
         names = {entry["name"] for entry in full["tools"]}
-        assert full["contract_version"] == "1.0" and full["tool_count"] == len(names) == 112
+        assert full["contract_version"] == "1.0" and full["tool_count"] == len(names) == 114
         assert {"contract", "render", "catalog_get"} <= names
         render = next(entry for entry in full["tools"] if entry["name"] == "render")
         assert render["input_schema"]["type"] == "object" and "session_id" in render["input_schema"]["properties"]

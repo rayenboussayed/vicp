@@ -241,6 +241,15 @@ class ShapeSource(Strict):
     points: int = Field(5, ge=3, le=24, description="Points of a star")
 
 
+class MathSource(Strict):
+    """A rendered math expression (LaTeX/mathtext subset) as a layer."""
+
+    kind: Literal["math"] = "math"
+    expression: str = Field(min_length=1, max_length=2000)
+    color: Color = "#ffffff"
+    size: float = Field(0.1, gt=0, le=1, description="Font size, fraction of frame height")
+
+
 class VisualizerSource(Strict):
     """Audio-reactive full-frame graphics (bars, spectrum or oscilloscope)."""
 
@@ -270,6 +279,7 @@ Source = Annotated[
     | GradientSource
     | TextSource
     | ShapeSource
+    | MathSource
     | VisualizerSource
     | ParticlesSource,
     Field(discriminator="kind"),
