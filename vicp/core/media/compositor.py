@@ -26,6 +26,7 @@ from PIL import Image, ImageDraw, ImageFilter
 
 from ..config import skia_available
 from ..math_text import render_math
+from ..mobject import frame_for
 from ..pixel_fx import render_effect
 from ..schemas import (
     ColorSource,
@@ -808,6 +809,18 @@ class Compositor:
                 env = self.energy(idle.audio)
                 energy = float(env[min(f, len(env) - 1)])
             s = apply_idle(idle.type, rel / self.tl.fps * idle.speed, idle.amount, idle.seed, f, energy, s, self.h)
+        # Manim-style mobject animation composes on top of keyframes/motions.
+        if layer.animation is not None:
+            mob = frame_for(layer.animation, rel, dur)
+            s = s._replace(
+                x=s.x + mob.dx * self.w,
+                y=s.y + mob.dy * self.h,
+                scale=s.scale * mob.scale,
+                rotation=s.rotation + mob.rotation,
+                opacity=s.opacity * mob.opacity,
+                reveal=min(s.reveal, mob.reveal),
+                reveal_dir=mob.reveal_dir or s.reveal_dir,
+            )
         return s
 
     def base_scale(self, layer: Layer, w0: int, h0: int) -> tuple[float, float]:

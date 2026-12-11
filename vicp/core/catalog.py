@@ -40,6 +40,13 @@ MOTIONS = {
     "wipe_down": "revealed from the top",
     "blur": "comes into focus from a blur",
 }
+MOBJECT_ANIMATIONS = {
+    "fade_in": "opacity 0 to 1 (Manim FadeIn)",
+    "fade_out": "opacity 1 to 0 (Manim FadeOut)",
+    "write": "left-to-right reveal like handwriting (Manim Write)",
+    "grow_from_center": "scale from 0 around the anchor (Manim GrowFromCenter)",
+    "transform": "interpolate scale/rotation/opacity to a target pose (Manim Transform)",
+}
 IDLES = {
     "float": "slow vertical float",
     "bounce": "springy bounce",
@@ -127,6 +134,7 @@ def catalog(section: str = "all") -> dict[str, Any]:
         "transitions": {name: TRANSITIONS[name] for name in get_args(TransitionType)},
         "motions": {name: MOTIONS[name] for name in get_args(MotionType)},
         "idles": {name: IDLES[name] for name in get_args(IdleType)},
+        "mobject_animations": MOBJECT_ANIMATIONS,
         "eases": list(get_args(Ease)),
         "ease_specs": {
             "cubic_bezier": {"x1": "0..1", "y1": "any float (overshoot allowed)", "x2": "0..1", "y2": "any float"},

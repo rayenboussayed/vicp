@@ -1,0 +1,102 @@
+"""Manim-style mobject animations: pure frame math and compositor integration."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from vicp.core import mobject
+from vicp.core.schemas import Layer, MobjectAnimation, Timeline
+
+
+def test_frame_at_kinds() -> None:
+    fade_in = MobjectAnimation(kind="fade_in")
+    assert mobject.frame_at(fade_in, 0.0).opacity == 0.0
+    assert mobject.frame_at(fade_in, 1.0).opacity == 1.0
+    assert mobject.frame_at(MobjectAnimation(kind="fade_out"), 0.25).opacity == pytest.approx(0.75)
+    write = mobject.frame_at(MobjectAnimation(kind="write"), 0.5)
+    assert write.reveal == 0.5 and write.reveal_dir == "right"
+    grow = mobject.frame_at(MobjectAnimation(kind="grow_from_center"), 0.5)
+    assert grow.scale == 0.5 and grow.opacity == 1.0
+    grow_early = mobject.frame_at(MobjectAnimation(kind="grow_from_center"), 0.1)
+    assert grow_early.scale == 0.1 and grow_early.opacity == pytest.approx(0.2)
+    transform = mobject.frame_at(
+        MobjectAnimation(kind="transform", target_scale=2.0, target_rotation=90.0, target_opacity=0.5), 0.5
+    )
+    assert transform.scale == 1.5
+    assert transform.rotation == 45.0
+    assert transform.opacity == 0.75
+
+
+def test_frame_at_clamps() -> None:
+    anim = MobjectAnimation(kind="fade_in")
+    assert mobject.frame_at(anim, -5).opacity == 0.0
+    assert mobject.frame_at(anim, 5).opacity == 1.0
+
+
+def test_progress_windows() -> None:
+    anim = MobjectAnimation(kind="fade_in", start_f=10, end_f=20, ease="linear")
+    assert mobject.progress(anim, 5, 100) == 0.0  # before window
+    assert mobject.progress(anim, 10, 100) == 0.0
+    assert mobject.progress(anim, 15, 100) == pytest.approx(0.5)
+    assert mobject.progress(anim, 20, 100) == 1.0  # after window
+    assert mobject.progress(MobjectAnimation(kind="fade_in", start_f=5, end_f=5), 5, 100) is None
+
+
+def test_frame_for_defaults_and_identity() -> None:
+    assert mobject.frame_for(None, 0, 30) == mobject.MobjectFrame()
+    assert mobject.frame_for(MobjectAnimation(kind="fade_in"), 0, 0) == mobject.MobjectFrame()
+    anim = MobjectAnimation(kind="fade_in", ease="linear")
+    assert mobject.frame_for(anim, 15, 30).opacity == pytest.approx(0.5)
+
+
+def test_layer_schema_accepts_animation() -> None:
+    layer = Layer.model_validate(
+        {"id": "a", "start_f": 0, "end_f": 30, "source": {"kind": "text", "text": "hi"}, "animation": {"kind": "write"}}
+    )
+    assert layer.animation is not None and layer.animation.kind == "write"
+    plain = Layer.model_validate({"id": "b", "start_f": 0, "end_f": 30, "source": {"kind": "text", "text": "hi"}})
+    assert plain.animation is None
+    with pytest.raises(ValueError):
+        MobjectAnimation(kind="fade_in", end_f=0)
+
+
+def _timeline(animation: dict[str, object]) -> Timeline:
+    return Timeline.model_validate(
+        {
+            "width": 320,
+            "height": 180,
+            "duration_f": 30,
+            "layers": [
+                {
+                    "id": "t",
+                    "start_f": 0,
+                    "end_f": 30,
+                    "source": {"kind": "text", "text": "Hello", "size": 0.2},
+                    "animation": animation,
+                }
+            ],
+        }
+    )
+
+
+def test_compositor_applies_animation() -> None:
+    from vicp.core.media.compositor import Compositor
+
+    t = _timeline({"kind": "fade_in", "ease": "linear"})
+    c = Compositor(t, lambda _r: None)
+    first = c.frame(0)
+    last = c.frame(29)
+    assert first.shape == (180, 320, 3) and last.shape == (180, 320, 3)
+    # Fully faded-in frame has at least as much ink as the first frame.
+    assert int(np.asarray(last).sum()) >= int(np.asarray(first).sum())
+
+
+def test_compositor_write_reveals() -> None:
+    from vicp.core.media.compositor import Compositor
+
+    t = _timeline({"kind": "write", "ease": "linear"})
+    c = Compositor(t, lambda _r: None)
+    early = c.frame(2)
+    late = c.frame(27)
+    assert int(np.asarray(late).sum()) > int(np.asarray(early).sum())

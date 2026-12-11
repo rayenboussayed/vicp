@@ -43,6 +43,7 @@ def test_catalog_sections_and_checks() -> None:
         "transitions",
         "motions",
         "idles",
+        "mobject_animations",
         "eases",
         "sources",
         "function_kinds",

@@ -295,6 +295,25 @@ Source = Annotated[
 ]
 
 
+MobjectKind = Literal["fade_in", "fade_out", "write", "grow_from_center", "transform"]
+
+
+class MobjectAnimation(Strict):
+    """One Manim-style animation attached to a layer.
+
+    ``start_f``/``end_f`` are relative to the layer start (default: the whole
+    layer). ``target_*`` fields are only used by ``transform``.
+    """
+
+    kind: MobjectKind = "fade_in"
+    start_f: int = Field(0, ge=0)
+    end_f: int | None = Field(None, gt=0, description="Relative end frame; default = layer duration")
+    ease: EaseSpec = "inOutCubic"
+    target_scale: float = Field(1.0, ge=0)
+    target_rotation: float = 0.0
+    target_opacity: float = Field(1.0, ge=0, le=1)
+
+
 class Layer(Strict):
     id: str = Field(min_length=1, max_length=64)
     start_f: int = Field(ge=0)
@@ -306,6 +325,7 @@ class Layer(Strict):
     enter: Motion | None = None
     exit: Motion | None = None
     idle: Idle | None = None
+    animation: MobjectAnimation | None = None
     effects: list[Effect] = Field(default_factory=list)
     blend: Literal["normal", "add", "screen", "multiply"] = "normal"
     enabled: bool = True
