@@ -23,6 +23,7 @@ from scipy import signal
 
 from ..schemas import AudioTrack, Effect, Layer, Strict, Timeline, VideoSource
 from . import ffmpeg
+from .fx import NoParams
 from .registry import Registry
 
 F32 = NDArray[np.float32]
@@ -197,10 +198,6 @@ def tremolo(x: F32, p: Tremolo) -> F32:
     """Amplitude wobble."""
     lfo = 1 - p.depth * (0.5 + 0.5 * np.sin(2 * np.pi * p.rate_hz * np.arange(len(x)) / SR))
     return (x * lfo[:, None]).astype(np.float32)
-
-
-class NoParams(Strict):
-    pass
 
 
 @AUDIO_FX.register()

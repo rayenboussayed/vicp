@@ -249,9 +249,9 @@ def build_server(svc: Service) -> MCPServer:
         return _jsonable(asset)  # type: ignore[no-any-return]
 
     @tool
-    async def shot_recipes_list(category: str | None = None, query: str | None = None) -> list[dict[str, Any]]:
+    async def shot_recipe_list(category: str | None = None, query: str | None = None) -> list[dict[str, Any]]:
         """List shot recipes (video-shotcraft catalogue) optionally filtered by category or query."""
-        return await asyncio.to_thread(svc.shot_recipes_list, category, query)
+        return await asyncio.to_thread(svc.shot_recipe_list, category, query)
 
     @tool
     async def shot_recipe_get(recipe_id: str) -> dict[str, Any] | None:
@@ -626,7 +626,7 @@ def build_server(svc: Service) -> MCPServer:
 
     @tool
     async def reframe_plan(src_w: int, src_h: int, dst_w: int, dst_h: int) -> dict[str, Any]:
-        """Plan an auto-reframe crop for a source to a destination aspect."""
+        """Plan an auto-reframe crop from raw source dimensions to a destination aspect."""
         from ..core.reframe import plan_reframe
 
         p = await asyncio.to_thread(plan_reframe, src_w, src_h, dst_w, dst_h)
@@ -673,7 +673,7 @@ def build_server(svc: Service) -> MCPServer:
 
     @tool
     async def reframe(session_id: SessionId, asset: AssetName, dst_w: int, dst_h: int) -> dict[str, Any]:
-        """Plan an auto-reframe crop for a source to a destination aspect."""
+        """Plan an auto-reframe crop for a session asset to a destination aspect."""
         return _jsonable(await asyncio.to_thread(svc.reframe, session_id, asset, dst_w, dst_h))  # type: ignore[no-any-return]
 
     @tool

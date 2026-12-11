@@ -55,6 +55,8 @@ def _check_host_literal(host: str) -> bool:
     Returns True when ``host`` is a public IP literal, False for a DNS name
     (resolution is ``_assert_public_host``'s job).
     """
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in host):
+        raise ValueError(f"host contains control characters: {host!r}")
     ip: ipaddress.IPv4Address | ipaddress.IPv6Address | None
     try:
         ip = ipaddress.ip_address(host)

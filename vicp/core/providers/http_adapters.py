@@ -43,6 +43,15 @@ def _redact(text: str, key: str | None) -> str:
     return text.replace(key, "***") if key else text
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Disable automatic redirects so auth headers cannot leak to other hosts."""
+
+    def redirect_request(
+        self, req: urllib.request.Request, fp: Any, code: int, msg: str, headers: Any, newurl: str
+    ) -> urllib.request.Request:
+        raise urllib.error.HTTPError(newurl, code, "redirects are disabled", headers, None)
+
+
 class HttpProviderAdapter:
     """Generic JSON-over-HTTP client for one key-gated provider.
 
@@ -149,7 +158,8 @@ class HttpProviderAdapter:
             request = urllib.request.Request(  # noqa: S310
                 url, data=body, headers=request_headers, method=method.upper()
             )
-            with urllib.request.urlopen(request, timeout=self.timeout_s) as response:  # noqa: S310
+            opener = urllib.request.build_opener(_NoRedirectHandler)
+            with opener.open(request, timeout=self.timeout_s) as response:
                 total = 0
                 while True:
                     chunk: bytes = response.read(65536)

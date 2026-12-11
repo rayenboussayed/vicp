@@ -154,7 +154,14 @@ non-ASCII-safe token compare. `SQLite synchronous=NORMAL` under WAL
 ## Shot recipes (video-shotcraft-inspired) — done this round
 
 - `vicp/core/shot_recipes.py`: 124 curated shot recipes across 10 categories (camera, typography, ui-entrance, effects, transition, interaction, opening, rhythm, outro, data) with id/category/one_liner/duration/energy/tags, plus `categories()`, `get()`, `search()`.
-- `Service.shot_recipes_list` / `shot_recipe_get` + MCP `shot_recipes_list` / `shot_recipe_get` tools.
+- `Service.shot_recipe_list` / `shot_recipe_get` + MCP `shot_recipe_list` / `shot_recipe_get` tools.
+
+## Security hardening from subagent audit (v0.5.2+)
+
+- Provider HTTP adapters disable automatic redirects so `Authorization` /
+  `xi-api-key` headers cannot leak to a redirect target.
+- Stock-fetch host validation rejects control characters (NUL truncation bypass).
+- Consolidated the duplicate `NoParams` marker type into `media/fx.py`.
 
 ## Future suggestions (not implemented)
 
@@ -163,3 +170,19 @@ non-ASCII-safe token compare. `SQLite synchronous=NORMAL` under WAL
 3. ~~OTIO `.drt` (binary Resolve)~~ - not implementable: no library/format support exists; FCP7 XML covers Resolve import (closed).
 4. ~~Repo-wide 100% branch coverage for optional-dependency paths~~ - addressed: added `optional-deps` CI job installing graphics/analysis/lottie/nle/audio_analysis/math extras (v0.5.1).
 5. Host-clock pinning and community sharing (OpenFilm) - out of scope for a local headless video server; no local contract to clone (closed).
+
+## Additional future suggestions (subagent audits, not implemented)
+
+1. Bump `ai` extra `transformers` cap to >=5.10.0 to resolve 9 PYSEC advisories
+   (validate API compatibility with `local_ai.py` first).
+2. Declare an `enhance` extra for `realesrgan`/`rembg`/`gfpgan`/CodeFormer instead
+   of relying on preinstalled packages.
+3. Confine Backlot dashboard `root`/`manifest_path`/`project_dir` inputs to
+   configured roots (path traversal hardening).
+4. Fail closed when `unshare` is unavailable instead of running sandboxes with
+   network access.
+5. Apply the render-pipeline performance audit (bounded pixel-fx cache,
+   `state`/`base_scale` memoisation, precompose expansion cache, partial audio
+   decode) with benchmarks before/after.
+6. Consolidate parallel `audit/trail.py` vs `decision_log.py` and `profiles/` vs
+   `media_profiles/` systems.

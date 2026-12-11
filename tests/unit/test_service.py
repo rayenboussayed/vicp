@@ -231,15 +231,15 @@ async def test_math_render_asset(svc: Service) -> None:
     assert asset.name == "eq.png" and asset.kind == "image"
 
 
-async def test_shot_recipes_list_and_get(svc: Service) -> None:
-    items = svc.shot_recipes_list()
+async def test_shot_recipe_list_and_get(svc: Service) -> None:
+    items = svc.shot_recipe_list()
     assert len(items) >= 100
     one = svc.shot_recipe_get(items[0]["id"])
     assert one is not None and one["id"] == items[0]["id"]
     assert svc.shot_recipe_get("nope-nope") is None
-    filtered = svc.shot_recipes_list(category="camera")
+    filtered = svc.shot_recipe_list(category="camera")
     assert all(r["category"] == "camera" for r in filtered)
-    searched = svc.shot_recipes_list(query="zoom")
+    searched = svc.shot_recipe_list(query="zoom")
     assert len(searched) > 0
 
 

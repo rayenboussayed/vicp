@@ -258,6 +258,11 @@ class _Handler(BaseHTTPRequestHandler):
         if state["mode"] == "error":
             echoed = (self.headers.get("Authorization") or "").encode()
             self._reply(500, b'{"error": "boom ' + echoed + b'"}')
+        elif state["mode"] == "redirect":
+            self.send_response(302)
+            self.send_header("Location", "/ok")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
         elif self.path.startswith("/list"):
             self._reply(200, b"[1, 2, 3]")
         elif self.path.startswith("/scalar"):
@@ -339,6 +344,16 @@ def test_fal_and_elevenlabs_auth_headers(local_server: tuple[str, dict[str, Any]
     elevenlabs_adapter(env={"ELEVENLABS_API_KEY": FAKE_KEY}, base_url=base_url).request_json("GET", "/ok")
     assert state["authorization"][-1] == f"Bearer {FAKE_KEY}"
     assert state["xi_api_key"][-1] == FAKE_KEY
+
+
+def test_redirect_does_not_leak_key(local_server: tuple[str, dict[str, Any]]) -> None:
+    base_url, state = local_server
+    state["mode"] = "redirect"
+    adapter = fal_adapter(env={"FAL_KEY": FAKE_KEY}, base_url=base_url)
+    with pytest.raises(ProviderUnavailableError):
+        adapter.request_json("GET", "/ok")
+    # No second request to the redirect target => key not forwarded.
+    assert state["hits"] == 1
 
 
 def test_adapter_reads_os_environ_when_no_env_supplied(
@@ -474,7 +489,11 @@ def test_truncated_response_releases_budget_and_converts_error(
     def boom(*args: object, **kwargs: object) -> Any:
         raise http.client.IncompleteRead(b"partial")
 
-    monkeypatch.setattr(http_adapters.urllib.request, "urlopen", boom)
+    class _BoomOpener:
+        def open(self, *_args: object, **_kwargs: object) -> Any:
+            raise http.client.IncompleteRead(b"partial")
+
+    monkeypatch.setattr(http_adapters.urllib.request, "build_opener", lambda *_a: _BoomOpener())
     base_url, _ = local_server
     budget = Budget(cap_usd=10.0, mode=BudgetMode.CAP)
     adapter = HttpProviderAdapter("fal", base_url, "FAL_KEY", budget=budget, cost_usd=3.0, env={"FAL_KEY": FAKE_KEY})

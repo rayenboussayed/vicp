@@ -160,7 +160,7 @@ async def test_math_render_tool(svc: Service) -> None:
 
 async def test_shot_recipes_tools(svc: Service) -> None:
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
-        items = (await call(c, "shot_recipes_list", category="camera"))["result"]
+        items = (await call(c, "shot_recipe_list", category="camera"))["result"]
         assert isinstance(items, list) and len(items) > 0
         one = (await call(c, "shot_recipe_get", recipe_id=items[0]["id"]))["result"]
         assert one is not None and one["id"] == items[0]["id"]

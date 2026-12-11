@@ -419,3 +419,8 @@ def test_download_deadline_exceeded(monkeypatch: pytest.MonkeyPatch) -> None:
     _install_opener(monkeypatch, _FakeOpener(b"abcd"))
     with pytest.raises(TimeoutError, match="time budget"):
         list(stock_fetch.iter_download_chunks(f"http://{PUBLIC_IP}/img", deadline_s=0.0))
+
+
+def test_control_characters_in_host_rejected() -> None:
+    with pytest.raises(ValueError, match="control characters"):
+        _validate_url("http://evil.com\x00.attacker.com/x")

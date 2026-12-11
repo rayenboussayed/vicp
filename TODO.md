@@ -27,7 +27,7 @@ Status markers: [x] done, [ ] pending, [~] partial.
 - [ ] Finish editor: asset metadata (width/height) more accurate in reframe.
 - [ ] Finish editor: silence-cut uses ffprobe; ensure errors surface.
 - [ ] Repo-wide 100% branch coverage for optional-dep paths (skia/torch/clip/lottie) via CI.
-- [ ] Remove flat import shims in v0.5.0 (breaking) after downstream migration.
+- [x] Remove flat import shims (v0.5.0) — done
 - [x] Vendor-specific provider payload flows (fal submit/poll, ElevenLabs TTS bodies) — done (v0.5.1)
 - [x] OTIO `.drt` (binary Resolve) — not implementable; FCP7 XML covers Resolve (closed)
 - [x] Host-clock pinning and community sharing (OpenFilm) - out of scope (closed) — no local contract yet.
@@ -37,8 +37,8 @@ Status markers: [x] done, [ ] pending, [~] partial.
 - [x] Manim — MathSource layer + Service.math_render + MCP math_render via matplotlib mathtext (partial: math expressions only)
 - [x] librosa — audio_analysis module (tempo/beats/onsets/chroma/mel/MFCC/pitch/spectral/HPSS/segmentation) + Service.audio_analyze + MCP audio_analyze
 - [x] pixelfx — procedural pixel-art effects (fire/rain/snow/sparkles/explosion) as PixelFxSource + render_effect
-- [x] video-shotcraft — 124-shot recipe catalogue (vicp/core/shot_recipes.py) + Service/MCP shot_recipes_list & shot_recipe_get (v0.5.1)
-- [x] video-shotcraft — 124-shot recipe catalogue (vicp/core/shot_recipes.py) + Service/MCP shot_recipes_list & shot_recipe_get (v0.5.1)
+- [x] video-shotcraft — 124-shot recipe catalogue (vicp/core/shot_recipes.py) + Service/MCP shot_recipe_list & shot_recipe_get (v0.5.1)
+- [x] video-shotcraft — 124-shot recipe catalogue (vicp/core/shot_recipes.py) + Service/MCP shot_recipe_list & shot_recipe_get (v0.5.1)
 - [x] mcp-for-blender — investigated: live socket/code-exec MCP requiring a running Blender; vicp renders headless via bpy. Interactive socket helpers deferred (out of headless scope).
 - [x] react-three-rapier — investigated: web-only 3D physics for React Three Fiber; not applicable to Python headless render. Deferred.
 
@@ -58,4 +58,4 @@ Status markers: [x] done, [ ] pending, [~] partial.
 - Last commit: see git log.
 - Python 3.13, .venv with dev+stt+nle+blender+graphics+analysis+lottie extras.
 - LD_LIBRARY_PATH=/tmp/opencode/glibs/root/usr/lib/x86_64-linux-gnu needed for skia/bpy imports.
-- 114 MCP tools currently.
+- 116 MCP tools currently.

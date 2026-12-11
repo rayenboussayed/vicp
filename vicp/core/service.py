@@ -496,7 +496,7 @@ class Service:
         blob = self.assets.ingest_bytes(png_bytes(image), "png")
         return self.store.link_asset(session_id, self.output_name(output, "png"), blob.sha256, {"source": "math"})
 
-    def shot_recipes_list(self, category: str | None = None, query: str | None = None) -> list[dict[str, Any]]:
+    def shot_recipe_list(self, category: str | None = None, query: str | None = None) -> list[dict[str, Any]]:
         items: list[shot_recipes.ShotRecipe] = list(shot_recipes.RECIPES)
         if category:
             items = [r for r in items if r.category == category]
