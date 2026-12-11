@@ -54,6 +54,14 @@ def test_store_round_trips(tmp_path: Path) -> None:
     store.save_timeline(s.id, "main", {"x": 1})
     store.save_timeline(s.id, "main", {"x": 2})
     assert store.get_timeline(s.id, "main") == {"x": 2} and store.list_timelines(s.id) == ["main"]
+    store.save_document(s.id, "canvas.board", {"items": [1]})
+    store.save_document(s.id, "canvas.board", {"items": [2]})
+    assert store.get_document(s.id, "canvas.board") == {"items": [2]}
+    assert store.list_documents(s.id) == ["canvas.board"]
+    with pytest.raises(NotFoundError, match="document"):
+        store.get_document(s.id, "missing")
+    store.delete_document(s.id, "canvas.board")
+    assert store.list_documents(s.id) == []
     job = store.create_job(s.id, "render", "render", {"p": 1})
     store.update_job(job.id, status=JobStatus.RUNNING, result={"ok": True})
     assert store.get_job(job.id).result == {"ok": True}

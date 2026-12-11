@@ -433,8 +433,8 @@ def create_app(svc: Service) -> FastAPI:
 
     # -------------------------------------------------------------------------------- editors/backlot
     from .backlot import router as backlot_router
-    from .canvas_editor import router as canvas_router
-    from .color_editor import router as color_router
+    from .canvas_editor import make_router as make_canvas_router
+    from .color_editor import make_router as make_color_router
     from .corpus_editor import router as corpus_router
     from .edit_editor import make_router as make_edit_router
     from .editors import router as editors_router
@@ -443,8 +443,8 @@ def create_app(svc: Service) -> FastAPI:
     from .screening_editor import make_router as make_screening_router
 
     app.include_router(backlot_router)
-    app.include_router(canvas_router)
-    app.include_router(color_router)
+    app.include_router(make_canvas_router(svc))
+    app.include_router(make_color_router(svc))
     app.include_router(corpus_router)
     app.include_router(make_edit_router(svc))
     app.include_router(editors_router)

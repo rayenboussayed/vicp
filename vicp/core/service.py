@@ -391,6 +391,24 @@ class Service:
     def output_name(name: str, default_ext: str) -> str:
         return check_name(name if Path(name).suffix else f"{name}.{default_ext}")
 
+    # ------------------------------------------------------------------------------------------ documents
+    # Generic editor state (canvas board, color grade, ...): named JSON objects per session.
+    def save_document(self, session_id: str, name: str, body: dict[str, Any]) -> dict[str, Any]:
+        check_name(name)
+        self.store.save_document(session_id, name, body)
+        return {"name": name, "bytes": len(json.dumps(body, separators=(",", ":")))}
+
+    def get_document(self, session_id: str, name: str) -> dict[str, Any]:
+        return self.store.get_document(session_id, name)
+
+    def list_documents(self, session_id: str) -> list[str]:
+        return self.store.list_documents(session_id)
+
+    def delete_document(self, session_id: str, name: str) -> dict[str, Any]:
+        check_name(name)
+        self.store.delete_document(session_id, name)
+        return {"name": name, "deleted": True}
+
     # ------------------------------------------------------------------------------------------ timelines
     def save_timeline(self, session_id: str, name: str, tl: Timeline) -> dict[str, Any]:
         check_name(name)

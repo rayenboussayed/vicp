@@ -65,6 +65,9 @@ CREATE TABLE IF NOT EXISTS session_assets(
 CREATE TABLE IF NOT EXISTS timelines(
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, name TEXT NOT NULL,
     body TEXT NOT NULL, updated_at REAL NOT NULL, PRIMARY KEY(session_id, name));
+CREATE TABLE IF NOT EXISTS documents(
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, name TEXT NOT NULL,
+    body TEXT NOT NULL, updated_at REAL NOT NULL, PRIMARY KEY(session_id, name));
 CREATE TABLE IF NOT EXISTS jobs(
     id TEXT PRIMARY KEY, session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE, pool TEXT NOT NULL,
     kind TEXT NOT NULL, status TEXT NOT NULL, progress REAL NOT NULL, message TEXT NOT NULL,
@@ -354,6 +357,34 @@ class Store:
     def list_timelines(self, session_id: str) -> list[str]:
         rows = self._all("SELECT name FROM timelines WHERE session_id=? ORDER BY name", session_id)
         return [row["name"] for row in rows]
+
+    # documents -------------------------------------------------------------------------------------
+    # Generic small editor state (canvas boards, color grades, ...) as named JSON objects.
+    def save_document(self, session_id: str, name: str, body: dict[str, JsonValue]) -> None:
+        self.get_session(session_id)
+        self._run(
+            "INSERT INTO documents VALUES(?,?,?,?) ON CONFLICT(session_id,name) DO UPDATE SET "
+            "body=excluded.body, updated_at=excluded.updated_at",
+            session_id,
+            name,
+            _dump(body),
+            time.time(),
+        )
+        self.touch_session(session_id)
+
+    def get_document(self, session_id: str, name: str) -> dict[str, JsonValue]:
+        row = self._one("SELECT body FROM documents WHERE session_id=? AND name=?", session_id, name)
+        if row is None:
+            raise NotFoundError(f"document {name!r} not found in session {session_id}")
+        return cast("dict[str, JsonValue]", _load(row["body"]))
+
+    def list_documents(self, session_id: str) -> list[str]:
+        rows = self._all("SELECT name FROM documents WHERE session_id=? ORDER BY name", session_id)
+        return [row["name"] for row in rows]
+
+    def delete_document(self, session_id: str, name: str) -> None:
+        self._run("DELETE FROM documents WHERE session_id=? AND name=?", session_id, name)
+        self.touch_session(session_id)
 
     # jobs -----------------------------------------------------------------------------------------
     def create_job(self, session_id: str | None, pool: str, kind: str, params: dict[str, JsonValue]) -> Job:

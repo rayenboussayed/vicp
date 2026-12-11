@@ -21,7 +21,7 @@ replicated in Python (no TS/Rust vendored).
 | NLE export FCP7 XML (Premiere/DaVinci) via OpenTimelineIO | REAL (`nle` extra) | `vicp/core/export_nle.py`; MCP `nle_export` |
 | Screening editor (point lists duration/end, time-aware hit-test) | PARTIAL | `server/web/screening_editor.py` (no video playback/circle-region yet) |
 | Edit editor session persistence (trim/split/reorder/gain/enable round-trip) | REAL (additive) | `server/web/edit_editor.py` session endpoints + `PUT /api/sessions/{id}/timelines/{name}` |
-| Canvas/Color editors | PARTIAL | stateless demos; session seam exists for Edit/Screening (see Future) |
+| Canvas/Color editors | REAL | board/film and per-timeline grade persisted via session `documents` (`/api/canvas/{s}/...`, `/api/color/{s}/{tl}/grade`) |
 | Plugin manifest/loader (no code exec) | PARTIAL | `vicp/core/plugins/loader.py` (discovery only) |
 | Compound clips (nested timelines, window-clipped, cycle/size guards) | REAL | `CompoundSource`, `precompose.expand_compound`, expanded in `Service._render_timeline` |
 | Host-clock pinning, community sharing | NOT CLONED | Future suggestions below |
@@ -132,7 +132,7 @@ non-ASCII-safe token compare. `SQLite synchronous=NORMAL` under WAL
 ## Future suggestions (not implemented)
 
 1. Remove flat import shims in v0.5.0 (breaking) once downstream callers migrate.
-2. Session-scope Canvas/Color/Finish/Corpus editors like Edit (Service seam exists).
+2. Session-scope Finish/Corpus editors like Edit (Service seam exists).
 3. Backlot SSE live updates + replay scrubber UI (derived timeline exists).
 4. Wire pre-compose gate + self-review into every pipeline compose path.
 5. Vendor-specific provider payload flows (fal submit/poll, ElevenLabs TTS bodies).

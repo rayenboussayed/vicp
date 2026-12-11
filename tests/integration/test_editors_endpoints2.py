@@ -352,3 +352,54 @@ def test_backlot_page(client: TestClient) -> None:
     r = client.get("/ui/backlot")
     assert r.status_code == 200
     assert "Backlot board" in r.text
+
+
+def test_canvas_board_and_film_persist(client: TestClient, sync_svc: Service) -> None:
+    session = sync_svc.create_session("canvas")
+    base = f"/api/canvas/{session.id}"
+    assert client.get(f"{base}/board").json() == {"saved": False, "items": []}
+    saved = client.put(f"{base}/board", json={"items": [{"kind": "note"}, {"kind": "clip"}]}).json()
+    assert saved == {"saved": True, "item_count": 2, "kinds": ["clip", "note"]}
+    assert sync_svc.list_documents(session.id) == ["canvas.board"]
+    assert client.get(f"{base}/board").json() == {
+        "saved": True,
+        "items": [{"kind": "note"}, {"kind": "clip"}],
+        "item_count": 2,
+    }
+    assert client.get(f"{base}/film").json() == {"saved": False, "html": ""}
+    html = "<html><body><section></section></body></html>"
+    assert client.put(f"{base}/film", json={"html": html}).json()["saved"] is True
+    film = client.get(f"{base}/film").json()
+    assert film["saved"] is True and film["html"] == html and film["width"] > 0
+    assert client.get(f"{base}/film").status_code == 200
+    assert client.delete(f"{base}/board").json() == {"name": "canvas.board", "deleted": True}
+    assert client.get(f"{base}/board").json() == {"saved": False, "items": []}
+
+
+def test_color_grade_persists(client: TestClient, sync_svc: Service, tmp_path: Path) -> None:
+    session = sync_svc.create_session("color")
+    base = f"/api/color/{session.id}/main"
+    assert client.get(f"{base}/grade").json() == {
+        "saved": False,
+        "lut_path": None,
+        "brightness": 1.0,
+        "contrast": 1.0,
+    }
+    grade = {"lut_path": str(_cube(tmp_path)), "brightness": 1.1, "contrast": 0.9}
+    assert client.put(f"{base}/grade", json=grade).json() == {
+        "saved": True,
+        "lut_size": 2,
+        "brightness": 1.1,
+        "contrast": 0.9,
+    }
+    loaded = client.get(f"{base}/grade").json()
+    assert loaded["saved"] is True and loaded["lut_size"] == 2 and loaded["lut_path"] == grade["lut_path"]
+    assert client.put(f"{base}/grade", json={"lut_path": str(tmp_path / "nope.cube")}).status_code == 404
+    # Identity grade (no LUT) persists too, and over-long timeline names are rejected.
+    assert client.put(f"{base}/grade", json={"brightness": 1.2}).json()["lut_size"] is None
+    assert client.get(f"{base}/grade").json()["brightness"] == 1.2
+    long_name = "x" * 200
+    assert client.put(f"/api/color/{session.id}/{long_name}/grade", json={}).status_code == 400
+    assert client.delete(f"/api/color/{session.id}/{long_name}/grade").status_code == 400
+    assert client.delete(f"{base}/grade").json()["deleted"] is True
+    assert client.get(f"{base}/grade").json()["saved"] is False
