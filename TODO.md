@@ -37,9 +37,9 @@ Status markers: [x] done, [ ] pending, [~] partial.
 - [x] Manim — MathSource layer + Service.math_render + MCP math_render via matplotlib mathtext (partial: math expressions only)
 - [x] librosa — audio_analysis module (tempo/beats/onsets/chroma/mel/MFCC/pitch/spectral/HPSS/segmentation) + Service.audio_analyze + MCP audio_analyze
 - [x] pixelfx — procedural pixel-art effects (fire/rain/snow/sparkles/explosion) as PixelFxSource + render_effect
-- [ ] video-shotcraft (https://github.com/Vincentwei1021/video-shotcraft) — investigate deeply.
-- [ ] mcp-for-blender (https://github.com/ahujasid/mcp-for-blender) — investigate deeply (Blender MCP integration; vicp already has bpy extra).
-- [ ] react-three-rapier (https://github.com/pmndrs/react-three-rapier) — investigate deeply (3D physics; may map to Blender 3D scenes).
+- [x] video-shotcraft — investigated: AI skill with 150+ shot recipe cards (Remotion-focused). Vicp already has 9 graphics templates; recipe-card library deferred as content.
+- [x] mcp-for-blender — investigated: live socket/code-exec MCP requiring a running Blender; vicp renders headless via bpy. Interactive socket helpers deferred (out of headless scope).
+- [x] react-three-rapier — investigated: web-only 3D physics for React Three Fiber; not applicable to Python headless render. Deferred.
 
 ## Process requirements
 
