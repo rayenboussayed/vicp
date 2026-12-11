@@ -252,3 +252,108 @@ def openai_adapter(
         cost_usd=cost_usd,
         env=env,
     )
+
+
+def fal_submit_payload(
+    prompt: str,
+    *,
+    image_url: str | None = None,
+    duration: int = 5,
+    aspect_ratio: str = "16:9",
+    seed: int | None = None,
+    negative_prompt: str | None = None,
+) -> dict[str, Any]:
+    """Build the JSON body for a fal queue submission (Kling-style video gen)."""
+    if not prompt or not prompt.strip():
+        raise ValueError("prompt must be non-empty")
+    if duration < 1:
+        raise ValueError("duration must be >= 1")
+    body: dict[str, Any] = {
+        "prompt": prompt,
+        "duration": duration,
+        "aspect_ratio": aspect_ratio,
+    }
+    if image_url is not None:
+        body["image_url"] = image_url
+    if seed is not None:
+        body["seed"] = seed
+    if negative_prompt is not None:
+        body["negative_prompt"] = negative_prompt
+    return body
+
+
+def fal_submit_path(model: str = "fal-ai/kling-video") -> str:
+    """Queue submission endpoint path for ``model``."""
+    return model.strip().strip("/")
+
+
+def fal_status_path(request_id: str) -> str:
+    """Status-polling endpoint path for a fal request id."""
+    if not request_id or not request_id.strip():
+        raise ValueError("request_id must be non-empty")
+    return f"requests/{request_id.strip()}/status"
+
+
+def fal_result_path(request_id: str) -> str:
+    """Result-fetch endpoint path for a completed fal request."""
+    if not request_id or not request_id.strip():
+        raise ValueError("request_id must be non-empty")
+    return f"requests/{request_id.strip()}"
+
+
+def fal_submit(
+    adapter: HttpProviderAdapter,
+    prompt: str,
+    *,
+    model: str = "fal-ai/kling-video",
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Submit a job to the fal queue and return the parsed response (incl. request_id)."""
+    return adapter.request_json("POST", fal_submit_path(model), fal_submit_payload(prompt, **kwargs))
+
+
+def fal_poll(adapter: HttpProviderAdapter, request_id: str) -> dict[str, Any]:
+    """Poll a fal request's status."""
+    return adapter.request_json("GET", fal_status_path(request_id))
+
+
+def fal_result(adapter: HttpProviderAdapter, request_id: str) -> dict[str, Any]:
+    """Fetch the completed result for a fal request."""
+    return adapter.request_json("GET", fal_result_path(request_id))
+
+
+def elevenlabs_tts_path(voice_id: str) -> str:
+    """Text-to-speech endpoint path for ``voice_id``."""
+    if not voice_id or not voice_id.strip():
+        raise ValueError("voice_id must be non-empty")
+    return f"v1/text-to-speech/{voice_id.strip()}"
+
+
+def elevenlabs_tts_payload(
+    text: str,
+    *,
+    model_id: str = "eleven_multilingual_v2",
+    stability: float = 0.5,
+    similarity_boost: float = 0.75,
+    style: float = 0.0,
+    use_speaker_boost: bool = True,
+) -> dict[str, Any]:
+    """Build the JSON body for an ElevenLabs text-to-speech request."""
+    if not text or not text.strip():
+        raise ValueError("text must be non-empty")
+    if not 0.0 <= stability <= 1.0:
+        raise ValueError("stability must be in [0, 1]")
+    if not 0.0 <= similarity_boost <= 1.0:
+        raise ValueError("similarity_boost must be in [0, 1]")
+    if not 0.0 <= style <= 1.0:
+        raise ValueError("style must be in [0, 1]")
+    return {
+        "text": text,
+        "model_id": model_id,
+        "voice_settings": {
+            "stability": stability,
+            "similarity_boost": similarity_boost,
+            "style": style,
+            "use_speaker_boost": use_speaker_boost,
+        },
+    }

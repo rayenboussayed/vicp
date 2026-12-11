@@ -18,7 +18,16 @@ from vicp.core.providers import (
     ProviderSpec,
     ProviderUnavailableError,
     elevenlabs_adapter,
+    elevenlabs_tts_path,
+    elevenlabs_tts_payload,
     fal_adapter,
+    fal_poll,
+    fal_result,
+    fal_result_path,
+    fal_status_path,
+    fal_submit,
+    fal_submit_path,
+    fal_submit_payload,
     find_fallback,
     get_available,
     normalize_context,
@@ -472,3 +481,77 @@ def test_truncated_response_releases_budget_and_converts_error(
     with pytest.raises(ProviderUnavailableError):
         adapter.request_json("GET", "/ok")
     assert budget.reserved_usd == 0.0
+
+
+# ---------------------------------------------------------------------------
+# Vendor-specific payload flows (fal submit/poll, ElevenLabs TTS bodies)
+# ---------------------------------------------------------------------------
+
+
+def test_fal_submit_payload_defaults() -> None:
+    body = fal_submit_payload("a cat")
+    assert body == {"prompt": "a cat", "duration": 5, "aspect_ratio": "16:9"}
+
+
+def test_fal_submit_payload_optional_fields() -> None:
+    body = fal_submit_payload(
+        "a cat",
+        image_url="https://x/img.png",
+        duration=10,
+        aspect_ratio="9:16",
+        seed=42,
+        negative_prompt="blur",
+    )
+    assert body["image_url"] == "https://x/img.png"
+    assert body["seed"] == 42
+    assert body["negative_prompt"] == "blur"
+
+
+def test_fal_submit_payload_validates() -> None:
+    with pytest.raises(ValueError, match="non-empty"):
+        fal_submit_payload("   ")
+    with pytest.raises(ValueError, match=">= 1"):
+        fal_submit_payload("a cat", duration=0)
+
+
+def test_fal_submit_path_and_poll_paths() -> None:
+    assert fal_submit_path() == "fal-ai/kling-video"
+    assert fal_submit_path("  fal-ai/flux/schnell  ") == "fal-ai/flux/schnell"
+    assert fal_status_path("abc") == "requests/abc/status"
+    assert fal_result_path("abc") == "requests/abc"
+    with pytest.raises(ValueError, match="non-empty"):
+        fal_status_path("  ")
+    with pytest.raises(ValueError, match="non-empty"):
+        fal_result_path("")
+
+
+def test_fal_submit_flow_uses_adapter(local_server: tuple[str, dict[str, Any]]) -> None:
+    base_url, state = local_server
+    adapter = fal_adapter(env={"FAL_KEY": FAKE_KEY}, base_url=base_url)
+    resp = fal_submit(adapter, "a cat", model="fal-ai/kling-video", duration=3)
+    assert resp == {"ok": True}
+    assert state["body"][0] and "a cat" in state["body"][0]
+    # poll + result
+    assert fal_poll(adapter, "req-1") == {"ok": True}
+    assert fal_result(adapter, "req-1") == {"ok": True}
+
+
+def test_elevenlabs_tts_path_and_payload() -> None:
+    assert elevenlabs_tts_path("voice-1") == "v1/text-to-speech/voice-1"
+    with pytest.raises(ValueError, match="non-empty"):
+        elevenlabs_tts_path("  ")
+    body = elevenlabs_tts_payload("hello", stability=0.3, similarity_boost=0.8, style=0.1, use_speaker_boost=False)
+    assert body["text"] == "hello"
+    assert body["model_id"] == "eleven_multilingual_v2"
+    assert body["voice_settings"]["use_speaker_boost"] is False
+
+
+def test_elevenlabs_tts_payload_validates() -> None:
+    with pytest.raises(ValueError, match="non-empty"):
+        elevenlabs_tts_payload("   ")
+    with pytest.raises(ValueError, match=r"\[0, 1\]"):
+        elevenlabs_tts_payload("hi", stability=1.5)
+    with pytest.raises(ValueError, match=r"\[0, 1\]"):
+        elevenlabs_tts_payload("hi", similarity_boost=-0.1)
+    with pytest.raises(ValueError, match=r"\[0, 1\]"):
+        elevenlabs_tts_payload("hi", style=2.0)
