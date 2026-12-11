@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from vicp.core.delivery_promise import PROMISES, DeliveryPromise, PromiseType, classify_promise
-from vicp.core.precompose import GateResult, expand_compound, precompose_gate
+from vicp.core.precompose import GateResult, expand_compound, motion_ratio, precompose_gate
 from vicp.core.qc.probe import inspect_media
 from vicp.core.qc.slideshow import slideshow_risk_score
 from vicp.core.reference.analysis import ReferenceAnalysis, analyze_reference, propose_concepts
@@ -408,3 +408,25 @@ def test_expand_compound_errors() -> None:
 
     with pytest.raises(ValueError, match="deeper than"):
         expand_compound(_timeline(320, 180, [_compound("c", "n0", 0, 30)]), chain, max_depth=2)
+
+
+def test_motion_ratio_counts_moving_layer_frames() -> None:
+    assert motion_ratio(_timeline(320, 180, [], duration=10)) == 0.0  # nothing to move
+    assert motion_ratio(_timeline(320, 180, [_text("a", 0, 10)])) == 0.0  # static text
+    keyed = _timeline(
+        320,
+        180,
+        [
+            {
+                "id": "k",
+                "start_f": 0,
+                "end_f": 10,
+                "source": {"kind": "text", "text": "k"},
+                "keyframes": [{"f": 5, "x": 0.2}],
+            }
+        ],
+    )
+    assert motion_ratio(keyed) == 1.0
+    video = {"id": "v", "start_f": 0, "end_f": 30, "source": {"kind": "video", "asset": "x.mp4"}}
+    mixed = _timeline(320, 180, [_text("a", 0, 10), video], duration=30)
+    assert motion_ratio(mixed) == pytest.approx(30 / 40)  # weighted by layer duration

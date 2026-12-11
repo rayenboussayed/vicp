@@ -357,6 +357,42 @@ def _timeline_asset_map(cp: Checkpoint, tl: Timeline) -> tuple[dict[str, str], l
     return mapping, missing
 
 
+def _precompose_check(cp: Checkpoint, tl: Timeline) -> list[str]:
+    """Evaluate the delivery-promise gate; pipelines opt in with ``promise_type``.
+
+    Stores the outcome in ``cp.data['precompose']`` and returns the blockers
+    (empty when the gate passes or no promise is declared).
+    """
+    promise_type = _str_or_none(cp.data.get("promise_type"))
+    if promise_type is None:
+        return []
+    from vicp.core.delivery_promise import PROMISES, PromiseType
+    from vicp.core.precompose import motion_ratio, precompose_gate
+
+    try:
+        promise = PROMISES[PromiseType(promise_type)]
+    except (KeyError, ValueError):
+        blockers = [f"unknown promise_type: {promise_type!r}"]
+        cp.data["precompose"] = {"promise_type": promise_type, "ok": False, "blockers": blockers, "warnings": []}
+        return blockers
+    risk = cp.data.get("slideshow_risk")
+    gate = precompose_gate(
+        promise=promise,
+        motion_ratio=motion_ratio(tl),
+        has_source=any(layer.source.kind in {"image", "video"} for layer in tl.layers),
+        has_avatar=bool(cp.data.get("has_avatar")),
+        has_screen=bool(cp.data.get("has_screen")),
+        slideshow_risk=risk if isinstance(risk, dict) else None,
+    )
+    cp.data["precompose"] = {
+        "promise_type": promise_type,
+        "ok": gate.ok,
+        "blockers": gate.blockers,
+        "warnings": gate.warnings,
+    }
+    return gate.blockers
+
+
 def _render_compose(cp: Checkpoint, output_name: str) -> StageResult:
     """Render cp.data['timeline'] for real, then run real QC; never claim unrun success."""
     raw = cp.data.get("timeline")
@@ -379,6 +415,10 @@ def _render_compose(cp: Checkpoint, output_name: str) -> StageResult:
     ffprobe_bin = _str_or_none(cp.data.get("ffprobe")) or shutil.which("ffprobe")
     if ff is None or ffprobe_bin is None:
         return _blocked("compose", cp, "ffmpeg/ffprobe not found")
+    blockers = _precompose_check(cp, tl)
+    if blockers:
+        cp.data["compose"] = {"ok": False, "blockers": blockers}
+        return _blocked("compose", cp, "pre-compose gate: " + "; ".join(blockers))
     out = Path(project_dir) / "renders" / output_name
     out.parent.mkdir(parents=True, exist_ok=True)
 

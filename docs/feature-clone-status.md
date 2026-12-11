@@ -37,7 +37,7 @@ replicated in Python (no TS/Rust vendored).
 | Real key-gated HTTP provider adapters (fal/ElevenLabs/OpenAI generic client, budget reserve/reconcile) | PARTIAL | `vicp/core/providers/http_adapters.py` (generic client; vendor payload flows per-provider) |
 | Stock corpus: NASA/Wikimedia real fetch; CLIP embeddings when `clip` extra present, keyword fallback otherwise | REAL/PARTIAL | `corpus/search.py`, `stock_fetch.py` (SSRF-pinned) |
 | Backlot board derivation (stages/decisions/costs/events/storyboard/film counts + approve) | REAL | `server/web/backlot.py` (SSE live stream + replay scrubber, polling fallback) |
-| Pre-compose gate / slideshow risk / self-review modules | REAL (standalone) | `precompose.py`, `qc/`, `self_review.py` (not yet wired into every compose path) |
+| Pre-compose gate / slideshow risk / self-review | REAL | `_render_compose`: self-review always, promise gate when the checkpoint declares `promise_type` (`precompose.py`, `qc/`, `self_review.py`) |
 | 60+ provider integrations, Remotion/HyperFrames runtimes | NOT CLONED | Python-only mandate: compositor is the runtime; providers are descriptors + generic HTTP |
 
 ## fframes (MIT, Rust/SVG) → Python contract replication
@@ -135,7 +135,6 @@ non-ASCII-safe token compare. `SQLite synchronous=NORMAL` under WAL
 
 1. Remove flat import shims in v0.5.0 (breaking) once downstream callers migrate.
 2. Session-scope Finish/Corpus editors like Edit (Service seam exists).
-4. Wire pre-compose gate + self-review into every pipeline compose path.
 5. Vendor-specific provider payload flows (fal submit/poll, ElevenLabs TTS bodies).
 6. Audio-visualization source kind.
 7. OTIO `.drt` (binary Resolve) - no library/format support exists; FCP7 XML covers Resolve import.

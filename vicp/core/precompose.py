@@ -50,6 +50,27 @@ def precompose_gate(
     return GateResult(ok=not blockers, blockers=blockers, warnings=warnings)
 
 
+_MOVING_SOURCES = frozenset({"video", "particles", "lottie"})
+
+
+def motion_ratio(tl: Timeline) -> float:
+    """Fraction of layer-frames that carry motion (for the delivery-promise gate).
+
+    A layer counts as moving when its source animates by nature (video,
+    particles, lottie) or when it declares keyframes, enter/exit motion or an
+    idle. Static images, text and shapes count as still.
+    """
+    total = sum(layer.end_f - layer.start_f for layer in tl.layers)
+    if total <= 0:
+        return 0.0
+    moving = sum(
+        layer.end_f - layer.start_f
+        for layer in tl.layers
+        if layer.source.kind in _MOVING_SOURCES or layer.keyframes or layer.enter or layer.exit or layer.idle
+    )
+    return moving / total
+
+
 def expand_compound(tl: Timeline, lookup: Callable[[str], Timeline], *, max_depth: int = 4) -> Timeline:
     """Inline every compound layer in ``tl`` (OpenFilm compound clips), recursively and bounded.
 

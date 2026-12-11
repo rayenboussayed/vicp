@@ -488,6 +488,44 @@ def test_compose_blocked_paths(tmp_path: Path) -> None:
     assert not missing_asset.ok and "missing on disk" in missing_asset.message
 
 
+def test_precompose_gate_blocks_warns_and_ignores_unknowns() -> None:
+    from vicp.core.pipelines.handlers import _precompose_check
+
+    static = Timeline.model_validate(_tiny_timeline())
+    assert _precompose_check(_cp("compose"), static) == []  # no promise declared: no gate
+    blocked_cp = _cp("compose", promise_type="motion_led")
+    assert _precompose_check(blocked_cp, static) == blocked_cp.data["precompose"]["blockers"]
+    assert blocked_cp.data["precompose"]["ok"] is False
+    unknown = _cp("compose", promise_type="not-a-promise")
+    assert _precompose_check(unknown, static) == ["unknown promise_type: 'not-a-promise'"]
+    assert unknown.data["precompose"]["ok"] is False
+
+    raw = _tiny_timeline()
+    raw["layers"][0]["keyframes"] = [{"f": 0, "x": 0.2}, {"f": 10, "x": 0.8}]
+    passing = _cp(
+        "compose",
+        promise_type="source_led",
+        slideshow_risk={"repetition": 1.0, "weak_motion": 1.0, "decorative_visuals": 1.0},
+    )
+    assert _precompose_check(passing, Timeline.model_validate(raw)) == []
+    assert passing.data["precompose"]["ok"] is True and passing.data["precompose"]["warnings"]
+
+
+def test_compose_blocked_by_precompose_gate(tmp_path: Path) -> None:
+    png = _write_png(tmp_path / "assets" / "asset_0.png")
+    cp = _cp(
+        "compose",
+        project_dir=str(tmp_path),
+        timeline=_tiny_timeline(),
+        assets=[{"path": str(png)}],
+        promise_type="motion_led",  # a static image timeline cannot satisfy a motion-led promise
+    )
+    res = compose_handler(cp)
+    assert not res.ok and "pre-compose gate" in res.message
+    assert cp.data["compose"]["blockers"]
+    assert not (tmp_path / "renders" / "final.mp4").exists()  # blocked before rendering
+
+
 def test_compose_blocked_when_ffmpeg_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(handlers.shutil, "which", lambda _name: None)
     cp = _cp("compose", project_dir=str(tmp_path), timeline=_gradient_timeline())
