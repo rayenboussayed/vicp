@@ -26,6 +26,7 @@ from PIL import Image
 
 from . import __version__, fonts, graphics, sandbox
 from .assets import KINDS, AssetStore, check_name
+from .batch import BATCH_CACHE_DOC, BatchRecipe, plan_batch
 from .cache import bind_store, cached, unbind_store
 from .cache import stats as cache_stats
 from .catalog import asset_refs, check_timeline, font_refs
@@ -38,7 +39,7 @@ from .film.parser import parse_film
 from .film.writer import timeline_to_film
 from .jobs import JobContext, JobManager, ModelCache
 from .log import traced
-from .media import audio, captions, ffmpeg, qc, render
+from .media import audio, captions, ffmpeg, ffmpeg_tools, qc, render
 from .media.compositor import Compositor
 from .media.text import RAQM
 from .precompose import expand_compound
@@ -433,6 +434,79 @@ class Service:
         updated = tl.model_copy(update={"layers": [*tl.layers, *layers], "duration_f": max(tl.duration_f, spec.end_f)})
         saved = self.save_timeline(session_id, name, updated)
         return {"template": spec.template, "layer_ids": [layer.id for layer in layers], **saved}
+
+    # ------------------------------------------------------------------------------------------ batch
+    def _batch_cache(self, session_id: str) -> dict[str, str]:
+        """The session's item cache: ``cache_key -> output asset name``."""
+        try:
+            stored = self.store.get_document(session_id, BATCH_CACHE_DOC)
+        except NotFoundError:
+            return {}
+        entries = stored.get("entries")
+        if not isinstance(entries, dict):
+            return {}
+        return {str(key): str(value) for key, value in entries.items()}
+
+    def batch_process(
+        self,
+        session_id: str,
+        recipe: BatchRecipe,
+        output: str = "batch-report.json",
+        *,
+        dry_run: bool = False,
+        force: bool = False,
+    ) -> Job | dict[str, Any]:
+        """Apply ``recipe`` to every matching session asset; a dry run returns the plan instead of a job.
+
+        Each item runs the steps in order (output feeding the next), saves the final
+        file as a session asset and records it in the cache so re-runs skip it.
+        Per-item failures are reported in the report asset, never abort the batch.
+        """
+        assets = [(asset.name, asset.sha256) for asset in self.store.list_assets(session_id)]
+        known = {name for name, _ in assets}
+        cache = self._batch_cache(session_id)
+        plan = plan_batch(assets, recipe, cache, known=known, force=force)
+        if not plan["items"]:
+            raise ValueError(f"no session assets match {recipe.glob!r}")
+        if dry_run:
+            return plan
+
+        def make(ctx: JobContext, report: Path) -> dict[str, JsonValue]:
+            results: list[dict[str, JsonValue]] = []
+            work = self.settings.work_dir / ctx.job_id
+            total = len(plan["items"])
+            try:
+                for index, item in enumerate(plan["items"], start=1):
+                    if item["status"] == "cached":
+                        results.append({"asset": item["asset"], "status": "cached", "output": item["cached_as"]})
+                    else:
+                        try:
+                            current = self.resolve(session_id, item["asset"])
+                            for step_index, step in enumerate(recipe.steps):
+                                target = work / f"{item['key']}-{step_index}{Path(item['asset']).suffix or '.mp4'}"
+                                target.parent.mkdir(parents=True, exist_ok=True)
+                                getattr(ffmpeg_tools, step.tool)(input_path=current, output_path=target, **step.args)
+                                current = target
+                            saved = self.save_output(
+                                session_id, item["output"], current, {"source": "batch", "recipe": plan["recipe"]}
+                            )
+                            cache[item["key"]] = saved.name
+                            entries: dict[str, JsonValue] = dict(cache.items())
+                            self.store.save_document(session_id, BATCH_CACHE_DOC, {"entries": entries})
+                            results.append({"asset": item["asset"], "status": "done", "output": saved.name})
+                        except Exception as exc:  # one bad item must not lose the rest of the batch
+                            results.append(
+                                {"asset": item["asset"], "status": "error", "error": f"{type(exc).__name__}: {exc}"}
+                            )
+                    ctx.progress(index / total, f"batch {index}/{total}")
+                report.write_text(json.dumps({"recipe": plan["recipe"], "items": results}, indent=2), encoding="utf-8")
+                done = sum(item["status"] == "done" for item in results)
+                cached = sum(item["status"] == "cached" for item in results)
+                return {"items": len(results), "done": done, "cached": cached, "errors": len(results) - done - cached}
+            finally:
+                shutil.rmtree(work, ignore_errors=True)
+
+        return self._job_to_asset(PoolName.RENDER, "batch", session_id, output, {"recipe": plan["recipe"]}, make)
 
     def _render_timeline(self, session_id: str, name: str) -> Timeline:
         """The timeline with compound layers inlined (nested timelines resolved in this session)."""

@@ -21,6 +21,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, Field
 
 from ..core import __version__
+from ..core.batch import BatchRecipe
 from ..core.catalog import STYLE_GUIDE, catalog
 from ..core.contract import build_contract
 from ..core.db import FINISHED, Function, Job, Session, SessionAsset
@@ -1339,6 +1340,26 @@ def build_server(svc: Service) -> MCPServer:
     ) -> dict[str, Any]:
         """Cut a multicam edit from [start_s, end_s, camera] rows (times in the shared timeline)."""
         return _jsonable(await asyncio.to_thread(svc.multicam_cut, session_id, cameras, offsets, switch_list, output))  # type: ignore[no-any-return]
+
+    @tool
+    async def batch_process(
+        session_id: SessionId,
+        recipe: BatchRecipe,
+        ctx: Context,
+        output: str = "batch-report.json",
+        dry_run: bool = False,
+        force: bool = False,
+        wait_s: WaitS = 60,
+    ) -> dict[str, Any]:
+        """Apply a recipe (glob + ordered ffmpeg steps) to every matching session asset, each step's output
+        feeding the next. A content-hash cache skips unchanged inputs; dry_run returns the plan; force ignores
+        the cache. Returns the plan or the finished job, and saves a JSON report asset."""
+        # Submit on the event loop (the job manager needs a running loop); the work itself runs in the job.
+        result = svc.batch_process(session_id, recipe, output, dry_run=dry_run, force=force)
+        if isinstance(result, dict):
+            return {"dry_run": True, **result}
+        job = await follow(result, wait_s, ctx)
+        return {"job": job.model_dump(mode="json")}
 
     @mcp.prompt()
     def explainer_video(topic: str, length_s: int = 45, aspect: Literal["16:9", "9:16"] = "9:16") -> str:

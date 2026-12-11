@@ -107,7 +107,7 @@ captions already real). New in this round: shared safety helpers
 | color HDR→SDR tone mapping, legal-range clamp/measure, typed primary grade + LUT | REAL `tone_map`, `legalize`, `measure_levels`, `apply_grade` |
 | graphics templates + brand colors | REAL | `core/graphics.py` (title, lower-third, chapter, progress, countdown, bug, sticker, hook, meme as editable layers); MCP `graphics_template` |
 | doctor, tool contract, review report | REAL | `doctor`, `contract` (schemas of every MCP tool via `core/contract.py`), `review_report` |
-| batch folder processing (recipe, hash cache, watch) | NOT YET | last ffmpeg-skill gap |
+| batch processing (recipe of ffmpeg steps, content-hash cache, dry-run, force) | REAL | `core/batch.py` + `Service.batch_process` + MCP `batch_process`; recurring/watch runs use the automation server |
 
 ## Packaging
 

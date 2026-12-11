@@ -18,6 +18,7 @@ from vicp.media.text import find_font
 
 from tests.conftest import b64
 from vicp import service as service_mod
+from vicp.core.batch import BATCH_CACHE_DOC, BatchRecipe
 from vicp.core.graphics import GraphicsSpec
 from vicp.db import FINISHED, Job, JobStatus, NotFoundError
 from vicp.sandbox import SourceError
@@ -220,6 +221,38 @@ async def test_graphics_template_adds_layers(svc: Service) -> None:
     assert {"lower-third-bar", "lower-third-name"} <= {layer.id for layer in svc.get_timeline(s.id, "main").layers}
     again = svc.graphics_add(s.id, "main", GraphicsSpec(template="lower-third", start_f=0, end_f=15, name="Ada"))
     assert again["layer_ids"] == ["lower-third-bar-2", "lower-third-name-2"]
+
+
+async def test_batch_process_cache_force_and_errors(svc: Service, media: dict[str, Path]) -> None:
+    s = svc.create_session("batch")
+    svc.import_asset(s.id, "clip.mp4", data_base64=b64(media["clip"]))
+    cut_recipe = BatchRecipe.model_validate(
+        {"glob": "*.mp4", "steps": [{"tool": "cut_ranges", "args": {"ranges": [[0.0, 0.2]]}}]}
+    )
+    plan = svc.batch_process(s.id, cut_recipe, dry_run=True)
+    assert isinstance(plan, dict) and plan["pending"] == 1 and plan["items"][0]["output"] == "clip_batch.mp4"
+    job = svc.batch_process(s.id, cut_recipe, "report.json")
+    assert isinstance(job, Job)
+    finished = await done(svc, job)
+    assert finished.status is JobStatus.DONE and finished.result["done"] == 1 and finished.result["errors"] == 0
+    assert "clip_batch.mp4" in {asset.name for asset in svc.store.list_assets(s.id)}
+    again = svc.batch_process(s.id, cut_recipe, "report2.json")
+    assert isinstance(again, Job)
+    cached = await done(svc, again)
+    assert cached.result["cached"] == 1 and cached.result["done"] == 0
+    forced = svc.batch_process(s.id, cut_recipe, "report3.json", force=True)
+    assert isinstance(forced, Job)
+    assert (await done(svc, forced)).result["done"] == 1
+    bad_recipe = BatchRecipe.model_validate(
+        {"glob": "*.mp4", "steps": [{"tool": "cut_ranges", "args": {"ranges": [[5.0, 1.0]]}}]}
+    )
+    bad = svc.batch_process(s.id, bad_recipe, "bad.json", force=True)
+    assert isinstance(bad, Job)
+    assert (await done(svc, bad)).result["errors"] == 1  # one bad item is reported, not raised
+    svc.save_document(s.id, BATCH_CACHE_DOC, {"entries": "not-a-map"})
+    assert svc.batch_process(s.id, cut_recipe, dry_run=True)["pending"] == 1  # corrupt cache is ignored
+    with pytest.raises(ValueError, match="no session assets match"):
+        svc.batch_process(s.id, cut_recipe.model_copy(update={"glob": "*.wav"}))
 
 
 async def test_render_sfx_effects_and_captions_jobs(svc: Service, media: dict[str, Path]) -> None:
