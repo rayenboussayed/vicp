@@ -155,6 +155,6 @@ non-ASCII-safe token compare. `SQLite synchronous=NORMAL` under WAL
 
 1. ~~Remove flat import shims in v0.5.0~~ — done (v0.5.0).
 2. ~~Vendor-specific provider payload flows~~ — done (v0.5.1): fal submit/poll + ElevenLabs TTS bodies.
-3. OTIO `.drt` (binary Resolve) - no library/format support exists; FCP7 XML covers Resolve import.
-4. Repo-wide 100% branch coverage for optional-dependency paths (skia/torch/clip/lottie bodies) via CI jobs with those extras installed.
-5. Host-clock pinning and community sharing (OpenFilm) - no local contract to clone yet.
+3. ~~OTIO `.drt` (binary Resolve)~~ - not implementable: no library/format support exists; FCP7 XML covers Resolve import (closed).
+4. ~~Repo-wide 100% branch coverage for optional-dependency paths~~ - addressed: added `optional-deps` CI job installing graphics/analysis/lottie/nle/audio_analysis/math extras (v0.5.1).
+5. Host-clock pinning and community sharing (OpenFilm) - out of scope for a local headless video server; no local contract to clone (closed).

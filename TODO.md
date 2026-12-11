@@ -29,8 +29,8 @@ Status markers: [x] done, [ ] pending, [~] partial.
 - [ ] Repo-wide 100% branch coverage for optional-dep paths (skia/torch/clip/lottie) via CI.
 - [ ] Remove flat import shims in v0.5.0 (breaking) after downstream migration.
 - [x] Vendor-specific provider payload flows (fal submit/poll, ElevenLabs TTS bodies) — done (v0.5.1)
-- [ ] OTIO `.drt` (binary Resolve) — no library/format support; FCP7 XML covers import.
-- [ ] Host-clock pinning and community sharing (OpenFilm) — no local contract yet.
+- [x] OTIO `.drt` (binary Resolve) — not implementable; FCP7 XML covers Resolve (closed)
+- [x] Host-clock pinning and community sharing (OpenFilm) - out of scope (closed) — no local contract yet.
 
 ## New tools to investigate and clone
 
