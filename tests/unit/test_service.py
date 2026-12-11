@@ -178,6 +178,39 @@ def test_lint_rules() -> None:
     assert lint_timeline(tall) == []
 
 
+async def test_compound_timeline_renders_expanded(svc: Service) -> None:
+    s = svc.create_session("compound")
+    inner = Timeline.model_validate(
+        {
+            "width": 64,
+            "height": 36,
+            "duration_f": 15,
+            "layers": [{"id": "red", "start_f": 0, "end_f": 15, "source": {"kind": "color", "color": "#ff0000"}}],
+        }
+    )
+    outer = Timeline.model_validate(
+        {
+            "width": 64,
+            "height": 36,
+            "duration_f": 20,
+            "layers": [{"id": "c", "start_f": 5, "end_f": 20, "source": {"kind": "compound", "timeline": "inner"}}],
+        }
+    )
+    svc.save_timeline(s.id, "inner", inner)
+    svc.save_timeline(s.id, "main", outer)
+    img = Image.open(io.BytesIO(svc.preview_frame(s.id, "main", 6, None))).convert("RGB")
+    assert img.getpixel((32, 18)) == (255, 0, 0)  # inner color, offset by the compound layer's start
+    dangling = Timeline.model_validate(
+        {
+            **outer.model_dump(),
+            "layers": [{**outer.layers[0].model_dump(), "source": {"kind": "compound", "timeline": "nope"}}],
+        }
+    )
+    svc.save_timeline(s.id, "dangling", dangling)
+    with pytest.raises(NotFoundError, match="nope"):
+        svc.preview_frame(s.id, "dangling", 0, None)
+
+
 async def test_render_sfx_effects_and_captions_jobs(svc: Service, media: dict[str, Path]) -> None:
     s = svc.create_session("jobs")
     svc.import_asset(s.id, "tone.wav", data_base64=b64(media["tone"]))

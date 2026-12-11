@@ -1,13 +1,18 @@
-"""Pre-compose validation gate (OpenMontage): blocks render if delivery promise violated,
-slideshow risk critical, or renderer family missing.
+"""Pre-compose preparation and validation (OpenMontage/OpenFilm).
+
+``precompose_gate`` blocks a render if the delivery promise is violated,
+slideshow risk is critical, or the renderer family is missing.
+``expand_compound`` inlines nested (compound) timelines before that gate.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from vicp.core.delivery_promise import DeliveryPromise, validate_promise
 from vicp.core.qc import slideshow_risk_score
+from vicp.core.schemas import CompoundSource, Layer, Timeline
 
 
 @dataclass
@@ -43,3 +48,55 @@ def precompose_gate(
     if not renderer_available:
         blockers.append("renderer family missing")
     return GateResult(ok=not blockers, blockers=blockers, warnings=warnings)
+
+
+def expand_compound(tl: Timeline, lookup: Callable[[str], Timeline], *, max_depth: int = 4) -> Timeline:
+    """Inline every compound layer in ``tl`` (OpenFilm compound clips), recursively and bounded.
+
+    ``lookup`` resolves a timeline name (the Service supplies the session's
+    stored timelines). Raises ValueError for a missing nested timeline, a
+    frame-size mismatch, a cycle, or nesting deeper than ``max_depth``.
+    """
+    expanded = _expand(tl, lookup, depth=0, max_depth=max_depth, chain=())
+    return expanded.model_copy(update={"duration_f": max(tl.duration_f, expanded.duration_f)})
+
+
+def _expand(
+    tl: Timeline, lookup: Callable[[str], Timeline], *, depth: int, max_depth: int, chain: tuple[str, ...]
+) -> Timeline:
+    if depth > max_depth:
+        raise ValueError(f"compound nesting deeper than {max_depth} levels (cycle?): {' -> '.join(chain)}")
+    layers: list[Layer] = []
+    for layer in tl.layers:
+        source = layer.source
+        if not isinstance(source, CompoundSource):
+            layers.append(layer)
+            continue
+        name = source.timeline
+        if name in chain:
+            raise ValueError(f"compound cycle: {' -> '.join((*chain, name))}")
+        nested = lookup(name)
+        if (nested.width, nested.height) != (tl.width, tl.height):
+            raise ValueError(
+                f"compound timeline {name!r} is {nested.width}x{nested.height}; "
+                f"the outer timeline is {tl.width}x{tl.height} (sizes must match)"
+            )
+        inner = _expand(nested, lookup, depth=depth + 1, max_depth=max_depth, chain=(*chain, name))
+        span = layer.end_f - layer.start_f
+        for child in inner.layers:
+            start = layer.start_f + child.start_f
+            end = min(layer.start_f + child.end_f, layer.start_f + span, tl.duration_f)
+            if start >= layer.start_f + span or end <= start:
+                continue  # outside the compound layer's window
+            layers.append(
+                child.model_copy(
+                    update={
+                        "id": f"{layer.id}/{child.id}",
+                        "start_f": start,
+                        "end_f": end,
+                        "z": layer.z + child.z,
+                        "enabled": layer.enabled and child.enabled,
+                    }
+                )
+            )
+    return tl.model_copy(update={"layers": layers})

@@ -188,6 +188,17 @@ class LottieSource(Strict):
     loop: bool = False
 
 
+class CompoundSource(Strict):
+    """A nested timeline shown as a clip (OpenFilm compound clip).
+
+    Expanded before render by ``vicp.core.compound.expand_compound``: the
+    referenced timeline must share this timeline's frame size.
+    """
+
+    kind: Literal["compound"] = "compound"
+    timeline: str = Field(min_length=1, max_length=128, description="Stored timeline name in the session")
+
+
 class ColorSource(Strict):
     kind: Literal["color"] = "color"
     color: Color
@@ -244,6 +255,7 @@ Source = Annotated[
     ImageSource
     | VideoSource
     | LottieSource
+    | CompoundSource
     | ColorSource
     | GradientSource
     | TextSource

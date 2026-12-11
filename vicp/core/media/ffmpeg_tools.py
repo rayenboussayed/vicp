@@ -2133,3 +2133,278 @@ def broll_insert(
     result = _encode(fp, args, [main, broll], dest, overwrite)
     result["windows"] = [list(window) for window in windows]
     return result
+
+
+# -------------------------------------------------------------------------------------- doctor
+
+
+_DOCTOR_FILTERS = (
+    "concat",
+    "xfade",
+    "acrossfade",
+    "loudnorm",
+    "sidechaincompress",
+    "afftdn",
+    "acompressor",
+    "alimiter",
+    "agate",
+    "equalizer",
+    "vidstabdetect",
+    "vidstabtransform",
+    "v360",
+    "drawtext",
+    "subtitles",
+    "ass",
+    "signalstats",
+    "hqdn3d",
+    "yadif",
+    "delogo",
+    "zoompan",
+    "showwaves",
+    "showfreqs",
+    "cropdetect",
+    "tonemap",
+    "lut3d",
+    "zscale",
+    "gradients",
+    "gblur",
+    "rotate",
+    "exposure",
+)
+_DOCTOR_ENCODERS = (
+    "libx264",
+    "libx265",
+    "libsvtav1",
+    "prores_ks",
+    "dnxhd",
+    "libvpx-vp9",
+    "aac",
+    "libmp3lame",
+    "libopus",
+    "pcm_s16le",
+)
+_DOCTOR_EXTRAS = (
+    "pysbd",
+    "skia",
+    "thorvg_python",
+    "opentimelineio",
+    "scenedetect",
+    "faster_whisper",
+    "TTS",
+    "bpy",
+    "torch",
+    "pyo",
+)
+
+
+def doctor(ffmpeg_bin: str | None = None, ffprobe_bin: str | None = None) -> dict[str, Any]:
+    """Report this machine's ffmpeg capabilities and optional Python extras before a job fails.
+
+    ``ok`` means every filter and the core software encoders are present; a
+    hardware encoder that lists itself but refuses a real encode shows up as
+    available=False under ``hw_encoders`` (a real test encode is run).
+    """
+    import importlib.util
+
+    ff = _default_ffmpeg(ffmpeg_bin)
+    fp = _default_ffprobe(ffprobe_bin)
+    version_out = ffmpeg.run([ff, "-version"])
+    version_line = version_out.stdout.decode(errors="replace").splitlines()[0] if version_out.stdout else ""
+    filters = {name: ffmpeg.has_filter(ff, name) for name in _DOCTOR_FILTERS}
+    encoders = {name: ffmpeg.has_encoder(ff, name) for name in _DOCTOR_ENCODERS}
+    hw_encoders = {name: ffmpeg.encoder_works(ff, name) for name in ffmpeg.HW_ENCODERS}
+    extras = {name: importlib.util.find_spec(name) is not None for name in _DOCTOR_EXTRAS}
+    ffprobe_version = ffmpeg.run([fp, "-version"]).stdout.decode(errors="replace").splitlines()[0]
+    ok = all(filters.values()) and encoders["libx264"] and encoders["aac"]
+    return {
+        "ok": ok,
+        "ffmpeg": version_line,
+        "ffprobe": ffprobe_version,
+        "filters": filters,
+        "missing_filters": sorted(name for name, present in filters.items() if not present),
+        "encoders": encoders,
+        "hw_encoders": hw_encoders,
+        "extras": extras,
+    }
+
+
+# -------------------------------------------------------------------------------------- review report
+
+
+def review_report(
+    input_path: str | Path,
+    *,
+    platform: str | None = None,
+    commands: Sequence[str] | None = None,
+    title: str = "vicp review",
+    ffmpeg_bin: str | None = None,
+    ffprobe_bin: str | None = None,
+) -> str:
+    """Single-file HTML delivery report: media facts, loudness, platform compliance rows, commands.
+
+    Self-contained (inline CSS, no scripts, no external requests) and every
+    user-supplied string is HTML-escaped.
+    """
+    from html import escape
+
+    ff = _default_ffmpeg(ffmpeg_bin)
+    fp = _default_ffprobe(ffprobe_bin)
+    path = Path(input_path)
+    summary = ffmpeg.probe_summary(fp, path)
+    has_sound = any(stream["kind"] == "audio" for stream in summary["streams"])
+    loud = qc.loudness(ff, path) if has_sound else {"integrated_lufs": None, "true_peak_dbtp": None}
+    rows = delivery_check(path, platform, ffmpeg_bin=ff, ffprobe_bin=fp)["rows"] if platform else []
+    colors = {"pass": "#1a7f37", "warn": "#9a6700", "fail": "#cf222e"}
+    row_html = "".join(
+        f"<tr><td>{escape(row['name'])}</td>"
+        f'<td style="color:{colors.get(row["status"], "#444")};font-weight:600">{escape(row["status"])}</td>'
+        f"<td>{escape(str(row['detail']))}</td><td>{escape(str(row['fix'] or ''))}</td></tr>"
+        for row in rows
+    )
+    command_html = "".join(f"<li><code>{escape(command)}</code></li>" for command in commands or [])
+    streams_html = "".join(
+        f"<li>#{stream['index']} {escape(str(stream['kind']))} ({escape(str(stream['codec']))})</li>"
+        for stream in summary["streams"]
+    )
+    facts_html = "".join(
+        f"<li>{escape(key)}: {escape(str(value))}</li>" for key, value in summary.items() if key != "streams"
+    )
+    verdict = "PASS" if (not rows or all(row["status"] != "fail" for row in rows)) else "FAIL"
+    platform_html = (
+        f"<h2>Delivery: {escape(platform or '')}</h2><p><strong>{verdict}</strong></p>"
+        f"<table><tr><th>Gate</th><th>Status</th><th>Detail</th><th>Fix</th></tr>{row_html}</table>"
+        if platform
+        else ""
+    )
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>{escape(title)}</title>
+<style>body{{font-family:system-ui,sans-serif;margin:2rem auto;max-width:60rem;padding:0 1rem}}
+table{{border-collapse:collapse;width:100%}}td,th{{border:1px solid #ddd;padding:.4rem;text-align:left}}
+code{{background:#f4f4f4;padding:.1rem .3rem}}h1{{margin-bottom:.2rem}}</style></head>
+<body><h1>{escape(title)}</h1><p>{escape(path.name)}</p>
+<h2>Media facts</h2><ul>{facts_html}</ul><h2>Streams</h2><ul>{streams_html}</ul>
+<h2>Loudness</h2><ul><li>Integrated: {escape(str(loud["integrated_lufs"]))} LUFS</li>
+<li>True peak: {escape(str(loud["true_peak_dbtp"]))} dBTP</li></ul>
+{platform_html}
+<h2>Commands run</h2><ol>{command_html}</ol>
+</body></html>
+"""
+
+
+# -------------------------------------------------------------------------------------- multicam
+
+
+def sync_cameras(
+    cameras: Sequence[str | Path],
+    *,
+    reference_index: int = 0,
+    max_offset_s: float = 10.0,
+    ffmpeg_bin: str | None = None,
+    ffprobe_bin: str | None = None,
+) -> list[dict[str, Any]]:
+    """Align several recordings by audio cross-correlation against one reference.
+
+    Each row: ``{"camera": i, "offset_s": s, "confidence": c}`` where a
+    positive offset means camera i's own timeline starts s seconds later
+    than the reference (subtract it to map reference time to camera time).
+    """
+    from .audio import align_audio
+
+    ff = _default_ffmpeg(ffmpeg_bin)
+    fp = _default_ffprobe(ffprobe_bin)
+    sources = [Path(camera) for camera in cameras]
+    if len(sources) < 2:
+        raise ValueError("sync_cameras needs at least two cameras")
+    for source in sources:
+        if not _media_info(fp, source).has_audio:
+            raise ValueError(f"camera has no audio to align by: {source.name}")
+    if not 0 <= reference_index < len(sources):
+        raise ValueError(f"reference_index {reference_index} is out of range")
+    if max_offset_s <= 0:
+        raise ValueError("max_offset_s must be positive")
+    reference = ffmpeg.decode_audio(ff, sources[reference_index])
+    rows: list[dict[str, Any]] = []
+    for index, source in enumerate(sources):
+        result = align_audio(reference, ffmpeg.decode_audio(ff, source), max_offset_s=max_offset_s)
+        rows.append({"camera": index, "offset_s": result["offset_s"], "confidence": result["confidence"]})
+    return rows
+
+
+def multicam_cut(
+    cameras: Sequence[str | Path],
+    offsets: Sequence[float],
+    switch_list: Sequence[tuple[float, float, int]],
+    output_path: str | Path,
+    *,
+    ffmpeg_bin: str | None = None,
+    ffprobe_bin: str | None = None,
+    overwrite: bool = False,
+    crf: int = 18,
+) -> dict[str, Any]:
+    """Cut a multicam edit from a switch list of (start_s, end_s, camera) rows.
+
+    Times are in the shared (reference) timeline; ``offsets[i]`` (from
+    :func:`sync_cameras`) maps them onto camera i's own clock. Segments are
+    normalized to the first camera's frame and joined into one file.
+    """
+    ff = _default_ffmpeg(ffmpeg_bin)
+    fp = _default_ffprobe(ffprobe_bin)
+    sources = [Path(camera) for camera in cameras]
+    if len(sources) < 1:
+        raise ValueError("multicam_cut needs at least one camera")
+    if len(offsets) != len(sources):
+        raise ValueError("offsets must have one entry per camera")
+    if not switch_list:
+        raise ValueError("switch_list is empty")
+    infos = [_media_info(fp, source) for source in sources]
+    width, height = infos[0].width, infos[0].height
+    fps = infos[0].fps if infos[0].fps > 0 else 30.0
+    any_audio = any(info.has_audio for info in infos)
+    previous_end = 0.0
+    parts: list[str] = []
+    video_labels: list[str] = []
+    audio_labels: list[str] = []
+    for index, (start, end, camera) in enumerate(switch_list):
+        if start < 0 or end <= start:
+            raise ValueError(f"invalid switch row ({start}, {end}): need 0 <= start < end")
+        if start < previous_end:
+            raise ValueError("switch rows must be sorted and non-overlapping")
+        if not 0 <= camera < len(sources):
+            raise ValueError(f"camera {camera} is out of range")
+        previous_end = end
+        source_start = max(0.0, start - offsets[camera])
+        source_end = max(source_start, end - offsets[camera])
+        if infos[camera].duration_s and source_end > infos[camera].duration_s + 0.05:
+            raise ValueError(
+                f"segment ({start}, {end}) on camera {camera} runs past its duration "
+                f"{infos[camera].duration_s:.2f}s (check the offsets)"
+            )
+        parts.append(
+            f"[{camera}:v]trim=start={source_start:.6f}:end={source_end:.6f},setpts=PTS-STARTPTS,"
+            f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps:g},format=yuv420p[v{index}]"
+        )
+        video_labels.append(f"[v{index}]")
+        if any_audio:
+            if infos[camera].has_audio:
+                parts.append(
+                    f"[{camera}:a]atrim=start={source_start:.6f}:end={source_end:.6f},asetpts=PTS-STARTPTS,"
+                    f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a{index}]"
+                )
+            else:
+                span = max(0.0, source_end - source_start)
+                parts.append(f"anullsrc=channel_layout=stereo:sample_rate=48000:d={span:.6f}[a{index}]")
+            audio_labels.append(f"[a{index}]")
+    parts.append(f"{''.join(video_labels)}concat=n={len(switch_list)}:v=1:a=0[vout]")
+    if any_audio:
+        parts.append(f"{''.join(audio_labels)}concat=n={len(switch_list)}:v=0:a=1[aout]")
+    args = [ff, "-y", "-v", "error"]
+    for source in sources:
+        args += ["-i", str(source)]
+    args += ["-filter_complex", ";".join(parts), "-map", "[vout]"]
+    if any_audio:
+        args += ["-map", "[aout]"]
+    args += ["-c:v", "libx264", *ffmpeg.encoder_args("libx264", crf, "veryfast"), str(output_path)]
+    result = _encode(fp, args, sources, Path(output_path), overwrite)
+    result["switch_list"] = [list(row) for row in switch_list]
+    return result

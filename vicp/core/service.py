@@ -41,6 +41,7 @@ from .log import traced
 from .media import audio, captions, ffmpeg, qc, render
 from .media.compositor import Compositor
 from .media.text import RAQM
+from .precompose import expand_compound
 from .schemas import Effect, TextSource, Timeline
 from .stock_fetch import iter_download_chunks
 from .text_segment import segment_sentences
@@ -407,8 +408,14 @@ class Service:
     def get_timeline(self, session_id: str, name: str) -> Timeline:
         return Timeline.model_validate(self.store.get_timeline(session_id, name))
 
+    def _render_timeline(self, session_id: str, name: str) -> Timeline:
+        """The timeline with compound layers inlined (nested timelines resolved in this session)."""
+        return expand_compound(
+            self.get_timeline(session_id, name), lambda nested: self.get_timeline(session_id, nested)
+        )
+
     def render_frame(self, session_id: str, name: str, frame: int) -> Image.Image:
-        tl = self.get_timeline(session_id, name)
+        tl = self._render_timeline(session_id, name)
         mapping = self.asset_map(session_id, tl)
         comp = Compositor(tl, lambda ref: Path(mapping[ref]), self.settings.ffmpeg, self.settings.ffprobe)
         try:
@@ -500,8 +507,8 @@ class Service:
         end_f: int | None = None,
         draft: bool = False,
     ) -> Job:
-        # Local snapshots: the timeline object plus the runtime/settings in force at submit time.
-        timeline_obj, runtime, settings = self.get_timeline(session_id, timeline), self.runtime, self.settings
+        # Local snapshots: the (compound-expanded) timeline plus the runtime/settings in force at submit time.
+        timeline_obj, runtime, settings = self._render_timeline(session_id, timeline), self.runtime, self.settings
         mapping, out_name = self.asset_map(session_id, timeline_obj), self.output_name(output, "mp4")
 
         def make(ctx: JobContext, out: Path) -> dict[str, JsonValue]:
@@ -1814,5 +1821,57 @@ class Service:
                 clear_chapters=clear_chapters,
                 ffmpeg_bin=self.settings.ffmpeg,
                 ffprobe_bin=self.settings.ffprobe,
+            ),
+        )
+
+    # --- ffmpeg-skill doctor / review report / multicam ---
+    def doctor(self) -> dict[str, Any]:
+        """ffmpeg capability report for this machine (filters, encoders, extras)."""
+        from .media.ffmpeg_tools import doctor as run_doctor
+
+        return run_doctor(self.settings.ffmpeg, self.settings.ffprobe)
+
+    def review_report(self, session_id: str, asset: str, output: str, platform: str | None = None) -> dict[str, Any]:
+        """HTML delivery report (facts, loudness, optional platform rows) saved as a session asset."""
+        from .media.ffmpeg_tools import review_report as build_report
+
+        src = self.resolve(session_id, asset)
+        html = build_report(
+            src,
+            platform=platform,
+            title=f"vicp review - {asset}",
+            ffmpeg_bin=self.settings.ffmpeg,
+            ffprobe_bin=self.settings.ffprobe,
+        )
+        blob = self.assets.ingest_bytes(html.encode("utf-8"), "html")
+        saved = self.store.link_asset(
+            session_id, self.output_name(output, "html"), blob.sha256, {"source": "review_report", "asset": asset}
+        )
+        return {"ok": True, "asset": saved.name, "sha256": saved.sha256, "bytes": len(html)}
+
+    def multicam_sync(self, session_id: str, assets: list[str], reference_index: int = 0) -> list[dict[str, Any]]:
+        """Align several session recordings by audio cross-correlation (offsets + confidence)."""
+        from .media.ffmpeg_tools import sync_cameras
+
+        paths = [self.resolve(session_id, asset) for asset in assets]
+        return sync_cameras(
+            paths, reference_index=reference_index, ffmpeg_bin=self.settings.ffmpeg, ffprobe_bin=self.settings.ffprobe
+        )
+
+    def multicam_cut(
+        self, session_id: str, cameras: list[str], offsets: list[float], switch_list: list[list[float]], output: str
+    ) -> dict[str, Any]:
+        """Cut a multicam edit from (start_s, end_s, camera) rows into a session asset."""
+        from .media.ffmpeg_tools import multicam_cut as cut_multicam
+
+        paths = [self.resolve(session_id, camera) for camera in cameras]
+        switches = [(float(row[0]), float(row[1]), int(row[2])) for row in switch_list]
+        return self._ffmpeg_tool(
+            session_id,
+            output,
+            "mp4",
+            "multicam_cut",
+            lambda dest: cut_multicam(
+                paths, offsets, switches, dest, ffmpeg_bin=self.settings.ffmpeg, ffprobe_bin=self.settings.ffprobe
             ),
         )

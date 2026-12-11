@@ -707,3 +707,25 @@ async def test_ffmpeg_tools(svc: Service, media: dict[str, Path], tmp_path: Path
             "seq.mp4",
             "tagged.mp4",
         } <= names
+
+
+async def test_doctor_report_and_multicam_tools(svc: Service, media: dict[str, Path]) -> None:
+    async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
+        sid = (await call(c, "session_create", title="doctor"))["id"]
+        report = await call(c, "doctor")
+        assert report["ok"] is True and "filters" in report and "extras" in report
+        await call(c, "asset_import", session_id=sid, name="clip.mp4", data_base64=b64(media["clip"]))
+        synced = unwrap(await call(c, "multicam_sync", session_id=sid, assets=["clip.mp4", "clip.mp4"]))
+        assert [row["camera"] for row in synced] == [0, 1]
+        cut = await call(
+            c,
+            "multicam_cut",
+            session_id=sid,
+            cameras=["clip.mp4", "clip.mp4"],
+            offsets=[0.0, 0.0],
+            switch_list=[[0.0, 0.5, 0], [0.5, 1.0, 1]],
+            output="multi.mp4",
+        )
+        assert cut["ok"] is True
+        html = await call(c, "review_report", session_id=sid, asset="clip.mp4", output="report.html", platform="custom")
+        assert html["ok"] is True and html["asset"] == "report.html"

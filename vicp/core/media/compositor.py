@@ -27,6 +27,7 @@ from PIL import Image, ImageDraw, ImageFilter
 from ..config import skia_available
 from ..schemas import (
     ColorSource,
+    CompoundSource,
     Ease,
     EaseSpec,
     GradientSource,
@@ -471,6 +472,10 @@ class Compositor:
                 return self._cached((layer.id, chars), lambda: render_text(src, self.w, self.h, font, chars))
             case ShapeSource():
                 return self._cached(layer.id, lambda: self._shape(src))
+            case CompoundSource():
+                # Compound layers are inlined by expand_compound before render;
+                # reaching the compositor means a caller bypassed that step.
+                raise ValueError(f"compound layer {layer.id!r} was not expanded before render")
             case _:
                 return self._particles_frame(layer.id, src, t)
 

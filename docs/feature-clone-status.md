@@ -23,7 +23,8 @@ replicated in Python (no TS/Rust vendored).
 | Edit editor session persistence (trim/split/reorder/gain/enable round-trip) | REAL (additive) | `server/web/edit_editor.py` session endpoints + `PUT /api/sessions/{id}/timelines/{name}` |
 | Canvas/Color editors | PARTIAL | stateless demos; session seam exists for Edit/Screening (see Future) |
 | Plugin manifest/loader (no code exec) | PARTIAL | `vicp/core/plugins/loader.py` (discovery only) |
-| Compound clips, host-clock pinning, community sharing | NOT CLONED | Future suggestions below |
+| Compound clips (nested timelines, window-clipped, cycle/size guards) | REAL | `CompoundSource`, `precompose.expand_compound`, expanded in `Service._render_timeline` |
+| Host-clock pinning, community sharing | NOT CLONED | Future suggestions below |
 
 ## OpenMontage (AGPL-3.0 ideas, clean-room)
 
@@ -135,6 +136,6 @@ non-ASCII-safe token compare. `SQLite synchronous=NORMAL` under WAL
 3. Backlot SSE live updates + replay scrubber UI (derived timeline exists).
 4. Wire pre-compose gate + self-review into every pipeline compose path.
 5. Vendor-specific provider payload flows (fal submit/poll, ElevenLabs TTS bodies).
-6. Audio-visualization source kind; compound (nested film) clips.
+6. Audio-visualization source kind.
 7. OTIO `.drt` (binary Resolve) - no library/format support exists; FCP7 XML covers Resolve import.
 8. Repo-wide 100% branch coverage for optional-dependency paths (skia/torch/clip/lottie bodies) via CI jobs with those extras installed.

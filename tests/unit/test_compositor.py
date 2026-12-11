@@ -53,6 +53,12 @@ def test_placement_matches_the_timeline_to_a_tenth_of_a_pixel(f: int, x: float |
     assert abs(cx - st.x) < 0.1 and abs(cy - st.y) < 0.1 and area == pytest.approx(32 * 18, rel=0.03)
 
 
+def test_compound_source_must_be_expanded_before_render() -> None:
+    t = tl([{"id": "c", "start_f": 0, "end_f": 30, "source": {"kind": "compound", "timeline": "inner"}}])
+    with pytest.raises(ValueError, match="not expanded"):
+        Compositor(t, no_assets).frame(0)
+
+
 def test_interpolate_holds_and_eases() -> None:
     pts = [(0, 0.0, "linear"), (0, 5.0, "linear"), (10, 10.0, "linear")]
     assert interpolate(pts, 0) == 5.0 and interpolate(pts, 5) == 7.5 and interpolate(pts, 99) == 10.0

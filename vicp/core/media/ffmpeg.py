@@ -442,6 +442,30 @@ def has_filter(ffmpeg: str, name: str) -> bool:
     return name in _filter_names(ffmpeg)
 
 
+@functools.cache
+def _encoder_names(ffmpeg: str) -> frozenset[str]:
+    """Video/audio encoders listed by ``ffmpeg -encoders`` (listing only)."""
+    try:
+        out = subprocess.run([ffmpeg, "-hide_banner", "-encoders"], capture_output=True, text=True, check=False)
+    except OSError:
+        return frozenset()
+    if out.returncode:
+        return frozenset()
+    names = set()
+    for line in out.stdout.splitlines():
+        parts = line.split()
+        # Encoder lines start with a capability field like "V.....", "A....D";
+        # legend lines ("V..... = Video") have "=" as the second field.
+        if len(parts) >= 2 and parts[0][:1] in {"V", "A"} and parts[1] != "=":
+            names.add(parts[1])
+    return frozenset(names)
+
+
+def has_encoder(ffmpeg: str, name: str) -> bool:
+    """True when this ffmpeg build lists a named encoder (a GPU one may still refuse a job)."""
+    return name in _encoder_names(ffmpeg)
+
+
 def frame_png(ffmpeg: str, video: Path, t: float, width: int | None = None) -> bytes:
     scale = ["-vf", f"scale={width}:-2"] if width else []
     png = run(

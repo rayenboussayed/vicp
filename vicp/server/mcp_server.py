@@ -1262,6 +1262,36 @@ def build_server(svc: Service) -> MCPServer:
         """Health, hardware, the chosen encoder, engine availability, queue lengths and loaded models."""
         return _jsonable(await asyncio.to_thread(svc.health))  # type: ignore[no-any-return]
 
+    @tool
+    async def doctor() -> dict[str, Any]:
+        """ffmpeg capability report for this machine (filters, encoders, optional extras)."""
+        return _jsonable(await asyncio.to_thread(svc.doctor))  # type: ignore[no-any-return]
+
+    @tool
+    async def review_report(
+        session_id: SessionId, asset: AssetName, output: str, platform: str | None = None
+    ) -> dict[str, Any]:
+        """HTML delivery report (facts, loudness, optional platform compliance) saved as an asset."""
+        return _jsonable(await asyncio.to_thread(svc.review_report, session_id, asset, output, platform))  # type: ignore[no-any-return]
+
+    @tool
+    async def multicam_sync(
+        session_id: SessionId, assets: list[AssetName], reference_index: int = 0
+    ) -> list[dict[str, Any]]:
+        """Align several recordings by audio cross-correlation: offsets and confidence per camera."""
+        return _jsonable(await asyncio.to_thread(svc.multicam_sync, session_id, assets, reference_index))  # type: ignore[no-any-return]
+
+    @tool
+    async def multicam_cut(
+        session_id: SessionId,
+        cameras: list[AssetName],
+        offsets: list[float],
+        switch_list: list[list[float]],
+        output: str,
+    ) -> dict[str, Any]:
+        """Cut a multicam edit from [start_s, end_s, camera] rows (times in the shared timeline)."""
+        return _jsonable(await asyncio.to_thread(svc.multicam_cut, session_id, cameras, offsets, switch_list, output))  # type: ignore[no-any-return]
+
     @mcp.prompt()
     def explainer_video(topic: str, length_s: int = 45, aspect: Literal["16:9", "9:16"] = "9:16") -> str:
         """A workflow for a fast animated explainer video on a topic."""

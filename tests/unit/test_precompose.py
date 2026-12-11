@@ -11,10 +11,11 @@ from typing import Any
 import pytest
 
 from vicp.core.delivery_promise import PROMISES, DeliveryPromise, PromiseType, classify_promise
-from vicp.core.precompose import GateResult, precompose_gate
+from vicp.core.precompose import GateResult, expand_compound, precompose_gate
 from vicp.core.qc.probe import inspect_media
 from vicp.core.qc.slideshow import slideshow_risk_score
 from vicp.core.reference.analysis import ReferenceAnalysis, analyze_reference, propose_concepts
+from vicp.core.schemas import Timeline
 
 
 def _motion_ok() -> DeliveryPromise:
@@ -339,3 +340,71 @@ def test_propose_concepts_scaffold() -> None:
     assert [c["id"] for c in concepts] == ["keep_pacing", "new_angle", "budget"]
     assert concepts[0]["title"] == "Cats: keep pacing, change topic"
     assert json.loads(json.dumps(concepts)) == concepts
+
+
+# ---------------------------------------------------------------------- expand_compound (compound clips)
+
+
+def _timeline(width: int, height: int, layers: list[dict[str, Any]], duration: int = 300) -> Timeline:
+    return Timeline.model_validate({"width": width, "height": height, "duration_f": duration, "layers": layers})
+
+
+def _text(layer_id: str, start: int, end: int, **extra: Any) -> dict[str, Any]:
+    return {"id": layer_id, "start_f": start, "end_f": end, "source": {"kind": "text", "text": layer_id}, **extra}
+
+
+def _compound(layer_id: str, name: str, start: int, end: int, **extra: Any) -> dict[str, Any]:
+    return {"id": layer_id, "start_f": start, "end_f": end, "source": {"kind": "compound", "timeline": name}, **extra}
+
+
+def test_expand_compound_inlines_with_offset_and_z() -> None:
+    inner = _timeline(320, 180, [_text("a", 0, 60), _text("b", 60, 120)], duration=120)
+    outer = _timeline(320, 180, [_text("bg", 0, 300), _compound("c", "inner", 30, 150, z=2)], duration=300)
+    expanded = expand_compound(outer, lambda name: inner)
+    by_id = {layer.id: layer for layer in expanded.layers}
+    assert set(by_id) == {"bg", "c/a", "c/b"}
+    assert (by_id["c/a"].start_f, by_id["c/a"].end_f) == (30, 90)
+    assert (by_id["c/b"].start_f, by_id["c/b"].end_f) == (90, 150)
+    assert by_id["c/a"].z == 2  # stacked above the compound layer's own z
+    assert expanded.duration_f == 300
+
+
+def test_expand_compound_clips_to_window_and_timeline_end() -> None:
+    inner = _timeline(320, 180, [_text("long", 0, 200)], duration=200)
+    # Child overflows the compound layer's window: clipped to it.
+    outer = _timeline(320, 180, [_compound("c", "inner", 10, 50)], duration=60)
+    by_id = {layer.id: layer for layer in expand_compound(outer, lambda name: inner).layers}
+    assert (by_id["c/long"].start_f, by_id["c/long"].end_f) == (10, 50)
+    # Child overflows the timeline: clipped to the timeline end.
+    outer_short = _timeline(320, 180, [_compound("c", "inner", 40, 100)], duration=60)
+    by_id = {layer.id: layer for layer in expand_compound(outer_short, lambda name: inner).layers}
+    assert by_id["c/long"].end_f == 60
+    # Child starts entirely after the timeline's content: dropped.
+    inner_late = _timeline(320, 180, [_text("late", 50, 90)], duration=90)
+    dropped = expand_compound(_timeline(320, 180, [_compound("c", "late", 40, 100)], duration=60), lambda n: inner_late)
+    assert dropped.layers == []
+
+
+def test_expand_compound_recursive_and_enabled_and() -> None:
+    deepest = _timeline(320, 180, [_text("leaf", 0, 30)], duration=30)
+    middle = _timeline(320, 180, [_compound("m", "deepest", 10, 40)], duration=40)
+    outer = _timeline(320, 180, [_compound("c", "middle", 100, 160, enabled=False)], duration=300)
+    catalogs = {"middle": middle, "deepest": deepest}
+    by_id = {layer.id: layer for layer in expand_compound(outer, lambda n: catalogs[n]).layers}
+    assert by_id["c/m/leaf"].start_f == 110
+    assert by_id["c/m/leaf"].enabled is False  # outer disabled ANDs down
+
+
+def test_expand_compound_errors() -> None:
+    inner = _timeline(320, 180, [_text("a", 0, 30)], duration=30)
+    with pytest.raises(ValueError, match="sizes must match"):
+        expand_compound(_timeline(640, 360, [_compound("c", "inner", 0, 30)]), lambda name: inner)
+    cyclic = _timeline(320, 180, [_compound("d", "self", 0, 30)])
+    with pytest.raises(ValueError, match="compound cycle"):
+        expand_compound(_timeline(320, 180, [_compound("c", "self", 0, 30)]), lambda name: cyclic)
+
+    def chain(name: str) -> Timeline:
+        return _timeline(320, 180, [_compound("x", f"{name}+1", 0, 30)])
+
+    with pytest.raises(ValueError, match="deeper than"):
+        expand_compound(_timeline(320, 180, [_compound("c", "n0", 0, 30)]), chain, max_depth=2)
