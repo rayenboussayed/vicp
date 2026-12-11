@@ -241,6 +241,16 @@ class ShapeSource(Strict):
     points: int = Field(5, ge=3, le=24, description="Points of a star")
 
 
+class VisualizerSource(Strict):
+    """Audio-reactive full-frame graphics (bars, spectrum or oscilloscope)."""
+
+    kind: Literal["visualizer"] = "visualizer"
+    asset: AssetRef
+    mode: Literal["bars", "spectrum", "wave"] = "bars"
+    bars: int = Field(32, ge=2, le=256)
+    color: Color = "#57b4ad"
+
+
 class ParticlesSource(Strict):
     kind: Literal["particles"] = "particles"
     mode: Literal["drift", "rise", "snow", "burst", "sparkle"] = "drift"
@@ -260,6 +270,7 @@ Source = Annotated[
     | GradientSource
     | TextSource
     | ShapeSource
+    | VisualizerSource
     | ParticlesSource,
     Field(discriminator="kind"),
 ]

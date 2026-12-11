@@ -39,6 +39,7 @@ from ..schemas import (
     TextSource,
     Timeline,
     VideoSource,
+    VisualizerSource,
 )
 from . import ffmpeg, transitions
 from .captions import CaptionTrack, load_words
@@ -48,7 +49,7 @@ from .fx import EFFECTS, FxTime
 from .text import find_font, load_font, render_text, text_direction
 
 DEFAULT_EASE: dict[str, Ease] = {"pop": "outBack", "drop": "outBounce"}
-FULL_FRAME = (ColorSource, GradientSource, ParticlesSource)
+FULL_FRAME = (ColorSource, GradientSource, ParticlesSource, VisualizerSource)
 Resolver = Callable[[str], Path]
 
 
@@ -402,6 +403,7 @@ class Compositor:
         self._videos: dict[str, ffmpeg.VideoFrameReader] = {}
         self._lotties: dict[str, _LottieEntry] = {}  # str(resolved path) -> loaded thorvg entry
         self._energy: dict[str, NDArray[np.float32]] = {}
+        self._audio: dict[str, NDArray[np.float32]] = {}  # decoded mono samples for visualizers
         self._fonts: dict[tuple[str | None, str], str] = {}
         self._particles: dict[str, NDArray[np.float64]] = {}
         self.captions = None
@@ -472,6 +474,8 @@ class Compositor:
                 return self._cached((layer.id, chars), lambda: render_text(src, self.w, self.h, font, chars))
             case ShapeSource():
                 return self._cached(layer.id, lambda: self._shape(src))
+            case VisualizerSource():
+                return self._visualizer_frame(src, t)
             case CompoundSource():
                 # Compound layers are inlined by expand_compound before render;
                 # reaching the compositor means a caller bypassed that step.
@@ -698,6 +702,57 @@ class Compositor:
             rms = np.sqrt((frames**2).mean(axis=1)) if len(frames) else np.zeros(1, np.float32)
             self._energy[ref] = (rms / (rms.max() or 1.0)).astype(np.float32)
         return self._energy[ref]
+
+    VIZ_RATE = 8000  # mono sample rate: enough for a 0.1 s window at frame rate
+
+    def _audio_samples(self, ref: str) -> NDArray[np.float32]:
+        """Decoded mono samples of an audio asset, kept for the whole render."""
+        if ref not in self._audio:
+            self._audio[ref] = ffmpeg.decode_audio(self.ffmpeg, self.resolve(ref), sr=self.VIZ_RATE, channels=1)[:, 0]
+        return self._audio[ref]
+
+    def _visualizer_frame(self, src: VisualizerSource, t: float) -> Image.Image:
+        """Audio-reactive full-frame graphics around time ``t`` (bars, spectrum or wave)."""
+        samples = self._audio_samples(src.asset)
+        centre = int(t * self.VIZ_RATE)
+        half = self.VIZ_RATE // 10  # ±0.1 s window
+        window = samples[max(0, centre - half) : centre + half]
+        canvas = Image.new("RGBA", (self.w, self.h))
+        if len(window) < 2:  # before the audio starts or after it ends
+            return canvas
+        peak = float(np.abs(samples).max()) or 1.0
+        draw = ImageDraw.Draw(canvas)
+        colour = rgba(src.color)
+        if src.mode == "wave":
+            columns = min(self.w, 256)
+            step = max(1, len(window) // columns)
+            points = [
+                (
+                    int(index * self.w / columns),
+                    int(self.h / 2 - float(window[min(index * step, len(window) - 1)]) / peak * self.h * 0.4),
+                )
+                for index in range(columns)
+            ]
+            draw.line(points, fill=colour, width=max(1, self.h // 180))
+            return canvas
+        if src.mode == "spectrum":
+            magnitudes = np.abs(np.fft.rfft(window * np.hanning(len(window))))
+            edges = np.geomspace(1, len(magnitudes), src.bars + 1)
+            values = [
+                float(magnitudes[int(edges[i]) : max(int(edges[i]) + 1, int(edges[i + 1]))].mean())
+                for i in range(src.bars)
+            ]
+            scale = max(values) or 1.0
+            levels = [value / scale for value in values]
+        else:
+            chunks = np.array_split(window, src.bars)
+            levels = [float(np.sqrt((chunk**2).mean())) / peak if len(chunk) else 0.0 for chunk in chunks]
+        bar_width = self.w / src.bars
+        for index, level in enumerate(levels):
+            bar_height = max(1.0, min(1.0, level) * self.h * 0.8)
+            left = index * bar_width + bar_width * 0.1
+            draw.rectangle((left, self.h - bar_height, left + bar_width * 0.8, self.h), fill=colour)
+        return canvas
 
     def state(self, layer: Layer, f: int) -> State:
         rel, dur = f - layer.start_f, layer.end_f - layer.start_f

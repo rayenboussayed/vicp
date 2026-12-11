@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import wave
 from pathlib import Path
 from typing import Any, get_args
 
@@ -51,6 +52,30 @@ def test_placement_matches_the_timeline_to_a_tenth_of_a_pixel(f: int, x: float |
     st = c.state(t.layers[0], f)
     cx, cy, area = centroid(c.frame(f))
     assert abs(cx - st.x) < 0.1 and abs(cy - st.y) < 0.1 and area == pytest.approx(32 * 18, rel=0.03)
+
+
+def test_visualizer_modes_blank_past_audio_and_silent(media: dict[str, Path], tmp_path: Path) -> None:
+    def layer(mode: str, asset: str = "tone") -> dict[str, Any]:
+        return {
+            "id": "viz",
+            "start_f": 0,
+            "end_f": 30,
+            "source": {"kind": "visualizer", "asset": asset, "mode": mode, "bars": 8},
+        }
+
+    for mode in ("bars", "spectrum", "wave"):
+        c = Compositor(tl([layer(mode)]), lambda _r: media["tone"])
+        assert c.frame(10).any() and c.frame(20).any()  # second call reuses decoded samples
+    long_layer = tl([{**layer("bars"), "end_f": 300}], duration_f=300)
+    assert not Compositor(long_layer, lambda _r: media["tone"]).frame(150).any()  # past the audio
+    silent_path = tmp_path / "silent.wav"
+    with wave.open(str(silent_path), "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(8000)
+        wav_file.writeframes(b"\x00\x00" * 8000)
+    silent = Compositor(tl([layer("bars", "silent.wav")]), lambda _r: silent_path)
+    assert silent.frame(10).shape == (180, 320, 3)  # all-zero samples: the peak guard avoids division by zero
 
 
 def test_compound_source_must_be_expanded_before_render() -> None:

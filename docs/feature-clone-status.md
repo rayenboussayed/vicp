@@ -54,7 +54,7 @@ replicated in Python (no TS/Rust vendored).
 | Deterministic text measurement API (width/break/fit incl. ellipsis/clip/shrink) | REAL | `media/text.py` |
 | Lottie source (thorvg, `lottie` extra) | REAL (optional dep) | `LottieSource`, compositor `_lottie_frame` |
 | SVG-tree per frame + static-subtree caching, shader layers, native GPU preview, WASM editor | NOT CLONED | Rust/Skia-GPU surface; Python raster cache exists (`_cached`) |
-| Audio viz source | NOT CLONED | Future suggestion |
+| Audio viz source | REAL | `VisualizerSource` (bars/spectrum/wave), compositor `_visualizer_frame` |
 
 ## Similar tools mined
 
@@ -135,7 +135,7 @@ non-ASCII-safe token compare. `SQLite synchronous=NORMAL` under WAL
 
 1. Remove flat import shims in v0.5.0 (breaking) once downstream callers migrate.
 2. Session-scope Finish/Corpus editors like Edit (Service seam exists).
-5. Vendor-specific provider payload flows (fal submit/poll, ElevenLabs TTS bodies).
-6. Audio-visualization source kind.
-7. OTIO `.drt` (binary Resolve) - no library/format support exists; FCP7 XML covers Resolve import.
-8. Repo-wide 100% branch coverage for optional-dependency paths (skia/torch/clip/lottie bodies) via CI jobs with those extras installed.
+3. Vendor-specific provider payload flows (fal submit/poll, ElevenLabs TTS bodies).
+4. OTIO `.drt` (binary Resolve) - no library/format support exists; FCP7 XML covers Resolve import.
+5. Repo-wide 100% branch coverage for optional-dependency paths (skia/torch/clip/lottie bodies) via CI jobs with those extras installed.
+6. Host-clock pinning and community sharing (OpenFilm) - no local contract to clone yet.
