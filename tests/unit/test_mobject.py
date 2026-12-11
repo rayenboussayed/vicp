@@ -28,6 +28,34 @@ def test_frame_at_kinds() -> None:
     assert transform.opacity == 0.75
 
 
+def test_frame_at_extended_kinds() -> None:
+    import math
+
+    flash = mobject.frame_at(MobjectAnimation(kind="flash"), 0.5)
+    assert flash.flash == pytest.approx(1.0)
+    assert mobject.frame_at(MobjectAnimation(kind="flash"), 0.0).flash == pytest.approx(0.0)
+    wiggle = mobject.frame_at(MobjectAnimation(kind="wiggle"), 0.25)
+    assert wiggle.rotation != 0.0 and wiggle.dx != 0.0
+    indicate = mobject.frame_at(MobjectAnimation(kind="indicate"), 0.5)
+    assert indicate.scale == pytest.approx(1.2)
+    assert mobject.frame_at(MobjectAnimation(kind="indicate"), 1.0).scale == pytest.approx(1.0)
+    edge = mobject.frame_at(MobjectAnimation(kind="grow_from_edge", edge="up"), 0.4)
+    assert edge.reveal == pytest.approx(0.4) and edge.reveal_dir == "up"
+    path = mobject.frame_at(MobjectAnimation(kind="move_along_path", path=[(0.0, 0.0), (0.1, 0.2)]), 0.5)
+    assert path.dx == pytest.approx(0.05) and path.dy == pytest.approx(0.1)
+    three = mobject.frame_at(MobjectAnimation(kind="move_along_path", path=[(0.0, 0.0), (0.1, 0.0), (0.1, 0.2)]), 0.75)
+    assert three.dx == pytest.approx(0.1) and three.dy == pytest.approx(0.1)
+    assert math.isclose(mobject.frame_at(MobjectAnimation(kind="flash"), 2.0).flash, 0.0, abs_tol=1e-9)
+
+
+def test_move_along_path_validates() -> None:
+    with pytest.raises(ValueError, match="at least two"):
+        MobjectAnimation(kind="move_along_path", path=[(0.0, 0.0)])
+    # A path shorter than two points never reaches _along_path via the schema,
+    # but the pure helper stays total.
+    assert mobject._along_path([], 0.5) == mobject.MobjectFrame()
+
+
 def test_frame_at_clamps() -> None:
     anim = MobjectAnimation(kind="fade_in")
     assert mobject.frame_at(anim, -5).opacity == 0.0
@@ -100,3 +128,13 @@ def test_compositor_write_reveals() -> None:
     early = c.frame(2)
     late = c.frame(27)
     assert int(np.asarray(late).sum()) > int(np.asarray(early).sum())
+
+
+def test_compositor_flash_brightens() -> None:
+    from vicp.core.media.compositor import Compositor
+
+    t = _timeline({"kind": "flash", "ease": "linear"})
+    c = Compositor(t, lambda _r: None)
+    middle = int(np.asarray(c.frame(15)).sum())
+    edge = int(np.asarray(c.frame(0)).sum())
+    assert middle > edge

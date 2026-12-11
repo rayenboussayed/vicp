@@ -295,7 +295,18 @@ Source = Annotated[
 ]
 
 
-MobjectKind = Literal["fade_in", "fade_out", "write", "grow_from_center", "transform"]
+MobjectKind = Literal[
+    "fade_in",
+    "fade_out",
+    "write",
+    "grow_from_center",
+    "transform",
+    "flash",
+    "wiggle",
+    "indicate",
+    "grow_from_edge",
+    "move_along_path",
+]
 
 
 class MobjectAnimation(Strict):
@@ -312,6 +323,16 @@ class MobjectAnimation(Strict):
     target_scale: float = Field(1.0, ge=0)
     target_rotation: float = 0.0
     target_opacity: float = Field(1.0, ge=0, le=1)
+    edge: Literal["left", "right", "up", "down"] = Field("left", description="Reveal edge for grow_from_edge")
+    path: list[tuple[float, float]] = Field(
+        default_factory=list, description="Offsets (fractions of frame) for move_along_path"
+    )
+
+    @model_validator(mode="after")
+    def _check(self) -> MobjectAnimation:
+        if self.kind == "move_along_path" and len(self.path) < 2:
+            raise ValueError("move_along_path needs at least two path points")
+        return self
 
 
 class Layer(Strict):

@@ -46,6 +46,11 @@ MOBJECT_ANIMATIONS = {
     "write": "left-to-right reveal like handwriting (Manim Write)",
     "grow_from_center": "scale from 0 around the anchor (Manim GrowFromCenter)",
     "transform": "interpolate scale/rotation/opacity to a target pose (Manim Transform)",
+    "flash": "white brightness pulse peaking mid-way (Manim Flash)",
+    "wiggle": "decaying rotation/offset oscillation (Manim Wiggle)",
+    "indicate": "scale pulse up and back (Manim Indicate)",
+    "grow_from_edge": "wipe reveal anchored at one edge (Manim GrowFromEdge)",
+    "move_along_path": "offset along a polyline of frame-fraction points (Manim MoveAlongPath)",
 }
 IDLES = {
     "float": "slow vertical float",

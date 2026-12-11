@@ -13,12 +13,19 @@ The kinds mirror Manim's core animations:
 * ``grow_from_center`` - scale from 0 to 1 around the anchor (``GrowFromCenter``).
 * ``transform`` - interpolate towards a target scale/rotation/opacity
   (``Transform``), keeping the layer's position.
+* ``flash`` - a white brightness pulse peaking mid-way (``Flash``).
+* ``wiggle`` - decaying rotation/offset oscillation (``Wiggle``).
+* ``indicate`` - scale pulse up and back to normal (``Indicate``).
+* ``grow_from_edge`` - wipe reveal anchored at one edge (``GrowFromEdge``).
+* ``move_along_path`` - offset along a polyline of frame-fraction points
+  (``MoveAlongPath``), linearly interpolated per segment.
 
 Without the optional dependencies this module is pure stdlib + pydantic.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from .media.easing import ease
@@ -33,6 +40,7 @@ class MobjectFrame:
     scale: float = 1.0
     reveal: float = 1.0
     reveal_dir: str = ""
+    flash: float = 0.0
     rotation: float = 0.0
     dx: float = 0.0
     dy: float = 0.0
@@ -57,6 +65,17 @@ def progress(anim: MobjectAnimation, rel_f: int, layer_duration: int) -> float |
     return ease(anim.ease, (rel_f - anim.start_f) / (end - anim.start_f))
 
 
+def _along_path(points: list[tuple[float, float]], u: float) -> MobjectFrame:
+    """Linear offset along a polyline at fraction ``u`` (points are frame fractions)."""
+    if len(points) < 2:
+        return _IDENTITY
+    scaled = u * (len(points) - 1)
+    index = min(int(scaled), len(points) - 2)
+    local = scaled - index
+    (x0, y0), (x1, y1) = points[index], points[index + 1]
+    return MobjectFrame(dx=x0 + (x1 - x0) * local, dy=y0 + (y1 - y0) * local)
+
+
 def frame_at(anim: MobjectAnimation, u: float) -> MobjectFrame:
     """Mobject frame at eased progress ``u`` (clamped to [0, 1])."""
     u = min(1.0, max(0.0, u))
@@ -68,6 +87,20 @@ def frame_at(anim: MobjectAnimation, u: float) -> MobjectFrame:
         return MobjectFrame(reveal=u, reveal_dir="right")
     if anim.kind == "grow_from_center":
         return MobjectFrame(scale=u, opacity=min(1.0, 2 * u))
+    if anim.kind == "flash":
+        return MobjectFrame(flash=math.sin(math.pi * u))
+    if anim.kind == "wiggle":
+        decay = 1.0 - u
+        return MobjectFrame(
+            rotation=8.0 * math.sin(6 * math.pi * u) * decay,
+            dx=0.01 * math.sin(8 * math.pi * u) * decay,
+        )
+    if anim.kind == "indicate":
+        return MobjectFrame(scale=1.0 + 0.2 * math.sin(math.pi * u))
+    if anim.kind == "grow_from_edge":
+        return MobjectFrame(reveal=u, reveal_dir=anim.edge)
+    if anim.kind == "move_along_path":
+        return _along_path(anim.path, u)
     # transform: interpolate from the identity pose to the target pose.
     return MobjectFrame(
         scale=1.0 + (anim.target_scale - 1.0) * u,

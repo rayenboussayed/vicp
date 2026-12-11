@@ -67,6 +67,7 @@ class State(NamedTuple):
     reveal: float = 1.0  # fraction visible for wipes
     reveal_dir: str = ""
     blur: float = 0.0
+    flash: float = 0.0  # white brightness pulse, 0..1
 
 
 class _LottieEntry(NamedTuple):
@@ -189,6 +190,11 @@ def apply_layer_style(img: Image.Image, state: State) -> Image.Image:
     if state.opacity < 1:
         img = img.copy()
         img.putalpha(img.getchannel("A").point(lambda a: round(a * state.opacity)))
+    if state.flash > 0:
+        # Manim Flash: overlay white, masked by the layer's own alpha.
+        glow = Image.new("RGBA", img.size, (255, 255, 255, 0))
+        glow.putalpha(img.getchannel("A").point(lambda a: round(a * min(1.0, state.flash))))
+        img = Image.alpha_composite(img, glow)
     return img
 
 
@@ -820,6 +826,7 @@ class Compositor:
                 opacity=s.opacity * mob.opacity,
                 reveal=min(s.reveal, mob.reveal),
                 reveal_dir=mob.reveal_dir or s.reveal_dir,
+                flash=mob.flash,
             )
         return s
 
