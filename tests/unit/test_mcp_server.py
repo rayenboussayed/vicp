@@ -11,6 +11,7 @@ from mcp.server.mcpserver import Image
 
 from tests.conftest import b64
 from vicp import mcp_server
+from vicp.schemas import Timeline
 from vicp.service import Service
 
 pytestmark = pytest.mark.anyio
@@ -25,7 +26,7 @@ async def call(c: Client, tool: str, **args: Any) -> Any:
 async def test_tools_end_to_end(svc: Service, media: dict[str, Path]) -> None:
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         names = {t.name for t in (await c.list_tools()).tools}
-        assert len(names) == 108
+        assert len(names) == 110
         assert {"render", "tts", "function_run", "catalog_get", "film_parse", "profile_list", "corpus_search"} <= names
         assert {"film_convert", "film_export", "nle_export", "text_segment"} <= names
         assert {
@@ -127,6 +128,47 @@ async def test_speech_blender_and_captions_tools(
         assert (await call(c, "blender_render", session_id=sid, scene=scene, output="cube.png", wait_s=120))[
             "status"
         ] == "done"
+
+
+async def test_graphics_template_tool(svc: Service) -> None:
+    async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
+        sid = (await call(c, "session_create", title="gfx"))["id"]
+        timeline = Timeline.model_validate(
+            {
+                "width": 64,
+                "height": 36,
+                "duration_f": 15,
+                "layers": [{"id": "bg", "start_f": 0, "end_f": 15, "source": {"kind": "color", "color": "#000000"}}],
+            }
+        )
+        await call(c, "timeline_save", session_id=sid, name="main", timeline=timeline)
+        result = await call(
+            c,
+            "graphics_template",
+            session_id=sid,
+            timeline="main",
+            template="title",
+            start_f=0,
+            end_f=10,
+            title="Hello",
+        )
+        assert result["template"] == "title"
+        stored = svc.get_timeline(sid, "main")
+        assert set(result["layer_ids"]) <= {layer.id for layer in stored.layers}
+
+
+async def test_contract_describes_the_tool_surface(svc: Service) -> None:
+    async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
+        full = await call(c, "contract")
+        names = {entry["name"] for entry in full["tools"]}
+        assert full["contract_version"] == "1.0" and full["tool_count"] == len(names) == 110
+        assert {"contract", "render", "catalog_get"} <= names
+        render = next(entry for entry in full["tools"] if entry["name"] == "render")
+        assert render["input_schema"]["type"] == "object" and "session_id" in render["input_schema"]["properties"]
+        only = (await c.call_tool("contract", {"tool": "render"})).structured_content
+        assert only is not None and only["tool_count"] == 1 and only["tools"] == [render]
+        missing = (await c.call_tool("contract", {"tool": "no-such-tool"})).structured_content
+        assert missing is not None and missing["tools"] == []
 
 
 async def test_errors_and_the_off_switch(svc: Service) -> None:

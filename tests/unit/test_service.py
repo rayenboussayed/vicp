@@ -18,6 +18,7 @@ from vicp.media.text import find_font
 
 from tests.conftest import b64
 from vicp import service as service_mod
+from vicp.core.graphics import GraphicsSpec
 from vicp.db import FINISHED, Job, JobStatus, NotFoundError
 from vicp.sandbox import SourceError
 from vicp.schemas import Effect, Timeline
@@ -209,6 +210,16 @@ async def test_compound_timeline_renders_expanded(svc: Service) -> None:
     svc.save_timeline(s.id, "dangling", dangling)
     with pytest.raises(NotFoundError, match="nope"):
         svc.preview_frame(s.id, "dangling", 0, None)
+
+
+async def test_graphics_template_adds_layers(svc: Service) -> None:
+    s = svc.create_session("graphics")
+    svc.save_timeline(s.id, "main", simple())
+    result = svc.graphics_add(s.id, "main", GraphicsSpec(template="lower-third", start_f=0, end_f=15, name="Ada"))
+    assert result["template"] == "lower-third"
+    assert {"lower-third-bar", "lower-third-name"} <= {layer.id for layer in svc.get_timeline(s.id, "main").layers}
+    again = svc.graphics_add(s.id, "main", GraphicsSpec(template="lower-third", start_f=0, end_f=15, name="Ada"))
+    assert again["layer_ids"] == ["lower-third-bar-2", "lower-third-name-2"]
 
 
 async def test_render_sfx_effects_and_captions_jobs(svc: Service, media: dict[str, Path]) -> None:

@@ -24,7 +24,7 @@ import psutil
 from fontTools.ttLib import TTFont
 from PIL import Image
 
-from . import __version__, fonts, sandbox
+from . import __version__, fonts, graphics, sandbox
 from .assets import KINDS, AssetStore, check_name
 from .cache import bind_store, cached, unbind_store
 from .cache import stats as cache_stats
@@ -425,6 +425,14 @@ class Service:
 
     def get_timeline(self, session_id: str, name: str) -> Timeline:
         return Timeline.model_validate(self.store.get_timeline(session_id, name))
+
+    def graphics_add(self, session_id: str, name: str, spec: graphics.GraphicsSpec) -> dict[str, Any]:
+        """Append a motion-graphics template to a stored timeline as editable layers."""
+        tl = self.get_timeline(session_id, name)
+        layers = graphics.unique_layers(graphics.template_layers(spec), {layer.id for layer in tl.layers})
+        updated = tl.model_copy(update={"layers": [*tl.layers, *layers], "duration_f": max(tl.duration_f, spec.end_f)})
+        saved = self.save_timeline(session_id, name, updated)
+        return {"template": spec.template, "layer_ids": [layer.id for layer in layers], **saved}
 
     def _render_timeline(self, session_id: str, name: str) -> Timeline:
         """The timeline with compound layers inlined (nested timelines resolved in this session)."""

@@ -22,8 +22,10 @@ from pydantic import BaseModel, Field
 
 from ..core import __version__
 from ..core.catalog import STYLE_GUIDE, catalog
+from ..core.contract import build_contract
 from ..core.db import FINISHED, Function, Job, Session, SessionAsset
 from ..core.engines.blender import BlenderScene
+from ..core.graphics import GraphicsSpec, GraphicsTemplate, Position
 from ..core.sandbox import FunctionKind
 from ..core.schemas import Effect, Timeline
 from ..core.service import Service
@@ -176,6 +178,37 @@ def build_server(svc: Service) -> MCPServer:
     async def timeline_get(session_id: SessionId, name: str) -> Timeline:
         """Read a stored timeline back."""
         return svc.get_timeline(session_id, name)
+
+    @tool
+    async def graphics_template(
+        session_id: SessionId,
+        timeline: str,
+        template: GraphicsTemplate,
+        start_f: int,
+        end_f: int,
+        title: str = "",
+        subtitle: str = "",
+        name: str = "",
+        position: Position = "center",
+        brand: dict[str, str] | None = None,
+        count_from: int = 5,
+        progress_segments: int = 12,
+    ) -> dict[str, Any]:
+        """Add a motion-graphics template (title, lower-third, chapter, progress, countdown, bug, sticker, hook,
+        meme) to a stored timeline as ordinary editable layers with keyframed motion. Returns the new layer ids."""
+        spec = GraphicsSpec(
+            template=template,
+            start_f=start_f,
+            end_f=end_f,
+            title=title,
+            subtitle=subtitle,
+            name=name,
+            position=position,
+            brand=brand,
+            count_from=count_from,
+            progress_segments=progress_segments,
+        )
+        return await asyncio.to_thread(svc.graphics_add, session_id, timeline, spec)
 
     @tool
     async def preview_frame(
@@ -1257,6 +1290,21 @@ def build_server(svc: Service) -> MCPServer:
         return await asyncio.to_thread(svc.stock_download, session_id, url, name, max_bytes)
 
     # ---------------------------------------------------------------------------------------------- server
+    @tool
+    async def contract(tool: str | None = None) -> dict[str, Any]:
+        """Machine-readable contract of every MCP tool: description, input and output schemas.
+        Pass a tool name to filter (its entry is the only one returned)."""
+        specs = [
+            {
+                "name": spec.name,
+                "description": spec.description,
+                "input_schema": spec.input_schema,
+                "output_schema": spec.output_schema,
+            }
+            for spec in await mcp.list_tools()
+        ]
+        return build_contract(specs, tool=tool)
+
     @tool
     async def server_status() -> dict[str, Any]:
         """Health, hardware, the chosen encoder, engine availability, queue lengths and loaded models."""

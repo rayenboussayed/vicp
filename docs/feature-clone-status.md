@@ -105,7 +105,9 @@ captions already real). New in this round: shared safety helpers
 | sync/drift, multicam | PARTIAL: `audio_align` cross-correlation offset + confidence (drift/multicam cutting pending) |
 | delivery presets export (youtube/reels/tiktok/shorts/x/linkedin/facebook/h265/av1/prores/copy), proxy, platform `delivery_check` (spec table + safe zones in `core/delivery.py`) | REAL `ffmpeg_export`, `ffmpeg_proxy`, `delivery_check` |
 | color HDR→SDR tone mapping, legal-range clamp/measure, typed primary grade + LUT | REAL `tone_map`, `legalize`, `measure_levels`, `apply_grade` |
-| graphics/overlay brands, batch, doctor/contract, review report | NOT YET |
+| graphics templates + brand colors | REAL | `core/graphics.py` (title, lower-third, chapter, progress, countdown, bug, sticker, hook, meme as editable layers); MCP `graphics_template` |
+| doctor, tool contract, review report | REAL | `doctor`, `contract` (schemas of every MCP tool via `core/contract.py`), `review_report` |
+| batch folder processing (recipe, hash cache, watch) | NOT YET | last ffmpeg-skill gap |
 
 ## Packaging
 
