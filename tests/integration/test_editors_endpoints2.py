@@ -15,6 +15,7 @@ from PIL import Image
 
 from vicp.core.config import Settings
 from vicp.core.pipelines import Checkpoint, CheckpointStore, pipeline_manifest_path
+from vicp.core.schemas import Timeline
 from vicp.core.service import Service
 from vicp.server.web import app as web_app
 from vicp.server.web.app import create_app
@@ -353,6 +354,48 @@ def test_backlot_page(client: TestClient) -> None:
     r = client.get("/ui/backlot")
     assert r.status_code == 200
     assert "Backlot board" in r.text
+
+
+def test_screening_circle_region(client: TestClient) -> None:
+    html = (
+        '<html><body><iframe id="wide" at="0" src="a.mp4#t=0,2" '
+        'style="left:0;top:0;width:100;height:50"></iframe></body></html>'
+    )
+    assert client.post("/api/screening/point", json={"html": html, "x": 5, "y": 5}).json()["clip_id"] == "wide"
+    # The corner is inside the box but outside the ellipse inscribed in it.
+    assert (
+        client.post("/api/screening/point", json={"html": html, "x": 5, "y": 5, "shape": "circle"}).json()["clip_id"]
+        is None
+    )
+    centre = {"html": html, "x": 50, "y": 25, "shape": "circle"}
+    assert client.post("/api/screening/point", json=centre).json()["clip_id"] == "wide"
+    from vicp.server.web.screening_editor import _contains
+
+    assert _contains(0, 0, 0, 0, 0, 0, "circle") is False  # a zero-size box has no interior
+
+
+def test_screening_playback(client: TestClient, sync_svc: Service) -> None:
+    session = sync_svc.create_session("play")
+    tl = Timeline.model_validate(
+        {
+            "width": 128,
+            "height": 72,
+            "duration_f": 10,
+            "layers": [{"id": "c", "start_f": 0, "end_f": 10, "source": {"kind": "color", "color": "#ff0000"}}],
+        }
+    )
+    sync_svc.save_timeline(session.id, "main", tl)
+    r = client.get(f"/api/screening/play/{session.id}/main", params={"max_frames": 2, "fps": 60, "width": 64})
+    assert r.status_code == 200 and r.headers["content-type"].startswith("multipart/x-mixed-replace")
+    assert r.content.count(b"\xff\xd8") == 2 and r.content.endswith(b"--frame--\r\n")
+    # end_f bounds the range; a width above the frame size is a no-op.
+    wider = client.get(
+        f"/api/screening/play/{session.id}/main", params={"max_frames": 5, "fps": 60, "width": 480, "end_f": 1}
+    )
+    assert wider.content.count(b"\xff\xd8") == 1
+    empty = client.get(f"/api/screening/play/{session.id}/main", params={"start_f": 9, "end_f": 2})
+    assert empty.content == b"--frame--\r\n"
+    assert client.get(f"/api/screening/play/{session.id}/nope").status_code == 404
 
 
 def test_canvas_board_and_film_persist(client: TestClient, sync_svc: Service) -> None:

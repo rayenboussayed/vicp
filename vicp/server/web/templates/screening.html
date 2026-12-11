@@ -19,8 +19,24 @@
   </div>
 
   <div class="rounded border border-base-300 p-3">
-    <div class="text-xs uppercase opacity-60 mb-1">Stage (click to point)</div>
+    <div class="flex justify-between items-center text-xs uppercase opacity-60 mb-1">
+      <span>Stage (click to point)</span>
+      <select id="shape" class="select select-xs select-bordered">
+        <option value="rect">rect region</option>
+        <option value="circle">circle region</option>
+      </select>
+    </div>
     <canvas id="stage" width="640" height="360" class="w-full max-w-2xl bg-black rounded cursor-crosshair"></canvas>
+  </div>
+
+  <div class="rounded border border-base-300 p-3 space-y-2">
+    <div class="text-xs uppercase opacity-60">Playback (stored timeline, MJPEG)</div>
+    <div class="flex gap-2 flex-wrap">
+      <input id="play-session" class="input input-bordered input-sm font-mono" placeholder="session id" />
+      <input id="play-timeline" class="input input-bordered input-sm font-mono" placeholder="timeline" value="main" />
+      <button class="btn btn-sm" onclick="playTimeline()">Play</button>
+    </div>
+    <img id="player" class="w-full max-w-2xl rounded bg-black" alt="" />
   </div>
 
   <pre id="out" class="text-xs bg-base-200 p-2 rounded max-h-48 overflow-auto"></pre>
@@ -86,9 +102,10 @@ function drawStage(clips) {
     ctx.fillText(clip.tag + ' #' + (clip.clip_id || '?'), x + 4, y + 14);
   }
 }
+function shape() { return document.getElementById('shape').value; }
 async function pointCenter() {
   const html = document.getElementById('html').value;
-  const r = await post('/api/screening/point', {html, x: width / 2, y: height / 2});
+  const r = await post('/api/screening/point', {html, x: width / 2, y: height / 2, shape: shape()});
   log(r);
 }
 document.getElementById('stage').addEventListener('click', async (e) => {
@@ -96,8 +113,16 @@ document.getElementById('stage').addEventListener('click', async (e) => {
   const x = (e.clientX - rect.left) * (width / rect.width);
   const y = (e.clientY - rect.top) * (height / rect.height);
   const html = document.getElementById('html').value;
-  const r = await post('/api/screening/point', {html, x, y});
+  const r = await post('/api/screening/point', {html, x, y, shape: shape()});
   log(r);
 });
+function playTimeline() {
+  const session = document.getElementById('play-session').value.trim();
+  const timeline = document.getElementById('play-timeline').value.trim() || 'main';
+  if (!session) { log('enter a session id'); return; }
+  // MJPEG into an <img>: the browser plays the multipart stream natively.
+  document.getElementById('player').src =
+    '/api/screening/play/' + encodeURIComponent(session) + '/' + encodeURIComponent(timeline) + '?width=640&fps=12';
+}
 </script>
 {% endblock %}

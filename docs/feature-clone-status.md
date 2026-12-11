@@ -19,7 +19,7 @@ replicated in Python (no TS/Rust vendored).
 | Disabled clips actually skipped (picture + audio) | REAL | `Layer.enabled`, compositor gate, `audio.mix` gate, `timeline_edit.set_enabled` |
 | Reverse playback picture+audio (range-aware, asset-tail without `end_s`) | REAL | `VideoSource.reverse/end_s`, `_source_time`, `render_video_layer_audio` |
 | NLE export FCP7 XML (Premiere/DaVinci) via OpenTimelineIO | REAL (`nle` extra) | `vicp/core/export_nle.py`; MCP `nle_export` |
-| Screening editor (point lists duration/end, time-aware hit-test) | PARTIAL | `server/web/screening_editor.py` (no video playback/circle-region yet) |
+| Screening editor (point lists duration/end, time-aware hit-test, circle region, MJPEG playback) | REAL | `server/web/screening_editor.py` |
 | Edit editor session persistence (trim/split/reorder/gain/enable round-trip) | REAL (additive) | `server/web/edit_editor.py` session endpoints + `PUT /api/sessions/{id}/timelines/{name}` |
 | Canvas/Color editors | REAL | board/film and per-timeline grade persisted via session `documents` (`/api/canvas/{s}/...`, `/api/color/{s}/{tl}/grade`) |
 | Plugin manifest/loader (no code exec) | PARTIAL | `vicp/core/plugins/loader.py` (discovery only) |
