@@ -28,7 +28,7 @@ Status markers: [x] done, [ ] pending, [~] partial.
 - [ ] Finish editor: silence-cut uses ffprobe; ensure errors surface.
 - [ ] Repo-wide 100% branch coverage for optional-dep paths (skia/torch/clip/lottie) via CI.
 - [ ] Remove flat import shims in v0.5.0 (breaking) after downstream migration.
-- [ ] Vendor-specific provider payload flows (fal submit/poll, ElevenLabs TTS bodies).
+- [x] Vendor-specific provider payload flows (fal submit/poll, ElevenLabs TTS bodies) — done (v0.5.1)
 - [ ] OTIO `.drt` (binary Resolve) — no library/format support; FCP7 XML covers import.
 - [ ] Host-clock pinning and community sharing (OpenFilm) — no local contract yet.
 
