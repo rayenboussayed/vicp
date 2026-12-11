@@ -24,7 +24,7 @@ import psutil
 from fontTools.ttLib import TTFont
 from PIL import Image
 
-from . import __version__, fonts, graphics, math_text, sandbox
+from . import __version__, fonts, graphics, math_text, sandbox, shot_recipes
 from .assets import KINDS, AssetStore, check_name
 from .audio_analysis import (
     audio_summary,
@@ -495,6 +495,37 @@ class Service:
         image = math_text.render_math(expression, color=color, font_size_px=font_size_px)
         blob = self.assets.ingest_bytes(png_bytes(image), "png")
         return self.store.link_asset(session_id, self.output_name(output, "png"), blob.sha256, {"source": "math"})
+
+    def shot_recipes_list(self, category: str | None = None, query: str | None = None) -> list[dict[str, Any]]:
+        items: list[shot_recipes.ShotRecipe] = list(shot_recipes.RECIPES)
+        if category:
+            items = [r for r in items if r.category == category]
+        if query:
+            items = [r for r in shot_recipes.search(query) if (not category or r.category == category)]
+        return [
+            {
+                "id": r.id,
+                "category": r.category,
+                "one_liner": r.one_liner,
+                "duration": r.duration,
+                "energy": r.energy,
+                "tags": r.tags,
+            }
+            for r in items
+        ]
+
+    def shot_recipe_get(self, recipe_id: str) -> dict[str, Any] | None:
+        r = shot_recipes.get(recipe_id)
+        if r is None:
+            return None
+        return {
+            "id": r.id,
+            "category": r.category,
+            "one_liner": r.one_liner,
+            "duration": r.duration,
+            "energy": r.energy,
+            "tags": r.tags,
+        }
 
     # ------------------------------------------------------------------------------------------ batch
     def _batch_cache(self, session_id: str) -> dict[str, str]:

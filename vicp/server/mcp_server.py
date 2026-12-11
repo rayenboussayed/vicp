@@ -249,6 +249,16 @@ def build_server(svc: Service) -> MCPServer:
         return _jsonable(asset)  # type: ignore[no-any-return]
 
     @tool
+    async def shot_recipes_list(category: str | None = None, query: str | None = None) -> list[dict[str, Any]]:
+        """List shot recipes (video-shotcraft catalogue) optionally filtered by category or query."""
+        return await asyncio.to_thread(svc.shot_recipes_list, category, query)
+
+    @tool
+    async def shot_recipe_get(recipe_id: str) -> dict[str, Any] | None:
+        """Fetch one shot recipe by id."""
+        return await asyncio.to_thread(svc.shot_recipe_get, recipe_id)
+
+    @tool
     async def preview_frame(
         session_id: SessionId,
         timeline: str,

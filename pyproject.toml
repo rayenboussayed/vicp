@@ -177,6 +177,8 @@ ignore = ["PLR0913", "PLR0917", "PLR0915", "PLR2004", "S603", "S607", "PLR0911",
 # pinned-connection handlers must keep stdlib do_open's http_class parameter
 # (we always substitute our pinned subclass) - the name/signature is dictated.
 "vicp/core/stock_fetch.py" = ["ARG002"]
+# shot recipes are curated Chinese text from an upstream skill; fullwidth punctuation is intentional
+"vicp/core/shot_recipes.py" = ["RUF001", "E501"]
 
 [tool.mypy]
 python_version = "3.13"

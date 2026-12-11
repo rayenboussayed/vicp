@@ -151,6 +151,11 @@ non-ASCII-safe token compare. `SQLite synchronous=NORMAL` under WAL
   spectral features, HPSS, segmentation, full summary, plus `analyze_audio`.
 - `Service.audio_analyze` + MCP `audio_analyze` tool.
 
+## Shot recipes (video-shotcraft-inspired) — done this round
+
+- `vicp/core/shot_recipes.py`: 124 curated shot recipes across 10 categories (camera, typography, ui-entrance, effects, transition, interaction, opening, rhythm, outro, data) with id/category/one_liner/duration/energy/tags, plus `categories()`, `get()`, `search()`.
+- `Service.shot_recipes_list` / `shot_recipe_get` + MCP `shot_recipes_list` / `shot_recipe_get` tools.
+
 ## Future suggestions (not implemented)
 
 1. ~~Remove flat import shims in v0.5.0~~ — done (v0.5.0).

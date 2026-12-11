@@ -1288,3 +1288,13 @@ def test_math_text_no_resize_when_font_size_zero(tmp_path: Path) -> None:
 
     img = mt.render_math("x", font_size_px=0)
     assert img.size[0] > 0
+
+
+def test_shot_recipes_helpers() -> None:
+    from vicp.core import shot_recipes as sr
+
+    assert sr.categories()
+    assert sr.get("basic-3d-scene") is not None
+    assert sr.get("does-not-exist") is None
+    assert len(sr.search("")) == len(sr.RECIPES)
+    assert len(sr.search("zoom")) > 0
