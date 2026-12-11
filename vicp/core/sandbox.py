@@ -260,6 +260,9 @@ def _no_network_prefix() -> tuple[str, ...]:
     unshare = shutil.which("unshare")
     if unshare and subprocess.run([unshare, "-rn", "true"], capture_output=True, check=False).returncode == 0:
         return (unshare, "-rn")
+    # Fail closed: networked sandbox execution requires an explicit opt-in.
+    if os.environ.get("VICP_ALLOW_NETWORKED_SANDBOX", "").strip().lower() not in ("1", "true", "yes"):
+        raise RuntimeError("unshare -rn unavailable; set VICP_ALLOW_NETWORKED_SANDBOX=1 to opt in")
     if not _UNSHARE_WARNED[0]:
         _UNSHARE_WARNED[0] = True
         sys.stderr.write("WARNING: unshare -rn is unavailable; sandboxed custom functions run WITH network access\\n")

@@ -25,6 +25,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import os
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -569,6 +570,21 @@ class ApproveBody(BaseModel):
     by: str = "dashboard"
 
 
+def _confine_root(root: Path) -> Path:
+    """Confine a dashboard root to ``VICP_BACKLOT_ROOTS`` when configured.
+
+    An empty allowlist preserves the historical behaviour (any readable root).
+    Operators on shared hosts can set a colon-separated list of roots; paths
+    outside them are rejected before any filesystem scan.
+    """
+    resolved = root.resolve()
+    raw = os.environ.get("VICP_BACKLOT_ROOTS", "")
+    allowed = [Path(item).resolve() for item in raw.split(os.pathsep) if item.strip()]
+    if allowed and not any(resolved == base or base in resolved.parents for base in allowed):
+        raise HTTPException(status_code=403, detail="root is outside VICP_BACKLOT_ROOTS")
+    return resolved
+
+
 def _confined_project_dir(root: Path, project: str) -> Path:
     """Resolve ``project`` to a direct child of ``root`` (resolve + parent check).
 
@@ -597,7 +613,7 @@ def _confined_project_dir(root: Path, project: str) -> Path:
 
 @router.post("/board")
 def board_endpoint(body: ProjectBody) -> dict[str, Any]:
-    root = Path(body.root)
+    root = _confine_root(Path(body.root))
     if not root.is_dir():
         raise HTTPException(status_code=404, detail="project root not found")
     return derive_board(root)
@@ -605,7 +621,7 @@ def board_endpoint(body: ProjectBody) -> dict[str, Any]:
 
 @router.get("/board")
 def board_get_endpoint(root: str = ".") -> dict[str, Any]:
-    path = Path(root)
+    path = _confine_root(Path(root))
     if not path.is_dir():
         raise HTTPException(status_code=404, detail="project root not found")
     return derive_board(path)
@@ -643,7 +659,7 @@ async def stream_endpoint(
     root: str = ".", max_polls: int = 0, interval_s: float = _SSE_INTERVAL_S
 ) -> StreamingResponse:
     """Server-sent board updates for the live Backlot view (infinite by default)."""
-    path = Path(root)
+    path = _confine_root(Path(root))
     if not path.is_dir():
         raise HTTPException(status_code=404, detail="project root not found")
     cap = None if max_polls <= 0 else min(max_polls, _MAX_POLLS)
@@ -670,7 +686,7 @@ def replay_steps(project: dict[str, Any]) -> list[dict[str, Any]]:
 @router.get("/replay")
 def replay_endpoint(root: str = ".") -> dict[str, Any]:
     """Per-project replay steps for the scrubber UI (board at each event)."""
-    path = Path(root)
+    path = _confine_root(Path(root))
     if not path.is_dir():
         raise HTTPException(status_code=404, detail="project root not found")
     board = derive_board(path)
@@ -685,7 +701,7 @@ def replay_endpoint(root: str = ".") -> dict[str, Any]:
 
 @router.post("/approve")
 def approve_endpoint(body: ApproveBody) -> dict[str, Any]:
-    root = Path(body.root)
+    root = _confine_root(Path(body.root))
     if not root.is_dir():
         raise HTTPException(status_code=404, detail="project root not found")
     project_dir = _confined_project_dir(root, body.project)

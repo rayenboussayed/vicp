@@ -23,6 +23,14 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _allow_networked_sandbox_in_ci() -> None:
+    """Test containers lack unshare -rn; opt in unless a test overrides it."""
+    import os
+
+    os.environ.setdefault("VICP_ALLOW_NETWORKED_SANDBOX", "1")
+
+
 def ffmpeg(*args: str) -> None:
     subprocess.run([FF, "-y", "-v", "error", *args], check=True)
 

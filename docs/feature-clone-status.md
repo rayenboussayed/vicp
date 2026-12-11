@@ -173,14 +173,11 @@ non-ASCII-safe token compare. `SQLite synchronous=NORMAL` under WAL
 
 ## Additional future suggestions (subagent audits, not implemented)
 
-1. Bump `ai` extra `transformers` cap to >=5.10.0 to resolve 9 PYSEC advisories
-   (validate API compatibility with `local_ai.py` first).
+1. ~~Bump `ai` extra `transformers` cap~~ — done (v0.5.5): >=5.10.0,<6; MCP research confirmed `pipeline()` API unchanged.
 2. Declare an `enhance` extra for `realesrgan`/`rembg`/`gfpgan`/CodeFormer instead
    of relying on preinstalled packages.
-3. Confine Backlot dashboard `root`/`manifest_path`/`project_dir` inputs to
-   configured roots (path traversal hardening).
-4. Fail closed when `unshare` is unavailable instead of running sandboxes with
-   network access.
+3. ~~Confine dashboard paths~~ — done (v0.5.5): `VICP_BACKLOT_ROOTS`, `VICP_PIPELINE_MANIFEST_ROOTS`, `VICP_PIPELINE_PROJECT_ROOTS` allowlists.
+4. ~~Sandbox fail-closed~~ — done (v0.5.5): `VICP_ALLOW_NETWORKED_SANDBOX=1` opt-in required.
 5. Apply the render-pipeline performance audit (bounded pixel-fx cache,
    `state`/`base_scale` memoisation, precompose expansion cache, partial audio
    decode) with benchmarks before/after.

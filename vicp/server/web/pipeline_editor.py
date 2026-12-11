@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -93,14 +94,24 @@ class RunBody(BaseModel):
     pipeline: str | None = None
 
 
+def _confined(value: str, env_key: str) -> Path:
+    """Confine a caller-supplied path when an allowlist env var is configured."""
+    resolved = Path(value).resolve()
+    raw = os.environ.get(env_key, "")
+    roots = [Path(item).resolve() for item in raw.split(os.pathsep) if item.strip()]
+    if roots and not any(resolved == root or root in resolved.parents for root in roots):
+        raise HTTPException(status_code=403, detail=f"path outside {env_key}")
+    return resolved
+
+
 @router.post("/run")
 def run_pipeline(body: RunBody) -> dict[str, Any]:
-    path = Path(body.manifest_path)
+    path = _confined(body.manifest_path, "VICP_PIPELINE_MANIFEST_ROOTS")
     if not path.is_file():
         raise HTTPException(status_code=404, detail="manifest not found")
     manifest = load_manifest(path)
     handlers = PIPELINE_HANDLERS.get(body.pipeline or manifest.name, HANDLERS)
-    store = CheckpointStore(Path(body.project_dir))
+    store = CheckpointStore(_confined(body.project_dir, "VICP_PIPELINE_PROJECT_ROOTS"))
     budget = Budget(cap_usd=10.0, mode=BudgetMode.CAP)
     providers = _providers_by_stage(manifest)
     runner = PipelineRunner(manifest, store, budget=budget, providers=providers)

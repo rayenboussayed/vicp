@@ -195,6 +195,17 @@ def test_finish_silence_cut_success(tmp_path: Path, media: dict[str, Path]) -> N
     assert out.is_file() and out.stat().st_size > 0
 
 
+def test_pipeline_run_confines_manifest_and_project(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("VICP_PIPELINE_MANIFEST_ROOTS", str(tmp_path / "allowed"))
+    r = client.post(
+        "/api/pipeline/run",
+        json={"manifest_path": "/etc/hosts", "project_dir": str(tmp_path / "proj")},
+    )
+    assert r.status_code == 403
+
+
 def test_pipeline_run_existing_checkpoint_and_missing_manifest(client: TestClient, tmp_path: Path) -> None:
     missing = client.post(
         "/api/pipeline/run",

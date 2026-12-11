@@ -139,6 +139,14 @@ def test_derive_board_root_as_project_keeps_legacy_keys(tmp_path: Path) -> None:
     assert [p["name"] for p in board["projects"]] == ["demo"]
 
 
+def test_board_root_confined_when_allowlist_set(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lib, _proj = _build_library(tmp_path)
+    monkeypatch.setenv("VICP_BACKLOT_ROOTS", str(lib))
+    client = _client()
+    assert client.get("/api/backlot/board", params={"root": str(lib)}).status_code == 200
+    assert client.get("/api/backlot/board", params={"root": str(tmp_path)}).status_code == 403
+
+
 def test_board_endpoints_get_post_and_missing_root(tmp_path: Path) -> None:
     lib, _proj = _build_library(tmp_path)
     client = _client()

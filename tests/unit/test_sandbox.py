@@ -14,6 +14,14 @@ import vicp.core.sandbox_worker as sandbox_worker
 from tests.conftest import FF
 from vicp.core.sandbox import SourceError
 
+
+@pytest.fixture(autouse=True)
+def _allow_networked_sandbox_for_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """CI containers usually lack unshare -rn; opt in unless a test overrides it."""
+    monkeypatch.setenv("VICP_ALLOW_NETWORKED_SANDBOX", "1")
+    sandbox._no_network_prefix.cache_clear()
+
+
 FRAME = "def run(frame, t, params):\n    out = frame.copy()\n    out[..., 0] = 255\n    return out\n"
 IMAGE = "import numpy as np\ndef run(params):\n    return np.zeros((params['h'], 8, 3), np.uint8)\n"
 PIL_IMAGE = "from PIL import Image\ndef run(params):\n    return Image.new('RGB', (4, 4))\n"
@@ -116,6 +124,10 @@ def test_timeout_and_memory_limits() -> None:
 def test_no_network_prefix_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     sandbox._no_network_prefix.cache_clear()
     monkeypatch.setattr(sandbox.shutil, "which", lambda _n: None)
+    monkeypatch.delenv("VICP_ALLOW_NETWORKED_SANDBOX", raising=False)
+    with pytest.raises(RuntimeError, match="VICP_ALLOW_NETWORKED_SANDBOX"):
+        sandbox._no_network_prefix()
+    monkeypatch.setenv("VICP_ALLOW_NETWORKED_SANDBOX", "1")
     assert sandbox._no_network_prefix() == ()
     sandbox._no_network_prefix.cache_clear()
 
