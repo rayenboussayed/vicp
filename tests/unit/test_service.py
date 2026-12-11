@@ -231,6 +231,16 @@ async def test_math_render_asset(svc: Service) -> None:
     assert asset.name == "eq.png" and asset.kind == "image"
 
 
+async def test_shot_recipe_apply_creates_timeline(svc: Service) -> None:
+    sid = svc.create_session("recipe").id
+    out = svc.shot_recipe_apply(sid, "crash-zoom-punch", "shot")
+    assert out["recipe"] == "crash-zoom-punch"
+    assert out["template"] == "hook"
+    assert out["end_f"] > 0
+    with pytest.raises(NotFoundError):
+        svc.shot_recipe_apply(sid, "missing", "shot")
+
+
 async def test_blender_bridge_helpers(svc: Service, monkeypatch: pytest.MonkeyPatch) -> None:
     from vicp.core.engines import blender_socket as bs
 

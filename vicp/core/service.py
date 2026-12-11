@@ -12,6 +12,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -526,6 +527,46 @@ class Service:
             "energy": r.energy,
             "tags": r.tags,
         }
+
+    _SHOT_TEMPLATE: ClassVar[dict[str, str]] = {
+        "opening": "title",
+        "outro": "chapter",
+        "typography": "title",
+        "ui-entrance": "lower-third",
+        "data": "progress",
+        "rhythm": "hook",
+        "camera": "hook",
+        "effects": "sticker",
+        "transition": "chapter",
+        "interaction": "lower-third",
+    }
+
+    def shot_recipe_apply(self, session_id: str, recipe_id: str, name: str) -> dict[str, Any]:
+        """Create a session timeline from a shot recipe via the matching graphics template."""
+        recipe = shot_recipes.get(recipe_id)
+        if recipe is None:
+            raise NotFoundError(f"shot recipe not found: {recipe_id}")
+        match = re.search(r"(\d+)f", recipe.duration)
+        frames = int(match.group(1)) if match else 150
+        frames = max(1, min(frames, 600))
+        template = self._SHOT_TEMPLATE.get(recipe.category, "title")
+        spec = graphics.GraphicsSpec(
+            template=template,
+            start_f=0,
+            end_f=frames,
+            title=recipe.id.replace("-", " ").title(),
+            subtitle=recipe.one_liner[:500],
+        )
+        layers = graphics.unique_layers(graphics.template_layers(spec), [])
+        timeline = Timeline(
+            fps=30,
+            width=1280,
+            height=720,
+            duration_f=frames,
+            layers=layers,
+        )
+        saved = self.save_timeline(session_id, name, timeline)
+        return {"recipe": recipe.id, "template": template, "end_f": frames, **saved}
 
     def blender_bridge_probe(self, host: str = "127.0.0.1", port: int = 9876) -> dict[str, Any]:
         """Probe a live Blender MCP bridge socket (local by default)."""

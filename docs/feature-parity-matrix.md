@@ -1,0 +1,69 @@
+# Feature parity matrix
+
+Feature-by-feature comparison of the upstream projects researched for vicp.
+Status values: **cloned** (working code + tests), **partial** (representative
+subset, documented), **out of scope** (different runtime/format, with evidence).
+Line numbers are indicative; module paths are the stable reference.
+
+## openfilm (github.com/openfilm/openfilm)
+
+| Upstream feature | vicp implementation | Status | Evidence |
+| --- | --- | --- | --- |
+| Film document format | `vicp/core/film/` (parser, writer, convert) | cloned | `film_to_timeline`, `timeline_to_film` in `service.py` |
+| Film ↔ timeline conversion with overrides | `film/convert.py` + `service.film_*` tools | cloned | MCP `film_import`, `film_export` |
+| Compound / nested clips | `core/precompose.py` + `Service._render_timeline` inlining | cloned | `expand_compound`; compositor rejects unexpanded compounds |
+| Disabled clips as gaps | `export_nle.py`, compositor layer enable check | cloned | `_gap()` in `export_nle.py` |
+| Reverse / range clips | `ffmpeg_tools.py` + schema sources | cloned | ffmpeg video/audio reverse tools |
+| Approval gates | `core/pipelines/` handlers + `delivery_promise.py` | cloned | MCP `approve_*` tools |
+| Provider selection/cost | `core/providers/` (selector, adapters, contracts, HTTP) | cloned | 7-dim scoring + `fal_submit_payload`, `elevenlabs_tts_payload` |
+| Host-clock pinning / community sharing | no local contract in a headless server | out of scope | Web/social service, not a render feature |
+| NLE interchange | `core/export_nle.py` (OTIO → FCP7 XML) | cloned | `timeline_to_otio`; Resolve imports FCP7 XML |
+| OTIO `.drt` (binary Resolve) | no library/format support exists | out of scope | OTIO has no `.drt` adapter; FCP7 XML covers Resolve import |
+
+## OpenMontage (github.com/OpenMontageInc/OpenMontage)
+
+| Upstream feature | vicp implementation | Status | Evidence |
+| --- | --- | --- | --- |
+| Document/decision/cost/event persistence | `core/db.py` generic documents + `audit/` | cloned | Session-scoped Canvas/Color/Finish/Corpus editors |
+| Backlot living storyboard | `server/web/backlot.py` + SSE + replay scrubber | cloned | `board_endpoint`, `stream_endpoint`, `replay_endpoint` |
+| Motion-graphics templates | `core/graphics.py` 9 builders | cloned | `template_layers`, MCP `graphics_template`, `shot_recipe_apply` |
+| Shot recipe cards | `core/shot_recipes.py` 124 recipes + template mapping | partial | metadata + `shot_recipe_apply`; full Remotion compositions not ported |
+| Pipeline manifests | `core/pipeline_defs/` 16 YAMLs | cloned | `pipeline_manifest_path`, wheel packaging verified |
+| Cached batch processing | `core/batch.py` | cloned | MCP `batch_process` |
+| Plugin loader + dependency order | `core/plugins.py` | cloned | `discover_plugins`, `order_plugins`, entry confinement |
+| Delivery promise / platform checks | `core/delivery_promise.py` | cloned | compose gate + MCP delivery tools |
+| Provider HTTP payloads | `core/providers/http_adapters.py` | cloned | fal submit/status/result, ElevenLabs TTS body |
+| Live Blender socket bridge | `core/engines/blender_socket.py` | cloned | 4 MCP `blender_bridge_*` tools |
+| Image enhancement backends | `core/enhance/tools.py` + `enhance` extra | partial | probing + declared extra, weights downloaded at runtime |
+
+## fframes (github.com/dmtrKovalenko/fframes)
+
+| Upstream feature | vicp implementation | Status | Evidence |
+| --- | --- | --- | --- |
+| Frame-based integer timeline at fixed fps | `core/schemas.py::Timeline` | cloned | all durations are integer frames |
+| SVG/scene composition | `core/media/skia_canvas.py` + compositor | cloned | optional skia backend, Pillow fallback |
+| Springs / easings / timeline interpolation | `core/media/easing.py`, `compositor.apply_motion` | cloned | 23 eases, parametric motion |
+| Scene splitting and multi-scene timeline | `core/precompose.py`, `core/media/render.py` | cloned | segment renders, compound inlining |
+| Real-time preview / frame inspection | MCP `preview_frame`, `inspect_frame`, `contact_sheet` | cloned | image-producing tools |
+| Audio map / loudness checks | `core/media/audio.py`, `core/audio_analysis.py` | cloned | `audio_analyze`, librosa summary |
+| Render/encode via ffmpeg | `core/media/render.py`, `ffmpeg.py` | cloned | parallel segment rendering |
+| Rust/Skia GPU renderer | Python skia-python backend | partial | same visual result; different implementation language by design (Python-only objective) |
+
+## Similar tools
+
+| Tool | vicp equivalent | Status | Evidence / reason |
+| --- | --- | --- | --- |
+| video-shotcraft | shot recipe catalogue + template application | partial | 124 recipes, MCP `shot_recipe_*`; Remotion compositions are TS/JS, not ported |
+| librosa | `core/audio_analysis.py` | cloned | tempo, beats, onsets, chroma, mel, MFCC, pitch, HPSS, segmentation |
+| Manim | `core/math_text.py` + `MathSource` | partial | mathtext expressions, not full mobject animation engine |
+| pixelfx | `core/pixel_fx.py` + `PixelFxSource` | cloned | 5 procedural effects, cached per frame |
+| ffmpeg-skill | `core/media/ffmpeg_tools.py` | cloned | 6 clusters of native ffmpeg tools |
+| mcp-for-blender | `core/engines/blender_socket.py` | cloned | JSON-lines client; interactive Blender required (helper only) |
+| react-three-rapier | none | out of scope | Web-only 3D physics for React Three Fiber; no Python rendering API |
+| playwright / browser skills | not applicable | n/a | vicp is a headless render server; no browser-driven UI tests in scope |
+
+## Verification
+
+- Tool surface: `mcp_server.build_server` registers 121 tools; asserted in `tests/unit/test_mcp_server.py`.
+- Quality gates: ruff/format, mypy strict, vulture, deptry, import-linter (5 contracts), pytest 100% line+branch.
+- Package: `dist/vicp-0.5.7-py3-none-any.whl` (+ sdist), clean-venv install smoke-tested.
