@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from vicp.db import JobStatus, Store
+from vicp.core.db import JobStatus, Store
 
 
 def test_list_jobs_single_scan(tmp_path) -> None:

@@ -10,9 +10,9 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
-from vicp.config import Settings
-from vicp.service import Service
-from vicp.web import app as web
+from vicp.core.config import Settings
+from vicp.core.service import Service
+from vicp.server.web import app as web
 
 HX = {"HX-Request": "true"}
 

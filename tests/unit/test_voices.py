@@ -11,11 +11,12 @@ from typing import Any
 import pytest
 from mcp import Client
 
+import vicp.core.voices as voices
+import vicp.server.mcp_server as mcp_server
 from tests.conftest import b64
-from vicp import mcp_server, voices
-from vicp.db import NotFoundError
-from vicp.service import Service
-from vicp.voices import Voice
+from vicp.core.db import NotFoundError
+from vicp.core.service import Service
+from vicp.core.voices import Voice
 
 pytestmark = pytest.mark.anyio
 
@@ -31,7 +32,7 @@ def make_tone(ffmpeg: str, path: Path, seconds: float = 4.0, fmt: str | None = N
 
 
 async def done(svc: Service, job: Any, timeout: float = 120.0) -> Any:
-    from vicp.db import FINISHED
+    from vicp.core.db import FINISHED
 
     for _ in range(int(timeout * 10)):
         current = svc.store.get_job(job.id)
@@ -128,7 +129,7 @@ async def test_enroll_rejects_too_long_clip(
 ) -> None:
     session = svc.create_session("v")
     svc.import_asset(session.id, "tone.wav", data_base64=b64(media["tone"]))
-    monkeypatch.setattr("vicp.service.sample_duration", lambda _ffprobe, _path: 200.0)
+    monkeypatch.setattr("vicp.core.service.sample_duration", lambda _ffprobe, _path: 200.0)
     with pytest.raises(ValueError, match="3s-120s"):
         svc.voice_enroll(session.id, "alice", "tone.wav", consent=True)
 
@@ -172,7 +173,7 @@ async def test_tts_mutual_exclusion_and_missing_voice(svc: Service, media: dict[
 async def test_tts_with_enrolled_voice(
     svc: Service, settings: Any, media: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from vicp import service as service_mod
+    import vicp.core.service as service_mod
 
     wav = make_tone(settings.ffmpeg, settings.data_dir.parent / "enroll.wav")
     session = svc.create_session("v")
@@ -192,7 +193,7 @@ async def test_tts_with_enrolled_voice(
 
 
 async def test_mcp_voice_tools(svc: Service, settings: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    from vicp import service as service_mod
+    import vicp.core.service as service_mod
 
     wav = make_tone(settings.ffmpeg, settings.data_dir.parent / "mcp.wav")
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as client:

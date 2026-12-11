@@ -12,7 +12,7 @@ from typing import ClassVar
 
 import pytest
 
-from vicp import fonts
+import vicp.core.fonts as fonts
 
 LATIN = "Hello"
 ARABIC = "مرحبا"

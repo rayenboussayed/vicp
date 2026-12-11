@@ -11,8 +11,8 @@ import numpy as np
 import pytest
 from PIL import Image, ImageDraw
 
-from vicp.config import Settings
-from vicp.service import Service
+from vicp.core.config import Settings
+from vicp.core.service import Service
 
 FF = Settings(data_dir=Path("/tmp")).ffmpeg
 FP = Settings(data_dir=Path("/tmp")).ffprobe

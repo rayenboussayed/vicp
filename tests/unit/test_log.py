@@ -1,4 +1,4 @@
-"""vicp.log: debug gating, URL redaction, path folding, traced ops and file logging."""
+"""vicp.core.log: debug gating, URL redaction, path folding, traced ops and file logging."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from vicp.log import (
+from vicp.core.log import (
     LOG,
     _StdoutTee,
     debug_mode,

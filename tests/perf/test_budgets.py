@@ -15,14 +15,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from vicp.media.compositor import Compositor
 
 from tests.conftest import FF, FP
 from tests.integration.test_explainer import short
-from vicp.db import Store
-from vicp.media import audio
-from vicp.schemas import Timeline
-from vicp.service import Service
+from vicp.core.db import Store
+from vicp.core.media import audio
+from vicp.core.media.compositor import Compositor
+from vicp.core.schemas import Timeline
+from vicp.core.service import Service
 
 HD = Timeline.model_validate(
     {

@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from vicp.db import NotFoundError
-from vicp.service import Service
+from vicp.core.db import NotFoundError
+from vicp.core.service import Service
 
 pytestmark = pytest.mark.anyio
 

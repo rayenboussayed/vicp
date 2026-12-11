@@ -21,13 +21,13 @@ from typing import Any
 
 import pytest
 from PIL import Image
-from vicp.engines.blender import BlenderScene, Object3D
-from vicp.media.text import find_font
 
+import vicp.core.service as service_mod
 from tests.conftest import b64
-from vicp import service as service_mod
-from vicp.db import FINISHED, Job, JobStatus, NotFoundError
-from vicp.service import Service
+from vicp.core.db import FINISHED, Job, JobStatus, NotFoundError
+from vicp.core.engines.blender import BlenderScene, Object3D
+from vicp.core.media.text import find_font
+from vicp.core.service import Service
 
 pytestmark = pytest.mark.anyio
 

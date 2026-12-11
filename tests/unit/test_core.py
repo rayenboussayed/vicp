@@ -10,11 +10,11 @@ from pathlib import Path
 import pytest
 from pydantic import SecretStr, ValidationError
 
-from vicp import config
-from vicp.assets import AssetStore, check_name, kind_of
-from vicp.config import PoolName, RuntimeConfig, Settings
-from vicp.db import JobStatus, NotFoundError, Store
-from vicp.jobs import JobContext, JobManager, Limiter, ModelCache
+import vicp.core.config as config
+from vicp.core.assets import AssetStore, check_name, kind_of
+from vicp.core.config import PoolName, RuntimeConfig, Settings
+from vicp.core.db import JobStatus, NotFoundError, Store
+from vicp.core.jobs import JobContext, JobManager, Limiter, ModelCache
 
 
 def test_settings_paths_and_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

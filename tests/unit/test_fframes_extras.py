@@ -10,8 +10,8 @@ import pytest
 from PIL import Image
 
 from tests.conftest import FF, FP
-from vicp.media import qc, render, text
-from vicp.schemas import Timeline
+from vicp.core.media import qc, render, text
+from vicp.core.schemas import Timeline
 
 
 def _tl(width: int = 1920, height: int = 1080) -> Timeline:

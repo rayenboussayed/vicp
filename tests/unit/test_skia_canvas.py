@@ -20,7 +20,7 @@ pytestmark = pytest.mark.skipif(not _skia_importable(), reason="skia not importa
 def test_skia_canvas_round_trip() -> None:
     import numpy as np
 
-    from vicp.media.skia_canvas import SkiaCanvas, skia_available
+    from vicp.core.media.skia_canvas import SkiaCanvas, skia_available
 
     assert skia_available()
     canvas = SkiaCanvas(64, 64)
@@ -36,7 +36,7 @@ def test_skia_canvas_round_trip() -> None:
 
 def test_skia_canvas_to_rgb() -> None:
 
-    from vicp.media.skia_canvas import SkiaCanvas
+    from vicp.core.media.skia_canvas import SkiaCanvas
 
     canvas = SkiaCanvas(32, 32)
     rgb = canvas.to_rgb()
@@ -45,13 +45,13 @@ def test_skia_canvas_to_rgb() -> None:
 
 
 def test_skia_exports() -> None:
-    from vicp.media import SkiaCanvas as exported
+    from vicp.core.media import SkiaCanvas as exported
 
     assert exported is not None
 
 
 def test_make_canvas_cpu_fallback() -> None:
-    from vicp.media.skia_canvas import make_canvas, skia_available
+    from vicp.core.media.skia_canvas import make_canvas, skia_available
 
     if not skia_available():
         pytest.skip("skia not available")

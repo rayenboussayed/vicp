@@ -10,9 +10,9 @@ from typing import Any
 import pytest
 from PIL import Image
 from pydantic import ValidationError
-from vicp.media.compositor import Compositor, _lottie_frame_index
 
-from vicp.schemas import LottieSource, Timeline
+from vicp.core.media.compositor import Compositor, _lottie_frame_index
+from vicp.core.schemas import LottieSource, Timeline
 
 # thorvg-python 1.1.x imports as thorvg_python; accept the thorvg alias too,
 # mirroring the compositor's probe.

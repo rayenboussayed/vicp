@@ -9,9 +9,10 @@ import numpy as np
 import pytest
 from PIL import Image
 
+import vicp.core.sandbox as sandbox
+import vicp.core.sandbox_worker as sandbox_worker
 from tests.conftest import FF
-from vicp import sandbox, sandbox_worker
-from vicp.sandbox import SourceError
+from vicp.core.sandbox import SourceError
 
 FRAME = "def run(frame, t, params):\n    out = frame.copy()\n    out[..., 0] = 255\n    return out\n"
 IMAGE = "import numpy as np\ndef run(params):\n    return np.zeros((params['h'], 8, 3), np.uint8)\n"
@@ -99,7 +100,7 @@ def test_failures_are_reported(tmp_path: Path, media: dict[str, Path], kind: str
 
 def test_runtime_import_guard_without_static_check() -> None:
     """The worker's guarded __import__ is defense in depth behind validate()."""
-    from vicp import sandbox_worker
+    import vicp.core.sandbox_worker as sandbox_worker
 
     with pytest.raises(ImportError, match="not allowed"):
         sandbox_worker.guarded_import("os")

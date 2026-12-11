@@ -12,8 +12,8 @@ import pytest
 from PIL import Image
 
 from tests.conftest import FF, FP
-from vicp.media import ffmpeg, qc, render
-from vicp.schemas import Timeline
+from vicp.core.media import ffmpeg, qc, render
+from vicp.core.schemas import Timeline
 
 
 def spec(tmp_path: Path, tl: Timeline, assets: dict[str, str] | None = None, **kw: object) -> render.RenderSpec:

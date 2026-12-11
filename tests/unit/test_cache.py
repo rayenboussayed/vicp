@@ -9,9 +9,9 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from vicp import cache as cache_mod
-from vicp.cache import cached
-from vicp.db import Store
+import vicp.core.cache as cache_mod
+from vicp.core.cache import cached
+from vicp.core.db import Store
 
 
 @pytest.fixture

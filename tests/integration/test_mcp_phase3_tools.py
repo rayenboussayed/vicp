@@ -16,9 +16,9 @@ import pytest
 from mcp import Client
 from PIL import Image
 
+import vicp.server.mcp_server as mcp_server
 from tests.conftest import b64
-from vicp import mcp_server
-from vicp.service import Service
+from vicp.core.service import Service
 
 pytestmark = pytest.mark.anyio
 
@@ -505,7 +505,7 @@ async def test_stt_and_blender_tools_fail_cleanly_without_engines(
     def unavailable(*_args: Any, **_kwargs: Any) -> Any:
         raise RuntimeError("stubbed: model unavailable in tests")
 
-    monkeypatch.setattr("vicp.service.speech.transcribe", unavailable)
+    monkeypatch.setattr("vicp.core.service.speech.transcribe", unavailable)
 
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         sid = (await call(c, "session_create", title="speech"))["id"]

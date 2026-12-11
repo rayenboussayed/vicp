@@ -12,9 +12,9 @@ import pytest
 
 from tests.conftest import b64
 from tests.unit.test_service import done
-from vicp.db import JobStatus
-from vicp.schemas import Timeline
-from vicp.service import Service
+from vicp.core.db import JobStatus
+from vicp.core.schemas import Timeline
+from vicp.core.service import Service
 
 pytestmark = pytest.mark.anyio
 

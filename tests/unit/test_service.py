@@ -13,17 +13,17 @@ from typing import Any
 
 import pytest
 from PIL import Image
-from vicp.engines.blender import BlenderScene, Object3D
-from vicp.media.text import find_font
 
+import vicp.core.service as service_mod
 from tests.conftest import b64
-from vicp import service as service_mod
 from vicp.core.batch import BATCH_CACHE_DOC, BatchRecipe
+from vicp.core.db import FINISHED, Job, JobStatus, NotFoundError
+from vicp.core.engines.blender import BlenderScene, Object3D
 from vicp.core.graphics import GraphicsSpec
-from vicp.db import FINISHED, Job, JobStatus, NotFoundError
-from vicp.sandbox import SourceError
-from vicp.schemas import Effect, Timeline
-from vicp.service import Service, lint_timeline
+from vicp.core.media.text import find_font
+from vicp.core.sandbox import SourceError
+from vicp.core.schemas import Effect, Timeline
+from vicp.core.service import Service, lint_timeline
 
 pytestmark = pytest.mark.anyio
 
@@ -411,7 +411,7 @@ async def test_health_reports_hardware(svc: Service, monkeypatch: pytest.MonkeyP
 
 async def test_health_helpers_are_pure(svc: Service) -> None:
     """summarize_job_statuses/engine_availability: extracted health pieces, tested direct."""
-    from vicp.db import Job, JobStatus
+    from vicp.core.db import Job, JobStatus
 
     jobs = [
         Job(

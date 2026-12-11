@@ -15,11 +15,11 @@ from typing import Any, ClassVar
 import pytest
 from PIL import Image
 from pydantic import ValidationError
-from vicp.engines.models import ModelManager
 
 from tests.conftest import FF
-from vicp.engines import blender, models, speech
-from vicp.jobs import ModelCache
+from vicp.core.engines import blender, models, speech
+from vicp.core.engines.models import ModelManager
+from vicp.core.jobs import ModelCache
 
 # Heavy optional engines: bpy wheel is ~430MB and Blender binaries are not
 # present in minimal containers. Skip (don't fail) when neither exists.
@@ -65,7 +65,7 @@ def fake_module(name: str, **attrs: Any) -> types.ModuleType:
 
 def test_remove_model_refuses_traversal(tmp_path: Path) -> None:
     """M1: dashboard-supplied names cannot escape the engine directory."""
-    from vicp.engines.models import ModelManager
+    from vicp.core.engines.models import ModelManager
 
     mm = ModelManager(tmp_path)
     legit = mm.path("tts", "tts_models/en/ljspeech/vits")
@@ -298,7 +298,7 @@ def test_blender_still_engines_and_binary(tmp_path: Path) -> None:
 
 def test_blender_gpu_selection_logic() -> None:
     pytest.importorskip("bpy", reason="needs bpy wheel (vicp[blender]) for blender_worker")
-    from vicp.engines import blender_worker as bw
+    from vicp.core.engines import blender_worker as bw
 
     class Prefs:
         def __init__(self, gpu_backend: str | None) -> None:

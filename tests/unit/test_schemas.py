@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from vicp import catalog
-from vicp.schemas import Timeline
+import vicp.core.catalog as catalog
+from vicp.core.schemas import Timeline
 
 LAYER = {"id": "a", "start_f": 0, "end_f": 5, "source": {"kind": "color", "color": "#000000"}}
 

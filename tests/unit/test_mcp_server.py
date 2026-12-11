@@ -9,10 +9,10 @@ import pytest
 from mcp import Client
 from mcp.server.mcpserver import Image
 
+import vicp.server.mcp_server as mcp_server
 from tests.conftest import b64
-from vicp import mcp_server
-from vicp.schemas import Timeline
-from vicp.service import Service
+from vicp.core.schemas import Timeline
+from vicp.core.service import Service
 
 pytestmark = pytest.mark.anyio
 
@@ -114,9 +114,9 @@ async def test_speech_blender_and_captions_tools(
         out.write_bytes(media["tone"].read_bytes())
         return {"model": "m", "device": "cpu"}
 
-    monkeypatch.setattr("vicp.service.speech.synthesize", synthesize)
+    monkeypatch.setattr("vicp.core.service.speech.synthesize", synthesize)
     monkeypatch.setattr(
-        "vicp.service.speech.transcribe", lambda *a, **k: {"words": [{"w": "hi", "start": 0.0, "end": 0.4}]}
+        "vicp.core.service.speech.transcribe", lambda *a, **k: {"words": [{"w": "hi", "start": 0.0, "end": 0.4}]}
     )
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         sid = (await call(c, "session_create"))["id"]
