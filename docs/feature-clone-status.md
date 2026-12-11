@@ -153,7 +153,7 @@ non-ASCII-safe token compare. `SQLite synchronous=NORMAL` under WAL
 
 ## Future suggestions (not implemented)
 
-1. Remove flat import shims in v0.5.0 (breaking) once downstream callers migrate.
+1. ~~Remove flat import shims in v0.5.0~~ — done (v0.5.0).
 2. Vendor-specific provider payload flows (fal submit/poll, ElevenLabs TTS bodies).
 3. OTIO `.drt` (binary Resolve) - no library/format support exists; FCP7 XML covers Resolve import.
 4. Repo-wide 100% branch coverage for optional-dependency paths (skia/torch/clip/lottie bodies) via CI jobs with those extras installed.
