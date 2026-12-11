@@ -48,6 +48,8 @@ graphics = ["skia-python>=144.1,<145"]
 # Local AI models via HuggingFace transformers (optional; works fully offline).
 # torch must be installed separately for your hardware (CPU/CUDA/ROCm).
 ai = ["transformers>=5.10.0,<6", "torch>=2.4.0", "accelerate>=1.0.0", "sentencepiece>=0.2.0", "safetensors>=0.4.0", "onnxruntime>=1.20.0,<2", "huggingface-hub>=0.26.0,<3", "spandrel>=0.4.2,<0.5"]
+# Optional image-enhancement backends (probed by core/enhance/tools.py).
+enhance = ["realesrgan>=0.3.0,<0.4", "rembg>=2.0.92,<3", "gfpgan>=1.3.8,<1.4", "codeformer>=0.0.11,<0.1"]
 # CLIP embeddings for the stock corpus (corpus/search.py). torch is installed
 # separately for your hardware, as with the tts extra; ViT-B/32 weights (~605 MB)
 # download on first use. Without this extra, corpus search is keyword-only.
@@ -219,7 +221,7 @@ ignore_decorators = [
 extend_exclude = ["tests/perf", "tests/e2e", ".agents"]
 # Optional extras and dev tools are imported lazily or only in specific
 # environments; bmesh/mathutils ship inside the bpy wheel.
-per_rule_ignores = { DEP001 = ["bmesh", "mathutils", "open_clip", "thorvg_python", "opentimelineio", "otio_fcp_adapter", "scenedetect", "spandrel", "librosa", "matplotlib"], DEP002 = ["httpx", "pytest", "pytest-cov", "coverage", "ruff", "mypy", "vulture", "deptry", "import-linter", "faster-whisper", "coqui-tts", "six", "jinja2", "python-multipart", "opentelemetry-api", "accelerate", "sentencepiece", "safetensors", "onnxruntime", "huggingface-hub", "open-clip-torch", "scenedetect-headless", "thorvg-python", "OpenTimelineIO", "OpenTimelineIO-Plugins", "spandrel", "pip-audit"], DEP003 = ["imageio-ffmpeg", "starlette"] }
+per_rule_ignores = { DEP001 = ["bmesh", "mathutils", "open_clip", "thorvg_python", "opentimelineio", "otio_fcp_adapter", "scenedetect", "spandrel", "librosa", "matplotlib"], DEP002 = ["httpx", "pytest", "pytest-cov", "coverage", "ruff", "mypy", "vulture", "deptry", "import-linter", "faster-whisper", "coqui-tts", "six", "jinja2", "python-multipart", "opentelemetry-api", "accelerate", "sentencepiece", "safetensors", "onnxruntime", "huggingface-hub", "open-clip-torch", "scenedetect-headless", "thorvg-python", "OpenTimelineIO", "OpenTimelineIO-Plugins", "spandrel", "pip-audit", "realesrgan", "rembg", "gfpgan", "codeformer"], DEP003 = ["imageio-ffmpeg", "starlette"] }
 
 [tool.deptry.package_module_name_map]
 Pillow = "PIL"

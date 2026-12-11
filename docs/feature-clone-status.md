@@ -174,8 +174,7 @@ non-ASCII-safe token compare. `SQLite synchronous=NORMAL` under WAL
 ## Additional future suggestions (subagent audits, not implemented)
 
 1. ~~Bump `ai` extra `transformers` cap~~ — done (v0.5.5): >=5.10.0,<6; MCP research confirmed `pipeline()` API unchanged.
-2. Declare an `enhance` extra for `realesrgan`/`rembg`/`gfpgan`/CodeFormer instead
-   of relying on preinstalled packages.
+2. ~~Declare an `enhance` extra~~ — done (v0.5.6): realesrgan/rembg/gfpgan/codeformer.
 3. ~~Confine dashboard paths~~ — done (v0.5.5): `VICP_BACKLOT_ROOTS`, `VICP_PIPELINE_MANIFEST_ROOTS`, `VICP_PIPELINE_PROJECT_ROOTS` allowlists.
 4. ~~Sandbox fail-closed~~ — done (v0.5.5): `VICP_ALLOW_NETWORKED_SANDBOX=1` opt-in required.
 5. Apply the render-pipeline performance audit (bounded pixel-fx cache,
