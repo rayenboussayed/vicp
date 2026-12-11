@@ -5,6 +5,7 @@ from vicp.core.plugins.loader import (
     PluginManifest,
     discover_plugins,
     load_plugin,
+    order_plugins,
 )
 
 __all__ = [
@@ -12,4 +13,5 @@ __all__ = [
     "PluginManifest",
     "discover_plugins",
     "load_plugin",
+    "order_plugins",
 ]

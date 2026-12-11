@@ -14,7 +14,7 @@ from vicp.core.config import Settings, skia_available
 from vicp.core.db import Store
 from vicp.core.decision_log import Decision, DecisionLog
 from vicp.core.local_ai_store import LocalAIStore
-from vicp.core.plugins.loader import ALLOWED_MANIFEST_KEYS, discover_plugins, load_plugin
+from vicp.core.plugins.loader import ALLOWED_MANIFEST_KEYS, PluginManifest, discover_plugins, load_plugin, order_plugins
 
 
 def _plugin_dir(root: Path, dirname: str, payload: str) -> Path:
@@ -88,7 +88,7 @@ def test_load_plugin_full_manifest_and_unknown_key_stripping(tmp_path: Path) -> 
     )
     assert not hasattr(manifest, "evil")
     assert not hasattr(manifest, "unknown")
-    assert set(manifest.__dict__) <= ALLOWED_MANIFEST_KEYS | {"root"}
+    assert set(manifest.__dict__) <= ALLOWED_MANIFEST_KEYS | {"root", "errors"}
 
 
 def test_load_plugin_accepts_string_path(tmp_path: Path) -> None:
@@ -166,6 +166,44 @@ def test_discover_plugins_tolerates_malformed_list_field(tmp_path: Path) -> None
     _plugin(tmp_path, "good", {"name": "good"})
     _plugin(tmp_path, "malformed", {"name": "malformed", "provides": 123})
     assert [p.name for p in discover_plugins(tmp_path)] == ["good", "malformed"]
+
+
+# --- plugin entry confinement + dependency ordering ----------------------------------------------
+
+
+def test_load_plugin_entry_must_stay_inside_the_plugin(tmp_path: Path) -> None:
+    missing = _plugin(tmp_path, "missing", {"name": "missing", "entry": "main.py"})
+    manifest = load_plugin(missing)
+    assert manifest is not None and manifest.errors == ["entry not found: main.py"]
+    (missing / "main.py").write_text("x", encoding="utf-8")
+    assert load_plugin(missing).errors == []  # type: ignore[union-attr]
+    absolute = load_plugin(_plugin(tmp_path, "abs", {"name": "abs", "entry": "/etc/passwd"}))
+    assert absolute is not None and "relative" in absolute.errors[0]
+    escaping = load_plugin(_plugin(tmp_path, "esc", {"name": "esc", "entry": "../other/main.py"}))
+    assert escaping is not None and "relative" in escaping.errors[0]
+
+
+def test_order_plugins_dependency_order_and_version_constraints() -> None:
+    base = PluginManifest(name="base")
+    middle = PluginManifest(name="middle", requires=["base>=1"])
+    top = PluginManifest(name="top", requires=["middle"])
+    ordered, errors = order_plugins([top, middle, base])
+    assert [p.name for p in ordered] == ["base", "middle", "top"] and errors == []
+
+
+def test_order_plugins_reports_duplicates_missing_and_cycles() -> None:
+    manifests = [
+        PluginManifest(name="a"),
+        PluginManifest(name="a"),
+        PluginManifest(name="b", requires=["nope"]),
+        PluginManifest(name="c", requires=["d"]),
+        PluginManifest(name="d", requires=["c"]),
+    ]
+    ordered, errors = order_plugins(manifests)
+    assert {p.name for p in ordered} == {"a", "b", "c", "d"}  # every manifest is still listed
+    assert any("duplicate plugin name: a" in error for error in errors)
+    assert any("missing plugin: nope" in error for error in errors)
+    assert any("plugin cycle" in error for error in errors)
 
 
 # --- config: skia_available + graphics_backend (lines 26, 129-132) -------------------------------

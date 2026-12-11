@@ -42,6 +42,7 @@ from .log import traced
 from .media import audio, captions, ffmpeg, ffmpeg_tools, qc, render
 from .media.compositor import Compositor
 from .media.text import RAQM
+from .plugins import discover_plugins, order_plugins
 from .precompose import expand_compound
 from .schemas import Effect, TextSource, Timeline
 from .stock_fetch import iter_download_chunks
@@ -391,6 +392,20 @@ class Service:
     @staticmethod
     def output_name(name: str, default_ext: str) -> str:
         return check_name(name if Path(name).suffix else f"{name}.{default_ext}")
+
+    # ------------------------------------------------------------------------------------------ plugins
+    def plugins(self) -> dict[str, Any]:
+        """Installed plugins under the data directory, dependency-ordered, with problems."""
+        root = self.settings.data_dir / "plugins"
+        manifests = discover_plugins(root)
+        ordered, errors = order_plugins(manifests)
+        manifest_errors = [f"{manifest.name}: {error}" for manifest in manifests for error in manifest.errors]
+        return {
+            "root": str(root),
+            "plugins": [manifest.as_dict() for manifest in ordered],
+            "order": [manifest.name for manifest in ordered],
+            "errors": [*manifest_errors, *errors],
+        }
 
     # ------------------------------------------------------------------------------------------ documents
     # Generic editor state (canvas board, color grade, ...): named JSON objects per session.

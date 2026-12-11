@@ -168,6 +168,12 @@ def build_server(svc: Service) -> MCPServer:
         sources, custom function kinds and the style guide."""
         return catalog(section)
 
+    @tool
+    async def plugin_list() -> dict[str, Any]:
+        """Installed plugins under the data directory: manifests, dependency order and problems
+        (duplicates, missing requirements, cycles). Manifests are validated, never executed."""
+        return await asyncio.to_thread(svc.plugins)
+
     # ---------------------------------------------------------------------------------------------- timelines
     @tool
     async def timeline_save(session_id: SessionId, name: str, timeline: Timeline) -> dict[str, Any]:

@@ -213,6 +213,18 @@ async def test_compound_timeline_renders_expanded(svc: Service) -> None:
         svc.preview_frame(s.id, "dangling", 0, None)
 
 
+async def test_plugins_service_reports_ordered_manifests(svc: Service) -> None:
+    root = svc.settings.data_dir / "plugins"
+    payloads = {"b": {"name": "b", "requires": ["a"]}, "a": {"name": "a"}, "bad": {"name": "bad", "entry": "/x"}}
+    for dirname, payload in payloads.items():
+        (root / dirname).mkdir(parents=True, exist_ok=True)
+        (root / dirname / "plugin.json").write_text(json.dumps(payload), encoding="utf-8")
+    report = svc.plugins()
+    assert report["root"] == str(root)
+    assert report["order"] == ["a", "b", "bad"]  # dependency order, broken entry last
+    assert any(error.startswith("bad: entry must be relative") for error in report["errors"])
+
+
 async def test_graphics_template_adds_layers(svc: Service) -> None:
     s = svc.create_session("graphics")
     svc.save_timeline(s.id, "main", simple())

@@ -22,7 +22,7 @@ replicated in Python (no TS/Rust vendored).
 | Screening editor (point lists duration/end, time-aware hit-test, circle region, MJPEG playback) | REAL | `server/web/screening_editor.py` |
 | Edit editor session persistence (trim/split/reorder/gain/enable round-trip) | REAL (additive) | `server/web/edit_editor.py` session endpoints + `PUT /api/sessions/{id}/timelines/{name}` |
 | Canvas/Color editors | REAL | board/film and per-timeline grade persisted via session `documents` (`/api/canvas/{s}/...`, `/api/color/{s}/{tl}/grade`) |
-| Plugin manifest/loader (no code exec) | PARTIAL | `vicp/core/plugins/loader.py` (discovery only) |
+| Plugin manifest/loader (no code exec) | REAL | `vicp/core/plugins/loader.py` (validated manifests, entry confinement, dependency order, duplicate/missing/cycle errors); MCP `plugin_list` |
 | Compound clips (nested timelines, window-clipped, cycle/size guards) | REAL | `CompoundSource`, `precompose.expand_compound`, expanded in `Service._render_timeline` |
 | Host-clock pinning, community sharing | NOT CLONED | Future suggestions below |
 
