@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import http.client
 import json
 import time
@@ -13,6 +14,8 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from tests.conftest import b64
+from tests.conftest import ffmpeg as ffmpeg_run
 from vicp.core.config import Settings
 from vicp.core.pipelines import Checkpoint, CheckpointStore, pipeline_manifest_path
 from vicp.core.schemas import Timeline
@@ -354,6 +357,54 @@ def test_backlot_page(client: TestClient) -> None:
     r = client.get("/ui/backlot")
     assert r.status_code == 200
     assert "Backlot board" in r.text
+
+
+def test_finish_session_endpoints(
+    client: TestClient, sync_svc: Service, media: dict[str, Path], tmp_path: Path
+) -> None:
+    session = sync_svc.create_session("finish")
+    wide = tmp_path / "wide.mp4"
+    ffmpeg_run(
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=1920x1080:rate=10:duration=0.2",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        str(wide),
+    )
+    sync_svc.import_asset(session.id, "wide.mp4", data_base64=base64.b64encode(wide.read_bytes()).decode())
+    sync_svc.import_asset(session.id, "clip.mp4", data_base64=b64(media["clip"]))
+    sync_svc.import_asset(session.id, "tone.wav", data_base64=b64(media["tone"]))
+    base = f"/api/finish/{session.id}"
+    reframed = client.post(f"{base}/reframe", json={"asset": "wide.mp4", "output": "vertical.mp4"}).json()
+    assert reframed["ok"] is True and reframed["asset"] == "vertical.mp4"
+    cut = client.post(f"{base}/silence-cut", json={"asset": "clip.mp4", "output": "cut.mp4"}).json()
+    assert cut["ok"] is True and cut["asset"] == "cut.mp4"
+    mixed = client.post(
+        f"{base}/audio-mix",
+        json={"video": "clip.mp4", "tracks": [{"asset": "tone.wav", "gain_db": -6}], "output": "mixed.mp4"},
+    ).json()
+    assert mixed["ok"] is True and mixed["asset"] == "mixed.mp4"
+    assert {asset.name for asset in sync_svc.store.list_assets(session.id)} >= {"vertical.mp4", "cut.mp4", "mixed.mp4"}
+
+
+def test_corpus_session_index(client: TestClient, sync_svc: Service) -> None:
+    session = sync_svc.create_session("corpus")
+    clips = [
+        {"source": "nasa", "url": "https://example.test/1.mp4", "tags": ["space"]},
+        {"source": "wiki", "url": "https://example.test/2.mp4", "tags": ["cat"]},
+    ]
+    saved = client.put(f"/api/corpus/{session.id}/index", json={"clips": clips}).json()
+    assert saved["saved"] is True and saved["count"] == 2
+    found = client.get(f"/api/corpus/{session.id}/search", params={"query": "space"}).json()
+    assert found["saved"] is True
+    if not saved["clip_available"]:  # keyword fallback when the CLIP extra is absent
+        assert [hit["source"] for hit in found["hits"]] == ["nasa"]
+    empty = sync_svc.create_session("empty")
+    assert client.get(f"/api/corpus/{empty.id}/search", params={"query": "x"}).json() == {"saved": False, "hits": []}
 
 
 def test_screening_circle_region(client: TestClient) -> None:

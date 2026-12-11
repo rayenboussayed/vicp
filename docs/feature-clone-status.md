@@ -35,7 +35,8 @@ replicated in Python (no TS/Rust vendored).
 | Approval gates enforced BEFORE execution; checkpoint traversal/atomicity hardened | REAL | `pipelines/runner.py`, `checkpoint.py`, `approval_gate.enforce` |
 | 7-dimension provider scoring + explain/fallback/context normalization | REAL | `vicp/core/providers/selector.py` |
 | Real key-gated HTTP provider adapters (fal/ElevenLabs/OpenAI generic client, budget reserve/reconcile) | PARTIAL | `vicp/core/providers/http_adapters.py` (generic client; vendor payload flows per-provider) |
-| Stock corpus: NASA/Wikimedia real fetch; CLIP embeddings when `clip` extra present, keyword fallback otherwise | REAL/PARTIAL | `corpus/search.py`, `stock_fetch.py` (SSRF-pinned) |
+| Stock corpus: NASA/Wikimedia real fetch; CLIP embeddings when `clip` extra present, keyword fallback otherwise | REAL/PARTIAL | `corpus/search.py`, `stock_fetch.py` (SSRF-pinned); session index persisted by the Corpus editor |
+| Finish editor (reframe / silence cut / audio mix) | REAL | session-scoped endpoints over `Service.finish_*` (stateless path endpoints kept for compat) |
 | Backlot board derivation (stages/decisions/costs/events/storyboard/film counts + approve) | REAL | `server/web/backlot.py` (SSE live stream + replay scrubber, polling fallback) |
 | Pre-compose gate / slideshow risk / self-review | REAL | `_render_compose`: self-review always, promise gate when the checkpoint declares `promise_type` (`precompose.py`, `qc/`, `self_review.py`) |
 | 60+ provider integrations, Remotion/HyperFrames runtimes | NOT CLONED | Python-only mandate: compositor is the runtime; providers are descriptors + generic HTTP |
@@ -134,8 +135,7 @@ non-ASCII-safe token compare. `SQLite synchronous=NORMAL` under WAL
 ## Future suggestions (not implemented)
 
 1. Remove flat import shims in v0.5.0 (breaking) once downstream callers migrate.
-2. Session-scope Finish/Corpus editors like Edit (Service seam exists).
-3. Vendor-specific provider payload flows (fal submit/poll, ElevenLabs TTS bodies).
-4. OTIO `.drt` (binary Resolve) - no library/format support exists; FCP7 XML covers Resolve import.
-5. Repo-wide 100% branch coverage for optional-dependency paths (skia/torch/clip/lottie bodies) via CI jobs with those extras installed.
-6. Host-clock pinning and community sharing (OpenFilm) - no local contract to clone yet.
+2. Vendor-specific provider payload flows (fal submit/poll, ElevenLabs TTS bodies).
+3. OTIO `.drt` (binary Resolve) - no library/format support exists; FCP7 XML covers Resolve import.
+4. Repo-wide 100% branch coverage for optional-dependency paths (skia/torch/clip/lottie bodies) via CI jobs with those extras installed.
+5. Host-clock pinning and community sharing (OpenFilm) - no local contract to clone yet.
