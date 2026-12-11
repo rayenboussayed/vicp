@@ -3,17 +3,21 @@
 {% block body %}
 <section class="p-6 space-y-4">
   <h1 class="text-2xl font-bold">Backlot board</h1>
-  <p class="text-sm opacity-70">Live board derived from project files on disk: checkpoint stages, approval gates, costs, decisions and events. Point it at a library folder (one subfolder per project) or a single project folder, then leave it polling.</p>
+  <p class="text-sm opacity-70">Live board derived from project files on disk: checkpoint stages, approval gates, costs, decisions and events. Point it at a library folder (one subfolder per project) or a single project folder; the board streams live over SSE (polling fallback) and can be replayed event by event.</p>
 
   <div class="flex gap-2 flex-wrap items-center">
     <label class="text-sm">Root
       <input id="root" class="input input-bordered input-sm font-mono w-80 max-w-full" value="." />
     </label>
     <button class="btn btn-sm" onclick="refreshBoard()">Refresh</button>
+    <button id="replay-toggle" class="btn btn-sm" onclick="toggleReplay()">Replay</button>
+    <input id="replay-range" type="range" min="0" max="0" value="0" class="range range-xs w-80" hidden />
     <span id="meta" class="text-xs opacity-70"></span>
   </div>
 
   <p id="board-error" class="text-error text-sm" hidden></p>
+  <span id="replay-label" class="text-xs opacity-70"></span>
+  <div id="replay" class="text-sm space-y-1"></div>
   <div id="board" class="grid gap-4 md:grid-cols-2"></div>
 </section>
 <script>
@@ -62,7 +66,67 @@ async function fetchBoard() {
     errorEl.hidden = false;
   }
 }
-function refreshBoard() { fetchBoard(); }
+// Live updates: SSE when available, falling back to the 5 s poll.
+let liveSource = null;
+let pollTimer = null;
+function stopLive() {
+  if (liveSource) { liveSource.close(); liveSource = null; }
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+}
+function startLive() {
+  stopLive();
+  currentRoot = document.getElementById('root').value || '.';
+  if (!window.EventSource) { pollTimer = setInterval(fetchBoard, 5000); return; }
+  liveSource = new EventSource('/api/backlot/stream?root=' + encodeURIComponent(currentRoot));
+  liveSource.addEventListener('board', (event) => {
+    errorEl.hidden = true;
+    render(JSON.parse(event.data));
+  });
+  liveSource.onerror = () => { stopLive(); pollTimer = setInterval(fetchBoard, 5000); };
+}
+function refreshBoard() { startLive(); }
+
+// Replay scrubber: every derived timeline event across projects, with the
+// cumulative stage states at that point in time.
+let replaySteps = [];
+async function toggleReplay() {
+  const range = document.getElementById('replay-range');
+  const label = document.getElementById('replay-label');
+  const out = document.getElementById('replay');
+  if (!range.hidden) {
+    range.hidden = true; label.textContent = ''; out.replaceChildren();
+    return;
+  }
+  currentRoot = document.getElementById('root').value || '.';
+  try {
+    const r = await fetch('/api/backlot/replay?root=' + encodeURIComponent(currentRoot));
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) { label.textContent = 'Could not load replay (HTTP ' + r.status + ')'; return; }
+    replaySteps = [];
+    (data.projects || []).forEach((project) => (project.steps || []).forEach((step) => replaySteps.push({project: project.name, ...step})));
+  } catch (e) {
+    label.textContent = 'Could not load replay: ' + e.message;
+    return;
+  }
+  if (!replaySteps.length) { label.textContent = 'No timeline events to replay yet.'; return; }
+  range.max = replaySteps.length - 1;
+  range.value = range.max;
+  range.hidden = false;
+  renderReplayStep();
+}
+function renderReplayStep() {
+  const range = document.getElementById('replay-range');
+  const step = replaySteps[Number(range.value)];
+  const out = document.getElementById('replay');
+  out.replaceChildren();
+  if (!step) return;
+  document.getElementById('replay-label').textContent =
+    '#' + (step.index + 1) + ' · ' + fmtTs(step.ts) + ' · ' + step.project + ' · ' + step.stage + ' → ' + step.kind;
+  const chips = el('div', 'flex flex-wrap gap-1');
+  Object.entries(step.stages || {}).forEach(([stage, kind]) => chips.appendChild(el('span', 'badge badge-ghost', stage + ' · ' + kind)));
+  out.appendChild(chips);
+}
+document.getElementById('replay-range').addEventListener('input', renderReplayStep);
 async function approveStage(project, stage) {
   try {
     const r = await fetch('/api/backlot/approve', {
@@ -152,7 +216,6 @@ function render(data) {
   }
   projects.forEach((project) => boardEl.appendChild(renderProject(project)));
 }
-fetchBoard();
-setInterval(fetchBoard, 5000);
+startLive();
 </script>
 {% endblock %}

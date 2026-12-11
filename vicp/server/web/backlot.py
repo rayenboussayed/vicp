@@ -21,18 +21,28 @@ huge or hostile file cannot blow up a 5-second dashboard poll.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import hashlib
 import json
+import time
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from ...core.film.parser import parse_film
 from ...core.pipelines.checkpoint import CheckpointStore
 
 router = APIRouter(prefix="/api/backlot", tags=["backlot"])
+
+_SSE_INTERVAL_S = 2.0  # between board polls
+_SSE_HEARTBEAT_S = 15.0  # keepalive comment when the board is unchanged
+_MIN_INTERVAL_S = 0.05
+_MAX_POLLS = 10_000
 
 _MAX_JSON_BYTES = 1 << 20  # 1 MiB: checkpoints / storyboard / peek scans
 _MAX_LIST_BYTES = 4 << 20  # decision/cost/event logs may legitimately grow larger
@@ -599,6 +609,78 @@ def board_get_endpoint(root: str = ".") -> dict[str, Any]:
     if not path.is_dir():
         raise HTTPException(status_code=404, detail="project root not found")
     return derive_board(path)
+
+
+def _board_signature(board: dict[str, Any]) -> str:
+    """Stable digest of a board, so unchanged polls emit no SSE event."""
+    return hashlib.sha256(json.dumps(board, sort_keys=True, default=str).encode()).hexdigest()
+
+
+async def _board_events(path: Path, max_polls: int | None, interval_s: float) -> AsyncIterator[str]:
+    """Yield one SSE ``board`` event per change, plus heartbeat comments.
+
+    Filesystem scans run in a worker thread so a slow disk never blocks the
+    event loop; ``max_polls`` (None = forever) bounds the stream for tests.
+    """
+    polls = 0
+    last_signature: str | None = None
+    last_heartbeat = time.monotonic()
+    while max_polls is None or polls < max_polls:
+        polls += 1
+        board = await asyncio.to_thread(derive_board, path)
+        signature = _board_signature(board)
+        if signature != last_signature:
+            last_signature = signature
+            yield f"event: board\ndata: {json.dumps(board)}\n\n"
+        elif time.monotonic() - last_heartbeat >= _SSE_HEARTBEAT_S:
+            last_heartbeat = time.monotonic()
+            yield ": heartbeat\n\n"
+        await asyncio.sleep(interval_s)
+
+
+@router.get("/stream")
+async def stream_endpoint(
+    root: str = ".", max_polls: int = 0, interval_s: float = _SSE_INTERVAL_S
+) -> StreamingResponse:
+    """Server-sent board updates for the live Backlot view (infinite by default)."""
+    path = Path(root)
+    if not path.is_dir():
+        raise HTTPException(status_code=404, detail="project root not found")
+    cap = None if max_polls <= 0 else min(max_polls, _MAX_POLLS)
+    interval = min(max(interval_s, _MIN_INTERVAL_S), 60.0)
+    return StreamingResponse(
+        _board_events(path, cap, interval),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+def replay_steps(project: dict[str, Any]) -> list[dict[str, Any]]:
+    """Cumulative stage states at each derived timeline event (scrubber model)."""
+    stages: dict[str, str] = {}
+    steps: list[dict[str, Any]] = []
+    for index, event in enumerate(project.get("timeline_events") or []):
+        stage, kind = str(event.get("stage", "")), str(event.get("kind", ""))
+        if stage:
+            stages[stage] = kind
+        steps.append({"index": index, "ts": event.get("ts"), "stage": stage, "kind": kind, "stages": dict(stages)})
+    return steps
+
+
+@router.get("/replay")
+def replay_endpoint(root: str = ".") -> dict[str, Any]:
+    """Per-project replay steps for the scrubber UI (board at each event)."""
+    path = Path(root)
+    if not path.is_dir():
+        raise HTTPException(status_code=404, detail="project root not found")
+    board = derive_board(path)
+    return {
+        "root": str(path),
+        "projects": [
+            {"name": project["name"], "path": project["path"], "steps": replay_steps(project)}
+            for project in board["projects"]
+        ],
+    }
 
 
 @router.post("/approve")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import http.client
+import json
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -403,3 +404,46 @@ def test_color_grade_persists(client: TestClient, sync_svc: Service, tmp_path: P
     assert client.delete(f"/api/color/{session.id}/{long_name}/grade").status_code == 400
     assert client.delete(f"{base}/grade").json()["deleted"] is True
     assert client.get(f"{base}/grade").json()["saved"] is False
+
+
+def _event_project(tmp_path: Path) -> Path:
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "events.json").write_text(
+        json.dumps(
+            [
+                {"timestamp": 2.0, "kind": "started", "payload": {"stage": "compose"}},
+                {"timestamp": 1.0, "kind": "completed", "payload": {"stage": "script"}},
+                {"timestamp": 3.0, "kind": "note"},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    return project
+
+
+def test_backlot_stream_and_replay(client: TestClient, tmp_path: Path) -> None:
+    project = _event_project(tmp_path)
+    stream = client.get("/api/backlot/stream", params={"root": str(project), "max_polls": 2, "interval_s": 0.05})
+    assert stream.status_code == 200
+    assert stream.headers["content-type"].startswith("text/event-stream")
+    assert "event: board" in stream.text and "data: " in stream.text
+    replay = client.get("/api/backlot/replay", params={"root": str(project)}).json()
+    steps = replay["projects"][0]["steps"]
+    assert [step["kind"] for step in steps] == ["completed", "started", "note"]  # sorted by timestamp
+    assert steps[1]["stages"] == {"script": "completed", "compose": "started"}
+    assert steps[2]["stages"] == steps[1]["stages"]  # an event without a stage keeps the state
+    missing = tmp_path / "nope"
+    assert client.get("/api/backlot/stream", params={"root": str(missing)}).status_code == 404
+    assert client.get("/api/backlot/replay", params={"root": str(missing)}).status_code == 404
+
+
+def test_backlot_stream_heartbeat(client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from vicp.server.web import backlot
+
+    monkeypatch.setattr(backlot, "_SSE_HEARTBEAT_S", 0.0)
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "film.html").write_text("<html></html>", encoding="utf-8")
+    text = client.get("/api/backlot/stream", params={"root": str(project), "max_polls": 2, "interval_s": 0.05}).text
+    assert "event: board" in text and ": heartbeat" in text
