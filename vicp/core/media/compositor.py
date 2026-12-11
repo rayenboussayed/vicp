@@ -920,4 +920,8 @@ class Compositor:
                 canvas.alpha_composite(
                     cap, (round((self.w - cap.width) / 2), round(self.tl.captions.y * self.h - cap.height / 2))
                 )
+        # Skip the conversion+transition pass entirely when no transitions exist
+        # (the common case); the passthrough still needs an RGB array.
+        if not self.tl.transitions:
+            return np.asarray(canvas.convert("RGB"))
         return transitions.apply(np.asarray(canvas.convert("RGB")), f, self.tl.transitions)

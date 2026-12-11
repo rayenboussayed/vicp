@@ -78,6 +78,10 @@ def expand_compound(tl: Timeline, lookup: Callable[[str], Timeline], *, max_dept
     stored timelines). Raises ValueError for a missing nested timeline, a
     frame-size mismatch, a cycle, or nesting deeper than ``max_depth``.
     """
+    # Fast path: most timelines contain no compound layers, so skip the full
+    # layer copy and model_copy below.
+    if not any(isinstance(layer.source, CompoundSource) for layer in tl.layers):
+        return tl
     expanded = _expand(tl, lookup, depth=0, max_depth=max_depth, chain=())
     return expanded.model_copy(update={"duration_f": max(tl.duration_f, expanded.duration_f)})
 

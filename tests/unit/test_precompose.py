@@ -357,6 +357,11 @@ def _compound(layer_id: str, name: str, start: int, end: int, **extra: Any) -> d
     return {"id": layer_id, "start_f": start, "end_f": end, "source": {"kind": "compound", "timeline": name}, **extra}
 
 
+def test_expand_compound_no_compound_returns_same_object() -> None:
+    simple = _timeline(320, 180, [_text("a", 0, 60)], duration=120)
+    assert expand_compound(simple, lambda name: simple) is simple
+
+
 def test_expand_compound_inlines_with_offset_and_z() -> None:
     inner = _timeline(320, 180, [_text("a", 0, 60), _text("b", 60, 120)], duration=120)
     outer = _timeline(320, 180, [_text("bg", 0, 300), _compound("c", "inner", 30, 150, z=2)], duration=300)
