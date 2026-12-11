@@ -27,7 +27,7 @@ Line numbers are indicative; module paths are the stable reference.
 | Document/decision/cost/event persistence | `core/db.py` generic documents + `audit/` | cloned | Session-scoped Canvas/Color/Finish/Corpus editors |
 | Backlot living storyboard | `server/web/backlot.py` + SSE + replay scrubber | cloned | `board_endpoint`, `stream_endpoint`, `replay_endpoint` |
 | Motion-graphics templates | `core/graphics.py` 9 builders | cloned | `template_layers`, MCP `graphics_template`, `shot_recipe_apply` |
-| Shot recipe cards | `core/shot_recipes.py` 124 recipes + template mapping | partial | metadata + `shot_recipe_apply`; full Remotion compositions not ported |
+| Shot recipe cards | `core/shot_recipes.py` 124 recipes + `core/shot_compose.py` staged compositions | partial | `shot_recipe_apply` builds a 4-layer timeline (bg/accent/title/subtitle) with mobject animations; the TS/Remotion demo compositions are not ported |
 | Pipeline manifests | `core/pipeline_defs/` 16 YAMLs | cloned | `pipeline_manifest_path`, wheel packaging verified |
 | Cached batch processing | `core/batch.py` | cloned | MCP `batch_process` |
 | Plugin loader + dependency order | `core/plugins.py` | cloned | `discover_plugins`, `order_plugins`, entry confinement |
@@ -53,7 +53,7 @@ Line numbers are indicative; module paths are the stable reference.
 
 | Tool | vicp equivalent | Status | Evidence / reason |
 | --- | --- | --- | --- |
-| video-shotcraft | shot recipe catalogue + template application | partial | 124 recipes, MCP `shot_recipe_*`; Remotion compositions are TS/JS, not ported |
+| video-shotcraft | shot recipe catalogue + staged composition builder | partial | 124 recipes, `compose_shot`, MCP `shot_recipe_*`; Remotion compositions are TS/JS, not ported |
 | librosa | `core/audio_analysis.py` | cloned | tempo, beats, onsets, chroma, mel, MFCC, pitch, HPSS, segmentation |
 | Manim | `core/math_text.py` + `MathSource` + `core/mobject.py` (FadeIn/FadeOut/Write/GrowFromCenter/Transform layer animations) | partial | mathtext expressions + core mobject animations; full Manim scene engine not ported |
 | pixelfx | `core/pixel_fx.py` + `PixelFxSource` | cloned | 5 procedural effects, cached per frame |

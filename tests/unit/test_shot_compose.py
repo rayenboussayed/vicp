@@ -1,0 +1,73 @@
+"""Shot-recipe composition: duration parsing and staged multi-layer timelines."""
+
+from __future__ import annotations
+
+import pytest
+
+from vicp.core.shot_compose import _is_high_energy, compose_shot, parse_duration_frames
+from vicp.core.shot_recipes import ShotRecipe, get
+
+
+def _recipe(**overrides: str) -> ShotRecipe:
+    base = {
+        "id": "demo-shot",
+        "category": "camera",
+        "one_liner": "a demo",
+        "duration": "3s",
+        "energy": "中",
+        "tags": "",
+    }
+    base.update(overrides)
+    return ShotRecipe(**base)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("duration", "expected"),
+    [
+        ("7.5s (225f@30fps)", 225),  # seconds win over the frame hint
+        ("动作 6-11f", 60),  # no seconds: largest frame value, clamped to the floor
+        ("", 150),  # default
+        ("0.5s", 60),  # clamped to the floor
+        ("1000s", 600),  # clamped to the ceiling
+    ],
+)
+def test_parse_duration_frames(duration: str, expected: int) -> None:
+    assert parse_duration_frames(duration) == expected
+
+
+def test_is_high_energy() -> None:
+    assert _is_high_energy("高") is True
+    assert _is_high_energy("中") is False
+
+
+def test_compose_shot_stages_layers() -> None:
+    timeline = compose_shot(_recipe(duration="4s"))
+    assert timeline.duration_f == 120
+    assert [layer.id for layer in timeline.layers] == ["bg", "accent", "title", "subtitle"]
+    by_id = {layer.id: layer for layer in timeline.layers}
+    assert by_id["title"].animation is not None and by_id["title"].animation.kind == "fade_in"
+    assert by_id["title"].enter is not None and by_id["title"].enter.type == "fade"
+    assert by_id["subtitle"].start_f > 0
+    assert by_id["bg"].source.kind == "color"
+
+
+def test_compose_shot_high_energy_uses_write() -> None:
+    timeline = compose_shot(_recipe(energy="高", duration="5s"))
+    title = next(layer for layer in timeline.layers if layer.id == "title")
+    assert title.animation is not None and title.animation.kind == "write"
+    assert title.enter is not None and title.enter.type == "pop"
+
+
+def test_compose_shot_deterministic_and_default_palette() -> None:
+    recipe = _recipe(category="unknown-category")
+    first, second = compose_shot(recipe), compose_shot(recipe)
+    assert first.model_dump() == second.model_dump()
+    assert first.background == "#101018"
+
+
+def test_compose_shot_real_recipe() -> None:
+    recipe = get("crash-zoom-punch")
+    assert recipe is not None
+    timeline = compose_shot(recipe)
+    assert len(timeline.layers) == 4
+    assert 60 <= timeline.duration_f <= 600

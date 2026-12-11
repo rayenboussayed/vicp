@@ -235,7 +235,7 @@ async def test_shot_recipe_apply_creates_timeline(svc: Service) -> None:
     sid = svc.create_session("recipe").id
     out = svc.shot_recipe_apply(sid, "crash-zoom-punch", "shot")
     assert out["recipe"] == "crash-zoom-punch"
-    assert out["template"] == "hook"
+    assert out["layers"] == 4
     assert out["end_f"] > 0
     with pytest.raises(NotFoundError):
         svc.shot_recipe_apply(sid, "missing", "shot")
