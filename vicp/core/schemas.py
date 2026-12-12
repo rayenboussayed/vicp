@@ -339,6 +339,21 @@ class CodeSource(Strict):
     padding: float = Field(0.02, ge=0, le=0.2, description="Padding, fraction of frame height")
 
 
+class NumberLineSource(Strict):
+    """A horizontal number line with ticks, labels and dot markers (Manim NumberLine)."""
+
+    kind: Literal["number_line"] = "number_line"
+    start: float = -5.0
+    end: float = 5.0
+    step: float | None = Field(None, gt=0, description="Tick step; default: a nice 1/2/5 step")
+    markers: list[float] = Field(default_factory=list, max_length=32)
+    marker_labels: list[str] = Field(default_factory=list, max_length=32)
+    size: float = Field(0.03, gt=0, le=0.2, description="Label font size, fraction of frame height")
+    color: Color = "#ffffff"
+    marker_color: Color = "#ffcc00"
+    width: float = Field(0.8, gt=0, le=1, description="Line span, fraction of frame width")
+
+
 class TableSource(Strict):
     """A grid of text cells with an optional header row (Manim Table)."""
 
@@ -434,6 +449,7 @@ Source = Annotated[
     | TableSource
     | ChartSource
     | CodeSource
+    | NumberLineSource
     | ShaderSource
     | ParticlesSource,
     Field(discriminator="kind"),

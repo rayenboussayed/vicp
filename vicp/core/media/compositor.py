@@ -30,6 +30,7 @@ from ..code_block import render_code
 from ..config import skia_available
 from ..math_text import render_math
 from ..mobject import frame_for
+from ..number_line import render_number_line
 from ..pixel_fx import render_effect
 from ..plot import render_plot
 from ..schemas import (
@@ -44,6 +45,7 @@ from ..schemas import (
     Layer,
     LottieSource,
     MathSource,
+    NumberLineSource,
     NumberSource,
     ParticlesSource,
     PixelFxSource,
@@ -512,6 +514,8 @@ class Compositor:
                 return self._pixel_fx_frame(src, t)
             case NumberSource():
                 return self._number_frame(layer, src, rel)
+            case NumberLineSource():
+                return self._cached(src.model_dump_json(), lambda: render_number_line(src, self.w, self.h))
             case ShaderSource():
                 return self._shader_frame(src, t)
             case TableSource():
