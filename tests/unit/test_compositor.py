@@ -54,6 +54,24 @@ def test_placement_matches_the_timeline_to_a_tenth_of_a_pixel(f: int, x: float |
     assert abs(cx - st.x) < 0.1 and abs(cy - st.y) < 0.1 and area == pytest.approx(32 * 18, rel=0.03)
 
 
+def test_loop_f_repeats_keyframes_and_animation() -> None:
+    layer = square(
+        transform={"x": 0.25, "y": 0.5},
+        keyframes=[{"f": 9, "x": 0.75, "ease": "linear"}],
+        loop_f=10,
+        animation={"kind": "fade_in", "ease": "linear"},
+    )
+    t = tl([layer], duration_f=30)
+    c = Compositor(t, no_assets)
+    first, repeat = c.state(t.layers[0], 4), c.state(t.layers[0], 14)
+    assert first.x == pytest.approx(repeat.x)
+    assert first.opacity == pytest.approx(repeat.opacity)
+    assert c.state(t.layers[0], 0).opacity == pytest.approx(0.0)
+    # Without loop_f the track keeps advancing.
+    plain = tl([square(keyframes=[{"f": 9, "x": 0.75, "ease": "linear"}])], duration_f=30)
+    assert Compositor(plain, no_assets).state(plain.layers[0], 14).x == pytest.approx(0.75 * plain.width)
+
+
 def test_visualizer_modes_blank_past_audio_and_silent(media: dict[str, Path], tmp_path: Path) -> None:
     def layer(mode: str, asset: str = "tone") -> dict[str, Any]:
         return {

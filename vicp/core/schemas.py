@@ -351,6 +351,9 @@ class Layer(Strict):
     exit: Motion | None = None
     idle: Idle | None = None
     animation: MobjectAnimation | None = None
+    loop_f: int | None = Field(
+        None, ge=1, description="Repeat keyframes/animation every N frames (fframes animate_loop)"
+    )
     effects: list[Effect] = Field(default_factory=list)
     blend: Literal["normal", "add", "screen", "multiply"] = "normal"
     enabled: bool = True

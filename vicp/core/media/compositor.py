@@ -783,6 +783,9 @@ class Compositor:
 
     def state(self, layer: Layer, f: int) -> State:
         rel, dur = f - layer.start_f, layer.end_f - layer.start_f
+        # fframes animate_loop: keyframes and the mobject animation repeat every
+        # loop_f frames, while enter/exit/idle keep using the absolute position.
+        rel_loop = rel % layer.loop_f if layer.loop_f else rel
         tr = layer.transform
         values = {}
         for prop, base in (
@@ -798,7 +801,7 @@ class Compositor:
                 for keyframe in layer.keyframes
                 if (val := getattr(keyframe, prop)) is not None
             ]
-            values[prop] = interpolate(pts, rel)
+            values[prop] = interpolate(pts, rel_loop)
         s = State(values["x"] * self.w, values["y"] * self.h, values["scale"], values["rotation"], values["opacity"])
         for motion, u in (
             (layer.enter, (rel + 1) / layer.enter.frames if layer.enter else 1.0),
@@ -817,7 +820,7 @@ class Compositor:
             s = apply_idle(idle.type, rel / self.tl.fps * idle.speed, idle.amount, idle.seed, f, energy, s, self.h)
         # Manim-style mobject animation composes on top of keyframes/motions.
         if layer.animation is not None:
-            mob = frame_for(layer.animation, rel, dur)
+            mob = frame_for(layer.animation, rel_loop, dur)
             s = s._replace(
                 x=s.x + mob.dx * self.w,
                 y=s.y + mob.dy * self.h,
