@@ -239,3 +239,22 @@ def test_unknown_kind_is_an_assertion_not_a_silent_transform() -> None:
     bogus = MobjectAnimation.model_construct(kind="bogus")
     with pytest.raises(AssertionError):
         mobject.frame_at(bogus, 0.5)
+
+
+def test_frame_at_more_kinds() -> None:
+    import math
+
+    spiral = mobject.frame_at(MobjectAnimation(kind="spiral_in"), 0.5)
+    assert spiral.rotation == pytest.approx(180.0)
+    assert spiral.opacity == pytest.approx(0.5)
+    assert (spiral.dx, spiral.dy) != (0.0, 0.0)
+    assert mobject.frame_at(MobjectAnimation(kind="spiral_in"), 1.0).dx == pytest.approx(0.0)
+    shrink = mobject.frame_at(MobjectAnimation(kind="shrink_to_center"), 0.25)
+    assert shrink.scale == pytest.approx(0.75) and shrink.opacity == pytest.approx(0.75)
+    assert mobject.frame_at(MobjectAnimation(kind="shrink_to_center"), 2.0).scale == 0.0
+    focus = mobject.frame_at(MobjectAnimation(kind="focus_on"), 0.5)
+    assert focus.scale == pytest.approx(1.1) and focus.flash == pytest.approx(1.0)
+    assert math.isclose(mobject.frame_at(MobjectAnimation(kind="focus_on"), 1.0).flash, 0.0, abs_tol=1e-9)
+    unwrite = mobject.frame_at(MobjectAnimation(kind="unwrite"), 0.25)
+    assert unwrite.reveal == pytest.approx(0.75) and unwrite.reveal_dir == "right"
+    assert mobject.frame_at(MobjectAnimation(kind="unwrite"), 2.0).reveal == 0.0

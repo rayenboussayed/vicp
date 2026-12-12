@@ -30,6 +30,10 @@ The kinds mirror Manim's core animations:
 * ``shift`` - offset to the last path point (``Shift``); needs a path.
 * ``show_passing_flash`` - narrow brightness band sweeping across
   (``ShowPassingFlash``).
+* ``spiral_in`` - spiral in from the outside while turning (``SpiralIn``).
+* ``shrink_to_center`` - scale down to nothing (``ShrinkToCenter``).
+* ``focus_on`` - a small scale-up pulse with a glow (``FocusOn``).
+* ``unwrite`` - right-to-left erase, the reverse of ``write`` (``Unwrite``).
 
 Without the optional dependencies this module is pure stdlib + pydantic.
 """
@@ -175,6 +179,22 @@ def frame_at(anim: MobjectAnimation, u: float) -> MobjectFrame:
         return _along_path(anim.path, u)
     if anim.kind == "show_passing_flash":
         return MobjectFrame(flash=math.sin(math.pi * u) ** 2)
+    if anim.kind == "spiral_in":
+        radius = max(0.0, 1.0 - u)
+        angle = 6 * math.pi * u
+        return MobjectFrame(
+            dx=0.3 * radius * math.cos(angle),
+            dy=0.3 * radius * math.sin(angle),
+            rotation=360.0 * u,
+            opacity=min(1.0, u),
+        )
+    if anim.kind == "shrink_to_center":
+        return MobjectFrame(scale=max(0.0, 1.0 - u), opacity=max(0.0, 1.0 - u))
+    if anim.kind == "focus_on":
+        pulse = max(0.0, math.sin(math.pi * u))
+        return MobjectFrame(scale=1.0 + 0.1 * pulse, flash=pulse)
+    if anim.kind == "unwrite":
+        return MobjectFrame(reveal=max(0.0, 1.0 - u), reveal_dir="right")
     if anim.kind == "transform":
         return MobjectFrame(
             scale=1.0 + (anim.target_scale - 1.0) * u,

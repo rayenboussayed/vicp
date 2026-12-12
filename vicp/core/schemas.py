@@ -432,6 +432,10 @@ MobjectKind = Literal[
     "scale_in_place",
     "shift",
     "show_passing_flash",
+    "spiral_in",
+    "shrink_to_center",
+    "focus_on",
+    "unwrite",
 ]
 
 

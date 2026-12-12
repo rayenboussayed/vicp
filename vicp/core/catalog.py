@@ -55,6 +55,10 @@ MOBJECT_ANIMATIONS = {
     "scale_in_place": "scale to target_scale keeping the anchor (Manim ScaleInPlace)",
     "shift": "offset to the last path point (Manim Shift)",
     "show_passing_flash": "narrow brightness band sweeping across (Manim ShowPassingFlash)",
+    "spiral_in": "spiral in from the outside while turning (Manim SpiralIn)",
+    "shrink_to_center": "scale down to nothing (Manim ShrinkToCenter)",
+    "focus_on": "small scale-up pulse with a glow (Manim FocusOn)",
+    "unwrite": "right-to-left erase, the reverse of write (Manim Unwrite)",
 }
 IDLES = {
     "float": "slow vertical float",
