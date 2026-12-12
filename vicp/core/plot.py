@@ -141,6 +141,14 @@ def _sample(expression: str, x_range: tuple[float, float], samples: int) -> list
     return [(lo + step * index, _evaluate_code(code, lo + step * index)) for index in range(samples)]
 
 
+def _label_image(text: str, font: Any, fill: tuple[int, int, int, int]) -> Image.Image:
+    """Text drawn on a transparent strip, for rotating the y-axis label."""
+    width = round(font.getlength(text)) + 8
+    surface = Image.new("RGBA", (width, font.size + 8), (0, 0, 0, 0))
+    ImageDraw.Draw(surface).text((4, surface.height // 2), text, font=font, fill=fill, anchor="lm")
+    return surface
+
+
 def _draw_tangent(
     draw: ImageDraw.ImageDraw,
     spec: PlotSource,
@@ -218,6 +226,16 @@ def render_plot(spec: PlotSource, width: int, height: int) -> Image.Image:
                 sy = py(value)
                 draw.line((axis_x - 3, sy, axis_x + 3, sy), fill=axis_color, width=1)
                 draw.text((axis_x + 5, sy), f"{value:.3g}", font=font, fill=label_color, anchor="lm")
+        if spec.x_label or spec.y_label:
+            # Axis labels (Manim Axes.get_axis_labels): the y one is rotated to
+            # read bottom-to-top along the vertical axis.
+            label_font = load_font(find_font("xy"), max(8, round(height * 0.03)))
+            label_color = (255, 255, 255, 200)
+            if spec.x_label:
+                draw.text((left + area_w, axis_y + 6), spec.x_label, font=label_font, fill=label_color, anchor="ra")
+            if spec.y_label:
+                rotated = _label_image(spec.y_label, label_font, label_color).rotate(90, expand=True)
+                img.alpha_composite(rotated, (max(0, round(axis_x - rotated.width - 4)), max(0, round(top))))
 
     color = rgba(spec.color)
     segment: list[tuple[float, float]] = []

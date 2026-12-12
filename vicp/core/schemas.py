@@ -425,6 +425,8 @@ class PlotSource(Strict):
     ticks: int = Field(0, ge=0, le=20, description="Tick marks and labels per axis (0 = none)")
     tangent_at: float | None = Field(None, description="Draw the tangent line at this x (Manim TangentLine)")
     tangent_color: Color = "#ffcc00"
+    x_label: str = Field("", max_length=32, description="Label at the end of the x axis (Manim Axes labels)")
+    y_label: str = Field("", max_length=32, description="Rotated label along the y axis")
 
     @model_validator(mode="after")
     def _ranges(self) -> PlotSource:
