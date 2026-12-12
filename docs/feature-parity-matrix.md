@@ -27,7 +27,7 @@ Line numbers are indicative; module paths are the stable reference.
 | Document/decision/cost/event persistence | `core/db.py` generic documents + `audit/` | cloned | Session-scoped Canvas/Color/Finish/Corpus editors |
 | Backlot living storyboard | `server/web/backlot.py` + SSE + replay scrubber | cloned | `board_endpoint`, `stream_endpoint`, `replay_endpoint` |
 | Motion-graphics templates | `core/graphics.py` 9 builders | cloned | `template_layers`, MCP `graphics_template`, `shot_recipe_apply` |
-| Shot recipe cards | `core/shot_recipes.py` 124 recipes + `core/shot_compose.py` staged compositions with per-category props | partial | `shot_recipe_apply` builds a staged timeline (bg/accent/title/subtitle plus a meter/burst/card/frame/kicker per category) with mobject animations; the TS/Remotion demo compositions are not ported |
+| Shot recipe cards | `core/shot_recipes.py` 124 recipes + `core/shot_compose.py` staged compositions + `core/shot_sequence.py` full-film arcs | partial | `shot_recipe_apply` builds a staged timeline with per-category props; `shot_sequence_apply` arranges shots along an energy arc (promo skeleton) with transitions. The TS/Remotion demo compositions themselves are not ported. |
 | Pipeline manifests | `core/pipeline_defs/` 16 YAMLs | cloned | `pipeline_manifest_path`, wheel packaging verified |
 | Cached batch processing | `core/batch.py` | cloned | MCP `batch_process` |
 | Plugin loader + dependency order | `core/plugins.py` | cloned | `discover_plugins`, `order_plugins`, entry confinement |
@@ -55,7 +55,7 @@ Line numbers are indicative; module paths are the stable reference.
 
 | Tool | vicp equivalent | Status | Evidence / reason |
 | --- | --- | --- | --- |
-| video-shotcraft | shot recipe catalogue + staged composition builder | partial | 124 recipes, `compose_shot`, MCP `shot_recipe_*`; Remotion compositions are TS/JS, not ported |
+| video-shotcraft | shot recipe catalogue + staged composition builder + sequence arcs | partial | 124 recipes, `compose_shot`, `compose_sequence` (promo-energy-arc), MCP `shot_recipe_*`/`shot_sequence_apply`; Remotion compositions are TS/JS, not ported |
 | librosa | `core/audio_analysis.py` | cloned | tempo, beats, onsets, chroma, mel, MFCC, pitch, HPSS, segmentation |
 | Manim | `core/math_text.py` + `MathSource` + `core/mobject.py` (14 animation kinds incl. FadeIn/Write/GrowFromCenter/Transform/Flash/Wiggle, plus AnimationGroup/LaggedStart via `group`+`lag`) | partial | mathtext expressions + core mobject animations and groups; full Manim scene engine not ported |
 | pixelfx | `core/pixel_fx.py` + `PixelFxSource` | cloned | 5 procedural effects, cached per frame |

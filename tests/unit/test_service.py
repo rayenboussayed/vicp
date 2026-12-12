@@ -231,6 +231,14 @@ async def test_math_render_asset(svc: Service) -> None:
     assert asset.name == "eq.png" and asset.kind == "image"
 
 
+async def test_shot_sequence_apply_creates_timeline(svc: Service) -> None:
+    sid = svc.create_session("sequence").id
+    out = svc.shot_sequence_apply(sid, "promo", ["crash-zoom-punch", "radial-wave"], total_frames=120)
+    assert out["shots"] == 2 and out["end_f"] == 120
+    default = svc.shot_sequence_apply(sid, "promo-arc")
+    assert default["shots"] == 4
+
+
 async def test_shot_recipe_apply_creates_timeline(svc: Service) -> None:
     sid = svc.create_session("recipe").id
     out = svc.shot_recipe_apply(sid, "crash-zoom-punch", "shot")

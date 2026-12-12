@@ -264,6 +264,13 @@ def build_server(svc: Service) -> MCPServer:
         return await asyncio.to_thread(svc.shot_recipe_apply, session_id, recipe_id, name)
 
     @tool
+    async def shot_sequence_apply(
+        session_id: SessionId, name: str, recipe_ids: list[str] | None = None, total_frames: int = 900
+    ) -> dict[str, Any]:
+        """Create a session timeline arranging several shot recipes in sequence."""
+        return await asyncio.to_thread(svc.shot_sequence_apply, session_id, name, recipe_ids, total_frames)
+
+    @tool
     async def blender_bridge_probe(host: str = "127.0.0.1", port: int = 9876) -> dict[str, Any]:
         """Probe a live Blender MCP bridge socket (local by default)."""
         return await asyncio.to_thread(svc.blender_bridge_probe, host, port)
