@@ -69,6 +69,15 @@ def test_new_shape_geometry() -> None:
     assert polar[3][0] == pytest.approx((99.0, 29.5))  # outermost ring stays inside the pixel bounds
 
 
+def test_arc_start_and_sweep() -> None:
+    arc = shape_paths(ShapeSource(shape="arc", start_angle=0.0, sweep=90.0), 100.0, 60.0)[0]
+    assert len(arc) == 33
+    assert arc[0] == pytest.approx((100.0, 30.0))  # 3 o'clock
+    assert arc[-1] == pytest.approx((50.0, 60.0))  # swept clockwise on screen (y grows down)
+    with pytest.raises(ValueError):
+        ShapeSource(shape="arc", sweep=0)
+
+
 def test_polyline_shape() -> None:
     vertices = [(0.0, 0.0), (1.0, 0.0), (0.5, 1.0)]
     open_paths = shape_paths(ShapeSource(shape="polyline", vertices=vertices), 100.0, 60.0)

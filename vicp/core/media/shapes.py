@@ -100,11 +100,12 @@ def _arrow_points(width: float, height: float) -> list[Point]:
     return [*points, points[0]]
 
 
-def _arc_points(width: float, height: float) -> list[Point]:
+def _arc_points(width: float, height: float, start_angle: float, sweep: float) -> list[Point]:
+    """Points of an arc from ``start_angle`` sweeping clockwise on screen (y grows down)."""
     cx, cy, rx, ry = width / 2, height / 2, width / 2, height / 2
     points = []
     for step in range(_ARC_STEPS + 1):
-        angle = math.radians(200 + 140 * step / _ARC_STEPS)
+        angle = math.radians(start_angle + sweep * step / _ARC_STEPS)
         points.append((cx + rx * math.cos(angle), cy + ry * math.sin(angle)))
     return points
 
@@ -147,7 +148,7 @@ def shape_paths(spec: ShapeSource, width: float, height: float) -> list[list[Poi
     if shape == "brace":
         return [brace_points(width, height)]
     if shape == "arc":
-        return [_arc_points(width, height)]
+        return [_arc_points(width, height, spec.start_angle, spec.sweep)]
     if shape == "polygon":
         points = [
             (

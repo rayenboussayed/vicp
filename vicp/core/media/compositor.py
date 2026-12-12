@@ -755,8 +755,15 @@ class Compositor:
                     width=lw,
                 )
             case "arc":
-                # Open half-ring arc (Manim Arc); stroke-only like a ring.
-                d.arc(box, start=200, end=340, fill=fill, width=max(1, lw or round(0.06 * min(w, h) * ss)))
+                # Open arc (Manim Arc) with an explicit start and sweep; stroke-only like a ring.
+                # Pillow angles run clockwise from 3 o'clock, the same convention as the outline path.
+                d.arc(
+                    box,
+                    start=spec.start_angle,
+                    end=spec.start_angle + spec.sweep,
+                    fill=fill,
+                    width=max(1, lw or round(0.06 * min(w, h) * ss)),
+                )
             case "polygon":
                 # Regular n-gon (Manim RegularPolygon), reusing ``points`` as sides.
                 pts = [

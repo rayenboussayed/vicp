@@ -281,6 +281,8 @@ class ShapeSource(Strict):
     points: int = Field(5, ge=3, le=24, description="Star points, polygon sides, grid cells or polar rings")
     angle: float = Field(90.0, gt=0, le=360, description="Sweep of a 'sector', in degrees")
     step: int = Field(1, ge=1, le=12, description="Polygram density: connect every step-th vertex")
+    start_angle: float = Field(200.0, description="Start angle of 'arc', degrees clockwise from 3 o'clock")
+    sweep: float = Field(140.0, gt=0, le=360, description="Sweep of 'arc', degrees")
     vertices: list[tuple[float, float]] = Field(
         default_factory=list, max_length=64, description="Points (0..1 of the box) for 'polyline' (Manim Polyline)"
     )
