@@ -88,3 +88,59 @@ def test_one_step_per_track_and_run_time_cover() -> None:
         scene.play(("title", animation, 5), ("title", animation, 5))
     with pytest.raises(ValueError, match="shorter than"):
         scene.play(("title", animation, 10), run_time=5)
+
+
+def _script(steps: list[dict[str, object]], tracks: dict[str, object] | None = None) -> dict[str, object]:
+    return {
+        "fps": 30,
+        "width": 320,
+        "height": 180,
+        "tracks": tracks if tracks is not None else {"title": {"source": {"kind": "text", "text": "Hi"}}},
+        "steps": steps,
+    }
+
+
+def test_compile_scene_script() -> None:
+    from vicp.core.scene import SceneScript, compile_scene
+
+    script = SceneScript.model_validate(
+        _script(
+            [
+                {
+                    "play": [
+                        {
+                            "track": "title",
+                            "animation": {"kind": "shift", "path": [[0.0, 0.0], [0.1, 0.0]]},
+                            "frames": 10,
+                        }
+                    ],
+                    "run_time": 12,
+                },
+                {"wait": 3},
+                {"section": "outro"},
+            ]
+        )
+    )
+    timeline, sections = compile_scene(script)
+    assert timeline.duration_f == 15  # run_time advances the cursor
+    assert sections == [("outro", 15)]
+    assert timeline.layers[0].end_f == 15  # persisted to the end
+
+
+def test_scene_script_validates() -> None:
+    from pydantic import ValidationError
+
+    from vicp.core.scene import SceneScript
+
+    with pytest.raises(ValidationError, match="exactly one"):
+        SceneScript.model_validate(_script([{"wait": 3, "section": "x"}]))
+    with pytest.raises(ValidationError, match="run_time"):
+        SceneScript.model_validate(_script([{"wait": 3, "run_time": 5}]))
+    with pytest.raises(ValidationError):
+        SceneScript.model_validate(_script([]))  # steps need at least one entry
+    with pytest.raises(ValidationError):
+        SceneScript.model_validate(_script([{"wait": 3}], tracks={}))
+    with pytest.raises(ValidationError):
+        SceneScript.model_validate(
+            _script([{"play": [{"track": "title", "animation": {"kind": "fade_in"}, "frames": 0}]}])
+        )

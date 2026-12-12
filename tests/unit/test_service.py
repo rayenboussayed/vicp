@@ -241,6 +241,22 @@ async def test_shot_sequence_apply_creates_timeline(svc: Service) -> None:
     assert teaser["shots"] == 4 and teaser["end_f"] == 200
 
 
+async def test_scene_apply_creates_timeline(svc: Service) -> None:
+    sid = svc.create_session("scene").id
+    out = svc.scene_apply(
+        sid,
+        "scene",
+        {
+            "tracks": {"t": {"source": {"kind": "text", "text": "Hi"}}},
+            "steps": [
+                {"play": [{"track": "t", "animation": {"kind": "fade_in"}, "frames": 10}]},
+                {"section": "done"},
+            ],
+        },
+    )
+    assert out["end_f"] == 10 and out["sections"] == [("done", 10)]
+
+
 async def test_shot_recipe_apply_creates_timeline(svc: Service) -> None:
     sid = svc.create_session("recipe").id
     out = svc.shot_recipe_apply(sid, "crash-zoom-punch", "shot")

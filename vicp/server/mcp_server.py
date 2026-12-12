@@ -275,6 +275,11 @@ def build_server(svc: Service) -> MCPServer:
         return await asyncio.to_thread(svc.shot_sequence_apply, session_id, name, recipe_ids, total_frames, arc)
 
     @tool
+    async def scene_apply(session_id: SessionId, name: str, script: dict[str, Any]) -> dict[str, Any]:
+        """Compile a Manim-style scene script (tracks + ordered play/wait/section steps) into a timeline."""
+        return await asyncio.to_thread(svc.scene_apply, session_id, name, script)
+
+    @tool
     async def media_probe(path: str, fps: int = 30) -> dict[str, Any]:
         """Duration of a media file in seconds and frames (fframes Duration::FromAudio/FromVideo)."""
         return await asyncio.to_thread(svc.media_probe, path, fps)

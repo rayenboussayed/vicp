@@ -21,8 +21,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from pydantic import Field, model_validator
+
 from .mobject import frame_at
-from .schemas import Layer, MobjectAnimation, Source, Timeline, Transform
+from .schemas import Layer, MobjectAnimation, Source, Strict, Timeline, Transform
 
 # One step of a play: (track id, animation, frames).
 Step = tuple[str, MobjectAnimation, int]
@@ -118,6 +120,66 @@ class Scene:
                 layers.append(layer.model_copy(update={"end_f": max(layer.end_f, next_start)}))
         layers.sort(key=lambda layer: layer.start_f)
         return Timeline(fps=self.fps, width=self.width, height=self.height, duration_f=self._cursor, layers=layers)
+
+
+class ScenePlay(Strict):
+    """One animation step: a track, its animation and the span in frames."""
+
+    track: str = Field(min_length=1)
+    animation: MobjectAnimation
+    frames: int = Field(gt=0, le=100_000)
+
+
+class SceneStep(Strict):
+    """One entry of a scene script: a play, a wait or a section marker."""
+
+    play: list[ScenePlay] | None = None
+    wait: int | None = Field(None, gt=0)
+    section: str | None = None
+    run_time: int | None = Field(None, gt=0, description="Advance override for a play")
+
+    @model_validator(mode="after")
+    def _one_action(self) -> SceneStep:
+        actions = [self.play is not None, self.wait is not None, self.section is not None]
+        if sum(actions) != 1:
+            raise ValueError("every step needs exactly one of play/wait/section")
+        if self.run_time is not None and self.play is None:
+            raise ValueError("run_time only applies to play")
+        return self
+
+
+class SceneTrack(Strict):
+    """A persistent track in a scene script."""
+
+    source: Source
+    transform: Transform = Field(default_factory=Transform)
+    z: int = 0
+
+
+class SceneScript(Strict):
+    """A JSON-friendly scene: named tracks plus ordered steps."""
+
+    fps: int = Field(30, ge=1, le=120)
+    width: int = Field(1920, ge=16, le=7680)
+    height: int = Field(1080, ge=16, le=7680)
+    tracks: dict[str, SceneTrack] = Field(min_length=1)
+    steps: list[SceneStep] = Field(min_length=1)
+
+
+def compile_scene(script: SceneScript) -> tuple[Timeline, list[tuple[str, int]]]:
+    """Compile a scene script into a timeline plus its section markers."""
+    scene = Scene(script.fps, script.width, script.height)
+    for track_id, track in script.tracks.items():
+        scene.add(track_id, track.source, transform=track.transform, z=track.z)
+    for step in script.steps:
+        if step.play is not None:
+            scene.play(*[(p.track, p.animation, p.frames) for p in step.play], run_time=step.run_time)
+        elif step.wait is not None:
+            scene.wait(step.wait)
+        else:
+            assert step.section is not None
+            scene.next_section(step.section)
+    return scene.build(), scene.sections
 
 
 def _carry(pose: Transform, animation: MobjectAnimation) -> Transform:

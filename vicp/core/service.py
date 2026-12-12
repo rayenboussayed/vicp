@@ -25,7 +25,7 @@ import psutil
 from fontTools.ttLib import TTFont
 from PIL import Image
 
-from . import __version__, fonts, graphics, math_text, sandbox, shot_compose, shot_recipes, shot_sequence
+from . import __version__, fonts, graphics, math_text, sandbox, scene, shot_compose, shot_recipes, shot_sequence
 from .assets import KINDS, AssetStore, check_name
 from .audio_analysis import (
     audio_summary,
@@ -577,6 +577,13 @@ class Service:
         timeline = shot_sequence.compose_sequence(recipe_ids, total_frames=total_frames, arc=arc)
         saved = self.save_timeline(session_id, name, timeline)
         return {"shots": len(timeline.transitions) + 1, "end_f": timeline.duration_f, **saved}
+
+    def scene_apply(self, session_id: str, name: str, script: dict[str, Any]) -> dict[str, Any]:
+        """Compile an ordered play/wait/section scene script into a session timeline."""
+        compiled = scene.SceneScript.model_validate(script)
+        timeline, sections = scene.compile_scene(compiled)
+        saved = self.save_timeline(session_id, name, timeline)
+        return {"sections": sections, "end_f": timeline.duration_f, **saved}
 
     def blender_bridge_probe(self, host: str = "127.0.0.1", port: int = 9876) -> dict[str, Any]:
         """Probe a live Blender MCP bridge socket (local by default)."""
