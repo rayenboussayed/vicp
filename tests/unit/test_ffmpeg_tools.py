@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -606,6 +607,27 @@ def test_make_proxy(tmp_path: Path, media: dict[str, Path]) -> None:
     assert capped["ok"] is True and not _has_audio(tmp_path / "p3.mp4")
     plain = tools.make_proxy(media["silent"], tmp_path / "p4.mp4", ffmpeg_bin=FF, ffprobe_bin=FP)
     assert plain["quality"] == 30 and (_video(tmp_path / "p4.mp4")["width"]) == 160
+    seekable = tools.make_proxy(clip, tmp_path / "p5.mp4", width=80, gop=1, ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert seekable["ok"] is True and _video(tmp_path / "p5.mp4")["width"] == 80
+    # All-intra: every frame is a keyframe, so a 1 s / 30 fps clip has 30 packets marked key.
+    key_packets = subprocess.run(
+        [
+            FP,
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "packet=flags",
+            "-of",
+            "csv=p=0",
+            str(tmp_path / "p5.mp4"),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.count("K")
+    assert key_packets >= 20
     with pytest.raises(ValueError, match="only one of width and scale"):
         tools.make_proxy(clip, tmp_path / "x.mp4", width=80, scale=0.5, ffmpeg_bin=FF, ffprobe_bin=FP)
     with pytest.raises(ValueError, match="width must be positive"):
@@ -616,6 +638,8 @@ def test_make_proxy(tmp_path: Path, media: dict[str, Path]) -> None:
         tools.make_proxy(clip, tmp_path / "x.mp4", quality=99, ffmpeg_bin=FF, ffprobe_bin=FP)
     with pytest.raises(ValueError, match="fps must be positive"):
         tools.make_proxy(clip, tmp_path / "x.mp4", fps=0, ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="gop must be at least 1"):
+        tools.make_proxy(clip, tmp_path / "x.mp4", gop=0, ffmpeg_bin=FF, ffprobe_bin=FP)
 
 
 def test_delivery_check_fps_codec_and_freeze_failures(

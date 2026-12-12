@@ -1647,6 +1647,7 @@ class Service:
         quality: int = 30,
         fps: float | None = None,
         no_audio: bool = False,
+        gop: int | None = None,
     ) -> dict[str, Any]:
         from .media.ffmpeg_tools import make_proxy
 
@@ -1664,6 +1665,7 @@ class Service:
                 quality=quality,
                 fps=fps,
                 no_audio=no_audio,
+                gop=gop,
                 ffmpeg_bin=self.settings.ffmpeg,
                 ffprobe_bin=self.settings.ffprobe,
             ),

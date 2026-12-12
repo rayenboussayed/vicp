@@ -921,10 +921,17 @@ def build_server(svc: Service) -> MCPServer:
         quality: int = 30,
         fps: float | None = None,
         no_audio: bool = False,
+        gop: int | None = None,
     ) -> dict[str, Any]:
-        """Make a small low-bitrate proxy of a video asset for analysis/preview."""
+        """Make a small low-bitrate proxy of a video asset for analysis/preview.
+
+        ``gop`` sets the keyframe interval; ``gop=1`` makes an all-intra,
+        fast-seeking copy (bigger file).
+        """
         return _jsonable(  # type: ignore[no-any-return]
-            await asyncio.to_thread(svc.ffmpeg_proxy, session_id, asset, output, width, scale, quality, fps, no_audio)
+            await asyncio.to_thread(
+                svc.ffmpeg_proxy, session_id, asset, output, width, scale, quality, fps, no_audio, gop
+            )
         )
 
     @tool

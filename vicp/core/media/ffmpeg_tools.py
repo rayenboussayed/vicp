@@ -784,11 +784,17 @@ def make_proxy(
     quality: int = 30,
     fps: float | None = None,
     no_audio: bool = False,
+    gop: int | None = None,
     ffmpeg_bin: str | None = None,
     ffprobe_bin: str | None = None,
     overwrite: bool = False,
 ) -> dict[str, Any]:
-    """Small low-bitrate proxy for analysis/preview, optionally resized or fps-capped."""
+    """Small low-bitrate proxy for analysis/preview, optionally resized or fps-capped.
+
+    ``gop`` sets the keyframe interval: ``1`` makes an all-intra, fast-seeking
+    copy (openfilm's seekable copies) at the cost of size; ``None`` keeps
+    libx264's default.
+    """
     if width is not None and scale is not None:
         raise ValueError("pass only one of width and scale")
     if width is not None and width <= 0:
@@ -799,6 +805,8 @@ def make_proxy(
         raise ValueError("quality (CRF) must be within 0..51")
     if fps is not None and fps <= 0:
         raise ValueError("fps must be positive")
+    if gop is not None and gop < 1:
+        raise ValueError("gop must be at least 1")
     ff = _default_ffmpeg(ffmpeg_bin)
     fp = _default_ffprobe(ffprobe_bin)
     src, dest = Path(input_path), Path(output_path)
@@ -816,7 +824,10 @@ def make_proxy(
         args += ["-map", "0:a:0", "-c:a", "copy"]
     else:
         args += ["-an"]
-    args += ["-c:v", "libx264", "-preset", "veryfast", "-crf", str(quality), "-pix_fmt", "yuv420p", str(dest)]
+    args += ["-c:v", "libx264", "-preset", "veryfast", "-crf", str(quality), "-pix_fmt", "yuv420p"]
+    if gop is not None:
+        args += ["-g", str(gop), "-keyint_min", str(gop)]
+    args += [str(dest)]
     result = _encode(fp, args, [src], dest, overwrite)
     result["quality"] = quality
     return result
