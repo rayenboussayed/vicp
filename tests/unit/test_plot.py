@@ -64,6 +64,37 @@ def test_render_plot_validates() -> None:
         render_plot(PlotSource(expression="log(x)", x_range=(-5.0, -1.0)), 100, 100)
 
 
+def _has_color(arr: np.ndarray, rgb: tuple[int, int, int]) -> bool:
+    return bool(((arr[..., 0] == rgb[0]) & (arr[..., 1] == rgb[1]) & (arr[..., 2] == rgb[2]) & (arr[..., 3] > 0)).any())
+
+
+def test_tangent_line_draws_and_clips() -> None:
+    tangent = np.asarray(
+        render_plot(
+            PlotSource(expression="x*x", x_range=(-2.0, 2.0), width=0.5, height=0.5, tangent_at=1.0),
+            200,
+            120,
+        )
+    )
+    assert _has_color(tangent, (255, 204, 0))  # default tangent color
+    # Constant function inside the range: zero slope still draws a horizontal tangent.
+    flat = np.asarray(render_plot(PlotSource(expression="1", y_range=(0.0, 2.0), tangent_at=0.5), 100, 100))
+    assert _has_color(flat, (255, 204, 0))
+    # The line misses the plot box entirely when the constant sits outside a fixed y_range.
+    miss = np.asarray(
+        render_plot(PlotSource(expression="5", x_range=(0.0, 1.0), y_range=(0.0, 1.0), tangent_at=0.5), 100, 100)
+    )
+    assert not _has_color(miss, (255, 204, 0))
+    # A domain error at the tangent point draws nothing extra and does not raise.
+    broken = np.asarray(render_plot(PlotSource(expression="log(x)", x_range=(0.0, 2.0), tangent_at=0.0), 100, 100))
+    assert not _has_color(broken, (255, 204, 0))
+
+
+def test_tangent_range_validates() -> None:
+    with pytest.raises(ValueError, match="tangent_at"):
+        PlotSource(expression="x", x_range=(0.0, 1.0), tangent_at=2.0)
+
+
 def test_plot_layer_in_compositor() -> None:
     from vicp.core.media.compositor import Compositor
     from vicp.core.schemas import Timeline

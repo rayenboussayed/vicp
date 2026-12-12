@@ -420,6 +420,8 @@ class PlotSource(Strict):
     height: float = Field(0.8, gt=0, le=1, description="Plot area, fraction of frame height")
     line_width: int = Field(3, ge=1, le=20)
     ticks: int = Field(0, ge=0, le=20, description="Tick marks and labels per axis (0 = none)")
+    tangent_at: float | None = Field(None, description="Draw the tangent line at this x (Manim TangentLine)")
+    tangent_color: Color = "#ffcc00"
 
     @model_validator(mode="after")
     def _ranges(self) -> PlotSource:
@@ -433,6 +435,8 @@ class PlotSource(Strict):
                 raise ValueError("y_range must be finite")
             if self.y_range[1] < self.y_range[0]:
                 raise ValueError("y_range must not be decreasing")
+        if self.tangent_at is not None and not (self.x_range[0] <= self.tangent_at <= self.x_range[1]):
+            raise ValueError("tangent_at must lie inside x_range")
         return self
 
 

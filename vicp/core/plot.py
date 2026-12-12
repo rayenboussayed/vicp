@@ -17,6 +17,7 @@ from __future__ import annotations
 import ast
 import functools
 import math
+from collections.abc import Callable
 from types import CodeType
 from typing import Any
 
@@ -140,6 +141,38 @@ def _sample(expression: str, x_range: tuple[float, float], samples: int) -> list
     return [(lo + step * index, _evaluate_code(code, lo + step * index)) for index in range(samples)]
 
 
+def _draw_tangent(
+    draw: ImageDraw.ImageDraw,
+    spec: PlotSource,
+    px: Callable[[float], float],
+    py: Callable[[float], float],
+    y_range: tuple[float, float],
+) -> None:
+    """Draw the tangent line at ``tangent_at``, clipped to the plot rectangle.
+
+    The slope is a central difference (the numeric derivative of the same
+    safe evaluator), and the infinite line is clipped by intersecting it with
+    the rectangle's four edges, keeping the points that fall inside.
+    """
+    assert spec.tangent_at is not None
+    x0 = spec.tangent_at
+    x_lo, x_hi = spec.x_range
+    step = (x_hi - x_lo) / max(1, spec.samples)
+    y0 = evaluate(spec.expression, x0)
+    slope = (evaluate(spec.expression, x0 + step) - evaluate(spec.expression, x0 - step)) / (2 * step)
+    if not (math.isfinite(y0) and math.isfinite(slope)):
+        return  # no honest tangent at a domain error
+    y_lo, y_hi = y_range
+    candidates = [(x, y0 + slope * (x - x0)) for x in (x_lo, x_hi)]
+    if abs(slope) > 1e-12:
+        candidates += [(x0 + (y - y0) / slope, y) for y in (y_lo, y_hi)]
+    inside = [(x, y) for x, y in candidates if x_lo - 1e-9 <= x <= x_hi + 1e-9 and y_lo - 1e-9 <= y <= y_hi + 1e-9]
+    if len(inside) < 2:
+        return  # the line misses the plot area entirely
+    (x1, y1), (x2, y2) = inside[0], inside[-1]
+    draw.line((px(x1), py(y1), px(x2), py(y2)), fill=rgba(spec.tangent_color), width=max(1, spec.line_width // 2))
+
+
 def render_plot(spec: PlotSource, width: int, height: int) -> Image.Image:
     """Render a function plot to an RGBA image of ``width`` x ``height``."""
     points = _sample(spec.expression, spec.x_range, spec.samples)
@@ -198,4 +231,7 @@ def render_plot(spec: PlotSource, width: int, height: int) -> Image.Image:
         segment = []
     if len(segment) > 1:
         draw.line(segment, fill=color, width=spec.line_width)
+    if spec.tangent_at is not None:
+        # On top of the curve so a horizontal tangent at a flat point stays visible.
+        _draw_tangent(draw, spec, px, py, (y_lo, y_hi))
     return img
