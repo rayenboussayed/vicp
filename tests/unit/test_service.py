@@ -588,3 +588,7 @@ async def test_nle_export_requires_extra_or_writes_xml(svc: Service) -> None:
         assert asset.name == "timeline.xml"
         body = svc.resolve(session.id, "timeline.xml").read_text(encoding="utf-8")
         assert "<xmeml" in body
+        otio_asset = svc.nle_export(session.id, "main", "edit.otio")
+        assert otio_asset.name == "edit.otio"
+        otio_body = svc.resolve(session.id, "edit.otio").read_text(encoding="utf-8")
+        assert "OTIO_SCHEMA" in otio_body

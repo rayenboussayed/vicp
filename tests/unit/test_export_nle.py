@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from vicp.core.export_nle import export_fcp7_xml, timeline_to_otio
+from vicp.core.export_nle import export_fcp7_xml, export_otio_json, timeline_to_otio
 from vicp.core.schemas import AudioTrack, Effect, ImageSource, Layer, TextSource, Timeline, VideoSource
 
 OTIO_MISSING = importlib.util.find_spec("opentimelineio") is None
@@ -124,6 +124,19 @@ def test_timeline_to_otio_tracks_and_gaps(tmp_path: Path) -> None:
     assert audio_clip.metadata["vicp"]["gain_db"] == -3.0
 
 
+def test_export_otio_json(tmp_path: Path) -> None:
+    _require_otio()
+
+    out = export_otio_json(_timeline(), tmp_path / "edit.otio", tmp_path)
+    assert out == tmp_path / "edit.otio"
+    import json
+
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["OTIO_SCHEMA"] == "Timeline.1"
+    # OTIO JSON keeps the vicp metadata the FCP7 adapter would drop.
+    assert data["metadata"]["vicp"]["fps"] == 30
+
+
 def test_export_fcp7_xml(tmp_path: Path) -> None:
     _require_otio()
     pytest.importorskip("otio_fcp_adapter", reason="FCP7 adapter plugin not installed (vicp[nle])")
@@ -195,3 +208,4 @@ def test_module_importable() -> None:
     # the nle extra; the entry points are simply present.
     assert callable(timeline_to_otio)
     assert callable(export_fcp7_xml)
+    assert callable(export_otio_json)

@@ -18,7 +18,7 @@ Line numbers are indicative; module paths are the stable reference.
 | Provider selection/cost | `core/providers/` (selector, adapters, contracts, HTTP) | cloned | 7-dim scoring + `fal_submit_payload`, `elevenlabs_tts_payload` |
 | Host-clock pinning / community sharing | no local contract in a headless server | out of scope | Web/social service, not a render feature |
 | NLE interchange | `core/export_nle.py` (OTIO → FCP7 XML) | cloned | `timeline_to_otio`; Resolve imports FCP7 XML |
-| OTIO `.drt` (binary Resolve) | no library/format support exists | out of scope | OTIO has no `.drt` adapter; FCP7 XML covers Resolve import |
+| OTIO `.drt` (binary Resolve) | no library/format support exists | out of scope | OTIO has no `.drt` adapter; FCP7 XML and OTIO JSON (`.otio`, lossless metadata) both cover Resolve import |
 
 ## OpenMontage (github.com/OpenMontageInc/OpenMontage)
 

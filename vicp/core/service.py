@@ -679,23 +679,33 @@ class Service:
         return timeline_to_film(self.get_timeline(session_id, timeline))
 
     def nle_export(self, session_id: str, timeline: str, output: str = "timeline.xml") -> SessionAsset:
-        """Export a stored timeline as FCP7 XML (Premiere/DaVinci) saved as a session asset.
+        """Export a stored timeline for an NLE, saved as a session asset.
 
+        ``output`` ending in ``.otio``/``.json`` writes OTIO JSON (lossless
+        metadata); anything else writes FCP7 XML (Premiere/DaVinci import).
         Media references are asset names under the session uploads directory
         (relink them in the NLE); generator layers travel as metadata only.
         Needs the ``nle`` extra.
         """
-        from .export_nle import export_fcp7_xml  # lazy: optional extra
+        from .export_nle import export_fcp7_xml, export_otio_json  # lazy: optional extra
 
         tl = self.get_timeline(session_id, timeline)
-        out_name = self.output_name(output, "xml")
+        as_otio = Path(output).suffix.lower() in (".otio", ".json")
+        out_name = self.output_name(output, "otio" if as_otio else "xml")
         self.settings.work_dir.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(dir=self.settings.work_dir, prefix="nle-", suffix=".xml")
+        suffix = ".otio" if as_otio else ".xml"
+        fd, tmp_name = tempfile.mkstemp(dir=self.settings.work_dir, prefix="nle-", suffix=suffix)
         os.close(fd)
         tmp = Path(tmp_name)
         try:
-            export_fcp7_xml(tl, tmp, media_dir=str(self.settings.uploads_dir / session_id))
-            return self.save_output(session_id, out_name, tmp, {"source": "nle", "timeline": timeline})
+            exporter = export_otio_json if as_otio else export_fcp7_xml
+            exporter(tl, tmp, media_dir=str(self.settings.uploads_dir / session_id))
+            return self.save_output(
+                session_id,
+                out_name,
+                tmp,
+                {"source": "nle", "timeline": timeline, "format": "otio" if as_otio else "fcp7"},
+            )
         finally:
             tmp.unlink(missing_ok=True)
 

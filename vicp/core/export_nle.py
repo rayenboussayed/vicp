@@ -229,6 +229,21 @@ def _load_fcp7_adapter(otio: Any) -> None:
         ) from exc
 
 
+def export_otio_json(tl: Timeline, out_path: str | Path, media_dir: str | Path = ".") -> Path:
+    """Write ``tl`` as OTIO JSON (``.otio``), which Resolve and Premiere also import.
+
+    Unlike FCP7 XML this keeps every vicp metadata field (generator parameters,
+    effect lists, audio mix intent), so it is the lossless interchange format.
+    It is the closest writable neighbour of Resolve's binary ``.drt`` project
+    format, which has no library support.
+    """
+    otio = _otio()
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    otio.adapters.write_to_file(timeline_to_otio(tl, media_dir), str(out), adapter_name="otio_json")
+    return out
+
+
 def export_fcp7_xml(tl: Timeline, out_path: str | Path, media_dir: str | Path = ".") -> Path:
     """Write ``tl`` as FCP7 XML (xmeml) that Premiere and DaVinci Resolve import."""
     otio = _otio()

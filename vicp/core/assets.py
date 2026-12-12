@@ -24,7 +24,7 @@ KINDS: dict[str, frozenset[str]] = {
     "font": frozenset({"ttf", "otf", "ttc"}),
     "model3d": frozenset({"glb", "gltf", "obj", "stl"}),
     "hdri": frozenset({"hdr", "exr"}),
-    "data": frozenset({"json", "srt", "vtt", "ass", "txt", "csv", "xml", "html"}),
+    "data": frozenset({"json", "otio", "srt", "vtt", "ass", "txt", "csv", "xml", "html"}),
 }
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 CHUNK = 1 << 20
