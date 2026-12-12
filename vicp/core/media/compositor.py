@@ -86,6 +86,7 @@ class State(NamedTuple):
     opacity: float
     reveal: float = 1.0  # fraction visible for wipes
     reveal_dir: str = ""
+    reveal_start: float = 0.0  # start of the visible band (ShowPartial)
     blur: float = 0.0
     flash: float = 0.0  # white brightness pulse, 0..1
 
@@ -186,14 +187,16 @@ def _premul_filter(img: Image.Image, flt: ImageFilter.Filter) -> Image.Image:
     return img.convert("RGBa").filter(flt).convert("RGBA")
 
 
-def _reveal(img: Image.Image, frac: float, direction: str) -> Image.Image:
+def _reveal(img: Image.Image, start: float, end: float, direction: str) -> Image.Image:
+    """Keep the band between ``start`` and ``end`` fractions along ``direction``."""
     w, h = img.size
+    start, end = max(0.0, min(start, end)), min(1.0, max(start, end))
     mask = Image.new("L", img.size, 0)
     box = {
-        "right": (0, 0, w * frac, h),
-        "left": (w * (1 - frac), 0, w, h),
-        "down": (0, 0, w, h * frac),
-        "up": (0, h * (1 - frac), w, h),
+        "right": (w * start, 0, w * end, h),
+        "left": (w * (1 - end), 0, w * (1 - start), h),
+        "down": (0, h * start, w, h * end),
+        "up": (0, h * (1 - end), w, h * (1 - start)),
     }[direction]
     ImageDraw.Draw(mask).rectangle(box, fill=255)
     out = img.copy()
@@ -205,8 +208,8 @@ def apply_layer_style(img: Image.Image, state: State) -> Image.Image:
     """Blur, wipe-reveal and opacity, in that order; returns the styled image."""
     if state.blur > 0.5:
         img = _premul_filter(img, ImageFilter.GaussianBlur(state.blur))
-    if state.reveal < 1:
-        img = _reveal(img, max(state.reveal, 0.0), state.reveal_dir)
+    if state.reveal < 1 or state.reveal_start > 0:
+        img = _reveal(img, max(state.reveal_start, 0.0), max(state.reveal, 0.0), state.reveal_dir)
     if state.opacity < 1:
         img = img.copy()
         img.putalpha(img.getchannel("A").point(lambda a: round(a * state.opacity)))
@@ -1059,6 +1062,7 @@ class Compositor:
                 opacity=s.opacity * mob.opacity,
                 reveal=min(s.reveal, mob.reveal),
                 reveal_dir=mob.reveal_dir or s.reveal_dir,
+                reveal_start=max(s.reveal_start, mob.reveal_start),
                 flash=mob.flash,
             )
         return s

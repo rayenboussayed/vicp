@@ -127,6 +127,18 @@ def test_frame_at_fade_point_kinds() -> None:
     assert fading.reveal == pytest.approx(1.0) and fading.opacity == pytest.approx(0.5)
 
 
+def test_show_partial_band() -> None:
+    anim = MobjectAnimation(kind="show_partial", partial_start=0.2, partial_end=0.8)
+    mid = mobject.frame_at(anim, 0.5)
+    assert mid.reveal_start == pytest.approx(0.2) and mid.reveal == pytest.approx(0.5)
+    assert mobject.frame_at(anim, 1.0).reveal == pytest.approx(0.8)
+    # Groups intersect their bands: the latest start wins.
+    merged = mobject.compose_frames([mobject.MobjectFrame(reveal_start=0.2), mobject.MobjectFrame(reveal_start=0.4)])
+    assert merged.reveal_start == pytest.approx(0.4)
+    with pytest.raises(ValueError, match="partial_end"):
+        MobjectAnimation(kind="show_partial", partial_start=0.5, partial_end=0.5)
+
+
 def test_group_composes_children() -> None:
     group = MobjectAnimation(
         group=[MobjectAnimation(kind="fade_in", ease="linear"), MobjectAnimation(kind="indicate", ease="linear")]
@@ -274,6 +286,15 @@ def test_compositor_draw_border_is_visible_early() -> None:
     late = c.frame(27)
     assert int(np.asarray(early).sum()) > 0
     assert int(np.asarray(late).sum()) >= int(np.asarray(early).sum())
+
+
+def test_compositor_show_partial_band() -> None:
+    from vicp.core.media.compositor import Compositor
+
+    t = _timeline({"kind": "show_partial", "partial_start": 0.3, "partial_end": 0.7, "ease": "linear"})
+    c = Compositor(t, lambda _r: None)
+    first, early, late = (int(np.asarray(c.frame(f)).sum()) for f in (0, 2, 27))
+    assert first < early < late  # zero-width band at u=0, then a growing window
 
 
 def test_compositor_flash_brightens() -> None:

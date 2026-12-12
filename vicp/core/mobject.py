@@ -47,6 +47,8 @@ The kinds mirror Manim's core animations:
   towards ``path[0]`` (``FadeInFromPoint`` / ``FadeOutToPoint``).
 * ``show_creation_then_fade_out`` - wipe in over the first 60%, then fade out
   (``ShowCreationThenFadeOut``).
+* ``show_partial`` - reveal the band between ``partial_start`` and
+  ``partial_end`` as progress grows (``ShowPartial``).
 
 Without the optional dependencies this module is pure stdlib + pydantic.
 """
@@ -69,6 +71,7 @@ class MobjectFrame:
     scale: float = 1.0
     reveal: float = 1.0
     reveal_dir: str = ""
+    reveal_start: float = 0.0
     flash: float = 0.0
     rotation: float = 0.0
     dx: float = 0.0
@@ -85,7 +88,7 @@ def compose_frames(frames: list[MobjectFrame]) -> MobjectFrame:
     and reveal the minimum (a group is at least as hidden as its most hidden
     child).
     """
-    opacity, scale, reveal = 1.0, 1.0, 1.0
+    opacity, scale, reveal, reveal_start = 1.0, 1.0, 1.0, 0.0
     rotation, dx, dy, flash = 0.0, 0.0, 0.0, 0.0
     reveal_dir = ""
     for frame in frames:
@@ -95,10 +98,19 @@ def compose_frames(frames: list[MobjectFrame]) -> MobjectFrame:
         dx += frame.dx
         dy += frame.dy
         flash = max(flash, frame.flash)
+        reveal_start = max(reveal_start, frame.reveal_start)
         if frame.reveal < reveal:
             reveal, reveal_dir = frame.reveal, frame.reveal_dir or reveal_dir
     return MobjectFrame(
-        opacity=opacity, scale=scale, reveal=reveal, reveal_dir=reveal_dir, flash=flash, rotation=rotation, dx=dx, dy=dy
+        opacity=opacity,
+        scale=scale,
+        reveal=reveal,
+        reveal_dir=reveal_dir,
+        reveal_start=reveal_start,
+        flash=flash,
+        rotation=rotation,
+        dx=dx,
+        dy=dy,
     )
 
 
@@ -237,6 +249,14 @@ def frame_at(anim: MobjectAnimation, u: float) -> MobjectFrame:
         # Wipe in over the first 60%, then fade what was drawn back out.
         opacity = 1.0 if u < 0.6 else max(0.0, 1.0 - (u - 0.6) / 0.4)
         return MobjectFrame(reveal=min(1.0, u / 0.6), reveal_dir="right", opacity=opacity)
+    if anim.kind == "show_partial":
+        # Manim ShowPartial: the visible band grows from partial_start to partial_end.
+        band = max(0.0, anim.partial_end - anim.partial_start)
+        return MobjectFrame(
+            reveal_start=anim.partial_start,
+            reveal=min(1.0, anim.partial_start + band * u),
+            reveal_dir="right",
+        )
     if anim.kind == "fade_transform":
         # Fade out to the midpoint, then in again at the target pose (triangular opacity).
         return MobjectFrame(

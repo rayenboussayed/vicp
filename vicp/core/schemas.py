@@ -577,6 +577,7 @@ MobjectKind = Literal[
     "fade_in_from_point",
     "fade_out_to_point",
     "show_creation_then_fade_out",
+    "show_partial",
 ]
 
 
@@ -606,6 +607,8 @@ class MobjectAnimation(Strict):
         "parallel", description="parallel/lagged (AnimationGroup, LaggedStart) or sequential (Succession)"
     )
     lag: float = Field(0.0, ge=0, le=1, description="LaggedStart stagger between group children, 0..1")
+    partial_start: float = Field(0.0, ge=0, le=1, description="Start of the 'show_partial' reveal band")
+    partial_end: float = Field(1.0, ge=0, le=1, description="End of the 'show_partial' reveal band")
 
     @model_validator(mode="after")
     def _check(self) -> MobjectAnimation:
@@ -615,6 +618,8 @@ class MobjectAnimation(Strict):
             return self
         if self.kind == "move_along_path" and len(self.path) < 2:
             raise ValueError("move_along_path needs at least two path points")
+        if self.partial_end <= self.partial_start:
+            raise ValueError("partial_end must be greater than partial_start")
         return self
 
 
