@@ -29,6 +29,7 @@ from ..angle import render_angle
 from ..chart import interpolate_values, render_chart
 from ..code_block import render_code
 from ..config import skia_available
+from ..graph import render_graph
 from ..math_text import render_math
 from ..mobject import frame_for
 from ..number_line import render_number_line
@@ -43,6 +44,7 @@ from ..schemas import (
     Ease,
     EaseSpec,
     GradientSource,
+    GraphSource,
     ImageSource,
     Layer,
     LottieSource,
@@ -532,6 +534,8 @@ class Compositor:
                 return self._svg_frame(layer, src)
             case ChartSource():
                 return self._chart_frame(layer, src, rel)
+            case GraphSource():
+                return self._cached(src.model_dump_json(), lambda: render_graph(src, self.w, self.h))
             case PlotSource():
                 return self._cached(src.model_dump_json(), lambda: render_plot(src, self.w, self.h))
             case CompoundSource():

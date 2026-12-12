@@ -556,6 +556,17 @@ def test_annulus_degenerate_radii_render() -> None:
         assert frame.shape == (180, 320, 3)
 
 
+def test_graph_source_renders() -> None:
+    layer = {
+        "id": "g",
+        "start_f": 0,
+        "end_f": 10,
+        "source": {"kind": "graph", "nodes": ["a", "b"], "edges": [["a", "b"]], "directed": True},
+    }
+    frame = Compositor(tl([layer]), no_assets).frame(0)
+    assert frame.shape == (180, 320, 3) and frame.any()
+
+
 def test_animated_bar_chart_grows() -> None:
     layer = {
         "id": "c",

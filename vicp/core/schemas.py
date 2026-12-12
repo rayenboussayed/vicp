@@ -360,6 +360,31 @@ class ChartSource(Strict):
         return self
 
 
+class GraphSource(Strict):
+    """A node-link graph diagram (Manim Graph / DiGraph)."""
+
+    kind: Literal["graph"] = "graph"
+    nodes: list[str] = Field(min_length=1, max_length=64)
+    edges: list[tuple[str, str]] = Field(default_factory=list, max_length=256)
+    layout: Literal["circle", "grid"] = "circle"
+    directed: bool = False
+    width: float = Field(0.8, gt=0, le=1, description="Diagram area, fraction of frame width")
+    height: float = Field(0.8, gt=0, le=1, description="Diagram area, fraction of frame height")
+    node_size: float = Field(0.05, gt=0, le=0.3, description="Node radius, fraction of frame height")
+    color: Color = "#7aa2ff"
+    edge_color: Color = "#c8c8d8"
+    label_size: float = Field(0.03, gt=0, le=0.2, description="Node label font size, fraction of frame height")
+
+    @model_validator(mode="after")
+    def _graph(self) -> GraphSource:
+        if len(set(self.nodes)) != len(self.nodes):
+            raise ValueError("node names must be unique")
+        unknown = {name for edge in self.edges for name in edge if name not in self.nodes}
+        if unknown:
+            raise ValueError(f"edges reference unknown nodes: {sorted(unknown)}")
+        return self
+
+
 class CodeSource(Strict):
     """A syntax-highlighted code block (Manim Code)."""
 
@@ -516,6 +541,7 @@ Source = Annotated[
     | AngleSource
     | NumberLineSource
     | ShaderSource
+    | GraphSource
     | ParticlesSource,
     Field(discriminator="kind"),
 ]
