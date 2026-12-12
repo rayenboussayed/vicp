@@ -44,6 +44,7 @@ Line numbers are indicative; module paths are the stable reference.
 | SVG/scene composition | `core/media/skia_canvas.py` + compositor | cloned | optional skia backend, Pillow fallback |
 | Springs / easings / timeline interpolation | `core/media/easing.py`, `compositor.apply_motion` | cloned | 23 eases, parametric motion |
 | Looping animations (`animate_loop`) | `Layer.loop_f` in the compositor | cloned | keyframes + mobject animation repeat every N frames |
+| Scene overlap (`Overlap::Previous`) | `CompoundSource.overlap_f` in `precompose` | cloned | nested content starts earlier, window extends, cross-fade keyframe |
 | Scene splitting and multi-scene timeline | `core/precompose.py`, `core/media/render.py` | cloned | segment renders, compound inlining |
 | Real-time preview / frame inspection | MCP `preview_frame`, `inspect_frame`, `contact_sheet` | cloned | image-producing tools |
 | Audio map / loudness checks | `core/media/audio.py`, `core/audio_analysis.py` | cloned | `audio_analyze`, librosa summary |

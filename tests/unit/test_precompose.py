@@ -435,3 +435,43 @@ def test_motion_ratio_counts_moving_layer_frames() -> None:
     video = {"id": "v", "start_f": 0, "end_f": 30, "source": {"kind": "video", "asset": "x.mp4"}}
     mixed = _timeline(320, 180, [_text("a", 0, 10), video], duration=30)
     assert motion_ratio(mixed) == pytest.approx(30 / 40)  # weighted by layer duration
+
+
+def test_expand_compound_overlap_shifts_and_fades() -> None:
+    inner = _timeline(320, 180, [_text("a", 0, 60)], duration=60)
+    outer = _timeline(320, 180, [_compound("c", "inner", 30, 90)], duration=120)
+    plain = {layer.id: layer for layer in expand_compound(outer, lambda n: inner).layers}
+    assert plain["c/a"].start_f == 30 and plain["c/a"].end_f == 90
+    assert plain["c/a"].keyframes == []
+
+    overlapped = _timeline(
+        320,
+        180,
+        [_compound("c", "inner", 30, 90, source={"kind": "compound", "timeline": "inner", "overlap_f": 10})],
+        duration=120,
+    )
+    by_id = {layer.id: layer for layer in expand_compound(overlapped, lambda n: inner).layers}
+    layer = by_id["c/a"]
+    assert layer.start_f == 20 and layer.end_f == 80  # shifted earlier, window extended
+    assert layer.transform.opacity == 0.0
+    assert [(k.f, k.opacity) for k in layer.keyframes] == [(10, 1.0)]
+
+
+def test_expand_compound_overlap_clamps_at_zero_and_keeps_own_keyframes() -> None:
+    keyed = _timeline(
+        320,
+        180,
+        [{**_text("a", 5, 60), "keyframes": [{"f": 2, "opacity": 0.4}]}],
+        duration=60,
+    )
+    outer = _timeline(
+        320,
+        180,
+        [_compound("c", "inner", 3, 60, source={"kind": "compound", "timeline": "inner", "overlap_f": 10})],
+        duration=120,
+    )
+    layer = {entry.id: entry for entry in expand_compound(outer, lambda n: keyed).layers}["c/a"]
+    assert layer.start_f == 0  # clamped
+    # A child that already animates opacity keeps its own track untouched.
+    assert layer.transform.opacity == 1.0
+    assert [(k.f, k.opacity) for k in layer.keyframes] == [(2, 0.4)]

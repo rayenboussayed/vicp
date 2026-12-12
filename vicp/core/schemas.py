@@ -197,6 +197,12 @@ class CompoundSource(Strict):
 
     kind: Literal["compound"] = "compound"
     timeline: str = Field(min_length=1, max_length=128, description="Stored timeline name in the session")
+    overlap_f: int = Field(
+        0,
+        ge=0,
+        le=600,
+        description="Scene overlap (fframes Overlap::Previous): nested content starts this many frames earlier",
+    )
 
 
 class ColorSource(Strict):

@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 from vicp.core.delivery_promise import DeliveryPromise, validate_promise
 from vicp.core.qc import slideshow_risk_score
-from vicp.core.schemas import CompoundSource, Layer, Timeline
+from vicp.core.schemas import CompoundSource, Keyframe, Layer, Timeline
 
 
 @dataclass
@@ -108,20 +108,28 @@ def _expand(
             )
         inner = _expand(nested, lookup, depth=depth + 1, max_depth=max_depth, chain=(*chain, name))
         span = layer.end_f - layer.start_f
+        # fframes Overlap::Previous: the nested content may start ``overlap_f``
+        # frames before the compound layer and keep the window open as long
+        # after it, so a scene can cross-fade with its neighbours.
+        lead = source.overlap_f
         for child in inner.layers:
-            start = layer.start_f + child.start_f
-            end = min(layer.start_f + child.end_f, layer.start_f + span, tl.duration_f)
-            if start >= layer.start_f + span or end <= start:
-                continue  # outside the compound layer's window
-            layers.append(
-                child.model_copy(
-                    update={
-                        "id": f"{layer.id}/{child.id}",
-                        "start_f": start,
-                        "end_f": end,
-                        "z": layer.z + child.z,
-                        "enabled": layer.enabled and child.enabled,
-                    }
-                )
-            )
+            raw_start = layer.start_f - lead + child.start_f
+            start = max(0, raw_start)
+            end = min(layer.start_f - lead + child.end_f, layer.start_f + span + lead, tl.duration_f)
+            if end <= start:
+                continue  # outside the (extended) compound window
+            updates: dict[str, object] = {
+                "id": f"{layer.id}/{child.id}",
+                "start_f": start,
+                "end_f": end,
+                "z": layer.z + child.z,
+                "enabled": layer.enabled and child.enabled,
+            }
+            if lead and not any(k.opacity is not None for k in child.keyframes):
+                # Cross-fade in over the overlap: opacity 0 at the shifted start,
+                # back to the child's own opacity where it originally began.
+                fade = max(1, layer.start_f + child.start_f - start)
+                updates["transform"] = child.transform.model_copy(update={"opacity": 0.0})
+                updates["keyframes"] = [*child.keyframes, Keyframe(f=fade, opacity=child.transform.opacity)]
+            layers.append(child.model_copy(update=updates))
     return tl.model_copy(update={"layers": layers})
