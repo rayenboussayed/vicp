@@ -127,6 +127,14 @@ def test_render_text_variants() -> None:
     )
     assert wrapped.height > plain.height
     assert text.render_text(base, 640, 360, font, chars=0).size == (1, 1)
+    underlined = text.render_text(base.model_copy(update={"underline": True}), 640, 360, font)
+    struck = text.render_text(base.model_copy(update={"strike": True}), 640, 360, font)
+    both = text.render_text(base.model_copy(update={"underline": True, "strike": True}), 640, 360, font)
+    assert np.asarray(underlined)[..., 3].astype(int).sum() > np.asarray(plain)[..., 3].astype(int).sum()
+    assert (
+        np.asarray(struck)[..., 3].any()
+        and np.asarray(both)[..., 3].astype(int).sum() > np.asarray(underlined)[..., 3].astype(int).sum()
+    )
     assert text.render_text(TextSource(text="لمن 15", direction="rtl"), 640, 360, font).width > 10
     with pytest.raises(ValueError, match="lacks"):
         text.render_text(TextSource(text="\U000f0000"), 640, 360, font)

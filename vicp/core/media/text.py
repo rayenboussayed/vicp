@@ -250,4 +250,18 @@ def render_text(spec: TextSource, frame_w: int, frame_h: int, font_path: str, ch
         draw_lines(halo, rgba(spec.glow), stroke + max(1, glow // 3), rgba(spec.glow))
         img.alpha_composite(halo.filter(ImageFilter.GaussianBlur(max(1, glow / 2))))
     draw_lines(img, rgba(spec.color), stroke, rgba(spec.stroke_color))
+    if spec.underline or spec.strike:
+        # Annotation lines follow each rendered line's own width and alignment.
+        d = ImageDraw.Draw(img)
+        line_color = rgba(spec.color)
+        thickness = max(1, round(size * 0.06))
+        for index, line_w in enumerate(widths):
+            x = {"left": pad, "center": (w - line_w) / 2, "right": w - pad - line_w}[spec.align]
+            baseline = pad + index * line_h + ascent
+            if spec.underline:
+                y = baseline + descent * 0.5
+                d.rectangle((x, y, x + line_w, y + thickness), fill=line_color)
+            if spec.strike:
+                y = pad + index * line_h + ascent * 0.55
+                d.rectangle((x, y, x + line_w, y + thickness), fill=line_color)
     return img

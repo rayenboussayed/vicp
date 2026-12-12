@@ -235,6 +235,8 @@ class TextSource(Strict):
     direction: Literal["auto", "ltr", "rtl"] = "auto"
     background: Color | None = Field(None, description="Rounded pill behind the text")
     typewriter_frames: int | None = Field(None, ge=1, description="Reveal characters over this many frames")
+    underline: bool = Field(False, description="Draw a line under each text line (Manim Underline)")
+    strike: bool = Field(False, description="Draw a line through each text line (Manim Cross)")
 
 
 class ShapeSource(Strict):
