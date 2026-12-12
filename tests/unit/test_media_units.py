@@ -52,6 +52,22 @@ def test_every_effect_returns_rgba_uint8(name: str) -> None:
     assert out.dtype == np.uint8 and out.ndim == 3 and out.shape[2] == 4
 
 
+def test_wave_effect_shifts_rows() -> None:
+    import numpy as np
+
+    stripes = np.zeros((40, 120, 4), np.uint8)
+    stripes[:, :60] = (255, 0, 0, 255)  # left half red
+    entry = EFFECTS.entries["wave"]
+    out = entry.fn(stripes, entry.params(amplitude=10, wavelength=40, speed=1), FT)
+    assert out.shape == stripes.shape
+    # Content is preserved (a roll, not a loss) and rows differ from each other.
+    assert out[..., 3].sum() == stripes[..., 3].sum()
+    assert not np.array_equal(out[0], out[10])
+    # Zero amplitude is an exact copy.
+    same = entry.fn(stripes, entry.params(amplitude=0), FT)
+    assert np.array_equal(same, stripes)
+
+
 def test_effect_semantics() -> None:
     img = rgba()
     run = lambda n, **p: EFFECTS.entries[n].fn(img, EFFECTS.entries[n].params(**p), FT)

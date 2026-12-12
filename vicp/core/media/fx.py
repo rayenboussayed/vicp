@@ -59,6 +59,12 @@ class Seeded(Strict):
     seed: int = 0
 
 
+class Wave(Strict):
+    amplitude: float = Field(6.0, ge=0, le=200, description="Horizontal displacement in pixels")
+    wavelength: float = Field(80.0, gt=0, le=2000, description="Vertical distance between crests, pixels")
+    speed: float = Field(2.0, gt=0, le=20, description="Cycles per second")
+
+
 @fx
 def brightness(img: Arr, p: Amount, ft: FxTime) -> Arr:
     """Multiply brightness (1 = unchanged)."""
@@ -423,3 +429,17 @@ def chroma_key(img: Arr, p: Key, ft: FxTime) -> Arr:
     out = img.copy()
     out[..., 3] = (img[..., 3] * keep).astype(np.uint8)
     return out
+
+
+@fx
+def wave(img: Arr, p: Wave, ft: FxTime) -> Arr:
+    """Sinusoidal horizontal displacement per row (Manim ApplyWave)."""
+    h, w = img.shape[:2]
+    if h == 0 or w == 0 or p.amplitude == 0:
+        return img.copy()
+    rows = np.arange(h, dtype=np.float32)[:, None]
+    # Each row shifts by a travelling sine; wrapping keeps the frame full.
+    offsets = (p.amplitude * np.sin(2 * np.pi * rows / p.wavelength + 2 * np.pi * p.speed * ft.t)).astype(np.int32)
+    columns = (np.arange(w, dtype=np.int32)[None, :] - offsets) % w
+    index = np.broadcast_to(columns[..., None], (h, w, 4))
+    return np.take_along_axis(img, index, axis=1)
