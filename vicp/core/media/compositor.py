@@ -455,6 +455,7 @@ class Compositor:
         # frame would otherwise pin the whole render in memory.
         self._time_cache: OrderedDict[Any, Image.Image] = OrderedDict()
         self._base_scales: dict[tuple[str, int, int], tuple[float, float]] = {}
+        self._gradient_grids: dict[tuple[int, int], tuple[NDArray[np.float32], NDArray[np.float32]]] = {}
         self._videos: dict[str, ffmpeg.VideoFrameReader] = {}
         self._lotties: dict[str, _LottieEntry] = {}  # str(resolved path) -> loaded thorvg entry
         self._energy: dict[str, NDArray[np.float32]] = {}
@@ -687,8 +688,15 @@ class Compositor:
         # projection moves, so per-frame work stays proportional to pixels/16.
         sw, sh = max(2, self.w // 4), max(2, self.h // 4)
         a = math.radians(src.angle + src.speed * t)
-        yy, xx = np.mgrid[0:sh, 0:sw].astype(np.float32)
-        proj = (xx / sw - 0.5) * math.cos(a) + (yy / sh - 0.5) * math.sin(a)
+        grid = self._gradient_grids.get((sw, sh))
+        if grid is None:
+            # Centred coordinates are frame-size only: cache them per grid size so
+            # an animated gradient only reprojects per frame.
+            yy, xx = np.mgrid[0:sh, 0:sw].astype(np.float32)
+            grid = ((xx / sw - 0.5).astype(np.float32), (yy / sh - 0.5).astype(np.float32))
+            self._gradient_grids[(sw, sh)] = grid
+        gx, gy = grid
+        proj = gx * math.cos(a) + gy * math.sin(a)
         span = 0.5 * (abs(math.cos(a)) + abs(math.sin(a)))
         u = (proj + span) / (2 * span)
         stops = np.linspace(0, 1, len(src.colors))

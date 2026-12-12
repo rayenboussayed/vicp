@@ -53,7 +53,10 @@ class RenderSpec:
 
 
 def _resolver(assets: dict[str, str]) -> Callable[[str], Path]:
-    return lambda ref: Path(assets[ref])
+    # Resolve once into Path objects: the compositor calls this per asset
+    # reference per frame, so avoid rebuilding Paths on the hot path.
+    paths = {ref: Path(value) for ref, value in assets.items()}
+    return paths.__getitem__
 
 
 def _draft_timeline(tl: Timeline) -> Timeline:

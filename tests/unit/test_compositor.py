@@ -389,3 +389,17 @@ def test_base_scale_is_memoised_per_layer() -> None:
     layer = t.layers[0]
     assert c.base_scale(layer, 32, 18) == c.base_scale(layer, 32, 18)
     assert len(c._base_scales) == 1
+
+
+def test_gradient_grid_is_cached_per_size() -> None:
+    animated = {
+        "id": "g",
+        "start_f": 0,
+        "end_f": 30,
+        "source": {"kind": "gradient", "colors": ["#000000", "#ffffff"], "speed": 45},
+    }
+    c = Compositor(tl([animated]), no_assets)
+    first = c.source(c.tl.layers[0], 0)
+    second = c.source(c.tl.layers[0], 10)
+    assert len(c._gradient_grids) == 1  # grid reused across frames
+    assert first.size == second.size and first.tobytes() != second.tobytes()
