@@ -16,6 +16,7 @@ import json
 import math
 import os
 import shutil
+from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -421,6 +422,10 @@ class Compositor:
         # typewriter length in practice, not by time; do not add time-varying
         # keys here without an eviction policy.
         self._cache: dict[Any, Image.Image] = {}
+        # Bounded LRU for time-varying images (pixel effects): one entry per
+        # frame would otherwise pin the whole render in memory.
+        self._time_cache: OrderedDict[Any, Image.Image] = OrderedDict()
+        self._base_scales: dict[tuple[str, int, int], tuple[float, float]] = {}
         self._videos: dict[str, ffmpeg.VideoFrameReader] = {}
         self._lotties: dict[str, _LottieEntry] = {}  # str(resolved path) -> loaded thorvg entry
         self._energy: dict[str, NDArray[np.float32]] = {}
@@ -542,7 +547,7 @@ class Compositor:
 
     def _pixel_fx_frame(self, src: PixelFxSource, t: float) -> Image.Image:
         frame_index = int(t * self.tl.fps)
-        return self._cached(
+        return self._cached_bounded(
             (src.effect, src.seed, frame_index), lambda: render_effect(src.effect, t, self.w, self.h, src.seed)
         )
 
@@ -550,6 +555,17 @@ class Compositor:
         if key not in self._cache:
             self._cache[key] = make()
         return self._cache[key]
+
+    def _cached_bounded(self, key: Any, make: Callable[[], Image.Image], maxsize: int = 16) -> Image.Image:
+        """LRU-cached ``make()`` for time-varying images (bounded memory)."""
+        if key in self._time_cache:
+            self._time_cache.move_to_end(key)
+            return self._time_cache[key]
+        image = make()
+        self._time_cache[key] = image
+        if len(self._time_cache) > maxsize:
+            self._time_cache.popitem(last=False)
+        return image
 
     def _video_frame(self, key: str, src: VideoSource, t: float) -> Image.Image:
         # Lazily opened per layer and kept for the render; H.264 seeks are
@@ -918,17 +934,25 @@ class Compositor:
         return s
 
     def base_scale(self, layer: Layer, w0: int, h0: int) -> tuple[float, float]:
+        # Pure function of (layer transform, source size): memoise per layer.
+        memo_key = (layer.id, w0, h0)
+        if memo_key in self._base_scales:
+            return self._base_scales[memo_key]
         tr = layer.transform
         if isinstance(layer.source, FULL_FRAME) and tr.width is None and tr.height is None:
+            self._base_scales[memo_key] = (1.0, 1.0)
             return 1.0, 1.0
         sx = tr.width * self.w / w0 if tr.width else None
         sy = tr.height * self.h / h0 if tr.height else None
         if sx is not None and sy is not None:
             if tr.fit == "stretch":
+                self._base_scales[memo_key] = (sx, sy)
                 return sx, sy
             k = min(sx, sy) if tr.fit == "contain" else max(sx, sy)
+            self._base_scales[memo_key] = (k, k)
             return k, k
         k = sx if sx is not None else sy if sy is not None else 1.0
+        self._base_scales[memo_key] = (k, k)
         return k, k
 
     # ---------------------------------------------------------------------------------------- drawing

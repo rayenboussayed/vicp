@@ -370,3 +370,22 @@ def test_number_source_decimals_and_bounds() -> None:
         NumberSource(decimals=7)
     with pytest.raises(ValidationError):
         NumberSource(size=0)
+
+
+def test_time_varying_cache_is_bounded_and_reused() -> None:
+    layer = {"id": "fx", "start_f": 0, "end_f": 60, "source": {"kind": "pixel_fx", "effect": "fire", "seed": 1}}
+    c = Compositor(tl([layer], duration_f=60), no_assets)
+    first = c.source(c.tl.layers[0], 0)
+    for f in range(60):
+        c.source(c.tl.layers[0], f)
+    assert len(c._time_cache) <= 16  # bounded, not one entry per frame
+    assert c.source(c.tl.layers[0], 59) is c._time_cache[("fire", 1, 59)]
+    assert first is not None
+
+
+def test_base_scale_is_memoised_per_layer() -> None:
+    t = tl([square(transform={"x": 0.5, "y": 0.5, "width": 0.5})])
+    c = Compositor(t, no_assets)
+    layer = t.layers[0]
+    assert c.base_scale(layer, 32, 18) == c.base_scale(layer, 32, 18)
+    assert len(c._base_scales) == 1
