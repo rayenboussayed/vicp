@@ -6,6 +6,10 @@ animation's *progress* (0 at the layer start, 1 at its end) maps to a
 additive rotation/offset. The compositor folds that into its per-frame state,
 so animations compose with keyframes, enter/exit motions and idle motion.
 
+A ``group`` field holds several child animations composed into one
+(``AnimationGroup``), with ``lag`` giving ``LaggedStart`` staggering. Groups
+do not nest (validated in the schema) so evaluation stays bounded.
+
 The kinds mirror Manim's core animations:
 
 * ``fade_in`` / ``fade_out`` - opacity ramp (``FadeIn`` / ``FadeOut``).
@@ -55,6 +59,30 @@ class MobjectFrame:
 _IDENTITY = MobjectFrame()
 
 
+def compose_frames(frames: list[MobjectFrame]) -> MobjectFrame:
+    """Merge frames like Manim's AnimationGroup: multiplicative poses, additive offsets.
+
+    Opacity and scale multiply, rotation/offsets add, flash takes the maximum
+    and reveal the minimum (a group is at least as hidden as its most hidden
+    child).
+    """
+    opacity, scale, reveal = 1.0, 1.0, 1.0
+    rotation, dx, dy, flash = 0.0, 0.0, 0.0, 0.0
+    reveal_dir = ""
+    for frame in frames:
+        opacity *= frame.opacity
+        scale *= frame.scale
+        rotation += frame.rotation
+        dx += frame.dx
+        dy += frame.dy
+        flash = max(flash, frame.flash)
+        if frame.reveal < reveal:
+            reveal, reveal_dir = frame.reveal, frame.reveal_dir or reveal_dir
+    return MobjectFrame(
+        opacity=opacity, scale=scale, reveal=reveal, reveal_dir=reveal_dir, flash=flash, rotation=rotation, dx=dx, dy=dy
+    )
+
+
 def progress(anim: MobjectAnimation, rel_f: int, layer_duration: int) -> float | None:
     """Eased progress in [0, 1], or None when ``rel_f`` is outside the animation window.
 
@@ -85,6 +113,13 @@ def _along_path(points: list[tuple[float, float]], u: float) -> MobjectFrame:
 def frame_at(anim: MobjectAnimation, u: float) -> MobjectFrame:
     """Mobject frame at eased progress ``u`` (clamped to [0, 1])."""
     u = min(1.0, max(0.0, u))
+    if anim.group:
+        # LaggedStart: child i starts lag*i into the window; span normalizes so
+        # the last child finishes exactly at u == 1.
+        span = 1.0 + anim.lag * (len(anim.group) - 1)
+        return compose_frames(
+            [frame_at(child, min(1.0, max(0.0, u * span - anim.lag * index))) for index, child in enumerate(anim.group)]
+        )
     if anim.kind == "fade_in":
         return MobjectFrame(opacity=u)
     if anim.kind == "fade_out":

@@ -347,9 +347,17 @@ class MobjectAnimation(Strict):
     path: list[tuple[float, float]] = Field(
         default_factory=list, description="Offsets (fractions of frame) for move_along_path"
     )
+    group: list[MobjectAnimation] = Field(
+        default_factory=list, max_length=16, description="Grouped animations (AnimationGroup); kind is ignored"
+    )
+    lag: float = Field(0.0, ge=0, le=1, description="LaggedStart stagger between group children, 0..1")
 
     @model_validator(mode="after")
     def _check(self) -> MobjectAnimation:
+        if self.group:
+            if any(child.group for child in self.group):
+                raise ValueError("group children must not be groups themselves")
+            return self
         if self.kind == "move_along_path" and len(self.path) < 2:
             raise ValueError("move_along_path needs at least two path points")
         return self

@@ -57,7 +57,7 @@ Line numbers are indicative; module paths are the stable reference.
 | --- | --- | --- | --- |
 | video-shotcraft | shot recipe catalogue + staged composition builder | partial | 124 recipes, `compose_shot`, MCP `shot_recipe_*`; Remotion compositions are TS/JS, not ported |
 | librosa | `core/audio_analysis.py` | cloned | tempo, beats, onsets, chroma, mel, MFCC, pitch, HPSS, segmentation |
-| Manim | `core/math_text.py` + `MathSource` + `core/mobject.py` (FadeIn/FadeOut/Write/GrowFromCenter/Transform layer animations) | partial | mathtext expressions + core mobject animations; full Manim scene engine not ported |
+| Manim | `core/math_text.py` + `MathSource` + `core/mobject.py` (14 animation kinds incl. FadeIn/Write/GrowFromCenter/Transform/Flash/Wiggle, plus AnimationGroup/LaggedStart via `group`+`lag`) | partial | mathtext expressions + core mobject animations and groups; full Manim scene engine not ported |
 | pixelfx | `core/pixel_fx.py` + `PixelFxSource` | cloned | 5 procedural effects, cached per frame |
 | ffmpeg-skill | `core/media/ffmpeg_tools.py` | cloned | 6 clusters of native ffmpeg tools |
 | mcp-for-blender | `core/engines/blender_socket.py` | cloned | JSON-lines client; interactive Blender required (helper only) |

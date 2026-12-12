@@ -64,6 +64,39 @@ def test_frame_at_further_kinds() -> None:
     assert math.isclose(mobject.frame_at(MobjectAnimation(kind="show_passing_flash"), 0.0).flash, 0.0)
 
 
+def test_group_composes_children() -> None:
+    group = MobjectAnimation(
+        group=[MobjectAnimation(kind="fade_in", ease="linear"), MobjectAnimation(kind="indicate", ease="linear")]
+    )
+    frame = mobject.frame_at(group, 0.5)
+    assert frame.opacity == pytest.approx(0.5)
+    assert frame.scale == pytest.approx(1.2)
+    reveal = mobject.frame_at(
+        MobjectAnimation(group=[MobjectAnimation(kind="write"), MobjectAnimation(kind="fade_in")]), 0.5
+    )
+    assert reveal.reveal == pytest.approx(0.5) and reveal.reveal_dir == "right"
+    assert reveal.opacity == pytest.approx(0.5)
+
+
+def test_group_lagged_start_staggers() -> None:
+    group = MobjectAnimation(
+        group=[MobjectAnimation(kind="fade_in", ease="linear"), MobjectAnimation(kind="indicate", ease="linear")],
+        lag=1.0,
+    )
+    first = mobject.frame_at(group, 0.25)  # child0 at 0.5, child1 still at 0
+    assert first.opacity == pytest.approx(0.5)
+    assert first.scale == pytest.approx(1.0)
+    last = mobject.frame_at(group, 0.75)  # child0 done, child1 at 0.5
+    assert last.opacity == pytest.approx(1.0)
+    assert last.scale == pytest.approx(1.2)
+
+
+def test_group_rejects_nesting() -> None:
+    child = MobjectAnimation(group=[MobjectAnimation(kind="fade_in")])
+    with pytest.raises(ValueError, match="must not be groups"):
+        MobjectAnimation(group=[child])
+
+
 def test_move_along_path_validates() -> None:
     with pytest.raises(ValueError, match="at least two"):
         MobjectAnimation(kind="move_along_path", path=[(0.0, 0.0)])
