@@ -5,7 +5,8 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import math
-from typing import Any
+import struct
+from typing import Any, ClassVar
 
 import numpy as np
 from numpy.typing import NDArray
@@ -224,6 +225,37 @@ class SkiaCanvas:
         paint = self._paint(color, skia.Paint.kFill_Style)
         paint.setMaskFilter(skia.MaskFilter.MakeBlur(skia.kNormal_BlurStyle, sigma))
         self._canvas.drawRoundRect(skia.Rect(x, y, x + w, y + h), 4, 4, paint)
+
+    # SkSL uniform types -> float slots in the packed uniform block.
+    _UNIFORM_SLOTS: ClassVar[dict[str, int]] = {
+        "kFloat": 1, "kFloat2": 2, "kFloat3": 3, "kFloat4": 4,
+        "kFloat2x2": 4, "kFloat3x3": 9, "kFloat4x4": 16,
+        "kInt": 1, "kInt2": 2, "kInt3": 3, "kInt4": 4,
+    }  # fmt: skip
+
+    def draw_shader(self, sksl: str, uniforms: list[float]) -> None:
+        """Draw a full-frame generative SkSL shader (no child shaders).
+
+        ``uniforms`` are packed as little-endian float32 in declaration order;
+        their count must match the shader's uniform slots exactly so a typo
+        fails loudly instead of sampling garbage.
+        """
+        if not sksl.strip():
+            raise ValueError("sksl must be non-empty")
+        try:
+            effect = skia.RuntimeEffect.MakeForShader(sksl)
+        except RuntimeError as exc:
+            raise ValueError(f"SkSL shader failed to compile: {str(exc)[:200]}") from exc
+        if effect is None:
+            raise ValueError("SkSL shader failed to compile")
+        if len(effect.children()):
+            raise ValueError("draw_shader supports generative shaders only (no child shaders)")
+        slots = sum(self._UNIFORM_SLOTS.get(uniform.type.name, 0) for uniform in effect.uniforms())
+        if slots != len(uniforms):
+            raise ValueError(f"shader expects {slots} uniform floats, got {len(uniforms)}")
+        data = skia.Data.MakeWithCopy(struct.pack(f"<{len(uniforms)}f", *uniforms))
+        paint = skia.Paint(Shader=effect.makeShader(data))
+        self._canvas.drawRect(skia.Rect(0, 0, self.width, self.height), paint)
 
     def save_png(self, path: str) -> None:
         img = self._surface.makeImageSnapshot()

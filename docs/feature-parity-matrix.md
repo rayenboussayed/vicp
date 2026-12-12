@@ -47,6 +47,7 @@ Line numbers are indicative; module paths are the stable reference.
 | Scene splitting and multi-scene timeline | `core/precompose.py`, `core/media/render.py` | cloned | segment renders, compound inlining |
 | Real-time preview / frame inspection | MCP `preview_frame`, `inspect_frame`, `contact_sheet` | cloned | image-producing tools |
 | Audio map / loudness checks | `core/media/audio.py`, `core/audio_analysis.py` | cloned | `audio_analyze`, librosa summary |
+| GPU shaders (Skia backend) | `ShaderSource` + `SkiaCanvas.draw_shader` | cloned (generative) | SkSL full-frame shader with uniforms + time; flat-colour fallback without Skia |
 | Render/encode via ffmpeg | `core/media/render.py`, `ffmpeg.py` | cloned | parallel segment rendering |
 | Rust/Skia GPU renderer | Python skia-python backend | partial | same visual result; different implementation language by design (Python-only objective) |
 

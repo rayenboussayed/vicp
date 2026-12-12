@@ -268,6 +268,21 @@ class VisualizerSource(Strict):
     color: Color = "#57b4ad"
 
 
+class ShaderSource(Strict):
+    """A full-frame generative SkSL shader (Skia backend), fframes GPU-shader style.
+
+    Rendered through the Skia canvas when the ``graphics`` extra and the Skia
+    backend are available; otherwise the layer is the flat ``color`` fallback,
+    so a timeline never fails to render because of a shader.
+    """
+
+    kind: Literal["shader"] = "shader"
+    sksl: str = Field(min_length=1, max_length=8000, description="SkSL fragment shader: half4 main(float2 coord)")
+    uniforms: list[float] = Field(default_factory=list, max_length=64, description="Uniform floats, declaration order")
+    animate: bool = Field(True, description="Append the layer time (seconds) as the last uniform")
+    color: Color = Field("#101018", description="Flat fallback when Skia is unavailable")
+
+
 class ParticlesSource(Strict):
     kind: Literal["particles"] = "particles"
     mode: Literal["drift", "rise", "snow", "burst", "sparkle"] = "drift"
@@ -290,6 +305,7 @@ Source = Annotated[
     | MathSource
     | PixelFxSource
     | VisualizerSource
+    | ShaderSource
     | ParticlesSource,
     Field(discriminator="kind"),
 ]

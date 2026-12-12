@@ -40,6 +40,7 @@ from ..schemas import (
     MathSource,
     ParticlesSource,
     PixelFxSource,
+    ShaderSource,
     ShapeSource,
     TextSource,
     Timeline,
@@ -491,6 +492,8 @@ class Compositor:
                 return self._math_frame(src)
             case PixelFxSource():
                 return self._pixel_fx_frame(src, t)
+            case ShaderSource():
+                return self._shader_frame(src, t)
             case CompoundSource():
                 # Compound layers are inlined by expand_compound before render;
                 # reaching the compositor means a caller bypassed that step.
@@ -659,6 +662,22 @@ class Compositor:
             case _:  # line
                 d.rectangle(box, fill=fill)
         return img.resize((w, h), Image.Resampling.LANCZOS)
+
+    def _shader_frame(self, src: ShaderSource, t: float) -> Image.Image:
+        """Render a generative SkSL shader via Skia; flat colour fallback otherwise."""
+        skia_canvas = self.skia_canvas
+        if skia_canvas is not None and self.backend == "skia":
+            uniforms = [*src.uniforms, t] if src.animate else list(src.uniforms)
+            try:
+                skia_canvas.clear((0, 0, 0, 0))
+                skia_canvas.draw_shader(src.sksl, uniforms)
+                return Image.fromarray(np.ascontiguousarray(skia_canvas.to_numpy()))
+            except (ValueError, RuntimeError):
+                # A bad shader must not fail the render: disable the skia fast
+                # path for this compositor and fall back to the flat colour.
+                self.backend = "pillow"
+                self._skia = None
+        return Image.new("RGBA", (self.w, self.h), rgba(src.color))
 
     def _particles_frame(self, key: str, spec: ParticlesSource, t: float) -> Image.Image:
         # Fixed random table per layer (seeded): geometry is a pure function of scaled time.

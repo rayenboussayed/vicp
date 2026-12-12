@@ -60,3 +60,51 @@ def test_make_canvas_cpu_fallback() -> None:
     arr = canvas.to_numpy()
     assert arr.shape == (16, 16, 4)
     canvas.close()
+
+
+_SHADER = """
+uniform float amount;
+half4 main(float2 coord) {
+    return half4(amount, coord.x / 64.0, 0.25, 1.0);
+}
+"""
+
+
+def test_draw_shader_renders_uniforms() -> None:
+    from vicp.core.media.skia_canvas import SkiaCanvas
+
+    canvas = SkiaCanvas(64, 64)
+    canvas.draw_shader(_SHADER, [1.0])
+    arr = canvas.to_numpy()
+    assert arr[0, 0, 0] == 255  # amount * 255
+    assert arr[0, 63, 1] > arr[0, 0, 1]  # coord.x gradient
+    canvas.close()
+
+
+def test_draw_shader_rejects_bad_input() -> None:
+    import pytest
+
+    from vicp.core.media.skia_canvas import SkiaCanvas
+
+    canvas = SkiaCanvas(8, 8)
+    with pytest.raises(ValueError, match="non-empty"):
+        canvas.draw_shader("  ", [])
+    with pytest.raises(ValueError, match="failed to compile"):
+        canvas.draw_shader("not sksl", [])
+    with pytest.raises(ValueError, match="expects 1 uniform"):
+        canvas.draw_shader(_SHADER, [])
+    with pytest.raises(ValueError, match="generative shaders only"):
+        canvas.draw_shader("uniform shader src; half4 main(float2 c) { return src.eval(c); }", [])
+    canvas.close()
+
+
+def test_draw_shader_none_effect(monkeypatch: pytest.MonkeyPatch) -> None:
+    import skia
+
+    from vicp.core.media.skia_canvas import SkiaCanvas
+
+    monkeypatch.setattr(skia.RuntimeEffect, "MakeForShader", staticmethod(lambda _sksl: None))
+    canvas = SkiaCanvas(8, 8)
+    with pytest.raises(ValueError, match="failed to compile"):
+        canvas.draw_shader("half4 main(float2 c) { return half4(1); }", [])
+    canvas.close()

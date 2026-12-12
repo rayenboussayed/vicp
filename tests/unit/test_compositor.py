@@ -277,3 +277,60 @@ def test_pixel_fx_source_renders_all_effects() -> None:
     # hit sparkles x==0 left-neighbor skip
     for seed in range(200):
         render_effect("sparkles", 0.1, 2, 2, seed)
+
+
+def _shader_layer(**source: Any) -> dict[str, Any]:
+    return {"id": "shader", "start_f": 0, "end_f": 30, "source": {"kind": "shader", **source}}
+
+
+def test_shader_source_falls_back_to_flat_color(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VICP_GRAPHICS_BACKEND", "pillow")
+    layer = _shader_layer(sksl="half4 main(float2 c) { return half4(1); }", color="#112233")
+    frame = Compositor(tl([layer]), no_assets).frame(3)
+    assert tuple(frame[0, 0]) == (0x11, 0x22, 0x33)
+
+
+def test_shader_source_renders_via_skia_when_available(monkeypatch: pytest.MonkeyPatch) -> None:
+    from vicp.core.media.skia_canvas import skia_available
+
+    monkeypatch.setenv("VICP_GRAPHICS_BACKEND", "skia")
+    layer = _shader_layer(
+        sksl=(
+            "uniform float amount; uniform float clock;\n"
+            "half4 main(float2 c) { return half4(amount, clock, 0.0, 1.0); }"
+        ),
+        uniforms=[0.5],
+        animate=True,
+    )
+    c = Compositor(tl([layer]), no_assets)
+    frame = c.frame(3)  # t = 0.1s
+    if skia_available():
+        assert frame[0, 0, 0] == pytest.approx(128, abs=2)
+        assert frame[0, 0, 1] == pytest.approx(26, abs=3)
+        # animate=False passes the declared uniforms unchanged.
+        c2 = Compositor(
+            tl(
+                [
+                    _shader_layer(
+                        sksl="uniform float amount; half4 main(float2 c) { return half4(amount, 0, 0, 1); }",
+                        uniforms=[0.25],
+                        animate=False,
+                    )
+                ]
+            ),
+            no_assets,
+        )
+        assert c2.frame(3)[0, 0, 0] == pytest.approx(64, abs=2)
+    else:  # skia unavailable: flat fallback keeps rendering
+        assert tuple(frame[0, 0]) == (0x10, 0x10, 0x18)
+
+
+def test_shader_source_bad_shader_falls_back_and_disables_skia(monkeypatch: pytest.MonkeyPatch) -> None:
+    from vicp.core.media.skia_canvas import skia_available
+
+    monkeypatch.setenv("VICP_GRAPHICS_BACKEND", "skia")
+    layer = _shader_layer(sksl="not valid sksl", color="#445566")
+    c = Compositor(tl([layer]), no_assets)
+    assert tuple(c.frame(2)[0, 0]) == (0x44, 0x55, 0x66)
+    if skia_available():
+        assert c.backend == "pillow" and c._skia is None
