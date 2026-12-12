@@ -139,3 +139,48 @@ def test_compositor_does_not_leak_across_frames() -> None:
     grown, _ = tracemalloc.get_traced_memory()
     tracemalloc.stop()
     assert grown - base < 16 << 20  # caches are bounded: typewriter states and text, not frames
+
+
+_NEW_SOURCES = Timeline.model_validate(
+    {
+        "fps": 30,
+        "width": 1080,
+        "height": 1920,
+        "duration_f": 30,
+        "layers": [
+            {"id": "chart", "start_f": 0, "end_f": 30, "source": {"kind": "chart", "values": [1, 4, 2, 8]}},
+            {"id": "table", "start_f": 0, "end_f": 30, "source": {"kind": "table", "rows": [["a", "b"], ["c", "d"]]}},
+            {"id": "code", "start_f": 0, "end_f": 30, "source": {"kind": "code", "code": "x = 1\ny = 2"}},
+            {"id": "plot", "start_f": 0, "end_f": 30, "source": {"kind": "plot", "expression": "sin(x)", "ticks": 5}},
+            {"id": "num", "start_f": 0, "end_f": 30, "source": {"kind": "number", "end": 100}},
+        ],
+    }
+)
+
+
+@pytest.mark.perf
+def test_new_source_first_frame_budget() -> None:
+    # Fresh compositor each run: static sources render once, so the budget is
+    # about the first (uncached) frame at full HD.
+    assert best_of(3, lambda: Compositor(_NEW_SOURCES, lambda r: Path(r)).frame(0)) < 2.0
+
+
+@pytest.mark.memory
+def test_time_varying_cache_is_bounded_in_memory() -> None:
+    tl = Timeline.model_validate(
+        {
+            "fps": 30,
+            "width": 360,
+            "height": 640,
+            "duration_f": 120,
+            "layers": [{"id": "fx", "start_f": 0, "end_f": 120, "source": {"kind": "pixel_fx", "effect": "fire"}}],
+        }
+    )
+    comp = Compositor(tl, lambda r: Path(r))
+    tracemalloc.start()
+    for f in range(120):
+        comp.frame(f)
+    _current, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert len(comp._time_cache) <= 16
+    assert peak < 40 << 20  # bounded cache, not one 0.9 MiB frame per rendered frame
