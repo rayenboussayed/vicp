@@ -173,7 +173,15 @@ def compose_shot(recipe: ShotRecipe, *, width: int = 1280, height: int = 720, fp
             source=TextSource(text=recipe_id.replace("-", " ").title(), size=0.12, color=title_color),
             transform={"x": 0.5, "y": 0.42},
             enter=Motion(type="pop" if punchy else "fade", frames=8),
-            animation=MobjectAnimation(kind="write" if punchy else "fade_in"),
+            # The title composes two Manim primitives: a write/fade entrance
+            # with a focus pulse shortly after (LaggedStart).
+            animation=MobjectAnimation(
+                group=[
+                    MobjectAnimation(kind="write" if punchy else "fade_in"),
+                    MobjectAnimation(kind="focus_on"),
+                ],
+                lag=0.3,
+            ),
         ),
         Layer(
             id="subtitle",

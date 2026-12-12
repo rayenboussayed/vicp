@@ -45,7 +45,10 @@ def test_compose_shot_stages_layers() -> None:
     assert timeline.duration_f == 120
     assert [layer.id for layer in timeline.layers] == ["bg", "accent", "frame", "title", "subtitle"]
     by_id = {layer.id: layer for layer in timeline.layers}
-    assert by_id["title"].animation is not None and by_id["title"].animation.kind == "fade_in"
+    title_anim = by_id["title"].animation
+    assert title_anim is not None and title_anim.group  # composed, not a single kind
+    assert [child.kind for child in title_anim.group] == ["fade_in", "focus_on"]
+    assert title_anim.lag == pytest.approx(0.3)
     assert by_id["title"].enter is not None and by_id["title"].enter.type == "fade"
     assert by_id["subtitle"].start_f > 0
     assert by_id["bg"].source.kind == "color"
@@ -54,7 +57,8 @@ def test_compose_shot_stages_layers() -> None:
 def test_compose_shot_high_energy_uses_write() -> None:
     timeline = compose_shot(_recipe(energy="高", duration="5s"))
     title = next(layer for layer in timeline.layers if layer.id == "title")
-    assert title.animation is not None and title.animation.kind == "write"
+    assert title.animation is not None
+    assert [child.kind for child in title.animation.group] == ["write", "focus_on"]
     assert title.enter is not None and title.enter.type == "pop"
 
 
