@@ -7,7 +7,8 @@ additive rotation/offset. The compositor folds that into its per-frame state,
 so animations compose with keyframes, enter/exit motions and idle motion.
 
 A ``group`` field holds several child animations composed into one
-(``AnimationGroup``), with ``lag`` giving ``LaggedStart`` staggering. Groups
+(``AnimationGroup``), with ``lag`` giving ``LaggedStart`` staggering and
+``group_mode='succession'`` giving sequential ``Succession`` playback. Groups
 do not nest (validated in the schema) so evaluation stays bounded.
 
 The kinds mirror Manim's core animations:
@@ -114,9 +115,15 @@ def frame_at(anim: MobjectAnimation, u: float) -> MobjectFrame:
     """Mobject frame at eased progress ``u`` (clamped to [0, 1])."""
     u = min(1.0, max(0.0, u))
     if anim.group:
+        count = len(anim.group)
+        if anim.group_mode == "succession":
+            # Succession: equal windows back to back, child i runs in [i/n, (i+1)/n].
+            return compose_frames(
+                [frame_at(child, min(1.0, max(0.0, u * count - index))) for index, child in enumerate(anim.group)]
+            )
         # LaggedStart: child i starts lag*i into the window; span normalizes so
         # the last child finishes exactly at u == 1.
-        span = 1.0 + anim.lag * (len(anim.group) - 1)
+        span = 1.0 + anim.lag * (count - 1)
         return compose_frames(
             [frame_at(child, min(1.0, max(0.0, u * span - anim.lag * index))) for index, child in enumerate(anim.group)]
         )

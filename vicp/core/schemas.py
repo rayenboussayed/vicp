@@ -387,6 +387,9 @@ class MobjectAnimation(Strict):
     group: list[MobjectAnimation] = Field(
         default_factory=list, max_length=16, description="Grouped animations (AnimationGroup); kind is ignored"
     )
+    group_mode: Literal["parallel", "succession"] = Field(
+        "parallel", description="parallel/lagged (AnimationGroup, LaggedStart) or sequential (Succession)"
+    )
     lag: float = Field(0.0, ge=0, le=1, description="LaggedStart stagger between group children, 0..1")
 
     @model_validator(mode="after")

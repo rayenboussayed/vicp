@@ -91,6 +91,20 @@ def test_group_lagged_start_staggers() -> None:
     assert last.scale == pytest.approx(1.2)
 
 
+def test_group_succession_runs_children_in_order() -> None:
+    group = MobjectAnimation(
+        group=[MobjectAnimation(kind="fade_in", ease="linear"), MobjectAnimation(kind="indicate", ease="linear")],
+        group_mode="succession",
+    )
+    first = mobject.frame_at(group, 0.25)  # child0 at 0.5, child1 not started
+    assert first.opacity == pytest.approx(0.5)
+    assert first.scale == pytest.approx(1.0)
+    second = mobject.frame_at(group, 0.75)  # child0 done, child1 at 0.5
+    assert second.opacity == pytest.approx(1.0)
+    assert second.scale == pytest.approx(1.2)
+    assert mobject.frame_at(group, 0.5).opacity == pytest.approx(1.0)  # seam: child0 exactly done
+
+
 def test_group_rejects_nesting() -> None:
     child = MobjectAnimation(group=[MobjectAnimation(kind="fade_in")])
     with pytest.raises(ValueError, match="must not be groups"):
