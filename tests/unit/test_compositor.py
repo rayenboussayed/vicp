@@ -552,6 +552,31 @@ def test_annulus_degenerate_radii_render() -> None:
         assert frame.shape == (180, 320, 3)
 
 
+def test_polyline_renders() -> None:
+    # Open, closed, and a two-point "closed" path (nothing to close) cover every branch.
+    for vertices, closed in (
+        ([[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]], False),
+        ([[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]], True),
+        ([[0.0, 0.0], [1.0, 1.0]], True),
+    ):
+        layer = {
+            "id": "p",
+            "start_f": 0,
+            "end_f": 10,
+            "source": {
+                "kind": "shape",
+                "shape": "polyline",
+                "width": 0.4,
+                "height": 0.3,
+                "vertices": vertices,
+                "closed": closed,
+                "color": "#ffffff",
+            },
+        }
+        frame = Compositor(tl([layer]), no_assets).frame(0)
+        assert frame.shape == (180, 320, 3) and frame.any()
+
+
 def test_dash_validation() -> None:
     from pydantic import ValidationError
 

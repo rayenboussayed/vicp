@@ -69,6 +69,22 @@ def test_new_shape_geometry() -> None:
     assert polar[3][0] == pytest.approx((99.0, 29.5))  # outermost ring stays inside the pixel bounds
 
 
+def test_polyline_shape() -> None:
+    vertices = [(0.0, 0.0), (1.0, 0.0), (0.5, 1.0)]
+    open_paths = shape_paths(ShapeSource(shape="polyline", vertices=vertices), 100.0, 60.0)
+    assert open_paths == [[(0.0, 0.0), (99.0, 0.0), (49.5, 59.0)]]
+    closed = shape_paths(ShapeSource(shape="polyline", vertices=vertices, closed=True), 100.0, 60.0)
+    assert closed[0][-1] == closed[0][0] and len(closed[0]) == 4
+    # A two-point closed polyline stays open: there is nothing to close.
+    two = shape_paths(ShapeSource(shape="polyline", vertices=[(0.0, 0.0), (1.0, 1.0)], closed=True), 100.0, 60.0)
+    assert len(two[0]) == 2
+    with pytest.raises(ValueError, match="two vertices"):
+        ShapeSource(shape="polyline", vertices=[(0.0, 0.0)])
+    img = Image.new("RGBA", (100, 60), (0, 0, 0, 0))
+    dashed_paths(ImageDraw.Draw(img), open_paths, (255, 255, 255, 255), 1, dash=8.0)
+    assert np.asarray(img)[..., 3].any()
+
+
 def test_dashed_paths_zero_dash_is_a_no_op() -> None:
     img = Image.new("RGBA", (10, 10), (0, 0, 0, 0))
     dashed_paths(ImageDraw.Draw(img), [[(0, 0), (9, 9)]], (255, 255, 255, 255), 1, dash=0.0)

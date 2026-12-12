@@ -816,6 +816,12 @@ class Compositor:
                         fill=color,
                         width=stroke,
                     )
+            case "polyline":
+                # Manim Polyline / Polygon(*vertices): explicit points in the box.
+                pts = [(x * (w * ss - 1), y * (h * ss - 1)) for x, y in spec.vertices]
+                if spec.closed and len(pts) > 2:
+                    pts = [*pts, pts[0]]
+                d.line(pts, fill=fill, width=max(1, lw or 1), joint="curve")
             case "elbow":
                 # Manim Elbow: a right-angle connector.
                 d.line(

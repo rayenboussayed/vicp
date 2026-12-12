@@ -193,6 +193,10 @@ def shape_paths(spec: ShapeSource, width: float, height: float) -> list[list[Poi
             angle = math.pi * index / rings
             paths.append([(pcx, pcy), (pcx + pcx * math.cos(angle), pcy + pcy * math.sin(angle))])
         return paths
+    if shape == "polyline":
+        # Manim Polyline (open) / Polygon(*vertices) (closed): explicit box points.
+        points = [(x * (width - 1), y * (height - 1)) for x, y in spec.vertices]
+        return [[*points, points[0]] if spec.closed and len(points) > 2 else points]
     if shape == "elbow":
         # Right-angle connector (Manim Elbow): down the left edge, then across.
         return [[(0, 0), (0, height - 1), (width - 1, height - 1)]]

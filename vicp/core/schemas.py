@@ -265,6 +265,7 @@ class ShapeSource(Strict):
         "polar_grid",
         "elbow",
         "polygram",
+        "polyline",
     ]
     width: float = Field(0.2, gt=0, le=4, description="Fraction of frame width")
     height: float = Field(0.2, gt=0, le=4, description="Fraction of frame height")
@@ -280,6 +281,16 @@ class ShapeSource(Strict):
     points: int = Field(5, ge=3, le=24, description="Star points, polygon sides, grid cells or polar rings")
     angle: float = Field(90.0, gt=0, le=360, description="Sweep of a 'sector', in degrees")
     step: int = Field(1, ge=1, le=12, description="Polygram density: connect every step-th vertex")
+    vertices: list[tuple[float, float]] = Field(
+        default_factory=list, max_length=64, description="Points (0..1 of the box) for 'polyline' (Manim Polyline)"
+    )
+    closed: bool = Field(False, description="Close the 'polyline' path (Manim Polygon)")
+
+    @model_validator(mode="after")
+    def _polyline(self) -> ShapeSource:
+        if self.shape == "polyline" and len(self.vertices) < 2:
+            raise ValueError("polyline needs at least two vertices")
+        return self
 
 
 class MathSource(Strict):
