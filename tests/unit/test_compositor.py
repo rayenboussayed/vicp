@@ -492,3 +492,44 @@ def test_camera_validates() -> None:
         Camera(x=1.5)
     cam = Camera(keyframes=[{"f": 10, "zoom": 2.0}, {"f": 2, "zoom": 1.5}])
     assert [k.f for k in cam.keyframes] == [2, 10]  # sorted
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "rect",
+        "rounded",
+        "circle",
+        "ellipse",
+        "triangle",
+        "star",
+        "arrow",
+        "line",
+        "ring",
+        "brace",
+        "arc",
+        "polygon",
+        "grid",
+        "cross",
+    ],
+)
+def test_every_shape_supports_dashed_strokes(shape: str) -> None:
+    layer = {
+        "id": "d",
+        "start_f": 0,
+        "end_f": 10,
+        "source": {"kind": "shape", "shape": shape, "width": 0.4, "height": 0.3, "dash": 0.05, "color": "#ffffff"},
+    }
+    frame = Compositor(tl([layer]), no_assets).frame(3)
+    assert frame.shape == (180, 320, 3) and frame.any()
+
+
+def test_dash_validation() -> None:
+    from pydantic import ValidationError
+
+    from vicp.core.schemas import ShapeSource
+
+    with pytest.raises(ValidationError):
+        ShapeSource(shape="line", dash=0)
+    with pytest.raises(ValidationError):
+        ShapeSource(shape="line", dash=0.6)

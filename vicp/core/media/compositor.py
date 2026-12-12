@@ -62,6 +62,7 @@ from .captions import CaptionTrack, load_words
 from .colors import rgba
 from .easing import ease
 from .fx import EFFECTS, FxTime
+from .shapes import brace_points, dashed_paths, shape_paths
 from .text import find_font, load_font, render_text, text_direction
 
 DEFAULT_EASE: dict[str, Ease] = {"pop": "outBack", "drop": "outBounce"}
@@ -175,36 +176,6 @@ def apply_idle(kind: str, t: float, amount: float, seed: int, f: int, energy: fl
 
 def _premul_filter(img: Image.Image, flt: ImageFilter.Filter) -> Image.Image:
     return img.convert("RGBa").filter(flt).convert("RGBA")
-
-
-def _brace_points(width: float, height: float) -> list[tuple[float, float]]:
-    """Polyline for a curly brace (Manim Brace).
-
-    Tips and the centre point sit on the baseline (``height``); the long arms
-    run at half height, joined by quarter-arc-ish quadratic curves.
-    """
-    radius = min(height, width / 8)
-    mid = height
-    points: list[tuple[float, float]] = []
-
-    def quad(p0: tuple[float, float], p1: tuple[float, float], p2: tuple[float, float]) -> None:
-        for step in range(13):
-            t = step / 12
-            points.append(
-                (
-                    (1 - t) ** 2 * p0[0] + 2 * (1 - t) * t * p1[0] + t * t * p2[0],
-                    (1 - t) ** 2 * p0[1] + 2 * (1 - t) * t * p1[1] + t * t * p2[1],
-                )
-            )
-
-    half = width / 2
-    quad((0, mid), (0, mid / 2), (radius, mid / 2))
-    points.append((half - radius, mid / 2))
-    quad((half - radius, mid / 2), (half, mid / 2), (half, mid))
-    quad((half, mid), (half, mid / 2), (half + radius, mid / 2))
-    points.append((width - radius, mid / 2))
-    quad((width - radius, mid / 2), (width, mid / 2), (width, mid))
-    return points
 
 
 def _reveal(img: Image.Image, frac: float, direction: str) -> Image.Image:
@@ -713,6 +684,17 @@ class Compositor:
         lw = round(spec.outline_width * min(w, h) * ss)
         box = (0, 0, w * ss - 1, h * ss - 1)
         cx, cy, r = w * ss / 2, h * ss / 2, min(w, h) * ss / 2
+        if spec.dash is not None:
+            # Dashed stroke mode: every shape has an outline path, so the fill
+            # is skipped and the outline is stroked in dashes instead.
+            dashed_paths(
+                d,
+                shape_paths(spec, w * ss, h * ss),
+                outline or fill,
+                max(1, lw or round(0.02 * min(w, h) * ss)),
+                spec.dash * min(w, h) * ss,
+            )
+            return img.resize((w, h), Image.Resampling.LANCZOS)
         match spec.shape:
             case "rect":
                 d.rectangle(box, fill=fill, outline=outline, width=lw)
@@ -781,7 +763,7 @@ class Compositor:
             case "brace":
                 # A curly brace (Manim Brace) drawn as a polyline.
                 d.line(
-                    _brace_points(w * ss, h * ss),
+                    brace_points(w * ss, h * ss),
                     fill=outline or fill,  # a brace is a stroke: outline wins when set
                     width=max(1, lw or round(0.03 * min(w, h) * ss)),
                     joint="curve",

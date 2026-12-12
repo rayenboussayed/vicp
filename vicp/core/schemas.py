@@ -262,6 +262,9 @@ class ShapeSource(Strict):
     color: Color = "#ffffff"
     outline: Color | None = None
     outline_width: float = Field(0.0, ge=0, le=0.5, description="Fraction of the shorter side")
+    dash: float | None = Field(
+        None, gt=0, le=0.5, description="Draw the outline dashed with this dash length, fraction of the shorter side"
+    )
     radius: float = Field(0.2, ge=0, le=0.5, description="Corner radius for 'rounded', fraction of the shorter side")
     points: int = Field(5, ge=3, le=24, description="Points of a star")
 
