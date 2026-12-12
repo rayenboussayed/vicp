@@ -208,6 +208,12 @@ def build_server(svc: Service) -> MCPServer:
         return await asyncio.to_thread(svc.delete_document, session_id, name)
 
     @tool
+    async def font_install(session_id: SessionId, name: AssetName) -> dict[str, Any]:
+        """Install a session font asset into the shared font directory so later lookups prefer it."""
+        path = await asyncio.to_thread(svc.font_install, session_id, name)
+        return {"path": str(path)}
+
+    @tool
     async def graphics_template(
         session_id: SessionId,
         timeline: str,
