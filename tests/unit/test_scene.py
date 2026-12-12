@@ -81,11 +81,28 @@ def test_validation_errors() -> None:
         Scene().build()
 
 
-def test_one_step_per_track_and_run_time_cover() -> None:
+def test_parallel_animations_on_one_track_compose() -> None:
+    scene = _scene().play(
+        ("title", MobjectAnimation(kind="shift", path=[(0.0, 0.0), (0.1, 0.0)]), 10),
+        ("title", MobjectAnimation(kind="fade_in"), 10),
+    )
+    scene.play(("title", MobjectAnimation(kind="fade_in"), 5))
+    timeline = scene.build()
+    merged = timeline.layers[0]
+    assert len(timeline.layers) == 2  # one layer per track per play
+    animation = merged.animation
+    assert animation is not None and len(animation.group) == 2
+    final = frame_at(animation, 1.0)
+    assert final.dx == pytest.approx(0.1) and final.opacity == pytest.approx(1.0)
+    # The composed final pose is the base of the next play.
+    assert timeline.layers[1].transform.x == pytest.approx(0.6)
+
+
+def test_step_spans_and_run_time_validate() -> None:
     scene = _scene()
     animation = MobjectAnimation(kind="fade_in")
-    with pytest.raises(ValueError, match="one step per track"):
-        scene.play(("title", animation, 5), ("title", animation, 5))
+    with pytest.raises(ValueError, match="different spans"):
+        scene.play(("title", animation, 5), ("title", animation, 10))
     with pytest.raises(ValueError, match="shorter than"):
         scene.play(("title", animation, 10), run_time=5)
 

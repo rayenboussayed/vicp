@@ -9,9 +9,10 @@ normal :class:`~vicp.core.schemas.Timeline` that renders and edits like any othe
 
 Poses accumulate through :func:`vicp.core.mobject.frame_at` at progress 1: the
 final multiplicative/additive frame of one animation becomes the base transform
-of the next. Persistence is resolved once in :meth:`Scene.build`: a layer stays
-visible until the next play on the same track, which is exactly what makes
-``wait`` hold the last pose.
+of the next. Several animations on one track in a single play are merged into a
+parallel group, exactly like Manim composing them on one mobject. Persistence is
+resolved once in :meth:`Scene.build`: a layer stays visible until the next play
+on the same track, which is exactly what makes ``wait`` hold the last pose.
 
 Only sequencing is new here - the compositor remains the runtime and no new
 animation kinds or mobjects are introduced.
@@ -67,19 +68,30 @@ class Scene:
         """
         if not steps:
             raise ValueError("play needs at least one step")
-        tracks = [track for track, _, _ in steps]
-        if len(tracks) != len(set(tracks)):
-            raise ValueError("one step per track per play")
         for track, _, span in steps:
             if track not in self._tracks:
                 raise ValueError(f"unknown track {track!r}: add it first")
             if span <= 0:
                 raise ValueError("every step needs positive frames")
+        # Several animations on one track compose like Manim's parallel
+        # animations on one mobject; they must share the play window.
+        grouped: dict[str, list[tuple[MobjectAnimation, int]]] = {}
+        for track, animation, span in steps:
+            grouped.setdefault(track, []).append((animation, span))
+        for track, items in grouped.items():
+            if len({span for _, span in items}) > 1:
+                raise ValueError(f"track {track!r} has steps with different spans in one play")
         longest = max(span for _, _, span in steps)
         if run_time is not None and run_time < longest:
             raise ValueError(f"run_time {run_time} is shorter than the longest step ({longest})")
-        for track, animation, span in steps:
+        for track, items in grouped.items():
             state = self._tracks[track]
+            animation = (
+                items[0][0]
+                if len(items) == 1
+                else MobjectAnimation(group=[child for child, _ in items], group_mode="parallel")
+            )
+            span = items[0][1]
             state.layers.append(
                 Layer(
                     id=f"{track}-{self._play_index}",
