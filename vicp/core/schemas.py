@@ -289,6 +289,26 @@ class NumberSource(Strict):
     color: Color = "#ffffff"
 
 
+class TableSource(Strict):
+    """A grid of text cells with an optional header row (Manim Table)."""
+
+    kind: Literal["table"] = "table"
+    rows: list[list[str]] = Field(min_length=1, max_length=50)
+    header: bool = True
+    size: float = Field(0.05, gt=0, le=0.5, description="Cell font size, fraction of frame height")
+    color: Color = "#ffffff"
+    header_color: Color = "#7aa2ff"
+    cell_padding: float = Field(0.02, ge=0, le=0.2, description="Padding, fraction of frame height")
+
+    @model_validator(mode="after")
+    def _shape(self) -> TableSource:
+        if any(not row for row in self.rows):
+            raise ValueError("table rows must be non-empty")
+        if sum(len(row) for row in self.rows) > 2000:
+            raise ValueError("table has too many cells (max 2000)")
+        return self
+
+
 class PlotSource(Strict):
     """A plotted function curve (Manim Axes.plot): safe math expression in x."""
 
@@ -357,6 +377,7 @@ Source = Annotated[
     | VisualizerSource
     | NumberSource
     | PlotSource
+    | TableSource
     | ShaderSource
     | ParticlesSource,
     Field(discriminator="kind"),

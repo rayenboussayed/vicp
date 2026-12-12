@@ -45,11 +45,13 @@ from ..schemas import (
     PlotSource,
     ShaderSource,
     ShapeSource,
+    TableSource,
     TextSource,
     Timeline,
     VideoSource,
     VisualizerSource,
 )
+from ..table import render_table
 from . import ffmpeg, transitions
 from .captions import CaptionTrack, load_words
 from .colors import rgba
@@ -502,6 +504,8 @@ class Compositor:
                 return self._number_frame(layer, src, rel)
             case ShaderSource():
                 return self._shader_frame(src, t)
+            case TableSource():
+                return self._cached(src.model_dump_json(), lambda: render_table(src, self.w, self.h))
             case PlotSource():
                 return self._cached(src.model_dump_json(), lambda: render_plot(src, self.w, self.h))
             case CompoundSource():
