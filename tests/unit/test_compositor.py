@@ -123,7 +123,20 @@ def test_every_idle_moves_something(kind: str) -> None:
 
 def test_all_sources_motions_effects_and_blends_render(media: dict[str, Path]) -> None:
     assets = {"head": media["head"], "clip": media["clip"], "tone": media["tone"], "words": media["words"]}
-    shapes = ["rect", "rounded", "circle", "ellipse", "triangle", "star", "arrow", "line", "ring", "brace"]
+    shapes = [
+        "rect",
+        "rounded",
+        "circle",
+        "ellipse",
+        "triangle",
+        "star",
+        "arrow",
+        "line",
+        "ring",
+        "brace",
+        "arc",
+        "polygon",
+    ]
     layers = [
         {"id": "bg", "start_f": 0, "end_f": 30, "source": {"kind": "gradient", "colors": ["#112233", "#ffaa00"]}},
         {

@@ -751,6 +751,19 @@ class Compositor:
                     outline=outline,
                     width=lw,
                 )
+            case "arc":
+                # Open half-ring arc (Manim Arc); stroke-only like a ring.
+                d.arc(box, start=200, end=340, fill=fill, width=max(1, lw or round(0.06 * min(w, h) * ss)))
+            case "polygon":
+                # Regular n-gon (Manim RegularPolygon), reusing ``points`` as sides.
+                pts = [
+                    (
+                        cx + r * math.sin(2 * math.pi * index / spec.points),
+                        cy - r * math.cos(2 * math.pi * index / spec.points),
+                    )
+                    for index in range(spec.points)
+                ]
+                d.polygon(pts, fill=fill, outline=outline, width=lw)
             case "brace":
                 # A curly brace (Manim Brace) drawn as a polyline.
                 d.line(
