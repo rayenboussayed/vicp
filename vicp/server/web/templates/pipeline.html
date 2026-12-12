@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block title %}Pipeline editor{% endblock %}
+{% block body %}
+<section class="p-6 space-y-4">
+  <h1 class="text-2xl font-bold">Pipeline editor</h1>
+  <p class="text-sm opacity-70">List the shipped pipeline manifests and run one end-to-end into a project directory.</p>
+
+  <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <div class="space-y-2">
+      <label class="label">Manifest path</label>
+      <input id="manifest" class="input input-bordered w-full" placeholder="/path/to/manifest.yaml" />
+      <label class="label">Project directory</label>
+      <input id="project" class="input input-bordered w-full" placeholder="/path/to/project" />
+      <div class="flex gap-2">
+        <input id="topic" class="input input-bordered w-full" value="topic" />
+        <input id="pipeline" class="input input-bordered w-full" placeholder="handlers name (optional)" />
+      </div>
+      <label class="label cursor-pointer gap-2">
+        <input id="approve" type="checkbox" class="checkbox checkbox-sm" checked />
+        <span class="label-text">Approve gates automatically</span>
+      </label>
+      <div class="flex gap-2">
+        <button class="btn btn-sm" onclick="listPipelines()">List</button>
+        <button class="btn btn-sm" onclick="runPipeline()">Run</button>
+      </div>
+    </div>
+
+    <div class="space-y-2">
+      <div class="text-xs uppercase opacity-60">Pipelines</div>
+      <ul id="pipelines" class="text-sm space-y-1 max-h-48 overflow-auto"></ul>
+      <div class="text-xs uppercase opacity-60">Result</div>
+      <pre id="out" class="text-xs bg-base-200 p-2 rounded min-h-24 overflow-auto"></pre>
+    </div>
+  </div>
+</section>
+<script>
+const OUT = document.getElementById('out');
+function log(x) { OUT.textContent = typeof x === 'string' ? x : JSON.stringify(x, null, 2); }
+async function listPipelines() {
+  const data = await (await fetch('/api/pipeline/list')).json();
+  const list = document.getElementById('pipelines');
+  list.innerHTML = '';
+  for (const name of data.pipelines) {
+    const li = document.createElement('li');
+    li.className = 'cursor-pointer hover:opacity-70';
+    li.textContent = name;
+    list.appendChild(li);
+  }
+  for (const name of data.handlers) {
+    const li = document.createElement('li');
+    li.className = 'opacity-60';
+    li.textContent = `handlers: ${name}`;
+    list.appendChild(li);
+  }
+  log(data);
+}
+async function runPipeline() {
+  const body = {
+    manifest_path: document.getElementById('manifest').value.trim(),
+    project_dir: document.getElementById('project').value.trim(),
+    topic: document.getElementById('topic').value.trim() || 'topic',
+    approve_gates: document.getElementById('approve').checked,
+  };
+  const pipeline = document.getElementById('pipeline').value.trim();
+  if (pipeline) body.pipeline = pipeline;
+  const r = await fetch('/api/pipeline/run', {method:'POST', headers:{'Content-Type':'application/json','HX-Request':'true'}, body: JSON.stringify(body)});
+  log(await r.json());
+}
+</script>
+{% endblock %}

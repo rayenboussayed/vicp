@@ -443,6 +443,10 @@ def create_app(svc: Service) -> FastAPI:
     async def corpus_page(request: Request) -> HTMLResponse:
         return page(request, "corpus.html")
 
+    @app.get("/ui/pipeline", response_class=HTMLResponse)
+    async def pipeline_page(request: Request) -> HTMLResponse:
+        return page(request, "pipeline.html")
+
     # -------------------------------------------------------------------------------- editors/backlot
     from .backlot import router as backlot_router
     from .canvas_editor import make_router as make_canvas_router
