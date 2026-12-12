@@ -335,6 +335,7 @@ class PlotSource(Strict):
     width: float = Field(0.8, gt=0, le=1, description="Plot area, fraction of frame width")
     height: float = Field(0.8, gt=0, le=1, description="Plot area, fraction of frame height")
     line_width: int = Field(3, ge=1, le=20)
+    ticks: int = Field(0, ge=0, le=20, description="Tick marks and labels per axis (0 = none)")
 
     @model_validator(mode="after")
     def _ranges(self) -> PlotSource:

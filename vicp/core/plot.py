@@ -23,6 +23,7 @@ from typing import Any
 from PIL import Image, ImageDraw
 
 from .media.colors import rgba
+from .media.text import find_font, load_font
 from .schemas import PlotSource
 
 _FUNCTIONS: dict[str, Any] = {
@@ -164,6 +165,23 @@ def render_plot(spec: PlotSource, width: int, height: int) -> Image.Image:
         axis_color = (255, 255, 255, 90)
         draw.line((left, py(0), left + area_w, py(0)), fill=axis_color, width=1)
         draw.line((px(0), top, px(0), top + area_h), fill=axis_color, width=1)
+        if spec.ticks:
+            # Evenly spaced ticks with compact numeric labels on both axes.
+            label_color = (255, 255, 255, 170)
+            font_path = find_font("0123456789.-e")
+            font = load_font(font_path, max(6, round(height * 0.018)))
+            x_step = (spec.x_range[1] - spec.x_range[0]) / spec.ticks
+            for index in range(spec.ticks + 1):
+                value = spec.x_range[0] + index * x_step
+                sx = px(value)
+                draw.line((sx, py(0) - 3, sx, py(0) + 3), fill=axis_color, width=1)
+                draw.text((sx, py(0) + 4), f"{value:.3g}", font=font, fill=label_color, anchor="ma")
+            y_step = (y_hi - y_lo) / spec.ticks
+            for index in range(spec.ticks + 1):
+                value = y_lo + index * y_step
+                sy = py(value)
+                draw.line((px(0) - 3, sy, px(0) + 3, sy), fill=axis_color, width=1)
+                draw.text((px(0) + 5, sy), f"{value:.3g}", font=font, fill=label_color, anchor="lm")
 
     color = rgba(spec.color)
     segment: list[tuple[float, float]] = []
