@@ -268,6 +268,21 @@ class VisualizerSource(Strict):
     color: Color = "#57b4ad"
 
 
+class PlotSource(Strict):
+    """A plotted function curve (Manim Axes.plot): safe math expression in x."""
+
+    kind: Literal["plot"] = "plot"
+    expression: str = Field(min_length=1, max_length=500, description="Math expression in x, e.g. sin(x)*x")
+    x_range: tuple[float, float] = (-5.0, 5.0)
+    y_range: tuple[float, float] | None = Field(None, description="Default: fitted to the sampled values")
+    samples: int = Field(400, ge=10, le=4000)
+    color: Color = "#7aa2ff"
+    axes: bool = True
+    width: float = Field(0.8, gt=0, le=1, description="Plot area, fraction of frame width")
+    height: float = Field(0.8, gt=0, le=1, description="Plot area, fraction of frame height")
+    line_width: int = Field(3, ge=1, le=20)
+
+
 class ShaderSource(Strict):
     """A full-frame generative SkSL shader (Skia backend), fframes GPU-shader style.
 
@@ -305,6 +320,7 @@ Source = Annotated[
     | MathSource
     | PixelFxSource
     | VisualizerSource
+    | PlotSource
     | ShaderSource
     | ParticlesSource,
     Field(discriminator="kind"),

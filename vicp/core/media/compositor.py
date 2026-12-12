@@ -28,6 +28,7 @@ from ..config import skia_available
 from ..math_text import render_math
 from ..mobject import frame_for
 from ..pixel_fx import render_effect
+from ..plot import render_plot
 from ..schemas import (
     ColorSource,
     CompoundSource,
@@ -40,6 +41,7 @@ from ..schemas import (
     MathSource,
     ParticlesSource,
     PixelFxSource,
+    PlotSource,
     ShaderSource,
     ShapeSource,
     TextSource,
@@ -494,6 +496,8 @@ class Compositor:
                 return self._pixel_fx_frame(src, t)
             case ShaderSource():
                 return self._shader_frame(src, t)
+            case PlotSource():
+                return self._cached(src.model_dump_json(), lambda: render_plot(src, self.w, self.h))
             case CompoundSource():
                 # Compound layers are inlined by expand_compound before render;
                 # reaching the compositor means a caller bypassed that step.

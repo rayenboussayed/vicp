@@ -1,0 +1,91 @@
+"""Function plots: safe expression evaluation and Pillow rendering."""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pytest
+
+from vicp.core.plot import evaluate, render_plot
+from vicp.core.schemas import PlotSource
+
+
+def test_evaluate_math_subset() -> None:
+    assert evaluate("x * 2 + 1", 3) == pytest.approx(7)
+    assert evaluate("sin(pi / 2)", 0) == pytest.approx(1)
+    assert evaluate("sqrt(abs(x))", -9) == pytest.approx(3)
+    assert evaluate("2 ** 3 % 5", 0) == pytest.approx(3)
+    assert evaluate("-x", 4) == pytest.approx(-4)
+    assert math.isnan(evaluate("log(x)", -1))  # domain error -> NaN, never raises
+    assert math.isnan(evaluate("1 / x", 0))
+
+
+@pytest.mark.parametrize(
+    ("expression", "message"),
+    [
+        ("", "non-empty"),
+        ("x +", "invalid expression"),
+        ("__import__('os')", "disallowed|unknown name|whitelisted"),
+        ("open('x')", "disallowed|unknown name|whitelisted"),
+        ("[x for x in (1, 2)]", "disallowed"),
+        ("x.real", "disallowed"),
+        ("lambda: 1", "disallowed"),
+        ("'text'", "numeric constants"),
+        ("y + 1", "unknown name"),
+        ("max(x, 1)", "whitelisted"),
+    ],
+)
+def test_expression_whitelist(expression: str, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        evaluate(expression, 1.0)
+
+
+def test_render_plot_draws_curve_and_axes() -> None:
+    img = render_plot(PlotSource(expression="sin(x)", width=0.5, height=0.5), 200, 100)
+    assert img.size == (200, 100) and img.mode == "RGBA"
+    arr = np.asarray(img)
+    assert arr[..., 3].any()  # curve and axes drew something
+    no_axes = np.asarray(render_plot(PlotSource(expression="sin(x)", axes=False, width=0.5, height=0.5), 200, 100))
+    assert int(no_axes[..., 3].astype(int).sum()) < int(arr[..., 3].astype(int).sum())
+
+
+def test_render_plot_constant_and_y_range() -> None:
+    flat = render_plot(PlotSource(expression="3", height=0.5, width=0.5), 100, 100)
+    assert np.asarray(flat)[..., 3].any()  # padded constant range, no division by zero
+    fixed = render_plot(PlotSource(expression="x", y_range=(-1.0, 1.0), width=0.5, height=0.5), 100, 100)
+    assert np.asarray(fixed)[..., 3].any()
+
+
+def test_render_plot_validates() -> None:
+    with pytest.raises(ValueError, match="increasing"):
+        render_plot(PlotSource(expression="x", x_range=(1.0, 1.0)), 100, 100)
+    with pytest.raises(ValueError, match="no finite values"):
+        render_plot(PlotSource(expression="log(x)", x_range=(-5.0, -1.0)), 100, 100)
+
+
+def test_plot_layer_in_compositor() -> None:
+    from vicp.core.media.compositor import Compositor
+    from vicp.core.schemas import Timeline
+
+    timeline = Timeline.model_validate(
+        {
+            "width": 160,
+            "height": 90,
+            "duration_f": 10,
+            "layers": [{"id": "fn", "start_f": 0, "end_f": 10, "source": {"kind": "plot", "expression": "sin(x)"}}],
+        }
+    )
+    frame = Compositor(timeline, lambda _r: None).frame(3)
+    assert frame.shape == (90, 160, 3) and frame.any()
+
+
+@pytest.mark.parametrize(
+    ("expression", "x_range", "samples"),
+    [("sqrt(x)", (-1.0, 1.0), 10), ("1 / x", (-1.0, 1.0), 11), ("sqrt(x) + sqrt(-x)", (-1.0, 1.0), 11)],
+)
+def test_render_plot_domain_gaps(expression: str, x_range: tuple[float, float], samples: int) -> None:
+    # NaN runs at the start, in the middle and at the end exercise every
+    # segment-flush path (empty, lone point, long run, final short run).
+    img = render_plot(PlotSource(expression=expression, x_range=x_range, samples=samples, axes=False), 100, 100)
+    assert img.size == (100, 100)
