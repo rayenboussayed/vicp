@@ -343,8 +343,8 @@ async def test_session_asset_finish_tools(svc: Service, media: dict[str, Path], 
         )
         assert enhanced_image["ok"] is True
 
-        # finish_reframe plans from stored dimensions (default 1920x1080 for
-        # uploads), so its crop cannot fit the 160x90 fixture clip.
+        # finish_reframe probes the real stream size (uploads have no stored
+        # dimensions), so the square plan fits the 160x90 fixture clip.
         reframed = await call(
             c,
             "finish_reframe",
@@ -354,7 +354,7 @@ async def test_session_asset_finish_tools(svc: Service, media: dict[str, Path], 
             dst_h=90,
             output="reframed.mp4",
         )
-        assert reframed["ok"] is False and reframed["returncode"] != 0
+        assert reframed["ok"] is True and reframed["asset"] == "reframed.mp4"
 
         trimmed = await call(c, "finish_silence_cut", session_id=sid, asset="silence.wav", output="trimmed.mp4")
         assert trimmed["ok"] is False and trimmed["error"] == "no kept ranges"
