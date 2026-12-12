@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 from vicp.core.delivery_promise import DeliveryPromise, validate_promise
 from vicp.core.qc import slideshow_risk_score
-from vicp.core.schemas import CompoundSource, Keyframe, Layer, Timeline
+from vicp.core.schemas import AudioTrack, CompoundSource, Keyframe, Layer, Timeline
 
 
 @dataclass
@@ -92,6 +92,7 @@ def _expand(
     if depth > max_depth:
         raise ValueError(f"compound nesting deeper than {max_depth} levels (cycle?): {' -> '.join(chain)}")
     layers: list[Layer] = []
+    inlined_audio: list[AudioTrack] = []
     for layer in tl.layers:
         source = layer.source
         if not isinstance(source, CompoundSource):
@@ -132,4 +133,10 @@ def _expand(
                 updates["transform"] = child.transform.model_copy(update={"opacity": 0.0})
                 updates["keyframes"] = [*child.keyframes, Keyframe(f=fade, opacity=child.transform.opacity)]
             layers.append(child.model_copy(update=updates))
-    return tl.model_copy(update={"layers": layers})
+        # Nested audio travels with the compound clip: shift each track by the
+        # same offset as the picture (including the scene overlap) and clamp at
+        # the timeline start. The nested timeline's own expansion already
+        # merged deeper compound audio, so one shift per level is enough.
+        for track in inner.audio:
+            inlined_audio.append(track.model_copy(update={"start_f": max(0, layer.start_f - lead + track.start_f)}))
+    return tl.model_copy(update={"layers": layers, "audio": [*tl.audio, *inlined_audio]})

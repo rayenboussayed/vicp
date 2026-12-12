@@ -15,7 +15,7 @@ from vicp.core.precompose import GateResult, expand_compound, motion_ratio, prec
 from vicp.core.qc.probe import inspect_media
 from vicp.core.qc.slideshow import slideshow_risk_score
 from vicp.core.reference.analysis import ReferenceAnalysis, analyze_reference, propose_concepts
-from vicp.core.schemas import Timeline
+from vicp.core.schemas import AudioTrack, Timeline
 
 
 def _motion_ok() -> DeliveryPromise:
@@ -475,3 +475,35 @@ def test_expand_compound_overlap_clamps_at_zero_and_keeps_own_keyframes() -> Non
     # A child that already animates opacity keeps its own track untouched.
     assert layer.transform.opacity == 1.0
     assert [(k.f, k.opacity) for k in layer.keyframes] == [(2, 0.4)]
+
+
+def test_expand_compound_inlines_nested_audio() -> None:
+    inner = _timeline(320, 180, [_text("a", 0, 60)], duration=60).model_copy(
+        update={"audio": [AudioTrack(asset="voice.wav", start_f=5, role="voice")]}
+    )
+    outer = _timeline(320, 180, [_compound("c", "inner", 30, 90)], duration=120).model_copy(
+        update={"audio": [AudioTrack(asset="music.wav", start_f=0, role="music")]}
+    )
+    expanded = expand_compound(outer, lambda n: inner)
+    # Outer audio is kept first; the nested track shifts by the compound start.
+    assert [(t.asset, t.start_f, t.role) for t in expanded.audio] == [
+        ("music.wav", 0, "music"),
+        ("voice.wav", 35, "voice"),
+    ]
+
+    overlapped = _timeline(
+        320,
+        180,
+        [_compound("c", "inner", 30, 90, source={"kind": "compound", "timeline": "inner", "overlap_f": 10})],
+        duration=120,
+    )
+    shifted = expand_compound(overlapped, lambda n: inner)
+    assert [t.start_f for t in shifted.audio] == [25]
+
+    early = _timeline(
+        320,
+        180,
+        [_compound("c", "inner", 3, 60, source={"kind": "compound", "timeline": "inner", "overlap_f": 10})],
+        duration=120,
+    )
+    assert [t.start_f for t in expand_compound(early, lambda n: inner).audio] == [0]
