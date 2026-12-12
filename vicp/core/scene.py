@@ -33,12 +33,17 @@ Step = tuple[str, MobjectAnimation, int]
 
 @dataclass
 class _Track:
-    """A persistent mobject: its source plus the pose accumulated so far."""
+    """A persistent mobject: its source plus the pose accumulated so far.
+
+    ``segments`` splits layers at every remove/re-add, so persistence never
+    bridges a gap where the mobject was off screen.
+    """
 
     source: Source
     transform: Transform
     z: int
-    layers: list[Layer] = field(default_factory=list)
+    segments: list[list[Layer]] = field(default_factory=list)
+    removed: bool = False
 
 
 class Scene:
@@ -54,10 +59,32 @@ class Scene:
         self._play_index = 0
 
     def add(self, track: str, source: Source, *, transform: Transform | None = None, z: int = 0) -> Scene:
-        """Register a persistent track (mobject) before playing it."""
-        if track in self._tracks:
-            raise ValueError(f"track {track!r} already added")
+        """Register a persistent track (mobject), or put a removed one back on screen."""
+        existing = self._tracks.get(track)
+        if existing is not None:
+            if not existing.removed:
+                raise ValueError(f"track {track!r} already added")
+            # Re-adding keeps the accumulated pose and history but starts a new
+            # segment, so persistence never bridges the off-screen gap.
+            existing.removed = False
+            existing.source = source
+            existing.z = z
+            existing.segments.append([])
+            return self
         self._tracks[track] = _Track(source=source, transform=transform or Transform(), z=z)
+        return self
+
+    def remove(self, track: str) -> Scene:
+        """Take a track off screen at the cursor (Manim's ``Scene.remove``)."""
+        state = self._tracks.get(track)
+        if state is None:
+            raise ValueError(f"unknown track {track!r}")
+        if state.removed:
+            raise ValueError(f"track {track!r} is already removed")
+        if state.segments and state.segments[-1]:
+            last = state.segments[-1][-1]
+            state.segments[-1][-1] = last.model_copy(update={"end_f": max(last.start_f + 1, self._cursor)})
+        state.removed = True
         return self
 
     def play(self, *steps: Step, run_time: int | None = None) -> Scene:
@@ -69,8 +96,11 @@ class Scene:
         if not steps:
             raise ValueError("play needs at least one step")
         for track, _, span in steps:
-            if track not in self._tracks:
+            state = self._tracks.get(track)
+            if state is None:
                 raise ValueError(f"unknown track {track!r}: add it first")
+            if state.removed:
+                raise ValueError(f"track {track!r} was removed: add it again first")
             if span <= 0:
                 raise ValueError("every step needs positive frames")
         # Several animations on one track compose like Manim's parallel
@@ -92,7 +122,9 @@ class Scene:
                 else MobjectAnimation(group=[child for child, _ in items], group_mode="parallel")
             )
             span = items[0][1]
-            state.layers.append(
+            if not state.segments:
+                state.segments.append([])
+            state.segments[-1].append(
                 Layer(
                     id=f"{track}-{self._play_index}",
                     start_f=self._cursor,
@@ -126,10 +158,16 @@ class Scene:
             raise ValueError("scene is empty: play or wait first")
         layers: list[Layer] = []
         for state in self._tracks.values():
-            for index, layer in enumerate(state.layers):
-                # A layer holds its final pose until the next play on the track.
-                next_start = state.layers[index + 1].start_f if index + 1 < len(state.layers) else self._cursor
-                layers.append(layer.model_copy(update={"end_f": max(layer.end_f, next_start)}))
+            for segment_index, segment in enumerate(state.segments):
+                for index, layer in enumerate(segment):
+                    if index + 1 < len(segment):
+                        # A layer holds its final pose until the next play.
+                        end = segment[index + 1].start_f
+                    elif segment_index + 1 < len(state.segments) or state.removed:
+                        end = layer.end_f  # ended at the removal point
+                    else:
+                        end = self._cursor
+                    layers.append(layer.model_copy(update={"end_f": max(layer.end_f, end)}))
         layers.sort(key=lambda layer: layer.start_f)
         return Timeline(fps=self.fps, width=self.width, height=self.height, duration_f=self._cursor, layers=layers)
 

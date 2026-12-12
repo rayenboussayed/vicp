@@ -98,6 +98,41 @@ def test_parallel_animations_on_one_track_compose() -> None:
     assert timeline.layers[1].transform.x == pytest.approx(0.6)
 
 
+def test_remove_and_readd_keeps_segments_apart() -> None:
+    scene = _scene().play(("title", MobjectAnimation(kind="fade_in"), 10))
+    scene.remove("title")
+    scene.wait(5)
+    scene.add("title", TextSource(text="Back"))
+    scene.play(("title", MobjectAnimation(kind="fade_out"), 10))
+    timeline = scene.build()
+    first, second = timeline.layers
+    assert first.end_f == 10  # ended at removal, never extended through the gap
+    assert second.start_f == 15 and second.end_f == 25
+
+
+def test_removed_track_keeps_its_last_end() -> None:
+    scene = _scene().play(("title", MobjectAnimation(kind="fade_in"), 10)).wait(5).remove("title")
+    timeline = scene.build()
+    assert timeline.layers[0].end_f == 15  # the removal point, not the end of the scene
+
+
+def test_remove_validates_and_blocks_play() -> None:
+    scene = _scene()
+    with pytest.raises(ValueError, match="unknown track"):
+        scene.remove("nope")
+    with pytest.raises(ValueError, match="already added"):
+        scene.add("title", TextSource(text="again"))
+    # A track removed before any play has no layers, only the removed flag.
+    unused = _scene().remove("title")
+    with pytest.raises(ValueError, match="was removed"):
+        unused.play(("title", MobjectAnimation(kind="fade_in"), 5))
+    scene.play(("title", MobjectAnimation(kind="fade_in"), 10)).remove("title")
+    with pytest.raises(ValueError, match="already removed"):
+        scene.remove("title")
+    with pytest.raises(ValueError, match="was removed"):
+        scene.play(("title", MobjectAnimation(kind="fade_in"), 5))
+
+
 def test_step_spans_and_run_time_validate() -> None:
     scene = _scene()
     animation = MobjectAnimation(kind="fade_in")
