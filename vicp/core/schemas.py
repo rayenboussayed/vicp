@@ -241,6 +241,9 @@ class TextSource(Strict):
         default_factory=list, max_length=64, description="Words drawn in emphasis_color (Manim t2c)"
     )
     emphasis_color: Color = "#ffcc00"
+    highlight: dict[str, Color] = Field(
+        default_factory=dict, description="Word -> colour map applied like emphasis (Manim t2c)"
+    )
 
 
 class ShapeSource(Strict):

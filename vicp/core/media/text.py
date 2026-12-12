@@ -250,20 +250,26 @@ def render_text(spec: TextSource, frame_w: int, frame_h: int, font_path: str, ch
         draw_lines(halo, rgba(spec.glow), stroke + max(1, glow // 3), rgba(spec.glow))
         img.alpha_composite(halo.filter(ImageFilter.GaussianBlur(max(1, glow / 2))))
     draw_lines(img, rgba(spec.color), stroke, rgba(spec.stroke_color))
-    if spec.emphasis:
+    if spec.emphasis or spec.highlight:
         # Manim's Text(t2c=...): repaint listed words in the accent colour at
-        # their measured position. Prefix widths rely on logical (LTR) order,
-        # so bidi text is rejected rather than mis-painted.
+        # their measured position; ``highlight`` is Manim's word -> colour map.
+        # Prefix widths rely on logical (LTR) order, so bidi text is rejected
+        # rather than mis-painted.
         if direction == "rtl":
             raise ValueError("emphasis is not supported for right-to-left text")
         d = ImageDraw.Draw(img)
         accent = rgba(spec.emphasis_color)
         wanted = {word.lower() for word in spec.emphasis}
+        highlights = {word.lower(): rgba(color) for word, color in spec.highlight.items()}
         for index, line in enumerate(lines):
             x = {"left": pad, "center": (w - widths[index]) / 2, "right": w - pad - widths[index]}[spec.align]
             baseline = pad + index * line_h
             for word in line.split(" "):
-                if word.lower().strip(".,!?;:") in wanted:
+                key = word.lower().strip(".,!?;:")
+                word_color = highlights.get(key)
+                if word_color is not None:
+                    d.text((x, baseline), word, font=font, fill=word_color)
+                elif key in wanted:
                     d.text((x, baseline), word, font=font, fill=accent)
                 x += font.getlength(word + " ")
     if spec.underline or spec.strike:

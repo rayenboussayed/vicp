@@ -166,6 +166,11 @@ def test_render_text_emphasis() -> None:
     red = (emphasized[..., 0] > 200) & (emphasized[..., 1] < 60) & (emphasized[..., 2] < 60)
     assert red.any()
     assert not ((plain[..., 0] > 200) & (plain[..., 1] < 60) & (plain[..., 2] < 60)).any()
+    highlighted = np.asarray(
+        text.render_text(base.model_copy(update={"highlight": {"hello": "#00ff00"}}), 640, 360, font)
+    )
+    green = (highlighted[..., 1] > 200) & (highlighted[..., 0] < 60) & (highlighted[..., 2] < 60)
+    assert green.any()
     with pytest.raises(ValueError, match="right-to-left"):
         text.render_text(base.model_copy(update={"emphasis": ["world"], "direction": "rtl"}), 640, 360, font)
 
