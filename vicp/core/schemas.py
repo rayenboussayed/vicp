@@ -289,6 +289,19 @@ class NumberSource(Strict):
     color: Color = "#ffffff"
 
 
+class ChartSource(Strict):
+    """A bar chart with a zero baseline, optional labels and value labels (Manim BarChart)."""
+
+    kind: Literal["chart"] = "chart"
+    values: list[float] = Field(min_length=1, max_length=64)
+    labels: list[str] = Field(default_factory=list, max_length=64)
+    colors: list[Color] = Field(default_factory=list, max_length=8)
+    width: float = Field(0.8, gt=0, le=1, description="Chart area, fraction of frame width")
+    height: float = Field(0.6, gt=0, le=1, description="Chart area, fraction of frame height")
+    size: float = Field(0.03, gt=0, le=0.2, description="Label font size, fraction of frame height")
+    show_values: bool = False
+
+
 class CodeSource(Strict):
     """A syntax-highlighted code block (Manim Code)."""
 
@@ -392,6 +405,7 @@ Source = Annotated[
     | NumberSource
     | PlotSource
     | TableSource
+    | ChartSource
     | CodeSource
     | ShaderSource
     | ParticlesSource,
