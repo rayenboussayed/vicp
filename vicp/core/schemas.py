@@ -500,6 +500,10 @@ MobjectKind = Literal[
     "shrink_to_center",
     "focus_on",
     "unwrite",
+    "spin_in",
+    "draw_border_then_fill",
+    "blink",
+    "broadcast",
 ]
 
 

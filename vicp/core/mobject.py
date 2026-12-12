@@ -34,6 +34,11 @@ The kinds mirror Manim's core animations:
 * ``shrink_to_center`` - scale down to nothing (``ShrinkToCenter``).
 * ``focus_on`` - a small scale-up pulse with a glow (``FocusOn``).
 * ``unwrite`` - right-to-left erase, the reverse of ``write`` (``Unwrite``).
+* ``spin_in`` - grow from the anchor while spinning into place (``SpinIn``).
+* ``draw_border_then_fill`` - outline draws first, then the fill fades in
+  (``DrawBorderThenFill``).
+* ``blink`` - opacity blinks a few times and settles visible (``Blink``).
+* ``broadcast`` - expand outward from the anchor while fading (``Broadcast``).
 
 Without the optional dependencies this module is pure stdlib + pydantic.
 """
@@ -195,6 +200,20 @@ def frame_at(anim: MobjectAnimation, u: float) -> MobjectFrame:
         return MobjectFrame(scale=1.0 + 0.1 * pulse, flash=pulse)
     if anim.kind == "unwrite":
         return MobjectFrame(reveal=max(0.0, 1.0 - u), reveal_dir="right")
+    if anim.kind == "spin_in":
+        # Grow from the anchor while the rotation unwinds, matching SpinIn's
+        # "spin into place" pose; opacity ramps twice as fast so it is visible early.
+        return MobjectFrame(scale=u, rotation=-360.0 * (1.0 - u), opacity=min(1.0, 2 * u))
+    if anim.kind == "draw_border_then_fill":
+        # The first 60% traces the outline (reveal), the rest fades the fill in.
+        outline = min(1.0, u / 0.6)
+        return MobjectFrame(reveal=outline, reveal_dir="right", opacity=min(1.0, max(0.0, (u - 0.6) / 0.4)))
+    if anim.kind == "blink":
+        # Three smooth blink cycles that start and end visible (cosine dips to 0).
+        return MobjectFrame(opacity=0.5 + 0.5 * math.cos(6 * math.pi * u))
+    if anim.kind == "broadcast":
+        # Expand past the anchor while fading out, like a broadcast ring.
+        return MobjectFrame(scale=1.0 + 1.5 * u, opacity=max(0.0, 1.0 - u))
     if anim.kind == "transform":
         return MobjectFrame(
             scale=1.0 + (anim.target_scale - 1.0) * u,

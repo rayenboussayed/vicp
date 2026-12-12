@@ -64,6 +64,29 @@ def test_frame_at_further_kinds() -> None:
     assert math.isclose(mobject.frame_at(MobjectAnimation(kind="show_passing_flash"), 0.0).flash, 0.0)
 
 
+def test_frame_at_manim_extras() -> None:
+    spin = mobject.frame_at(MobjectAnimation(kind="spin_in"), 0.5)
+    assert spin.scale == pytest.approx(0.5)
+    assert spin.rotation == pytest.approx(-180.0)
+    assert spin.opacity == pytest.approx(1.0)
+    assert mobject.frame_at(MobjectAnimation(kind="spin_in"), 0.25).opacity == pytest.approx(0.5)
+
+    border = mobject.frame_at(MobjectAnimation(kind="draw_border_then_fill"), 0.3)
+    assert border.reveal == pytest.approx(0.5) and border.reveal_dir == "right"
+    assert border.opacity == pytest.approx(0.0)  # outline phase: fill still hidden
+    fill = mobject.frame_at(MobjectAnimation(kind="draw_border_then_fill"), 0.8)
+    assert fill.reveal == pytest.approx(1.0) and fill.opacity == pytest.approx(0.5)
+
+    assert mobject.frame_at(MobjectAnimation(kind="blink"), 0.0).opacity == pytest.approx(1.0)
+    assert mobject.frame_at(MobjectAnimation(kind="blink"), 1 / 6).opacity == pytest.approx(0.0)
+    assert mobject.frame_at(MobjectAnimation(kind="blink"), 1.0).opacity == pytest.approx(1.0)
+
+    wave = mobject.frame_at(MobjectAnimation(kind="broadcast"), 0.5)
+    assert wave.scale == pytest.approx(1.75) and wave.opacity == pytest.approx(0.5)
+    end = mobject.frame_at(MobjectAnimation(kind="broadcast"), 1.0)
+    assert end.scale == pytest.approx(2.5) and end.opacity == pytest.approx(0.0)
+
+
 def test_group_composes_children() -> None:
     group = MobjectAnimation(
         group=[MobjectAnimation(kind="fade_in", ease="linear"), MobjectAnimation(kind="indicate", ease="linear")]

@@ -59,6 +59,10 @@ MOBJECT_ANIMATIONS = {
     "shrink_to_center": "scale down to nothing (Manim ShrinkToCenter)",
     "focus_on": "small scale-up pulse with a glow (Manim FocusOn)",
     "unwrite": "right-to-left erase, the reverse of write (Manim Unwrite)",
+    "spin_in": "grow from the anchor while spinning into place (Manim SpinIn)",
+    "draw_border_then_fill": "outline draws first, then the fill fades in (Manim DrawBorderThenFill)",
+    "blink": "opacity blinks a few times and settles visible (Manim Blink)",
+    "broadcast": "expand outward from the anchor while fading (Manim Broadcast)",
 }
 IDLES = {
     "float": "slow vertical float",

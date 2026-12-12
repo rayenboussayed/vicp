@@ -145,6 +145,15 @@ non-ASCII-safe token compare. `SQLite synchronous=NORMAL` under WAL
 - `MathSource` layer kind + compositor `_math_frame`.
 - `Service.math_render` + MCP `math_render` tool.
 
+## Mobject animation extras (Manim) — this round
+
+- `vicp/core/mobject.py`: four more Manim animation kinds on top of the
+  existing set: `spin_in` (SpinIn), `draw_border_then_fill`
+  (DrawBorderThenFill), `blink` (Blink) and `broadcast` (Broadcast).
+- Kinds are listed in `vicp/core/catalog.py` and typed in `MobjectKind`
+  (`vicp/core/schemas.py`); each maps to the multiplicative/additive
+  `MobjectFrame` fields, so they compose with groups, lag and succession.
+
 ## Audio analysis (librosa) — done this round
 
 - `vicp/core/audio_analysis.py`: tempo/beats, onsets, chroma, mel, MFCC, pitch,

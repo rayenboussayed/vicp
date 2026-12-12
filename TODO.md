@@ -58,4 +58,4 @@ Status markers: [x] done, [ ] pending, [~] partial.
 - Last commit: see git log.
 - Python 3.13, .venv with dev+stt+nle+blender+graphics+analysis+lottie extras.
 - LD_LIBRARY_PATH=/tmp/opencode/glibs/root/usr/lib/x86_64-linux-gnu needed for skia/bpy imports.
-- 116 MCP tools currently.
+- 124 MCP tools currently.
