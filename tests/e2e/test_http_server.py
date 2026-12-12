@@ -98,6 +98,7 @@ def test_editor_pages_render(server: str) -> None:
             ("/ui/edit", "Edit editor"),
             ("/ui/canvas", "Canvas"),
             ("/ui/color", "Color editor"),
+            ("/ui/shot", "Shot editor"),
         ):
             r = web.get(path)
             assert r.status_code == 200, path

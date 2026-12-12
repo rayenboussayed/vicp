@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}Shot editor{% endblock %}
+{% block body %}
+<section class="p-6 space-y-4">
+  <h1 class="text-2xl font-bold">Shot editor</h1>
+  <p class="text-sm opacity-70">Browse shot recipes and stage them into a session timeline as single shots or a full promo arc.</p>
+
+  <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <div class="space-y-2">
+      <label class="label">Session id</label>
+      <input id="session" class="input input-bordered w-full" placeholder="session id" />
+      <label class="label">Timeline name</label>
+      <input id="name" class="input input-bordered w-full" value="shot" />
+      <div class="flex gap-2">
+        <input id="category" class="input input-bordered w-full" placeholder="category (optional)" />
+        <input id="query" class="input input-bordered w-full" placeholder="search (optional)" />
+        <button class="btn btn-sm" onclick="loadRecipes()">List</button>
+      </div>
+      <div class="flex gap-2">
+        <input id="recipe" class="input input-bordered w-full" placeholder="recipe id" />
+        <button class="btn btn-sm" onclick="applyRecipe()">Apply shot</button>
+      </div>
+      <div class="flex gap-2">
+        <input id="ids" class="input input-bordered w-full" placeholder="recipe ids, comma separated (empty = arc)" />
+        <input id="frames" class="input input-bordered w-28" value="900" />
+        <button class="btn btn-sm" onclick="applySequence()">Build sequence</button>
+      </div>
+    </div>
+    <div class="space-y-2">
+      <div class="text-xs uppercase opacity-60">Recipes</div>
+      <ul id="recipes" class="text-sm space-y-1 max-h-96 overflow-auto"></ul>
+    </div>
+  </div>
+  <pre id="out" class="text-xs bg-base-200 p-2 rounded mt-2"></pre>
+</section>
+<script>
+const OUT = document.getElementById('out');
+function log(x) { OUT.textContent = typeof x === 'string' ? x : JSON.stringify(x, null, 2); }
+async function post(url, body) {
+  const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json','HX-Request':'true'}, body: JSON.stringify(body)});
+  return r.json();
+}
+async function loadRecipes() {
+  const params = new URLSearchParams();
+  const category = document.getElementById('category').value.trim();
+  const query = document.getElementById('query').value.trim();
+  if (category) params.set('category', category);
+  if (query) params.set('query', query);
+  const items = await (await fetch('/api/shot/recipes?' + params)).json();
+  const list = document.getElementById('recipes');
+  list.innerHTML = '';
+  for (const item of items) {
+    const li = document.createElement('li');
+    li.className = 'cursor-pointer hover:opacity-70';
+    li.textContent = `${item.id} [${item.category}] ${item.one_liner}`;
+    li.onclick = () => { document.getElementById('recipe').value = item.id; };
+    list.appendChild(li);
+  }
+  log(`${items.length} recipes`);
+}
+async function applyRecipe() {
+  const body = {
+    session_id: document.getElementById('session').value.trim(),
+    name: document.getElementById('name').value.trim(),
+    recipe_id: document.getElementById('recipe').value.trim(),
+  };
+  log(await post('/api/shot/apply', body));
+}
+async function applySequence() {
+  const raw = document.getElementById('ids').value.trim();
+  const body = {
+    session_id: document.getElementById('session').value.trim(),
+    name: document.getElementById('name').value.trim(),
+    recipe_ids: raw ? raw.split(',').map(s => s.trim()).filter(Boolean) : null,
+    total_frames: parseInt(document.getElementById('frames').value || '900', 10),
+  };
+  log(await post('/api/shot/sequence', body));
+}
+</script>
+{% endblock %}
