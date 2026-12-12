@@ -186,6 +186,27 @@ def build_server(svc: Service) -> MCPServer:
         """Read a stored timeline back."""
         return svc.get_timeline(session_id, name)
 
+    # ---------------------------------------------------------------------------------------------- documents
+    @tool
+    async def document_list(session_id: SessionId) -> list[str]:
+        """List the named editor documents stored in a session (Canvas/Color/Corpus state)."""
+        return await asyncio.to_thread(svc.list_documents, session_id)
+
+    @tool
+    async def document_get(session_id: SessionId, name: str) -> dict[str, Any]:
+        """Fetch one named editor document from a session."""
+        return await asyncio.to_thread(svc.get_document, session_id, name)
+
+    @tool
+    async def document_save(session_id: SessionId, name: str, body: dict[str, Any]) -> dict[str, Any]:
+        """Store a named JSON editor document in a session."""
+        return await asyncio.to_thread(svc.save_document, session_id, name, body)
+
+    @tool
+    async def document_delete(session_id: SessionId, name: str) -> dict[str, Any]:
+        """Delete a named editor document from a session."""
+        return await asyncio.to_thread(svc.delete_document, session_id, name)
+
     @tool
     async def graphics_template(
         session_id: SessionId,
