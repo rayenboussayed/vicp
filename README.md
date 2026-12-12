@@ -70,7 +70,7 @@ its inputs, result, error and duration) is stored per session in SQLite.
 | Sessions and assets | `session_create`, `session_info`, `session_list`, `asset_import` (base64 up to 3 MiB or a path under `VICP_IMPORT_ROOTS`), `asset_list`; big files: `PUT /api/sessions/{id}/assets/{name}` streamed |
 | Discovery | `catalog_get`: 29 video effects, 23 audio effects (incl. limiter, gate, gain envelope), 21 sound effects and music beds (all with JSON-schema parameters), 10 transitions, 15 enter/exit motions, 8 idle motions, 23 eases, 11 sources, custom function kinds, a style guide; `text_segment` (pySBD sentence splitting, 23 languages) |
 | Timeline | `timeline_save` (validated, returns style warnings), `timeline_get`, `preview_frame` (one frame as an image, no encoding), `still_save` |
-| Film interchange | `film_parse`, `film_convert` (film.html → Timeline), `film_export` (Timeline → film.html), `nle_export` (Timeline → FCP7 XML for Premiere/DaVinci, needs the `nle` extra) |
+| Film interchange | `film_parse`, `film_convert` (film.html → Timeline), `film_export` (Timeline → film.html), `nle_export` (Timeline → FCP7 XML for Premiere/DaVinci, or OTIO JSON `.otio` when the output ends in `.otio`; needs the `nle` extra) |
 | Stock | `stock_search`, `stock_download` (SSRF-checked download straight into a session asset) |
 | Render | `render` (parallel segments, GPU encoder when one really works, two-pass loudness to -14 LUFS; `draft=True` for half-size previews), `job_status`, `job_cancel` |
 | Audio | `tts` (coqui-tts, voice cloning with XTTS), `stt` (faster-whisper word timings), `sfx`, `audio_effects`, `audio_align` (cross-correlation sync offset), `captions_export` (SRT, VTT, ASS) |

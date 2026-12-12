@@ -17,8 +17,6 @@ from .media.colors import rgba
 from .media.text import find_font, load_font, text_width
 from .schemas import TableSource
 
-_MAX_COLUMNS = 20
-
 
 def _column_widths(rows: list[list[str]], font_path: str, size: int, pad: int) -> list[float]:
     columns = max(len(row) for row in rows)
@@ -31,9 +29,6 @@ def _column_widths(rows: list[list[str]], font_path: str, size: int, pad: int) -
 def render_table(spec: TableSource, width: int, height: int) -> Image.Image:
     """Render ``spec`` to an RGBA image of ``width`` x ``height``."""
     rows = spec.rows
-    columns = max(len(row) for row in rows)
-    if columns > _MAX_COLUMNS:
-        raise ValueError(f"table has {columns} columns; the maximum is {_MAX_COLUMNS}")
     joined = "".join("".join(row) for row in rows)
     if not joined.strip():
         raise ValueError("table has no text")
@@ -42,11 +37,15 @@ def render_table(spec: TableSource, width: int, height: int) -> Image.Image:
     pad = max(1, round(spec.cell_padding * height))
     font_path = find_font(joined)
     widths = _column_widths(rows, font_path, size, pad)
-    # One shrink pass so a wide table fits the frame; cell text stays centred.
+    # One shrink pass so a wide or tall table fits the frame; cell text stays centred.
     available = width * 0.95
-    if sum(widths) > available:
-        size = max(4, round(size * available / sum(widths)))
-        pad = max(1, round(pad * available / sum(widths)))
+    width_factor = available / sum(widths) if sum(widths) > available else 1.0
+    height_needed = round(size * 1.5) * len(rows)
+    height_factor = height * 0.95 / height_needed if height_needed > height * 0.95 else 1.0
+    factor = min(width_factor, height_factor)
+    if factor < 1.0:
+        size = max(4, round(size * factor))
+        pad = max(1, round(pad * factor))
         widths = _column_widths(rows, font_path, size, pad)
     font = load_font(font_path, size)
     row_height = round(size * 1.5)

@@ -29,23 +29,27 @@ def test_render_table_shrinks_to_fit() -> None:
     assert img.size == (160, 90)
 
 
+def test_render_table_shrinks_tall_tables() -> None:
+    tall = TableSource(rows=[[f"row {index}", str(index)] for index in range(40)], size=0.2)
+    assert render_table(tall, 200, 100).size == (200, 100)
+
+
 def test_table_validates() -> None:
     with pytest.raises(ValidationError):
         TableSource(rows=[])
     with pytest.raises(ValidationError, match="non-empty"):
         TableSource(rows=[["a"], []])
-    with pytest.raises(ValidationError, match="too many cells"):
-        TableSource(rows=[["x"] * 50 for _ in range(41)])
+    with pytest.raises(ValidationError, match="at most 200"):
+        TableSource(rows=[["x" * 201]])
     with pytest.raises(ValidationError):
         TableSource(rows=[["a"]], size=0)
 
 
-def test_table_render_rejects_empty_text_and_too_many_columns() -> None:
+def test_table_render_rejects_empty_text() -> None:
     with pytest.raises(ValueError, match="no text"):
         render_table(TableSource(rows=[["  "]]), 100, 100)
-    many_columns = TableSource(rows=[["x"] * 21])
-    with pytest.raises(ValueError, match="maximum is 20"):
-        render_table(many_columns, 100, 100)
+    with pytest.raises(ValidationError, match="too many columns"):
+        TableSource(rows=[["x"] * 21])
 
 
 def test_table_layer_in_compositor() -> None:

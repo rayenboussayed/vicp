@@ -146,14 +146,10 @@ def test_sample_rejects_equal_range_directly() -> None:
         _sample("x", (1.0, 1.0), 10)
 
 
-@pytest.mark.parametrize("ticks", [0, 5])
-def test_render_plot_ticks_add_labels(ticks: int) -> None:
-    plain = np.asarray(render_plot(PlotSource(expression="x", ticks=0, width=0.5, height=0.5), 200, 100))
-    with_ticks = np.asarray(render_plot(PlotSource(expression="x", ticks=ticks, width=0.5, height=0.5), 200, 100))
-    if ticks:
-        assert int(with_ticks[..., 3].astype(int).sum()) > int(plain[..., 3].astype(int).sum())
-    else:
-        assert int(with_ticks[..., 3].astype(int).sum()) == int(plain[..., 3].astype(int).sum())
+def test_render_plot_ticks_add_labels() -> None:
+    plain = np.asarray(render_plot(PlotSource(expression="x", width=0.5, height=0.5), 200, 100))
+    with_ticks = np.asarray(render_plot(PlotSource(expression="x", ticks=5, width=0.5, height=0.5), 200, 100))
+    assert int(with_ticks[..., 3].astype(int).sum()) > int(plain[..., 3].astype(int).sum())
 
 
 def test_render_plot_ticks_bounds() -> None:

@@ -17,7 +17,7 @@ Line numbers are indicative; module paths are the stable reference.
 | Approval gates | `core/pipelines/` handlers + `delivery_promise.py` | cloned | MCP `approve_*` tools |
 | Provider selection/cost | `core/providers/` (selector, adapters, contracts, HTTP) | cloned | 7-dim scoring + `fal_submit_payload`, `elevenlabs_tts_payload` |
 | Host-clock pinning / community sharing | no local contract in a headless server | out of scope | Web/social service, not a render feature |
-| NLE interchange | `core/export_nle.py` (OTIO → FCP7 XML) | cloned | `timeline_to_otio`; Resolve imports FCP7 XML |
+| NLE interchange | `core/export_nle.py` (OTIO → FCP7 XML or OTIO JSON) | cloned | `timeline_to_otio`, `export_fcp7_xml`, `export_otio_json`; Resolve imports both |
 | OTIO `.drt` (binary Resolve) | no library/format support exists | out of scope | OTIO has no `.drt` adapter; FCP7 XML and OTIO JSON (`.otio`, lossless metadata) both cover Resolve import |
 
 ## OpenMontage (github.com/OpenMontageInc/OpenMontage)

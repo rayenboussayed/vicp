@@ -52,6 +52,12 @@ def test_token_color_fallback() -> None:
     assert colored == (255, 128, 0, 255)
 
 
+def test_render_code_shrinks_tall_blocks() -> None:
+    tall = "\n".join(f"line {index}" for index in range(100))
+    img = render_code(CodeSource(code=tall, size=0.2), 200, 100)
+    assert img.size == (200, 100)
+
+
 def test_code_source_validates() -> None:
     with pytest.raises(ValidationError):
         CodeSource(code="")

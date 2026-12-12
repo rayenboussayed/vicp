@@ -681,8 +681,8 @@ class Service:
     def nle_export(self, session_id: str, timeline: str, output: str = "timeline.xml") -> SessionAsset:
         """Export a stored timeline for an NLE, saved as a session asset.
 
-        ``output`` ending in ``.otio``/``.json`` writes OTIO JSON (lossless
-        metadata); anything else writes FCP7 XML (Premiere/DaVinci import).
+        ``output`` ending in ``.otio`` writes OTIO JSON (lossless metadata);
+        anything else writes FCP7 XML (Premiere/DaVinci import).
         Media references are asset names under the session uploads directory
         (relink them in the NLE); generator layers travel as metadata only.
         Needs the ``nle`` extra.
@@ -690,7 +690,7 @@ class Service:
         from .export_nle import export_fcp7_xml, export_otio_json  # lazy: optional extra
 
         tl = self.get_timeline(session_id, timeline)
-        as_otio = Path(output).suffix.lower() in (".otio", ".json")
+        as_otio = Path(output).suffix.lower() == ".otio"
         out_name = self.output_name(output, "otio" if as_otio else "xml")
         self.settings.work_dir.mkdir(parents=True, exist_ok=True)
         suffix = ".otio" if as_otio else ".xml"

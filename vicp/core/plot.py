@@ -163,8 +163,11 @@ def render_plot(spec: PlotSource, width: int, height: int) -> Image.Image:
 
     if spec.axes:
         axis_color = (255, 255, 255, 90)
-        draw.line((left, py(0), left + area_w, py(0)), fill=axis_color, width=1)
-        draw.line((px(0), top, px(0), top + area_h), fill=axis_color, width=1)
+        # Zero may lie outside the plotted range: pin the axis to the border.
+        axis_y = min(max(py(0), top), top + area_h)
+        axis_x = min(max(px(0), left), left + area_w)
+        draw.line((left, axis_y, left + area_w, axis_y), fill=axis_color, width=1)
+        draw.line((axis_x, top, axis_x, top + area_h), fill=axis_color, width=1)
         if spec.ticks:
             # Evenly spaced ticks with compact numeric labels on both axes.
             label_color = (255, 255, 255, 170)
@@ -174,14 +177,14 @@ def render_plot(spec: PlotSource, width: int, height: int) -> Image.Image:
             for index in range(spec.ticks + 1):
                 value = spec.x_range[0] + index * x_step
                 sx = px(value)
-                draw.line((sx, py(0) - 3, sx, py(0) + 3), fill=axis_color, width=1)
-                draw.text((sx, py(0) + 4), f"{value:.3g}", font=font, fill=label_color, anchor="ma")
+                draw.line((sx, axis_y - 3, sx, axis_y + 3), fill=axis_color, width=1)
+                draw.text((sx, axis_y + 4), f"{value:.3g}", font=font, fill=label_color, anchor="ma")
             y_step = (y_hi - y_lo) / spec.ticks
             for index in range(spec.ticks + 1):
                 value = y_lo + index * y_step
                 sy = py(value)
-                draw.line((px(0) - 3, sy, px(0) + 3, sy), fill=axis_color, width=1)
-                draw.text((px(0) + 5, sy), f"{value:.3g}", font=font, fill=label_color, anchor="lm")
+                draw.line((axis_x - 3, sy, axis_x + 3, sy), fill=axis_color, width=1)
+                draw.text((axis_x + 5, sy), f"{value:.3g}", font=font, fill=label_color, anchor="lm")
 
     color = rgba(spec.color)
     segment: list[tuple[float, float]] = []

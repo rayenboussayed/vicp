@@ -177,6 +177,36 @@ def _premul_filter(img: Image.Image, flt: ImageFilter.Filter) -> Image.Image:
     return img.convert("RGBa").filter(flt).convert("RGBA")
 
 
+def _brace_points(width: float, height: float) -> list[tuple[float, float]]:
+    """Polyline for a curly brace (Manim Brace).
+
+    Tips and the centre point sit on the baseline (``height``); the long arms
+    run at half height, joined by quarter-arc-ish quadratic curves.
+    """
+    radius = min(height, width / 8)
+    mid = height
+    points: list[tuple[float, float]] = []
+
+    def quad(p0: tuple[float, float], p1: tuple[float, float], p2: tuple[float, float]) -> None:
+        for step in range(13):
+            t = step / 12
+            points.append(
+                (
+                    (1 - t) ** 2 * p0[0] + 2 * (1 - t) * t * p1[0] + t * t * p2[0],
+                    (1 - t) ** 2 * p0[1] + 2 * (1 - t) * t * p1[1] + t * t * p2[1],
+                )
+            )
+
+    half = width / 2
+    quad((0, mid), (0, mid / 2), (radius, mid / 2))
+    points.append((half - radius, mid / 2))
+    quad((half - radius, mid / 2), (half, mid / 2), (half, mid))
+    quad((half, mid), (half, mid / 2), (half + radius, mid / 2))
+    points.append((width - radius, mid / 2))
+    quad((width - radius, mid / 2), (width, mid / 2), (width, mid))
+    return points
+
+
 def _reveal(img: Image.Image, frac: float, direction: str) -> Image.Image:
     w, h = img.size
     mask = Image.new("L", img.size, 0)
@@ -416,11 +446,10 @@ class Compositor:
         self.w, self.h = tl.width, tl.height
         self.layers = sorted(tl.layers, key=lambda layer: layer.z)
         self.fx = {layer.id: [EFFECTS.parse(e.name, e.params) for e in layer.effects] for layer in tl.layers}
-        # Frame-image memo: static sources render once per layer id. The
-        # typewriter branch below keys by (layer id, char count), so one image
-        # per frame of the run is pinned for the whole render — bounded by the
-        # typewriter length in practice, not by time; do not add time-varying
-        # keys here without an eviction policy.
+        # Frame-image memo: static sources render once per layer id. Time-varying
+        # sources (pixel effects, animated numbers, captions) go through the
+        # bounded LRU below instead; do not add time-varying keys here without
+        # an eviction policy.
         self._cache: dict[Any, Image.Image] = {}
         # Bounded LRU for time-varying images (pixel effects): one entry per
         # frame would otherwise pin the whole render in memory.
@@ -715,30 +744,13 @@ class Compositor:
                     width=lw,
                 )
             case "brace":
-                # A curly brace (Manim Brace): tips and centre point on the
-                # baseline, the long arms at half height, drawn as a polyline.
-                radius = min(h * ss, w * ss / 8)
-                mid = h * ss
-                points: list[tuple[float, float]] = []
-
-                def quad(p0: tuple[float, float], p1: tuple[float, float], p2: tuple[float, float]) -> None:
-                    for step in range(13):
-                        t = step / 12
-                        points.append(
-                            (
-                                (1 - t) ** 2 * p0[0] + 2 * (1 - t) * t * p1[0] + t * t * p2[0],
-                                (1 - t) ** 2 * p0[1] + 2 * (1 - t) * t * p1[1] + t * t * p2[1],
-                            )
-                        )
-
-                half = w * ss / 2
-                quad((0, mid), (0, mid / 2), (radius, mid / 2))
-                points.append((half - radius, mid / 2))
-                quad((half - radius, mid / 2), (half, mid / 2), (half, mid))
-                quad((half, mid), (half, mid / 2), (half + radius, mid / 2))
-                points.append((w * ss - radius, mid / 2))
-                quad((w * ss - radius, mid / 2), (w * ss, mid / 2), (w * ss, mid))
-                d.line(points, fill=fill, width=max(1, lw or round(0.03 * min(w, h) * ss)), joint="curve")
+                # A curly brace (Manim Brace) drawn as a polyline.
+                d.line(
+                    _brace_points(w * ss, h * ss),
+                    fill=outline or fill,  # a brace is a stroke: outline wins when set
+                    width=max(1, lw or round(0.03 * min(w, h) * ss)),
+                    joint="curve",
+                )
             case _:  # line
                 d.rectangle(box, fill=fill)
         return img.resize((w, h), Image.Resampling.LANCZOS)
@@ -1047,7 +1059,7 @@ class Compositor:
         if self.captions and self.tl.captions:
             active = self.captions.active(f / self.tl.fps)
             if active:
-                cap = self._cached(("caption", *active), lambda: self.caption_image(*active))
+                cap = self._cached_bounded(("caption", *active), lambda: self.caption_image(*active), maxsize=8)
                 canvas.alpha_composite(
                     cap, (round((self.w - cap.width) / 2), round(self.tl.captions.y * self.h - cap.height / 2))
                 )

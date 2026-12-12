@@ -330,8 +330,10 @@ class TableSource(Strict):
     def _shape(self) -> TableSource:
         if any(not row for row in self.rows):
             raise ValueError("table rows must be non-empty")
-        if sum(len(row) for row in self.rows) > 2000:
-            raise ValueError("table has too many cells (max 2000)")
+        if max(len(row) for row in self.rows) > 20:
+            raise ValueError("table has too many columns (max 20)")
+        if any(len(cell) > 200 for row in self.rows for cell in row):
+            raise ValueError("table cells must be at most 200 characters")
         return self
 
 

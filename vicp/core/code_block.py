@@ -4,16 +4,16 @@ Pygments lexes the code and a Pillow canvas draws it token by token with a
 monospace font, an optional line-number gutter and a rounded background. The
 renderer is deterministic and size-aware: the font shrinks (once) when the
 longest line would overflow the frame, so a block never gets silently clipped.
-
-Pygments is a small pure-Python dependency declared in ``pyproject.toml``; the
-import stays inside the render function so importing this module is cheap.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Protocol
 
 from PIL import Image, ImageDraw
+from pygments.lexers import TextLexer, get_lexer_by_name
+from pygments.styles import get_style_by_name
+from pygments.util import ClassNotFound
 
 from .media.colors import rgba
 from .media.text import find_font, load_font, text_width
@@ -21,22 +21,23 @@ from .schemas import CodeSource
 
 _MONOSPACE = "DejaVu Sans Mono"
 _STYLE_NAME = "monokai"
-_DEFAULT_COLOR = "#e6e6e6"
 
 
-def _token_lines(code: str, language: str) -> list[list[tuple[str, Any]]]:
+class _Style(Protocol):
+    """The slice of a Pygments style the renderer uses."""
+
+    def style_for_token(self, token: object) -> dict[str, object]: ...
+
+
+def _token_lines(code: str, language: str) -> list[list[tuple[str, object]]]:
     """Split the code into lines of (text, token_type) pairs via Pygments."""
-    from pygments.lexers import TextLexer, get_lexer_by_name
-    from pygments.util import ClassNotFound
-
     try:
         lexer = get_lexer_by_name(language, stripnl=False, ensurenl=False)
     except ClassNotFound:
         lexer = TextLexer(stripnl=False, ensurenl=False)
-    lines: list[list[tuple[str, Any]]] = [[]]
+    lines: list[list[tuple[str, object]]] = [[]]
     for token_type, value in lexer.get_tokens(code):
-        parts = value.split("\n")
-        for index, part in enumerate(parts):
+        for index, part in enumerate(value.split("\n")):
             if index:
                 lines.append([])
             if part:
@@ -47,38 +48,45 @@ def _token_lines(code: str, language: str) -> list[list[tuple[str, Any]]]:
     return lines or [[]]
 
 
-def _token_color(style: Any, token_type: Any, fallback: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
-    entry = style.style_for_token(token_type)
-    hex_color = entry.get("color")
-    if not hex_color:
-        return fallback
-    return (int(hex_color[0:2], 16), int(hex_color[2:4], 16), int(hex_color[4:6], 16), 255)
+def _token_color(style: _Style, token_type: object, fallback: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+    hex_color = style.style_for_token(token_type).get("color")
+    # Pygments colours are bare hex ("ff8000"); rgba() wants the CSS "#" form.
+    return rgba(f"#{hex_color}") if isinstance(hex_color, str) and hex_color else fallback
+
+
+def _line_texts(lines: list[list[tuple[str, object]]]) -> list[str]:
+    return ["".join(text for text, _token in line) for line in lines]
 
 
 def render_code(spec: CodeSource, width: int, height: int) -> Image.Image:
     """Render ``spec`` to an RGBA image of ``width`` x ``height``."""
-    from pygments.styles import get_style_by_name
-
     lines = _token_lines(spec.code, spec.language)
     style = get_style_by_name(_STYLE_NAME)
     base_color = rgba(spec.color)
     size = max(4, round(spec.size * height))
     pad = max(1, round(spec.padding * height))
     font_path = find_font(spec.code, _MONOSPACE)
+    texts = _line_texts(lines)
 
     def measure(candidate_size: int) -> tuple[int, float]:
         gutter = 0
         if spec.line_numbers:
             digits = len(str(len(lines)))
             gutter = round(digits * text_width("0", font_path, candidate_size) + pad)
-        widest = max((text_width(line_text, font_path, candidate_size) for line_text in _line_texts(lines)), default=0)
+        widest = max((text_width(line_text, font_path, candidate_size) for line_text in texts), default=0)
         return gutter, widest
 
-    # One shrink pass so the widest line plus the gutter fits inside the frame.
+    # One shrink pass so the widest line plus the gutter fits the width and
+    # every line fits the height (never silently clipped).
     gutter, widest = measure(size)
     available = width - 2 * pad
-    if gutter + widest > available and gutter + widest > 0:
-        size = max(4, round(size * available / (gutter + widest)))
+    width_factor = available / (gutter + widest) if gutter + widest > available and gutter + widest > 0 else 1.0
+    height_factor = (
+        (height - 2 * pad) / (size * 1.4 * len(lines)) if size * 1.4 * len(lines) > height - 2 * pad else 1.0
+    )
+    factor = min(width_factor, height_factor)
+    if factor < 1.0:
+        size = max(4, round(size * factor))
         gutter, widest = measure(size)
     font = load_font(font_path, size)
     line_height = round(size * 1.4)
@@ -110,7 +118,3 @@ def render_code(spec: CodeSource, width: int, height: int) -> Image.Image:
             x += text_width(text, font_path, size)
         y += line_height
     return img
-
-
-def _line_texts(lines: list[list[tuple[str, Any]]]) -> list[str]:
-    return ["".join(text for text, _token in line) for line in lines]

@@ -538,7 +538,7 @@ def build_server(svc: Service) -> MCPServer:
     async def nle_export(session_id: SessionId, timeline: str, output: str = "timeline.xml") -> SessionAsset:
         """Export a stored timeline for an NLE as a session asset.
 
-        FCP7 XML by default; OTIO JSON when ``output`` ends in .otio/.json.
+        FCP7 XML by default; OTIO JSON when ``output`` ends in .otio.
         Needs vicp[nle].
         """
         return await asyncio.to_thread(svc.nle_export, session_id, timeline, output)
