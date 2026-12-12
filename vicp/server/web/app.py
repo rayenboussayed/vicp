@@ -435,6 +435,10 @@ def create_app(svc: Service) -> FastAPI:
     async def shot_page(request: Request) -> HTMLResponse:
         return page(request, "shot.html")
 
+    @app.get("/ui/finish", response_class=HTMLResponse)
+    async def finish_page(request: Request) -> HTMLResponse:
+        return page(request, "finish.html")
+
     # -------------------------------------------------------------------------------- editors/backlot
     from .backlot import router as backlot_router
     from .canvas_editor import make_router as make_canvas_router

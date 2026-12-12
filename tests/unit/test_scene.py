@@ -1,0 +1,90 @@
+"""Manim-style scene sequencing: ordered plays, waits, sections and pose carry-over."""
+
+from __future__ import annotations
+
+import pytest
+
+from vicp.core.mobject import frame_at
+from vicp.core.scene import Scene
+from vicp.core.schemas import MobjectAnimation, TextSource
+
+
+def _scene() -> Scene:
+    return Scene(fps=30, width=320, height=180).add("title", TextSource(text="Hi"))
+
+
+def test_play_advances_cursor_sequentially() -> None:
+    scene = _scene().play(("title", MobjectAnimation(kind="fade_in"), 10))
+    scene.play(("title", MobjectAnimation(kind="fade_out"), 15))
+    timeline = scene.build()
+    assert timeline.duration_f == 25
+    first, second = timeline.layers
+    assert (first.start_f, first.end_f) == (0, 10)
+    assert (second.start_f, second.end_f) == (10, 25)
+    assert first.animation is not None and first.animation.end_f == 10
+
+
+def test_wait_persists_the_last_pose() -> None:
+    scene = _scene().play(("title", MobjectAnimation(kind="fade_in"), 10)).wait(5)
+    scene.play(("title", MobjectAnimation(kind="fade_out"), 10))
+    timeline = scene.build()
+    first = timeline.layers[0]
+    assert first.end_f == 15  # held through the wait...
+    assert timeline.layers[1].start_f == 15
+    # ...and after its animation window the pose is the final one.
+    assert first.animation is not None
+    assert frame_at(first.animation, 1.0).opacity == 1.0
+
+
+def test_pose_carries_between_plays() -> None:
+    scene = _scene().play(("title", MobjectAnimation(kind="shift", path=[(0.0, 0.0), (0.1, 0.0)]), 10))
+    scene.play(("title", MobjectAnimation(kind="fade_in"), 10))
+    timeline = scene.build()
+    assert timeline.layers[0].transform.x == pytest.approx(0.5)
+    assert timeline.layers[1].transform.x == pytest.approx(0.6)
+
+
+def test_parallel_play_and_run_time() -> None:
+    scene = _scene().add("sub", TextSource(text="sub"))
+    scene.play(
+        ("title", MobjectAnimation(kind="fade_in"), 10),
+        ("sub", MobjectAnimation(kind="write"), 20),
+        run_time=24,
+    )
+    timeline = scene.build()
+    assert timeline.duration_f == 24
+    # Both windows start together and persist to the end of the scene.
+    assert [(layer.start_f, layer.end_f) for layer in timeline.layers] == [(0, 24), (0, 24)]
+
+
+def test_sections_record_cursor() -> None:
+    scene = _scene()
+    scene.next_section("intro")
+    scene.play(("title", MobjectAnimation(kind="fade_in"), 10))
+    scene.next_section("outro")
+    assert scene.sections == [("intro", 0), ("outro", 10)]
+
+
+def test_validation_errors() -> None:
+    scene = _scene()
+    with pytest.raises(ValueError, match="at least one step"):
+        scene.play()
+    with pytest.raises(ValueError, match="unknown track"):
+        scene.play(("nope", MobjectAnimation(kind="fade_in"), 5))
+    with pytest.raises(ValueError, match="positive"):
+        scene.play(("title", MobjectAnimation(kind="fade_in"), 0))
+    with pytest.raises(ValueError, match="already added"):
+        scene.add("title", TextSource(text="again"))
+    with pytest.raises(ValueError, match="positive"):
+        scene.wait(0)
+    with pytest.raises(ValueError, match="empty"):
+        Scene().build()
+
+
+def test_one_step_per_track_and_run_time_cover() -> None:
+    scene = _scene()
+    animation = MobjectAnimation(kind="fade_in")
+    with pytest.raises(ValueError, match="one step per track"):
+        scene.play(("title", animation, 5), ("title", animation, 5))
+    with pytest.raises(ValueError, match="shorter than"):
+        scene.play(("title", animation, 10), run_time=5)

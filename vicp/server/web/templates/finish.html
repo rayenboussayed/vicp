@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}Finish editor{% endblock %}
+{% block body %}
+<section class="p-6 space-y-4">
+  <h1 class="text-2xl font-bold">Finish editor</h1>
+  <p class="text-sm opacity-70">Reframe, cut silence and mix audio on session assets. Outputs are saved back into the session.</p>
+
+  <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <div class="space-y-2">
+      <label class="label">Session id</label>
+      <input id="session" class="input input-bordered w-full" placeholder="session id" />
+
+      <div class="text-xs uppercase opacity-60 pt-2">Reframe</div>
+      <div class="flex gap-2">
+        <input id="reframe-asset" class="input input-bordered w-full" placeholder="asset (e.g. clip.mp4)" />
+        <input id="reframe-output" class="input input-bordered w-full" value="reframed.mp4" />
+      </div>
+      <div class="flex gap-2">
+        <input id="reframe-w" class="input input-bordered w-full" value="1080" placeholder="dst width" />
+        <input id="reframe-h" class="input input-bordered w-full" value="1920" placeholder="dst height" />
+        <button class="btn btn-sm" onclick="reframe()">Reframe</button>
+      </div>
+
+      <div class="text-xs uppercase opacity-60 pt-2">Silence cut</div>
+      <div class="flex gap-2">
+        <input id="silence-asset" class="input input-bordered w-full" placeholder="asset (e.g. clip.mp4)" />
+        <input id="silence-output" class="input input-bordered w-full" value="silence-cut.mp4" />
+        <button class="btn btn-sm" onclick="silenceCut()">Cut</button>
+      </div>
+
+      <div class="text-xs uppercase opacity-60 pt-2">Audio mix</div>
+      <div class="flex gap-2">
+        <input id="mix-video" class="input input-bordered w-full" placeholder="video asset" />
+        <input id="mix-output" class="input input-bordered w-full" value="mixed.mp4" />
+      </div>
+      <div class="flex gap-2">
+        <input id="mix-tracks" class="input input-bordered w-full" placeholder='tracks JSON, e.g. [{"asset":"music.wav","gain_db":-6}]' />
+        <button class="btn btn-sm" onclick="mixAudio()">Mix</button>
+      </div>
+    </div>
+
+    <div class="space-y-2">
+      <div class="text-xs uppercase opacity-60">Result</div>
+      <pre id="out" class="text-xs bg-base-200 p-2 rounded min-h-24 overflow-auto"></pre>
+    </div>
+  </div>
+</section>
+<script>
+const OUT = document.getElementById('out');
+function log(x) { OUT.textContent = typeof x === 'string' ? x : JSON.stringify(x, null, 2); }
+async function post(url, body) {
+  const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json','HX-Request':'true'}, body: JSON.stringify(body)});
+  return r.json();
+}
+function session() { return document.getElementById('session').value.trim(); }
+async function reframe() {
+  log(await post(`/api/finish/${session()}/reframe`, {
+    asset: document.getElementById('reframe-asset').value.trim(),
+    output: document.getElementById('reframe-output').value.trim(),
+    dst_width: parseInt(document.getElementById('reframe-w').value || '1080', 10),
+    dst_height: parseInt(document.getElementById('reframe-h').value || '1920', 10),
+  }));
+}
+async function silenceCut() {
+  log(await post(`/api/finish/${session()}/silence-cut`, {
+    asset: document.getElementById('silence-asset').value.trim(),
+    output: document.getElementById('silence-output').value.trim(),
+  }));
+}
+async function mixAudio() {
+  let tracks = [];
+  try { tracks = JSON.parse(document.getElementById('mix-tracks').value || '[]'); } catch (e) { log(`invalid tracks JSON: ${e.message}`); return; }
+  log(await post(`/api/finish/${session()}/audio-mix`, {
+    video: document.getElementById('mix-video').value.trim(),
+    output: document.getElementById('mix-output').value.trim(),
+    tracks,
+  }));
+}
+</script>
+{% endblock %}
