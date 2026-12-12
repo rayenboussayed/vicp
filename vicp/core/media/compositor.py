@@ -26,7 +26,7 @@ from numpy.typing import NDArray
 from PIL import Image, ImageDraw, ImageFilter
 
 from ..angle import render_angle
-from ..chart import render_chart
+from ..chart import interpolate_values, render_chart
 from ..code_block import render_code
 from ..config import skia_available
 from ..math_text import render_math
@@ -531,7 +531,7 @@ class Compositor:
             case SvgSource():
                 return self._svg_frame(layer, src)
             case ChartSource():
-                return self._cached(src.model_dump_json(), lambda: render_chart(src, self.w, self.h))
+                return self._chart_frame(layer, src, rel)
             case PlotSource():
                 return self._cached(src.model_dump_json(), lambda: render_plot(src, self.w, self.h))
             case CompoundSource():
@@ -551,6 +551,15 @@ class Compositor:
         return self._cached(
             ("number", label, src.size, src.color), lambda: render_text(spec, self.w, self.h, find_font(label))
         )
+
+    def _chart_frame(self, layer: Layer, src: ChartSource, rel: int) -> Image.Image:
+        """Static chart, or bar values interpolated across the layer (change_bar_values)."""
+        if not src.from_values:
+            return self._cached(src.model_dump_json(), lambda: render_chart(src, self.w, self.h))
+        progress = min(1.0, rel / max(1, layer.end_f - layer.start_f - 1))
+        spec = src.model_copy(update={"values": interpolate_values(src, progress), "from_values": []})
+        # Key the cache on the interpolated spec: many frames share a rounded value set.
+        return self._cached(spec.model_dump_json(), lambda: render_chart(spec, self.w, self.h))
 
     def _math_frame(self, src: MathSource) -> Image.Image:
         return self._cached(

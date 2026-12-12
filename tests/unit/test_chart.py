@@ -81,3 +81,17 @@ def test_render_pie_chart_validates() -> None:
     assert np.asarray(img)[..., 3].any()  # negative/zero slices are skipped
     # Fewer labels than values: unlabelled wedges still draw.
     assert np.asarray(render_chart(ChartSource(mode="pie", values=[1, 2], labels=["only"]), 100, 100))[..., 3].any()
+
+
+def test_interpolate_values() -> None:
+    from vicp.core.chart import interpolate_values
+
+    assert interpolate_values(ChartSource(values=[1, 2]), 0.5) == [1, 2]  # static without from_values
+    animated = ChartSource(values=[10, 20], from_values=[0, 10])
+    assert interpolate_values(animated, 0.0) == [0, 10]
+    assert interpolate_values(animated, 0.5) == [5, 15]
+    assert interpolate_values(animated, 1.0) == [10, 20]
+    assert interpolate_values(animated, -1.0) == [0, 10]  # clamped
+    assert interpolate_values(animated, 2.0) == [10, 20]
+    with pytest.raises(ValidationError, match="match values"):
+        ChartSource(values=[1, 2], from_values=[0])

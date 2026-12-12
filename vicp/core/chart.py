@@ -63,6 +63,18 @@ def _render_pie(spec: ChartSource, width: int, height: int) -> Image.Image:
     return img
 
 
+def interpolate_values(spec: ChartSource, progress: float) -> list[float]:
+    """Bar values at ``progress`` in [0, 1], from ``from_values`` to ``values``.
+
+    This is Manim's ``BarChart.change_bar_values``: with no ``from_values``
+    the chart is static and the target values are returned unchanged.
+    """
+    if not spec.from_values:
+        return list(spec.values)
+    t = min(1.0, max(0.0, progress))
+    return [start + (end - start) * t for start, end in zip(spec.from_values, spec.values, strict=True)]
+
+
 def render_chart(spec: ChartSource, width: int, height: int) -> Image.Image:
     """Render ``spec`` to an RGBA image of ``width`` x ``height``."""
     if spec.mode == "pie":

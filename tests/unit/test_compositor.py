@@ -552,6 +552,18 @@ def test_annulus_degenerate_radii_render() -> None:
         assert frame.shape == (180, 320, 3)
 
 
+def test_animated_bar_chart_grows() -> None:
+    layer = {
+        "id": "c",
+        "start_f": 0,
+        "end_f": 30,
+        "source": {"kind": "chart", "values": [10, 20], "from_values": [0, 5], "width": 0.5, "height": 0.4},
+    }
+    comp = Compositor(tl([layer]), no_assets)
+    first, last = comp.frame(0), comp.frame(29)
+    assert int(first.sum()) < int(last.sum())  # change_bar_values interpolates to the target
+
+
 def test_polyline_renders() -> None:
     # Open, closed, and a two-point "closed" path (nothing to close) cover every branch.
     for vertices, closed in (

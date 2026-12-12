@@ -345,6 +345,17 @@ class ChartSource(Strict):
     height: float = Field(0.6, gt=0, le=1, description="Chart area, fraction of frame height")
     size: float = Field(0.03, gt=0, le=0.2, description="Label font size, fraction of frame height")
     show_values: bool = False
+    from_values: list[float] = Field(
+        default_factory=list,
+        max_length=64,
+        description="Start values; bars interpolate to ``values`` over the layer (Manim change_bar_values)",
+    )
+
+    @model_validator(mode="after")
+    def _chart(self) -> ChartSource:
+        if self.from_values and len(self.from_values) != len(self.values):
+            raise ValueError("from_values must match values in length")
+        return self
 
 
 class CodeSource(Strict):
