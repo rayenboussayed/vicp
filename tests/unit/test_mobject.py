@@ -87,6 +87,23 @@ def test_frame_at_manim_extras() -> None:
     assert end.scale == pytest.approx(2.5) and end.opacity == pytest.approx(0.0)
 
 
+def test_frame_at_grow_from_point_and_fade_transform() -> None:
+    point = mobject.frame_at(MobjectAnimation(kind="grow_from_point", path=[(0.2, -0.1)]), 0.5)
+    assert point.scale == pytest.approx(0.5) and point.opacity == pytest.approx(1.0)
+    # Scaling around a point is a scale plus a compensating offset.
+    assert point.dx == pytest.approx(0.1) and point.dy == pytest.approx(-0.05)
+    centered = mobject.frame_at(MobjectAnimation(kind="grow_from_point"), 0.5)
+    assert centered.dx == pytest.approx(0.0) and centered.dy == pytest.approx(0.0)
+
+    anim = MobjectAnimation(kind="fade_transform", target_scale=2.0, target_rotation=90.0, target_opacity=0.5)
+    assert mobject.frame_at(anim, 0.0).opacity == pytest.approx(1.0)
+    mid = mobject.frame_at(anim, 0.5)
+    assert mid.opacity == pytest.approx(0.0)  # fully crossfaded at the midpoint
+    assert mid.scale == pytest.approx(1.5) and mid.rotation == pytest.approx(45.0)
+    end = mobject.frame_at(anim, 1.0)
+    assert end.opacity == pytest.approx(0.5) and end.scale == pytest.approx(2.0)
+
+
 def test_group_composes_children() -> None:
     group = MobjectAnimation(
         group=[MobjectAnimation(kind="fade_in", ease="linear"), MobjectAnimation(kind="indicate", ease="linear")]

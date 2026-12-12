@@ -504,6 +504,8 @@ MobjectKind = Literal[
     "draw_border_then_fill",
     "blink",
     "broadcast",
+    "grow_from_point",
+    "fade_transform",
 ]
 
 

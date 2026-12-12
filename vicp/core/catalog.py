@@ -63,6 +63,8 @@ MOBJECT_ANIMATIONS = {
     "draw_border_then_fill": "outline draws first, then the fill fades in (Manim DrawBorderThenFill)",
     "blink": "opacity blinks a few times and settles visible (Manim Blink)",
     "broadcast": "expand outward from the anchor while fading (Manim Broadcast)",
+    "grow_from_point": "grow from path[0] instead of the anchor (Manim GrowFromPoint)",
+    "fade_transform": "crossfade into the target pose, invisible mid-way (Manim FadeTransform)",
 }
 IDLES = {
     "float": "slow vertical float",

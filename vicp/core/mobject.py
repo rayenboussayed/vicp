@@ -39,6 +39,10 @@ The kinds mirror Manim's core animations:
   (``DrawBorderThenFill``).
 * ``blink`` - opacity blinks a few times and settles visible (``Blink``).
 * ``broadcast`` - expand outward from the anchor while fading (``Broadcast``).
+* ``grow_from_point`` - grow from ``path[0]`` instead of the anchor
+  (``GrowFromPoint``); scaling around a point is a scale plus a compensating offset.
+* ``fade_transform`` - crossfade into the target pose, invisible mid-way
+  (``FadeTransform``).
 
 Without the optional dependencies this module is pure stdlib + pydantic.
 """
@@ -214,6 +218,17 @@ def frame_at(anim: MobjectAnimation, u: float) -> MobjectFrame:
     if anim.kind == "broadcast":
         # Expand past the anchor while fading out, like a broadcast ring.
         return MobjectFrame(scale=1.0 + 1.5 * u, opacity=max(0.0, 1.0 - u))
+    if anim.kind == "grow_from_point":
+        # Scaling around an anchor a is s*x + a*(1-s): the scale plus a compensating offset.
+        ax, ay = anim.path[0] if anim.path else (0.0, 0.0)
+        return MobjectFrame(scale=u, opacity=min(1.0, 2 * u), dx=ax * (1.0 - u), dy=ay * (1.0 - u))
+    if anim.kind == "fade_transform":
+        # Fade out to the midpoint, then in again at the target pose (triangular opacity).
+        return MobjectFrame(
+            scale=1.0 + (anim.target_scale - 1.0) * u,
+            rotation=(anim.target_rotation or 0.0) * u,
+            opacity=abs(2 * u - 1) * (1.0 + (anim.target_opacity - 1.0) * u),
+        )
     if anim.kind == "transform":
         return MobjectFrame(
             scale=1.0 + (anim.target_scale - 1.0) * u,
