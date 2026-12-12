@@ -83,6 +83,7 @@ SOURCES = {
     "visualizer": "audio-reactive full-frame bars, spectrum or oscilloscope from an audio asset",
     "chart": "a bar chart with zero baseline, labels and value labels (Manim BarChart)",
     "code": "a syntax-highlighted code block with line numbers (Manim Code)",
+    "angle": "two rays from a vertex with an arc and a degree label (Manim Angle)",
     "number_line": "a horizontal number line with ticks, labels and dot markers (Manim NumberLine)",
     "table": "a grid of text cells with an optional header row or matrix brackets (Manim Table/Matrix)",
     "number": "an animated number from start to end with decimals, prefix and suffix (Manim DecimalNumber)",

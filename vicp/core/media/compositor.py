@@ -25,6 +25,7 @@ import numpy as np
 from numpy.typing import NDArray
 from PIL import Image, ImageDraw, ImageFilter
 
+from ..angle import render_angle
 from ..chart import render_chart
 from ..code_block import render_code
 from ..config import skia_available
@@ -34,6 +35,7 @@ from ..number_line import render_number_line
 from ..pixel_fx import render_effect
 from ..plot import render_plot
 from ..schemas import (
+    AngleSource,
     ChartSource,
     CodeSource,
     ColorSource,
@@ -522,6 +524,8 @@ class Compositor:
                 return self._cached(src.model_dump_json(), lambda: render_table(src, self.w, self.h))
             case CodeSource():
                 return self._cached(src.model_dump_json(), lambda: render_code(src, self.w, self.h))
+            case AngleSource():
+                return self._cached(src.model_dump_json(), lambda: render_angle(src, self.w, self.h))
             case ChartSource():
                 return self._cached(src.model_dump_json(), lambda: render_chart(src, self.w, self.h))
             case PlotSource():

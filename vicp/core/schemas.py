@@ -339,6 +339,19 @@ class CodeSource(Strict):
     padding: float = Field(0.02, ge=0, le=0.2, description="Padding, fraction of frame height")
 
 
+class AngleSource(Strict):
+    """An angle marker: two rays, an arc and an optional label (Manim Angle)."""
+
+    kind: Literal["angle"] = "angle"
+    degrees: float = Field(90.0, gt=0, lt=360)
+    radius: float = Field(0.12, gt=0, le=0.5, description="Arc radius, fraction of frame height")
+    color: Color = "#ffcc00"
+    label: str = Field("", max_length=32, description="Custom label; default is the degree value")
+    show_value: bool = True
+    size: float = Field(0.04, gt=0, le=0.2, description="Label font size, fraction of frame height")
+    line_width: int = Field(3, ge=1, le=20)
+
+
 class NumberLineSource(Strict):
     """A horizontal number line with ticks, labels and dot markers (Manim NumberLine)."""
 
@@ -449,6 +462,7 @@ Source = Annotated[
     | TableSource
     | ChartSource
     | CodeSource
+    | AngleSource
     | NumberLineSource
     | ShaderSource
     | ParticlesSource,
