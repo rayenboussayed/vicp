@@ -289,6 +289,19 @@ class NumberSource(Strict):
     color: Color = "#ffffff"
 
 
+class CodeSource(Strict):
+    """A syntax-highlighted code block (Manim Code)."""
+
+    kind: Literal["code"] = "code"
+    code: str = Field(min_length=1, max_length=20000)
+    language: str = Field("python", max_length=40)
+    size: float = Field(0.04, gt=0, le=0.3, description="Font size, fraction of frame height")
+    color: Color = "#e6e6e6"
+    background: Color | None = "#0d1117"
+    line_numbers: bool = True
+    padding: float = Field(0.02, ge=0, le=0.2, description="Padding, fraction of frame height")
+
+
 class TableSource(Strict):
     """A grid of text cells with an optional header row (Manim Table)."""
 
@@ -378,6 +391,7 @@ Source = Annotated[
     | NumberSource
     | PlotSource
     | TableSource
+    | CodeSource
     | ShaderSource
     | ParticlesSource,
     Field(discriminator="kind"),

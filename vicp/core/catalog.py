@@ -77,6 +77,7 @@ SOURCES = {
     "math": "a rendered math expression (LaTeX/mathtext subset) with colour and size",
     "pixel_fx": "a procedural pixel-art effect (fire, rain, snow, sparkles, explosion) full-frame",
     "visualizer": "audio-reactive full-frame bars, spectrum or oscilloscope from an audio asset",
+    "code": "a syntax-highlighted code block with line numbers (Manim Code)",
     "table": "a grid of text cells with an optional header row (Manim Table)",
     "number": "an animated number from start to end with decimals, prefix and suffix (Manim DecimalNumber)",
     "plot": "a plotted function curve with axes (Manim Axes.plot) from a safe math expression",

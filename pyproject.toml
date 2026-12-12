@@ -27,6 +27,7 @@ dependencies = [
     "pydantic-settings>=2.16.4,<2.17",
     "psutil>=7.2.2,<7.3",
     "fonttools>=4.69.1,<4.70",
+    "pygments>=2.21.0,<3",
     "pysbd>=0.3.4,<0.4",
     # fastapi 0.166 calls otel get_logger with keywords (0.165 called it
     # positionally, breaking on otel-api 1.46). Ceiling kept at <1.47 for now.
@@ -189,7 +190,7 @@ strict = true
 warn_unreachable = true
 plugins = ["pydantic.mypy"]
 [[tool.mypy.overrides]]
-module = ["skia", "skia.*", "pyo.*", "bpy.*", "bmesh.*", "mathutils.*", "TTS.*", "faster_whisper.*", "ctranslate2.*", "scipy.*", "fontTools.*", "psutil.*", "torch.*", "imageio_ffmpeg.*", "mcp.*", "starlette.*", "uvicorn.*", "opentimelineio.*", "otio_fcp_adapter", "otio_fcp_adapter.*", "pysbd.*"]
+module = ["skia", "skia.*", "pyo.*", "bpy.*", "bmesh.*", "mathutils.*", "TTS.*", "faster_whisper.*", "ctranslate2.*", "scipy.*", "fontTools.*", "psutil.*", "torch.*", "imageio_ffmpeg.*", "mcp.*", "starlette.*", "uvicorn.*", "opentimelineio.*", "otio_fcp_adapter", "otio_fcp_adapter.*", "pysbd.*", "pygments.*"]
 ignore_missing_imports = true
 
 # Tests use monkeypatching, fakes and dynamic attributes; keep them typed
