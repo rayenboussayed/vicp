@@ -140,6 +140,20 @@ def test_render_text_variants() -> None:
         text.render_text(TextSource(text="\U000f0000"), 640, 360, font)
 
 
+def test_render_text_emphasis() -> None:
+    font = text.find_font("hello world")
+    base = TextSource(text="hello world", size=0.15)
+    plain = np.asarray(text.render_text(base, 640, 360, font))
+    emphasized = np.asarray(
+        text.render_text(base.model_copy(update={"emphasis": ["world"], "emphasis_color": "#ff0000"}), 640, 360, font)
+    )
+    red = (emphasized[..., 0] > 200) & (emphasized[..., 1] < 60) & (emphasized[..., 2] < 60)
+    assert red.any()
+    assert not ((plain[..., 0] > 200) & (plain[..., 1] < 60) & (plain[..., 2] < 60)).any()
+    with pytest.raises(ValueError, match="right-to-left"):
+        text.render_text(base.model_copy(update={"emphasis": ["world"], "direction": "rtl"}), 640, 360, font)
+
+
 def test_text_wrap_keeps_long_words() -> None:
     font = text.load_font(text.find_font("x"), 20)
     assert text.wrap("supercalifragilistic tiny", font, 10, None) == ["supercalifragilistic", "tiny"]

@@ -237,6 +237,10 @@ class TextSource(Strict):
     typewriter_frames: int | None = Field(None, ge=1, description="Reveal characters over this many frames")
     underline: bool = Field(False, description="Draw a line under each text line (Manim Underline)")
     strike: bool = Field(False, description="Draw a line through each text line (Manim Cross)")
+    emphasis: list[str] = Field(
+        default_factory=list, max_length=64, description="Words drawn in emphasis_color (Manim t2c)"
+    )
+    emphasis_color: Color = "#ffcc00"
 
 
 class ShapeSource(Strict):
