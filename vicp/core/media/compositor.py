@@ -533,6 +533,10 @@ class Compositor:
         return Image.fromarray(reader.frame_at(local)).convert("RGBA")
 
     def _lottie_frame(self, src: LottieSource, t: float) -> Image.Image:
+        # fframes play_lottie(start): draw nothing before the start time; this
+        # also means no engine load is needed for those frames.
+        if t < src.start_s:
+            return Image.new("RGBA", (self.w, self.h), (0, 0, 0, 0))
         # One loaded thorvg animation per asset path, kept for the render like
         # _video_frame keeps its clip; the frame is (re)issued on every call so
         # the result stays a pure function of the timeline frame.
@@ -540,7 +544,9 @@ class Compositor:
         entry = self._lotties.get(str(path))
         if entry is None:
             entry = self._lotties[str(path)] = self._lottie_entry(path)
-        idx = _lottie_frame_index(entry.total_frame, entry.duration_s, t, src.speed, src.loop, float(self.tl.fps))
+        idx = _lottie_frame_index(
+            entry.total_frame, entry.duration_s, t - src.start_s, src.speed, src.loop, float(self.tl.fps)
+        )
         set_frame = getattr(entry.animation, "set_frame", None) or getattr(entry.animation, "frame", None)
         if set_frame is not None:
             set_frame(idx)

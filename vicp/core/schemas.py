@@ -186,6 +186,7 @@ class LottieSource(Strict):
     asset: AssetRef
     speed: float = Field(1.0, gt=0, le=16)
     loop: bool = False
+    start_s: float = Field(0.0, ge=0, description="Nothing is drawn before this time (fframes play_lottie start)")
 
 
 class CompoundSource(Strict):

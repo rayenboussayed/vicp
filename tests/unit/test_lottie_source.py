@@ -101,7 +101,24 @@ def _compositor(tmp_path: Path, payload: dict[str, Any]) -> Compositor:
 
 def test_lottie_source_defaults() -> None:
     src = LottieSource.model_validate({"asset": "anim"})
-    assert src.kind == "lottie" and src.speed == 1.0 and src.loop is False
+    assert src.kind == "lottie" and src.speed == 1.0 and src.loop is False and src.start_s == 0.0
+
+
+def test_lottie_start_delays_drawing(tmp_path: Path) -> None:
+    # start_s gates drawing: before it the frame is transparent and no engine
+    # is touched, so this works with or without thorvg installed.
+    payload = _minimal_lottie()
+    asset = tmp_path / "anim.json"
+    asset.write_text(json.dumps(payload), encoding="utf-8")
+    tl = _timeline().model_copy(
+        update={
+            "layers": [_timeline().layers[0].model_copy(update={"source": LottieSource(asset="anim", start_s=1.0)})]
+        }
+    )
+    comp = Compositor(tl, lambda ref: asset)
+    early = comp.source(tl.layers[0], 0)  # t = 0 < 1.0
+    assert early.getbbox() is None
+    comp.close()
 
 
 @pytest.mark.parametrize("speed", [0.0, -1.0, 16.5, 17.0])
