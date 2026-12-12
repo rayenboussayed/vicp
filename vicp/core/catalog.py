@@ -83,7 +83,7 @@ SOURCES = {
     "visualizer": "audio-reactive full-frame bars, spectrum or oscilloscope from an audio asset",
     "chart": "a bar chart with zero baseline, labels and value labels (Manim BarChart)",
     "code": "a syntax-highlighted code block with line numbers (Manim Code)",
-    "table": "a grid of text cells with an optional header row (Manim Table)",
+    "table": "a grid of text cells with an optional header row or matrix brackets (Manim Table/Matrix)",
     "number": "an animated number from start to end with decimals, prefix and suffix (Manim DecimalNumber)",
     "plot": "a plotted function curve with axes (Manim Axes.plot) from a safe math expression",
     "shader": "a generative SkSL shader (Skia backend) with uniforms and time; flat colour fallback",

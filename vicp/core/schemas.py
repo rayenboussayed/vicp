@@ -323,6 +323,7 @@ class TableSource(Strict):
     kind: Literal["table"] = "table"
     rows: list[list[str]] = Field(min_length=1, max_length=50)
     header: bool = True
+    matrix: bool = Field(False, description="Draw square brackets around the grid (Manim Matrix)")
     size: float = Field(0.05, gt=0, le=0.5, description="Cell font size, fraction of frame height")
     color: Color = "#ffffff"
     header_color: Color = "#7aa2ff"

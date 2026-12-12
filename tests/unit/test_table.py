@@ -68,3 +68,11 @@ def test_table_layer_in_compositor() -> None:
     )
     frame = Compositor(timeline, lambda _r: None).frame(3)
     assert frame.shape == (90, 160, 3) and frame.any()
+
+
+def test_matrix_brackets_add_ink() -> None:
+    plain = np.asarray(render_table(TableSource(rows=[["1", "2"], ["3", "4"]], header=False), 200, 100))
+    bracketed = np.asarray(
+        render_table(TableSource(rows=[["1", "2"], ["3", "4"]], header=False, matrix=True), 200, 100)
+    )
+    assert int(bracketed[..., 3].astype(int).sum()) > int(plain[..., 3].astype(int).sum())

@@ -80,4 +80,13 @@ def render_table(spec: TableSource, width: int, height: int) -> Image.Image:
             x0 += cell_width
         draw.line((left, y0, left + total_w, y0), fill=grid, width=1)
     draw.line((left, top + total_h, left + total_w, top + total_h), fill=grid, width=1)
+    if spec.matrix:
+        # Matrix brackets: a vertical rule with short serifs on each side.
+        bracket = rgba(spec.color)
+        arm = max(2.0, row_height * 0.2)
+        stroke = max(2, round(size * 0.08))
+        for x_edge, inward in ((left, 1), (left + total_w, -1)):
+            draw.line((x_edge, top, x_edge, top + total_h), fill=bracket, width=stroke)
+            draw.line((x_edge, top, x_edge + inward * arm, top), fill=bracket, width=stroke)
+            draw.line((x_edge, top + total_h, x_edge + inward * arm, top + total_h), fill=bracket, width=stroke)
     return img
