@@ -193,6 +193,29 @@ def shape_paths(spec: ShapeSource, width: float, height: float) -> list[list[Poi
             angle = math.pi * index / rings
             paths.append([(pcx, pcy), (pcx + pcx * math.cos(angle), pcy + pcy * math.sin(angle))])
         return paths
+    if shape == "elbow":
+        # Right-angle connector (Manim Elbow): down the left edge, then across.
+        return [[(0, 0), (0, height - 1), (width - 1, height - 1)]]
+    if shape == "polygram":
+        # Connect every ``step``-th vertex; a non-coprime step yields several loops.
+        n = spec.points
+        vertices = [
+            (cx + radius * math.sin(2 * math.pi * index / n), cy - radius * math.cos(2 * math.pi * index / n))
+            for index in range(n)
+        ]
+        loops: list[list[Point]] = []
+        seen: set[int] = set()
+        for start in range(n):
+            if start in seen:
+                continue
+            loop: list[Point] = []
+            index = start
+            while index not in seen:
+                seen.add(index)
+                loop.append(vertices[index])
+                index = (index + spec.step) % n
+            loops.append([*loop, loop[0]])
+        return loops
     # cross
     return [[(0, 0), (width - 1, height - 1)], [(width - 1, 0), (0, height - 1)]]
 

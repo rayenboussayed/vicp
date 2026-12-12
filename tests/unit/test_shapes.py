@@ -27,6 +27,8 @@ SHAPES = [
     "annulus",
     "sector",
     "polar_grid",
+    "elbow",
+    "polygram",
 ]
 
 
@@ -56,6 +58,12 @@ def test_new_shape_geometry() -> None:
     assert sector[0][0] == (50.0, 30.0) and sector[0][-1] == (50.0, 30.0)  # closes back to the center
     assert sector[0][1] == pytest.approx((100.0, 30.0))  # Manim starts at 3 o'clock...
     assert sector[0][-2] == pytest.approx((50.0, 0.0))  # ...and turns counter-clockwise (up on screen)
+    elbow = shape_paths(ShapeSource(shape="elbow"), 100.0, 60.0)
+    assert elbow == [[(0.0, 0.0), (0.0, 59.0), (99.0, 59.0)]]  # right-angle connector
+    star = shape_paths(ShapeSource(shape="polygram", points=5, step=2), 100.0, 100.0)
+    assert len(star) == 1 and len(star[0]) == 6  # one closed 5-point loop (a pentagram)
+    double = shape_paths(ShapeSource(shape="polygram", points=6, step=2), 100.0, 100.0)
+    assert len(double) == 2 and all(len(loop) == 4 for loop in double)  # two triangles
     polar = shape_paths(ShapeSource(shape="polar_grid", points=4), 100.0, 60.0)
     assert len(polar) == 4 + 8  # four rings plus two spokes per ring
     assert polar[3][0] == pytest.approx((99.0, 29.5))  # outermost ring stays inside the pixel bounds

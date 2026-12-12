@@ -816,6 +816,18 @@ class Compositor:
                         fill=color,
                         width=stroke,
                     )
+            case "elbow":
+                # Manim Elbow: a right-angle connector.
+                d.line(
+                    ((0, 0), (0, h * ss - 1), (w * ss - 1, h * ss - 1)),
+                    fill=fill,
+                    width=max(1, lw or 1),
+                    joint="curve",
+                )
+            case "polygram":
+                # Manim RegularPolygram: connect every ``step``-th vertex.
+                for loop in shape_paths(spec, w * ss, h * ss):
+                    d.line(loop, fill=fill, width=max(1, lw or 1), joint="curve")
             case _:  # line
                 d.rectangle(box, fill=fill)
         return img.resize((w, h), Image.Resampling.LANCZOS)

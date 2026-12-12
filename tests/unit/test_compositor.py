@@ -141,6 +141,8 @@ def test_all_sources_motions_effects_and_blends_render(media: dict[str, Path]) -
         "annulus",
         "sector",
         "polar_grid",
+        "elbow",
+        "polygram",
     ]
     layers = [
         {"id": "bg", "start_f": 0, "end_f": 30, "source": {"kind": "gradient", "colors": ["#112233", "#ffaa00"]}},
@@ -517,6 +519,8 @@ def test_camera_validates() -> None:
         "annulus",
         "sector",
         "polar_grid",
+        "elbow",
+        "polygram",
     ],
 )
 def test_every_shape_supports_dashed_strokes(shape: str) -> None:

@@ -263,6 +263,8 @@ class ShapeSource(Strict):
         "annulus",
         "sector",
         "polar_grid",
+        "elbow",
+        "polygram",
     ]
     width: float = Field(0.2, gt=0, le=4, description="Fraction of frame width")
     height: float = Field(0.2, gt=0, le=4, description="Fraction of frame height")
@@ -277,6 +279,7 @@ class ShapeSource(Strict):
     )
     points: int = Field(5, ge=3, le=24, description="Star points, polygon sides, grid cells or polar rings")
     angle: float = Field(90.0, gt=0, le=360, description="Sweep of a 'sector', in degrees")
+    step: int = Field(1, ge=1, le=12, description="Polygram density: connect every step-th vertex")
 
 
 class MathSource(Strict):
