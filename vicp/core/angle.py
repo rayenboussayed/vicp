@@ -37,9 +37,17 @@ def render_angle(spec: AngleSource, width: int, height: int) -> Image.Image:
             fill=color,
             width=spec.line_width,
         )
-    arc_box = (vertex[0] - radius, vertex[1] - radius, vertex[0] + radius, vertex[1] + radius)
-    # Pillow angles run clockwise from 3 o'clock, matching screen coordinates.
-    draw.arc(arc_box, start=-math.degrees(end), end=-math.degrees(start), fill=color, width=spec.line_width)
+    if spec.marker == "square":
+        # Manim RightAngle: a square at the vertex instead of an arc (a rhombus for other
+        # angles), built from the two ray points so it follows the arms exactly.
+        first = (vertex[0] + radius * math.cos(start), vertex[1] - radius * math.sin(start))
+        second = (vertex[0] + radius * math.cos(end), vertex[1] - radius * math.sin(end))
+        corner = (first[0] + second[0] - vertex[0], first[1] + second[1] - vertex[1])
+        draw.line((first, corner, second), fill=color, width=spec.line_width)
+    else:
+        arc_box = (vertex[0] - radius, vertex[1] - radius, vertex[0] + radius, vertex[1] + radius)
+        # Pillow angles run clockwise from 3 o'clock, matching screen coordinates.
+        draw.arc(arc_box, start=-math.degrees(end), end=-math.degrees(start), fill=color, width=spec.line_width)
 
     label = spec.label or (f"{spec.degrees:g}°" if spec.show_value else "")
     if label:

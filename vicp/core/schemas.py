@@ -391,6 +391,7 @@ class AngleSource(Strict):
     show_value: bool = True
     size: float = Field(0.04, gt=0, le=0.2, description="Label font size, fraction of frame height")
     line_width: int = Field(3, ge=1, le=20)
+    marker: Literal["arc", "square"] = Field("arc", description="Arc marker or square marker (Manim RightAngle)")
 
 
 class NumberLineSource(Strict):

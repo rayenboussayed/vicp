@@ -33,6 +33,13 @@ def test_render_angle_wide_ranges(degrees: float) -> None:
     assert _ink(render_angle(AngleSource(degrees=degrees), 200, 200)) > 0
 
 
+def test_right_angle_marker() -> None:
+    arc = render_angle(AngleSource(degrees=90), 320, 180)
+    square = render_angle(AngleSource(degrees=90, marker="square"), 320, 180)
+    assert _ink(square) > 0
+    assert np.asarray(square).tobytes() != np.asarray(arc).tobytes()  # a square, not an arc
+
+
 def test_angle_source_validates() -> None:
     with pytest.raises(ValidationError):
         AngleSource(degrees=0)
