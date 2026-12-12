@@ -764,6 +764,20 @@ class Compositor:
                     for index in range(spec.points)
                 ]
                 d.polygon(pts, fill=fill, outline=outline, width=lw)
+            case "grid":
+                # Coordinate-plane grid (Manim NumberPlane), ``points`` cells per axis.
+                cells = max(1, spec.points)
+                stroke = max(1, lw or 1)
+                for index in range(cells + 1):
+                    gx = index * (w * ss - 1) / cells
+                    gy = index * (h * ss - 1) / cells
+                    d.line(((gx, 0), (gx, h * ss - 1)), fill=fill, width=stroke)
+                    d.line(((0, gy), (w * ss - 1, gy)), fill=fill, width=stroke)
+            case "cross":
+                # Manim Cross: a diagonal X filling the box.
+                stroke = max(1, lw or round(0.08 * min(w, h) * ss))
+                d.line(((0, 0), (w * ss - 1, h * ss - 1)), fill=fill, width=stroke)
+                d.line(((w * ss - 1, 0), (0, h * ss - 1)), fill=fill, width=stroke)
             case "brace":
                 # A curly brace (Manim Brace) drawn as a polyline.
                 d.line(

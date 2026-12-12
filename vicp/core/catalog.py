@@ -77,7 +77,7 @@ SOURCES = {
     "color": "full-frame solid colour",
     "gradient": "full-frame multi-stop gradient, optionally turning",
     "text": "styled text: outline, glow, pill, wrapping, typewriter reveal, Arabic/Hebrew shaping",
-    "shape": "rect, rounded, circle, ellipse, triangle, star, arrow, line, ring, brace, arc, polygon",
+    "shape": "rect, rounded, circle, ellipse, triangle, star, arrow, line, ring, brace, arc, polygon, grid, cross",
     "math": "a rendered math expression (LaTeX/mathtext subset) with colour and size",
     "pixel_fx": "a procedural pixel-art effect (fire, rain, snow, sparkles, explosion) full-frame",
     "visualizer": "audio-reactive full-frame bars, spectrum or oscilloscope from an audio asset",

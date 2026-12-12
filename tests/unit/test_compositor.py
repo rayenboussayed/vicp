@@ -136,6 +136,8 @@ def test_all_sources_motions_effects_and_blends_render(media: dict[str, Path]) -
         "brace",
         "arc",
         "polygon",
+        "grid",
+        "cross",
     ]
     layers = [
         {"id": "bg", "start_f": 0, "end_f": 30, "source": {"kind": "gradient", "colors": ["#112233", "#ffaa00"]}},
