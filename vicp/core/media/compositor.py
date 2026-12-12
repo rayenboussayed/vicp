@@ -1037,7 +1037,9 @@ class Compositor:
             s = apply_idle(idle.type, rel / self.tl.fps * idle.speed, idle.amount, idle.seed, f, energy, s, self.h)
         # Manim-style mobject animation composes on top of keyframes/motions.
         if layer.animation is not None:
-            mob = frame_for(layer.animation, rel_loop, dur)
+            # With loop_f the animation repeats every loop, so it must complete within
+            # the loop span rather than being cut short by the full layer duration.
+            mob = frame_for(layer.animation, rel_loop, layer.loop_f or dur)
             s = s._replace(
                 x=s.x + mob.dx * self.w,
                 y=s.y + mob.dy * self.h,

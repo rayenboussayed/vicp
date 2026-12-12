@@ -144,7 +144,7 @@ def frame_at(anim: MobjectAnimation, u: float) -> MobjectFrame:
             # Succession: past children stay at their final pose, the active child
             # interpolates, future children are untouched (Manim's semantics).
             frames = [
-                frame_at(child, min(1.0, u * count - index))
+                frame_at(child, ease(child.ease, min(1.0, u * count - index)))
                 for index, child in enumerate(anim.group)
                 if u * count - index >= 0
             ]

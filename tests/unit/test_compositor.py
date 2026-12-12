@@ -67,6 +67,10 @@ def test_loop_f_repeats_keyframes_and_animation() -> None:
     assert first.x == pytest.approx(repeat.x)
     assert first.opacity == pytest.approx(repeat.opacity)
     assert c.state(t.layers[0], 0).opacity == pytest.approx(0.0)
+    # The animation completes inside the loop span (last loop frame is fully opaque)...
+    assert c.state(t.layers[0], 9).opacity == pytest.approx(1.0)
+    # ...and restarts with the loop.
+    assert c.state(t.layers[0], 10).opacity == pytest.approx(0.0)
     # Without loop_f the track keeps advancing.
     plain = tl([square(keyframes=[{"f": 9, "x": 0.75, "ease": "linear"}])], duration_f=30)
     assert Compositor(plain, no_assets).state(plain.layers[0], 14).x == pytest.approx(0.75 * plain.width)

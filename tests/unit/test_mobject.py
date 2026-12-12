@@ -168,6 +168,15 @@ def test_group_succession_runs_children_in_order() -> None:
     assert mobject.frame_at(group, 0.5).opacity == pytest.approx(1.0)  # seam: child0 exactly done
 
 
+def test_succession_honours_child_ease() -> None:
+    group = MobjectAnimation(
+        group=[MobjectAnimation(kind="fade_in", ease="inQuad"), MobjectAnimation(kind="fade_in", ease="inQuad")],
+        group_mode="succession",
+    )
+    # First child is half-way through its window; inQuad(0.5) is 0.25, not 0.5.
+    assert mobject.frame_at(group, 0.25).opacity == pytest.approx(0.25)
+
+
 def test_group_rejects_nesting() -> None:
     child = MobjectAnimation(group=[MobjectAnimation(kind="fade_in")])
     with pytest.raises(ValueError, match="must not be groups"):
