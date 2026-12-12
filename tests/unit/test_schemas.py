@@ -64,3 +64,20 @@ def test_catalog_sections_and_checks() -> None:
     with pytest.raises(ValueError, match="unknown audio effect"):
         catalog.check_timeline(bad)
     assert catalog.asset_refs(tl) == {"a.wav"} and catalog.font_refs(tl) == set()
+
+
+def test_content_end_f_covers_layers_and_audio() -> None:
+    from vicp.core.schemas import AudioTrack, Layer, TextSource
+
+    tl = Timeline(
+        fps=30,
+        width=320,
+        height=180,
+        duration_f=10,
+        layers=[Layer(id="a", start_f=0, end_f=40, source=TextSource(text="x"))],
+        audio=[AudioTrack(asset="a.wav", start_f=50, duration_s=1.0)],
+    )
+    assert tl.content_end_f == 80  # audio: 50 + 30 frames
+    assert Timeline(duration_f=5).content_end_f == 1  # no content: the floor, not the declared duration
+    open_ended = Timeline(duration_f=5, audio=[AudioTrack(asset="a.wav", start_f=12)])
+    assert open_ended.content_end_f == 12  # unknown length contributes its start

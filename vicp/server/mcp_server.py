@@ -271,6 +271,16 @@ def build_server(svc: Service) -> MCPServer:
         return await asyncio.to_thread(svc.shot_sequence_apply, session_id, name, recipe_ids, total_frames)
 
     @tool
+    async def media_probe(path: str, fps: int = 30) -> dict[str, Any]:
+        """Duration of a media file in seconds and frames (fframes Duration::FromAudio/FromVideo)."""
+        return await asyncio.to_thread(svc.media_probe, path, fps)
+
+    @tool
+    async def timeline_fit(session_id: SessionId, name: str) -> dict[str, Any]:
+        """Extend a stored timeline to cover its last layer and audio end (fframes Duration::Auto)."""
+        return await asyncio.to_thread(svc.timeline_fit, session_id, name)
+
+    @tool
     async def blender_bridge_probe(host: str = "127.0.0.1", port: int = 9876) -> dict[str, Any]:
         """Probe a live Blender MCP bridge socket (local by default)."""
         return await asyncio.to_thread(svc.blender_bridge_probe, host, port)

@@ -11,6 +11,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -535,6 +536,34 @@ class Service:
         timeline = shot_compose.compose_shot(recipe)
         saved = self.save_timeline(session_id, name, timeline)
         return {"recipe": recipe.id, "layers": len(timeline.layers), "end_f": timeline.duration_f, **saved}
+
+    def media_probe(self, path: str, fps: int = 30) -> dict[str, Any]:
+        """Duration of a media file in seconds and frames (fframes Duration::FromAudio/FromVideo)."""
+        source = Path(path)
+        if not source.is_file():
+            raise NotFoundError(f"file not found: {path}")
+        info = ffmpeg.probe(self.settings.ffprobe, source)
+        duration = float((info.get("format") or {}).get("duration", 0) or 0)
+        if duration <= 0:
+            raise ValueError(f"could not determine the duration of {path!r}")
+        return {
+            "path": str(source),
+            "duration_s": round(duration, 6),
+            "fps": fps,
+            "duration_f": max(1, math.ceil(duration * fps)),
+        }
+
+    def timeline_fit(self, session_id: str, name: str) -> dict[str, Any]:
+        """Extend a stored timeline to cover its last layer and audio end (fframes Duration::Auto).
+
+        Only grows: a timeline that is already long enough is left unchanged.
+        Audio without ``duration_s`` has unknown length and contributes only
+        its start frame.
+        """
+        tl = self.get_timeline(session_id, name)
+        fitted = max(tl.duration_f, tl.content_end_f)
+        saved = self.save_timeline(session_id, name, tl.model_copy(update={"duration_f": fitted}))
+        return {"duration_f": fitted, "old_duration_f": tl.duration_f, **saved}
 
     def shot_sequence_apply(
         self, session_id: str, name: str, recipe_ids: list[str] | None = None, total_frames: int = 900

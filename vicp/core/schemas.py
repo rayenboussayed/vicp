@@ -613,3 +613,20 @@ class Timeline(Strict):
     @property
     def duration_s(self) -> float:
         return self.duration_f / self.fps
+
+    @property
+    def content_end_f(self) -> int:
+        """Last frame covered by a layer or audio track (fframes ``Duration::Auto``).
+
+        Audio without ``duration_s`` has unknown length and contributes only
+        its start frame.
+        """
+        layer_end = max((layer.end_f for layer in self.layers), default=0)
+        audio_end = max(
+            (
+                track.start_f + (round(track.duration_s * self.fps) if track.duration_s is not None else 0)
+                for track in self.audio
+            ),
+            default=0,
+        )
+        return max(layer_end, audio_end, 1)
