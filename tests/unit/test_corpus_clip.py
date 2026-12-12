@@ -39,6 +39,15 @@ class FakeEmbedder:
         return self.embed_text(data.decode("utf-8", errors="ignore"))
 
 
+class CountingEmbedder(FakeEmbedder):
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def embed_text(self, text: str) -> list[float]:
+        self.calls += 1
+        return super().embed_text(text)
+
+
 class FailingImageEmbedder(FakeEmbedder):
     def embed_image(self, image: bytes | Path) -> list[float]:
         raise RuntimeError("not an image")
@@ -154,6 +163,49 @@ def test_build_text_embedding_uses_title_tags_then_url() -> None:
     CorpusIndex(embedder=fake).build([titled, untitled])
     assert titled.embedding == normalize(fake.embed_text("titleword tagword"))
     assert untitled.embedding == normalize(fake.embed_text("river"))
+
+
+def test_build_reuses_embeddings_for_unchanged_clips() -> None:
+    embedder = CountingEmbedder()
+    clips = [
+        CorpusClip(source="pexels", url="rain", tags=["rain"]),
+        CorpusClip(source="pexels", url="beach", tags=["beach"]),
+    ]
+    idx = CorpusIndex(embedder=embedder)
+    idx.build(clips)
+    assert embedder.calls == 2
+    first = [clip.embedding for clip in clips]
+    # Same content: no embedder call, vectors are reused.
+    idx.build(clips)
+    assert embedder.calls == 2
+    assert [clip.embedding for clip in clips] == first
+    # Changed tags invalidate only that clip.
+    clips[0].tags = ["rain", "storm"]
+    idx.build(clips)
+    assert embedder.calls == 3
+    assert clips[0].embedding != first[0]
+
+
+def test_build_reembeds_when_a_local_file_changes(tmp_path: Path) -> None:
+    frame = tmp_path / "frame.jpg"
+    frame.write_bytes(b"rain")
+    embedder = CountingEmbedder()
+    clip = CorpusClip(source="local", url=str(frame), tags=["ignored"])
+    idx = CorpusIndex(embedder=embedder)
+    idx.build([clip])
+    assert embedder.calls == 1
+    idx.build([clip])
+    assert embedder.calls == 1  # same file identity
+    frame.write_bytes(b"rain city")  # size changes
+    idx.build([clip])
+    assert embedder.calls == 2
+
+
+def test_embedding_key_round_trips() -> None:
+    clip = CorpusClip(source="pexels", url="rain", tags=["rain"], embedding=[0.6, 0.8], embedding_key="text:rain")
+    restored = CorpusClip.from_dict(clip.to_dict())
+    assert restored.embedding_key == "text:rain" and restored.embedding == [0.6, 0.8]
+    assert CorpusClip.from_dict({"source": "x", "url": "y"}).embedding_key is None  # old JSON
 
 
 def test_search_ranks_rain_city_first() -> None:

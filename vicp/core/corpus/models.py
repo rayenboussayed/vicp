@@ -32,6 +32,7 @@ class CorpusClip:
     embedding: list[float] | None = None
     # Last so existing positional construction keeps working.
     title: str = ""
+    embedding_key: str | None = None  # content identity the embedding was computed from
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -41,6 +42,7 @@ class CorpusClip:
             "tags": list(self.tags),
             "embedding": list(self.embedding) if self.embedding is not None else None,
             "title": self.title,
+            "embedding_key": self.embedding_key,
         }
 
     @classmethod
@@ -62,6 +64,7 @@ class CorpusClip:
                 else None
             ),
             title=_text_field(data, "title"),
+            embedding_key=_text_field(data, "embedding_key") or None,
         )
 
 

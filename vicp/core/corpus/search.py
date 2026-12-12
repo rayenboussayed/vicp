@@ -137,6 +137,19 @@ def _embed_clip_text(clip: CorpusClip, embedder: Embedder) -> list[float] | None
         return None
 
 
+def _embedding_key(clip: CorpusClip) -> str:
+    """Identity of the content an embedding is computed from.
+
+    A local file is keyed by path/size/mtime (replacing it re-embeds); a
+    metadata-only clip is keyed by the exact text the embedder sees.
+    """
+    path = Path(clip.url)
+    if path.is_file():
+        stat = path.stat()
+        return f"file:{path.resolve()}:{stat.st_size}:{stat.st_mtime_ns}"
+    return f"text:{_clip_text(clip)}"
+
+
 def _embed_clip(clip: CorpusClip, embedder: Embedder) -> list[float] | None:
     # A local file wins over metadata, but a non-image file there (e.g. video)
     # falls back to the title+tags text instead of losing the clip entirely.
@@ -164,7 +177,10 @@ class CorpusIndex:
         An explicit embedder argument overrides the constructor one and is
         stored for later searches; with neither, the default OpenCLIP
         embedder is used when open_clip is installed. Embeddings are
-        L2-normalized; a clip whose embedding fails keeps ``embedding=None``.
+        L2-normalized; a clip whose embedding fails keeps ``embedding=None``
+        (and is retried on the next build). Clips whose content identity is
+        unchanged since their last embedding are skipped, so rebuilding an
+        index over the same corpus costs no embedder calls.
         """
         if embedder is not None:
             self.embedder = embedder
@@ -173,7 +189,11 @@ class CorpusIndex:
         if resolved is not None:
             self.embedder = resolved
             for clip in self.corpus.clips:
+                key = _embedding_key(clip)
+                if clip.embedding and clip.embedding_key == key:
+                    continue  # unchanged content: reuse the stored vector
                 clip.embedding = _embed_clip(clip, resolved)
+                clip.embedding_key = key
             self._sync_model_attrs()
         return len(self.corpus.clips)
 
