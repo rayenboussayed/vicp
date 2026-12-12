@@ -780,6 +780,35 @@ class Compositor:
                     width=max(1, lw or round(0.03 * min(w, h) * ss)),
                     joint="curve",
                 )
+            case "annulus":
+                # Manim Annulus: a ring whose hole radius is ``radius`` of the shorter side.
+                inner = min(0.49, spec.radius) * min(w, h) * ss
+                thickness = min(w, h) * ss / 2 - inner
+                d.ellipse(box, fill=fill, outline=outline, width=lw)
+                # Erase the hole (ImageDraw replaces RGBA pixels; it does not blend).
+                # radius is capped at 0.49, so the hole is always inside the outer ellipse.
+                d.ellipse((thickness, thickness, w * ss - 1 - thickness, h * ss - 1 - thickness), fill=(0, 0, 0, 0))
+            case "sector":
+                # Manim Sector: a pie slice starting at 12 o'clock, sweeping ``angle`` degrees.
+                d.pieslice(box, start=-90, end=-90 + spec.angle, fill=fill, outline=outline, width=lw)
+            case "polar_grid":
+                # Manim PolarPlane: concentric ellipses plus radial spokes.
+                rings = max(1, spec.points)
+                stroke = max(1, lw or 1)
+                for index in range(1, rings + 1):
+                    k = index / rings
+                    d.ellipse(
+                        (cx - w * ss / 2 * k, cy - h * ss / 2 * k, cx + w * ss / 2 * k, cy + h * ss / 2 * k),
+                        outline=fill,
+                        width=stroke,
+                    )
+                for index in range(2 * rings):
+                    angle = math.pi * index / rings
+                    d.line(
+                        ((cx, cy), (cx + w * ss / 2 * math.cos(angle), cy + h * ss / 2 * math.sin(angle))),
+                        fill=fill,
+                        width=stroke,
+                    )
             case _:  # line
                 d.rectangle(box, fill=fill)
         return img.resize((w, h), Image.Resampling.LANCZOS)

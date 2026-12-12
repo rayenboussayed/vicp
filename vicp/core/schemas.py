@@ -260,6 +260,9 @@ class ShapeSource(Strict):
         "polygon",
         "grid",
         "cross",
+        "annulus",
+        "sector",
+        "polar_grid",
     ]
     width: float = Field(0.2, gt=0, le=4, description="Fraction of frame width")
     height: float = Field(0.2, gt=0, le=4, description="Fraction of frame height")
@@ -271,6 +274,7 @@ class ShapeSource(Strict):
     )
     radius: float = Field(0.2, ge=0, le=0.5, description="Corner radius for 'rounded', fraction of the shorter side")
     points: int = Field(5, ge=3, le=24, description="Points of a star")
+    angle: float = Field(90.0, gt=0, le=360, description="Sweep of a 'sector', in degrees")
 
 
 class MathSource(Strict):

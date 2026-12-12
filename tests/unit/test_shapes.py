@@ -24,6 +24,9 @@ SHAPES = [
     "polygon",
     "grid",
     "cross",
+    "annulus",
+    "sector",
+    "polar_grid",
 ]
 
 
@@ -39,6 +42,16 @@ def test_dashed_paths_draws_ink(shape: str) -> None:
     draw = ImageDraw.Draw(img)
     dashed_paths(draw, shape_paths(ShapeSource(shape=shape), 100.0, 60.0), (255, 255, 255, 255), 1, dash=8.0)
     assert np.asarray(img)[..., 3].any()
+
+
+def test_new_shape_geometry() -> None:
+    annulus = shape_paths(ShapeSource(shape="annulus", radius=0.25), 100.0, 60.0)
+    assert len(annulus) == 2  # outer ellipse plus the hole
+    assert annulus[1][0][0] < annulus[0][0][0]  # hole starts inside the outer ellipse
+    sector = shape_paths(ShapeSource(shape="sector", angle=180), 100.0, 60.0)
+    assert sector[0][0] == (50.0, 30.0) and sector[0][-1] == (50.0, 30.0)  # closes back to the center
+    polar = shape_paths(ShapeSource(shape="polar_grid", points=4), 100.0, 60.0)
+    assert len(polar) == 4 + 8  # four rings plus two spokes per ring
 
 
 def test_dashed_paths_zero_dash_is_a_no_op() -> None:

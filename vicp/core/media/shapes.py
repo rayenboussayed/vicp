@@ -155,6 +155,36 @@ def shape_paths(spec: ShapeSource, width: float, height: float) -> list[list[Poi
             paths.append([(position, 0), (position, height - 1)])
             paths.append([(0, position), (width - 1, position)])
         return paths
+    if shape == "annulus":
+        # Ring outline: the outer ellipse plus the hole.
+        inner = min(0.49, spec.radius) * min(width, height)
+        return [
+            ellipse_points(cx, cy, width / 2, height / 2),
+            ellipse_points(cx, cy, width / 2 - inner, height / 2 - inner),
+        ]
+    if shape == "sector":
+        # Pie outline: the arc plus the two radii back to the center.
+        sweep = math.radians(spec.angle)
+        start = -math.pi / 2
+        arc = [
+            (
+                cx + width / 2 * math.cos(start + sweep * step / _ARC_STEPS),
+                cy + height / 2 * math.sin(start + sweep * step / _ARC_STEPS),
+            )
+            for step in range(_ARC_STEPS + 1)
+        ]
+        return [[(cx, cy), *arc, (cx, cy)]]
+    if shape == "polar_grid":
+        # PolarPlane: concentric ellipses plus radial spokes.
+        rings = max(1, spec.points)
+        paths = []
+        for index in range(1, rings + 1):
+            k = index / rings
+            paths.append(ellipse_points(cx, cy, width / 2 * k, height / 2 * k))
+        for index in range(2 * rings):
+            angle = math.pi * index / rings
+            paths.append([(cx, cy), (cx + width / 2 * math.cos(angle), cy + height / 2 * math.sin(angle))])
+        return paths
     # cross
     return [[(0, 0), (width - 1, height - 1)], [(width - 1, 0), (0, height - 1)]]
 
