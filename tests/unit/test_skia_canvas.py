@@ -75,6 +75,8 @@ def test_draw_shader_renders_uniforms() -> None:
 
     canvas = SkiaCanvas(64, 64)
     canvas.draw_shader(_SHADER, [1.0])
+    canvas.draw_shader(_SHADER, [0.5])  # second call reuses the compiled effect
+    canvas.draw_shader(_SHADER, [1.0])
     arr = canvas.to_numpy()
     assert arr[0, 0, 0] == 255  # amount * 255
     assert arr[0, 63, 1] > arr[0, 0, 1]  # coord.x gradient
@@ -107,4 +109,42 @@ def test_draw_shader_none_effect(monkeypatch: pytest.MonkeyPatch) -> None:
     canvas = SkiaCanvas(8, 8)
     with pytest.raises(ValueError, match="failed to compile"):
         canvas.draw_shader("half4 main(float2 c) { return half4(1); }", [])
+    canvas.close()
+
+
+def test_draw_shader_unknown_uniform_type(monkeypatch: pytest.MonkeyPatch) -> None:
+    import skia
+
+    from vicp.core.media.skia_canvas import SkiaCanvas
+
+    class _Uniform:
+        type = type("T", (), {"name": "kWeird"})()
+
+    class _Effect:
+        def children(self) -> list[object]:
+            return []
+
+        def uniforms(self) -> list[object]:
+            return [_Uniform()]
+
+    monkeypatch.setattr(skia.RuntimeEffect, "MakeForShader", staticmethod(lambda _s: _Effect()))
+    canvas = SkiaCanvas(8, 8)
+    with pytest.raises(ValueError, match="unsupported shader uniform type"):
+        canvas.draw_shader("half4 main(float2 c) { return half4(1); }", [])
+    canvas.close()
+
+
+def test_draw_shader_uniform_type_errors() -> None:
+    from vicp.core.media.skia_canvas import SkiaCanvas
+
+    canvas = SkiaCanvas(8, 8)
+    # int uniforms are packed as int32; an out-of-range value fails loudly
+    with pytest.raises(ValueError, match="invalid shader uniform"):
+        canvas.draw_shader("uniform int i; half4 main(float2 c) { return half4(i); }", [1e40])
+    # float overflow
+    with pytest.raises(ValueError, match="invalid shader uniform"):
+        canvas.draw_shader("uniform float f; half4 main(float2 c) { return half4(f); }", [1e40])
+    # uniform arrays are undercounted by the binding: makeShader returns None
+    with pytest.raises(ValueError, match="rejected the uniform data"):
+        canvas.draw_shader("uniform float4 arr[2]; half4 main(float2 c) { return arr[0]; }", [0.0, 0.0, 0.0, 0.0])
     canvas.close()

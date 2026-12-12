@@ -75,18 +75,25 @@ def _try_rembg(img: Image.Image) -> Image.Image | None:
 
 
 def _try_realesrgan(img: Image.Image, weights: str | None, scale: int) -> Image.Image | None:
-    """Upscale with Real-ESRGAN when installed and ``weights`` is given; never raises."""
+    """Upscale with Real-ESRGAN when installed and ``weights`` is given; never raises.
+
+    RealESRGANer requires a loaded torch model (``model=``) and consumes BGR
+    ndarrays (it converts BGR->RGB internally), so both are handled here.
+    """
     if weights is None:
         return None
     realesrgan = _optional_module("realesrgan")
-    if realesrgan is None:
+    arch = _optional_module("basicsr.archs.rrdbnet_arch")
+    if realesrgan is None or arch is None:
         return None
     try:
         import numpy as np
 
-        upsampler = realesrgan.RealESRGANer(scale=scale, model_path=weights)
-        out, _ = upsampler.enhance(np.asarray(img), outscale=scale)
-        return Image.fromarray(out)
+        model = arch.RRDBNet(num_in_ch=3, num_out_ch=3, num_feat=64, num_block=23, num_grow_ch=32, scale=scale)
+        upsampler = realesrgan.RealESRGANer(scale=scale, model_path=weights, model=model)
+        bgr = np.asarray(img.convert("RGB"))[:, :, ::-1]  # RGB -> BGR
+        out, _ = upsampler.enhance(bgr, outscale=scale)
+        return Image.fromarray(np.ascontiguousarray(np.asarray(out)[:, :, ::-1]))  # BGR -> RGB
     except Exception:
         return None
 
@@ -99,11 +106,20 @@ def _try_gfpgan(img: Image.Image, weights: str | None) -> Image.Image | None:
     if gfpgan is None:
         return None
     try:
+        import numpy as np
+
+        # GFPGAN (facexlib/cv2 based) reads and returns BGR ndarrays, not PIL.
         restorer = gfpgan.GFPGANer(model_path=weights, upscale=1)
-        _cropped, _restored, pasted = restorer.enhance(img, has_aligned=False, only_center_face=False, paste_back=True)
+        bgr = np.asarray(img.convert("RGB"))[:, :, ::-1]
+        _cropped, _restored, pasted = restorer.enhance(bgr, has_aligned=False, only_center_face=False, paste_back=True)
+        if pasted is None:  # no face detected
+            return None
+        out = np.asarray(pasted)
+        if out.ndim != 3 or out.shape[-1] != 3:
+            return None
+        return Image.fromarray(np.ascontiguousarray(out[:, :, ::-1]))
     except Exception:
         return None
-    return pasted if isinstance(pasted, Image.Image) else None
 
 
 def _upscale_spandrel(img: Image.Image, weights: str, scale: int) -> Image.Image:  # pragma: no cover
@@ -158,6 +174,8 @@ def upscale(path: str, scale: int = 2, output: str | None = None, weights: str |
     model is cached, else Lanczos (Pillow). A spandrel failure never fails the
     tool: it falls through and reports ``spandrel_error`` for observability.
     """
+    if not 1 <= scale <= 8:
+        return {"ok": False, "error": "scale must be in 1..8"}
     src = Path(path)
     if not src.exists():
         return {"ok": False, "error": f"file not found: {path}"}
@@ -187,6 +205,7 @@ def upscale(path: str, scale: int = 2, output: str | None = None, weights: str |
         key = f"realesrgan_x{scale}" if f"realesrgan_x{scale}" in ENHANCE_MODELS else "realesrgan_x2"
         out_img = run_onnx(img, ENHANCE_MODELS[key], src.parent)
         if out_img is not None:
+            tool = f"onnx-{key}"
             out_img = out_img.resize(new_size, Image.Resampling.LANCZOS)
     if out_img is None:
         out_img = img.resize(new_size, Image.Resampling.LANCZOS)
@@ -251,6 +270,7 @@ def restore_face(path: str, output: str | None = None, weights: str | None = Non
     if onnx_available():
         restored = run_onnx(img, ENHANCE_MODELS["gfpgan"], src.parent)
         if restored is not None:
+            restored = restored.resize(img.size, Image.Resampling.LANCZOS)  # ONNX runs at 512x512
             dest = Path(output) if output else src.with_name(src.stem + "_restored.png")
             restored.save(dest)
             return {"ok": True, "tool": "onnx-gfpgan", "path": str(dest)}

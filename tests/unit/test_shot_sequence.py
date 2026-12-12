@@ -52,3 +52,56 @@ def test_compose_sequence_from_explicit_ids() -> None:
     assert all(layer.id.startswith(("0-", "1-")) for layer in timeline.layers)
     with pytest.raises(ValueError, match="unknown shot recipe"):
         compose_sequence(["nope"], total_frames=120)
+
+
+def test_allocate_frames_is_exact_for_skewed_shares() -> None:
+    assert sum(allocate_frames([10.0, 1.0], 100)) == 100
+    assert sum(allocate_frames([0.1, 0.13, 0.6, 0.17], 48)) == 48
+    assert min(allocate_frames([10.0, 1.0], 100)) >= 12
+
+
+def test_allocate_frames_rejects_non_finite_and_non_int() -> None:
+    with pytest.raises(ValueError, match="positive"):
+        allocate_frames([float("nan"), 1.0], 100)
+    with pytest.raises(ValueError, match="integer"):
+        allocate_frames([1.0], 100.5)  # type: ignore[arg-type]
+
+
+def test_compose_sequence_rejects_empty_list() -> None:
+    with pytest.raises(ValueError, match="non-empty"):
+        compose_sequence([], total_frames=120)
+
+
+def test_compose_sequence_rescales_relative_times() -> None:
+    # Compressed shots must keep animations inside their rescaled layer windows.
+    timeline = compose_sequence(["crash-zoom-punch", "grain-dissolve"], total_frames=24)
+    for layer in timeline.layers:
+        span = layer.end_f - layer.start_f
+        if layer.animation is not None and layer.animation.end_f is not None:
+            assert layer.animation.end_f <= span
+        for keyframe in layer.keyframes:
+            assert keyframe.f <= span
+
+
+def test_rescale_scales_keyframes_and_loop() -> None:
+    from vicp.core.schemas import Layer, TextSource, Timeline
+    from vicp.core.shot_sequence import _rescale
+
+    shot = Timeline(
+        width=320,
+        height=180,
+        duration_f=30,
+        layers=[
+            Layer(
+                id="a",
+                start_f=0,
+                end_f=30,
+                source=TextSource(text="x"),
+                keyframes=[{"f": 15, "x": 0.7}],
+                loop_f=10,
+            )
+        ],
+    )
+    layer = _rescale(shot, 15, 5, "0")[0]
+    assert layer.keyframes[0].f == 8
+    assert layer.loop_f == 5

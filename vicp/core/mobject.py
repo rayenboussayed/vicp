@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import assert_never
 
 from .media.easing import ease
 from .schemas import MobjectAnimation
@@ -97,7 +98,9 @@ def progress(anim: MobjectAnimation, rel_f: int, layer_duration: int) -> float |
         # Before the window the animation is at its initial pose, after it at
         # its final pose; both are handled by the caller via frame_at().
         return 0.0 if rel_f < anim.start_f else 1.0
-    return ease(anim.ease, (rel_f - anim.start_f) / (end - anim.start_f))
+    # The window is half-open [start, end): the last visible frame is end-1 and
+    # must reach progress 1, so the denominator excludes that endpoint.
+    return ease(anim.ease, (rel_f - anim.start_f) / max(1, end - anim.start_f - 1))
 
 
 def _along_path(points: list[tuple[float, float]], u: float) -> MobjectFrame:
@@ -112,57 +115,73 @@ def _along_path(points: list[tuple[float, float]], u: float) -> MobjectFrame:
 
 
 def frame_at(anim: MobjectAnimation, u: float) -> MobjectFrame:
-    """Mobject frame at eased progress ``u`` (clamped to [0, 1])."""
-    u = min(1.0, max(0.0, u))
+    """Mobject frame at eased progress ``u``.
+
+    ``u`` may overshoot 1 for overshooting easings (back/elastic/spring); each
+    output clamps only where the quantity is physically bounded.
+    """
+    u = max(0.0, u)
     if anim.group:
         count = len(anim.group)
         if anim.group_mode == "succession":
-            # Succession: equal windows back to back, child i runs in [i/n, (i+1)/n].
-            return compose_frames(
-                [frame_at(child, min(1.0, max(0.0, u * count - index))) for index, child in enumerate(anim.group)]
-            )
+            # Succession: past children stay at their final pose, the active child
+            # interpolates, future children are untouched (Manim's semantics).
+            frames = [
+                frame_at(child, min(1.0, u * count - index))
+                for index, child in enumerate(anim.group)
+                if u * count - index >= 0
+            ]
+            return compose_frames(frames) if frames else _IDENTITY
         # LaggedStart: child i starts lag*i into the window; span normalizes so
         # the last child finishes exactly at u == 1.
         span = 1.0 + anim.lag * (count - 1)
         return compose_frames(
-            [frame_at(child, min(1.0, max(0.0, u * span - anim.lag * index))) for index, child in enumerate(anim.group)]
+            [
+                frame_at(child, ease(child.ease, min(1.0, max(0.0, u * span - anim.lag * index))))
+                for index, child in enumerate(anim.group)
+            ]
         )
     if anim.kind == "fade_in":
-        return MobjectFrame(opacity=u)
+        return MobjectFrame(opacity=min(1.0, u))
     if anim.kind == "fade_out":
-        return MobjectFrame(opacity=1.0 - u)
+        return MobjectFrame(opacity=max(0.0, 1.0 - u))
     if anim.kind == "write":
-        return MobjectFrame(reveal=u, reveal_dir="right")
+        return MobjectFrame(reveal=min(1.0, u), reveal_dir="right")
     if anim.kind == "grow_from_center":
         return MobjectFrame(scale=u, opacity=min(1.0, 2 * u))
     if anim.kind == "flash":
-        return MobjectFrame(flash=math.sin(math.pi * u))
+        return MobjectFrame(flash=max(0.0, math.sin(math.pi * u)))
     if anim.kind == "wiggle":
-        decay = 1.0 - u
+        decay = max(0.0, 1.0 - u)
         return MobjectFrame(
             rotation=8.0 * math.sin(6 * math.pi * u) * decay,
             dx=0.01 * math.sin(8 * math.pi * u) * decay,
         )
     if anim.kind == "indicate":
-        return MobjectFrame(scale=1.0 + 0.2 * math.sin(math.pi * u))
+        return MobjectFrame(scale=1.0 + 0.2 * max(0.0, math.sin(math.pi * u)))
     if anim.kind == "grow_from_edge":
-        return MobjectFrame(reveal=u, reveal_dir=anim.edge)
+        # ``edge`` names the side the content grows *from*; the compositor's
+        # reveal_dir is the front's travel direction, hence the inversion.
+        opposite = {"left": "right", "right": "left", "up": "down", "down": "up"}[anim.edge]
+        return MobjectFrame(reveal=min(1.0, u), reveal_dir=opposite)
     if anim.kind == "move_along_path":
         return _along_path(anim.path, u)
     if anim.kind == "rotate":
-        return MobjectFrame(rotation=(anim.target_rotation or 360.0) * u)
+        turns = anim.target_rotation if anim.target_rotation else 360.0
+        return MobjectFrame(rotation=turns * u)
     if anim.kind == "scale_in_place":
         return MobjectFrame(scale=1.0 + (anim.target_scale - 1.0) * u)
     if anim.kind == "shift":
         return _along_path(anim.path, u)
     if anim.kind == "show_passing_flash":
         return MobjectFrame(flash=math.sin(math.pi * u) ** 2)
-    # transform: interpolate from the identity pose to the target pose.
-    return MobjectFrame(
-        scale=1.0 + (anim.target_scale - 1.0) * u,
-        rotation=anim.target_rotation * u,
-        opacity=1.0 + (anim.target_opacity - 1.0) * u,
-    )
+    if anim.kind == "transform":
+        return MobjectFrame(
+            scale=1.0 + (anim.target_scale - 1.0) * u,
+            rotation=(anim.target_rotation or 0.0) * u,
+            opacity=min(1.0, 1.0 + (anim.target_opacity - 1.0) * u),
+        )
+    assert_never(anim.kind)
 
 
 def frame_for(anim: MobjectAnimation | None, rel_f: int, layer_duration: int) -> MobjectFrame:

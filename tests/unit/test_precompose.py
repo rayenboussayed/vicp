@@ -507,3 +507,50 @@ def test_expand_compound_inlines_nested_audio() -> None:
         duration=120,
     )
     assert [t.start_f for t in expand_compound(early, lambda n: inner).audio] == [0]
+
+
+def test_expand_compound_disabled_layer_is_muted() -> None:
+    inner = _timeline(320, 180, [_text("a", 0, 60)], duration=60).model_copy(
+        update={"audio": [AudioTrack(asset="voice.wav", start_f=5)]}
+    )
+    outer = _timeline(320, 180, [{**_compound("c", "inner", 0, 60), "enabled": False}], duration=120)
+    assert expand_compound(outer, lambda n: inner).audio == []
+
+
+def test_expand_compound_fade_is_bounded_by_visible_span() -> None:
+    short = _timeline(320, 180, [_text("a", 0, 5)], duration=5)
+    outer = _timeline(
+        320,
+        180,
+        [_compound("c", "inner", 20, 60, source={"kind": "compound", "timeline": "inner", "overlap_f": 10})],
+        duration=120,
+    )
+    layer = {entry.id: entry for entry in expand_compound(outer, lambda n: short).layers}["c/a"]
+    span = layer.end_f - layer.start_f
+    assert all(keyframe.f <= span for keyframe in layer.keyframes)
+
+
+def test_expand_compound_looped_child_gets_no_fade() -> None:
+    looped = _timeline(320, 180, [{**_text("a", 0, 60), "loop_f": 10}], duration=60)
+    outer = _timeline(
+        320,
+        180,
+        [_compound("c", "inner", 20, 60, source={"kind": "compound", "timeline": "inner", "overlap_f": 5})],
+        duration=120,
+    )
+    layer = {entry.id: entry for entry in expand_compound(outer, lambda n: looped).layers}["c/a"]
+    assert layer.keyframes == []
+
+
+def test_expand_compound_single_frame_child_gets_no_fade() -> None:
+    inner = _timeline(320, 180, [_text("a", 0, 1)], duration=1)
+    outer = _timeline(
+        320,
+        180,
+        [_compound("c", "inner", 20, 21, source={"kind": "compound", "timeline": "inner", "overlap_f": 10})],
+        duration=120,
+    )
+    layer = {entry.id: entry for entry in expand_compound(outer, lambda n: inner).layers}["c/a"]
+    assert layer.end_f - layer.start_f == 1
+    assert layer.keyframes == []
+    assert layer.transform.opacity == 1.0

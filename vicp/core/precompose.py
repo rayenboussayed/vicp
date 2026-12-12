@@ -126,17 +126,27 @@ def _expand(
                 "z": layer.z + child.z,
                 "enabled": layer.enabled and child.enabled,
             }
-            if lead and not any(k.opacity is not None for k in child.keyframes):
+            if lead and not any(k.opacity is not None for k in child.keyframes) and not child.loop_f:
                 # Cross-fade in over the overlap: opacity 0 at the shifted start,
-                # back to the child's own opacity where it originally began.
+                # back to the child's own opacity where it originally began. The
+                # fade is bounded by the visible span (a short child must still
+                # reach full opacity) and skipped for looped children (they would
+                # flash to transparent at every loop boundary).
                 fade = max(1, layer.start_f + child.start_f - start)
-                updates["transform"] = child.transform.model_copy(update={"opacity": 0.0})
-                updates["keyframes"] = [*child.keyframes, Keyframe(f=fade, opacity=child.transform.opacity)]
+                if end - start <= 1:
+                    updates["transform"] = child.transform  # a single frame: no fade possible
+                else:
+                    fade = min(fade, end - start - 1)
+                    keyframes = [k for k in child.keyframes if k.f != fade]
+                    keyframes.append(Keyframe(f=fade, opacity=child.transform.opacity))
+                    updates["transform"] = child.transform.model_copy(update={"opacity": 0.0})
+                    updates["keyframes"] = sorted(keyframes, key=lambda k: k.f)
             layers.append(child.model_copy(update=updates))
         # Nested audio travels with the compound clip: shift each track by the
         # same offset as the picture (including the scene overlap) and clamp at
         # the timeline start. The nested timeline's own expansion already
         # merged deeper compound audio, so one shift per level is enough.
-        for track in inner.audio:
-            inlined_audio.append(track.model_copy(update={"start_f": max(0, layer.start_f - lead + track.start_f)}))
+        if layer.enabled:  # a disabled compound clip is muted like a disabled video layer
+            for track in inner.audio:
+                inlined_audio.append(track.model_copy(update={"start_f": max(0, layer.start_f - lead + track.start_f)}))
     return tl.model_copy(update={"layers": layers, "audio": [*tl.audio, *inlined_audio]})

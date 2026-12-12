@@ -15,7 +15,9 @@ a negative number) break the curve into separate segments instead of failing.
 from __future__ import annotations
 
 import ast
+import functools
 import math
+from types import CodeType
 from typing import Any
 
 from PIL import Image, ImageDraw
@@ -73,27 +75,68 @@ def _validate(expression: str) -> ast.Expression:
             raise ValueError(f"unknown name: {node.id}")
         if isinstance(node, ast.Call) and not (isinstance(node.func, ast.Name) and node.func.id in _FUNCTIONS):
             raise ValueError("only the whitelisted math functions may be called")
-        if isinstance(node, ast.Constant) and not isinstance(node.value, int | float):
+        if isinstance(node, ast.Constant) and type(node.value) not in (int, float):
             raise ValueError("only numeric constants are allowed")
     return tree
 
 
+def _pow(base: float, exponent: float) -> float:
+    """Guarded ``**``: bounded integer powers, float math otherwise.
+
+    Integer exponentiation is the one cheap DoS in a math expression
+    (``9**9**9`` is minutes of CPU and hundreds of MB), so integer operands are
+    size-limited and the result is capped; everything else uses ``math.pow``,
+    which raises ValueError/OverflowError (caught by :func:`_evaluate_code`)
+    instead of producing complex numbers.
+    """
+    if isinstance(base, int) and isinstance(exponent, int):
+        if exponent < 0 or exponent > 64 or base.bit_length() > 64:
+            raise ValueError("power operands too large")
+        result = base**exponent
+        if result.bit_length() > 1024:  # fits a float without overflow
+            raise ValueError("power result too large")
+        return float(result)
+    return math.pow(base, exponent)
+
+
+class _PowGuard(ast.NodeTransformer):
+    """Rewrite ``a ** b`` to ``_pow(a, b)`` so the guard is always applied."""
+
+    def visit_BinOp(self, node: ast.BinOp) -> ast.expr:
+        self.generic_visit(node)
+        if isinstance(node.op, ast.Pow):
+            return ast.Call(func=ast.Name(id="_pow", ctx=ast.Load()), args=[node.left, node.right], keywords=[])
+        return node
+
+
+@functools.lru_cache(maxsize=128)
+def _compiled(expression: str) -> CodeType:
+    """Validate, guard and compile ``expression`` once (cached per string)."""
+    tree = _PowGuard().visit(_validate(expression))
+    ast.fix_missing_locations(tree)
+    return compile(tree, "<plot>", "eval")
+
+
+def _evaluate_code(code: CodeType, x: float) -> float:
+    namespace = {"x": x, "_pow": _pow, **_FUNCTIONS, **_CONSTANTS}
+    try:
+        return float(eval(code, {"__builtins__": {}}, namespace))  # noqa: S307
+    except (ValueError, TypeError, ZeroDivisionError, OverflowError):
+        return math.nan
+
+
 def evaluate(expression: str, x: float) -> float:
     """Value of ``expression`` at ``x`` (may be NaN/inf for a math domain error)."""
-    tree = _validate(expression)
-    namespace = {"x": x, **_FUNCTIONS, **_CONSTANTS}
-    try:
-        return float(eval(compile(tree, "<plot>", "eval"), {"__builtins__": {}}, namespace))  # noqa: S307
-    except (ValueError, ZeroDivisionError, OverflowError):
-        return math.nan
+    return _evaluate_code(_compiled(expression), x)
 
 
 def _sample(expression: str, x_range: tuple[float, float], samples: int) -> list[tuple[float, float]]:
     lo, hi = x_range
     if hi <= lo:
         raise ValueError("x_range must be increasing")
+    code = _compiled(expression)
     step = (hi - lo) / max(1, samples - 1)
-    return [(lo + step * index, evaluate(expression, lo + step * index)) for index in range(samples)]
+    return [(lo + step * index, _evaluate_code(code, lo + step * index)) for index in range(samples)]
 
 
 def render_plot(spec: PlotSource, width: int, height: int) -> Image.Image:

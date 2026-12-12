@@ -235,8 +235,11 @@ def test_try_gfpgan_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
         def __init__(self, **_kw: object) -> None:
             pass
 
-        def enhance(self, img: Image.Image, **_kw: object) -> tuple[object, object, Image.Image]:
-            return None, None, img.copy()
+        def enhance(self, img: object, **_kw: object) -> tuple[object, object, object]:
+            # Real GFPGAN consumes and returns BGR ndarrays.
+            import numpy as np
+
+            return None, None, np.asarray(img)[:, :, ::-1].copy()
 
     # No weights -> unsharp even when installed.
     _fake_module(monkeypatch, "gfpgan", GFPGANer=_Restorer)
@@ -259,11 +262,27 @@ def test_try_gfpgan_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     assert restore_face(str(src), output=str(tmp_path / "c.png"), weights="w.pth")["tool"] == "pillow-unsharp"
 
     class _NonImage(_Restorer):
-        def enhance(self, img: Image.Image, **_kw: object) -> tuple[object, object, Image.Image]:
-            return None, None, "nope"  # type: ignore[return-value]
+        def enhance(self, img: object, **_kw: object) -> tuple[object, object, object]:
+            return None, None, "nope"
 
     _fake_module(monkeypatch, "gfpgan", GFPGANer=_NonImage)
     assert restore_face(str(src), output=str(tmp_path / "d.png"), weights="w.pth")["tool"] == "pillow-unsharp"
+
+    class _NoFace(_Restorer):
+        def enhance(self, img: object, **_kw: object) -> tuple[object, object, object]:
+            return None, None, None
+
+    _fake_module(monkeypatch, "gfpgan", GFPGANer=_NoFace)
+    assert restore_face(str(src), output=str(tmp_path / "e.png"), weights="w.pth")["tool"] == "pillow-unsharp"
+
+    class _WrongShape(_Restorer):
+        def enhance(self, img: object, **_kw: object) -> tuple[object, object, object]:
+            import numpy as np
+
+            return None, None, np.zeros((4, 4), dtype=np.uint8)
+
+    _fake_module(monkeypatch, "gfpgan", GFPGANer=_WrongShape)
+    assert restore_face(str(src), output=str(tmp_path / "f.png"), weights="w.pth")["tool"] == "pillow-unsharp"
 
 
 def test_try_realesrgan_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -273,16 +292,24 @@ def test_try_realesrgan_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
 
     src = _tiny_image(tmp_path / "in.png")
 
+    seen: dict[str, object] = {}
+
     class _Upsampler:
-        def __init__(self, **_kw: object) -> None:
-            pass
+        def __init__(self, **kw: object) -> None:
+            # RealESRGANer requires a loaded model, not just a weights path.
+            assert "model" in kw
+            seen["init"] = kw
 
         def enhance(self, arr: object, **_kw: object) -> tuple[np.ndarray, None]:
-            return np.asarray(arr), None
+            seen["input"] = np.asarray(arr).copy()
+            return np.asarray(arr), None  # BGR in, BGR out
 
     _fake_module(monkeypatch, "realesrgan", RealESRGANer=_Upsampler)
+    _fake_module(monkeypatch, "basicsr.archs.rrdbnet_arch", RRDBNet=lambda **kw: {"arch": kw})
     out = upscale(str(src), scale=2, output=str(tmp_path / "a.png"), weights="w.pth")
     assert out["tool"] == "realesrgan" and out["size"] == [16, 12]
+    # The backend receives BGR (the source is red: (200, 30, 30) RGB -> (30, 30, 200) BGR).
+    assert tuple(seen["input"][0, 0]) == (30, 30, 200)  # type: ignore[index]
 
     class _Broken(_Upsampler):
         def enhance(self, arr: object, **_kw: object) -> tuple[np.ndarray, None]:
@@ -290,3 +317,10 @@ def test_try_realesrgan_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
 
     _fake_module(monkeypatch, "realesrgan", RealESRGANer=_Broken)
     assert upscale(str(src), scale=2, output=str(tmp_path / "b.png"), weights="w.pth")["tool"] == "pillow-lanczos"
+
+    # Missing architecture module: no attempt, straight to the fallback.
+    monkeypatch.setitem(__import__("sys").modules, "basicsr.archs.rrdbnet_arch", None)
+    assert upscale(str(src), scale=2, output=str(tmp_path / "c.png"), weights="w.pth")["tool"] == "pillow-lanczos"
+
+    # Scale is validated.
+    assert upscale(str(src), scale=0)["ok"] is False

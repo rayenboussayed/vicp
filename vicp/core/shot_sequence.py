@@ -15,6 +15,7 @@ deterministic: same inputs in, same timeline out.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from .schemas import Layer, Timeline, Transition
@@ -56,27 +57,66 @@ def arc_recipes(arc: tuple[SequenceSlot, ...] = PROMO_ENERGY_ARC) -> list[ShotRe
 
 
 def allocate_frames(shares: list[float], total_frames: int) -> list[int]:
-    """Split ``total_frames`` by ``shares``; the remainder goes to the last slot."""
-    if not shares or any(share <= 0 for share in shares):
+    """Split ``total_frames`` by ``shares``; the sum is exactly ``total_frames``.
+
+    Every slot gets at least ``_MIN_FRAMES_PER_SHOT``; the rest is distributed
+    proportionally with largest-remainder rounding so the invariant holds for
+    skewed shares too.
+    """
+    if not shares or any(not math.isfinite(share) or share <= 0 for share in shares):
         raise ValueError("shares must be non-empty and positive")
-    if total_frames < _MIN_FRAMES_PER_SHOT * len(shares):
-        raise ValueError(f"total_frames must be at least {_MIN_FRAMES_PER_SHOT * len(shares)}")
+    if isinstance(total_frames, bool) or not isinstance(total_frames, int):
+        raise ValueError("total_frames must be an integer")
+    minimum = _MIN_FRAMES_PER_SHOT * len(shares)
+    if total_frames < minimum:
+        raise ValueError(f"total_frames must be at least {minimum}")
+    extra = total_frames - minimum
     weight = sum(shares)
-    allocated = [max(_MIN_FRAMES_PER_SHOT, round(total_frames * share / weight)) for share in shares]
-    allocated[-1] = max(_MIN_FRAMES_PER_SHOT, total_frames - sum(allocated[:-1]))
+    exact = [extra * share / weight for share in shares]
+    allocated = [_MIN_FRAMES_PER_SHOT + int(value) for value in exact]
+    remainder = total_frames - sum(allocated)
+    by_fraction = sorted(range(len(shares)), key=lambda index: exact[index] - int(exact[index]), reverse=True)
+    for index in by_fraction[:remainder]:
+        allocated[index] += 1
+    assert sum(allocated) == total_frames
     return allocated
 
 
 def _rescale(shot: Timeline, frames: int, offset: int, prefix: str) -> list[Layer]:
-    """Rescale one shot to ``frames`` and shift it to ``offset``, prefixing ids."""
+    """Rescale one shot to ``frames`` and shift it to ``offset``, prefixing ids.
+
+    Every layer-relative frame field (keyframes, enter/exit, mobject animation,
+    loop) is scaled with the layer, otherwise animations would not finish (or
+    would finish early) after a duration change. The result is re-validated
+    through ``Layer`` because ``model_copy`` skips validators.
+    """
     ratio = frames / shot.duration_f
     layers: list[Layer] = []
     for layer in shot.layers:
-        start = offset + round(layer.start_f * ratio)
-        end = offset + max(1, round(layer.end_f * ratio))
-        layers.append(
-            layer.model_copy(update={"id": f"{prefix}-{layer.id}", "start_f": start, "end_f": max(start + 1, end)})
-        )
+        updates: dict[str, object] = {
+            "id": f"{prefix}-{layer.id}",
+            "start_f": offset + round(layer.start_f * ratio),
+            "end_f": offset + max(1, round(layer.end_f * ratio)),
+        }
+        if layer.keyframes:
+            updates["keyframes"] = [
+                keyframe.model_copy(update={"f": round(keyframe.f * ratio)}) for keyframe in layer.keyframes
+            ]
+        for motion_name in ("enter", "exit"):
+            motion = getattr(layer, motion_name)
+            if motion is not None:
+                updates[motion_name] = motion.model_copy(update={"frames": max(1, round(motion.frames * ratio))})
+        if layer.animation is not None:
+            animation = layer.animation
+            updates["animation"] = animation.model_copy(
+                update={
+                    "start_f": round(animation.start_f * ratio),
+                    "end_f": max(1, round(animation.end_f * ratio)) if animation.end_f is not None else None,
+                }
+            )
+        if layer.loop_f:
+            updates["loop_f"] = max(1, round(layer.loop_f * ratio))
+        layers.append(Layer.model_validate({**layer.model_dump(), **updates}))
     return layers
 
 
@@ -94,6 +134,8 @@ def compose_sequence(
     uses its shares. Every shot is rescaled to its allocated frames and a short
     whip transition marks each seam.
     """
+    if recipe_ids is not None and not recipe_ids:
+        raise ValueError("recipe_ids must be non-empty")
     if recipe_ids:
         recipes: list[ShotRecipe] = []
         for recipe_id in recipe_ids:

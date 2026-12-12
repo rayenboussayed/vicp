@@ -156,6 +156,27 @@ non-ASCII-safe token compare. `SQLite synchronous=NORMAL` under WAL
 - `vicp/core/shot_recipes.py`: 124 curated shot recipes across 10 categories (camera, typography, ui-entrance, effects, transition, interaction, opening, rhythm, outro, data) with id/category/one_liner/duration/energy/tags, plus `categories()`, `get()`, `search()`.
 - `Service.shot_recipe_list` / `shot_recipe_get` + MCP `shot_recipe_list` / `shot_recipe_get` tools.
 
+## Adversarial review round 2 (v0.5.25)
+
+Seven subagent reviews (mobject, plot AST, shot modules, shader, Blender
+socket, compound expansion, enhance backends) produced fixes across the repo:
+
+- Blender socket: real loopback check (no `127.*` DNS bypass), control-character
+  rejection, single overall deadline, poison-on-error, int/str JSON hardening.
+- Plot: guarded `**` (integer-power DoS), TypeError -> NaN, finite range
+  validation, compiled expression cache, bool constants rejected.
+- Mobject: half-open window off-by-one, Succession semantics, overshoot no
+  longer clamped, GrowFromEdge direction, child easing honored.
+- Shader: int uniforms packed as int32, `makeShader` None check, overflow ->
+  ValueError, per-canvas effect cache, `animate` defaults to False, canvas
+  closed with the compositor.
+- Shot sequence: exact frame allocation, layer-relative times rescaled,
+  empty recipe list rejected, energy prefix parsing.
+- Compound expansion: disabled clips mute nested audio, bounded fade keyframes,
+  sorted keyframes, no fade for looped children.
+- Enhance: GFPGAN ndarray contract, RealESRGAN model construction + BGR,
+  ONNX output resized back, `scale` validated.
+
 ## Security hardening from subagent audit (v0.5.2+)
 
 - Provider HTTP adapters disable automatic redirects so `Authorization` /

@@ -428,6 +428,9 @@ class Compositor:
             self.captions = CaptionTrack(load_words(data), tl.captions.max_words, tl.captions.max_gap_s)
 
     def close(self) -> None:
+        if self._skia is not None:
+            self._skia.close()
+            self._skia = None
         for clip in self._videos.values():
             clip.close()
         self._videos.clear()
@@ -695,7 +698,8 @@ class Compositor:
             try:
                 skia_canvas.clear((0, 0, 0, 0))
                 skia_canvas.draw_shader(src.sksl, uniforms)
-                return Image.fromarray(np.ascontiguousarray(skia_canvas.to_numpy()))
+                # Copy: the canvas buffer is reused for the next frame.
+                return Image.fromarray(np.array(skia_canvas.to_numpy(), copy=True))
             except (ValueError, RuntimeError):
                 # A bad shader must not fail the render: disable the skia fast
                 # path for this compositor and fall back to the flat colour.

@@ -89,3 +89,58 @@ def test_render_plot_domain_gaps(expression: str, x_range: tuple[float, float], 
     # segment-flush path (empty, lone point, long run, final short run).
     img = render_plot(PlotSource(expression=expression, x_range=x_range, samples=samples, axes=False), 100, 100)
     assert img.size == (100, 100)
+
+
+def test_pow_guard_prevents_dos() -> None:
+    import time
+
+    started = time.monotonic()
+    assert math.isnan(evaluate("9 ** 9 ** 8", 0))  # guarded: rejected fast, never minutes
+    assert time.monotonic() - started < 2.0
+    assert evaluate("2 ** 10", 0) == pytest.approx(1024)
+    assert math.isnan(evaluate("2 ** -1", 0))  # negative integer exponent rejected
+    assert math.isnan(evaluate("floor(x) ** floor(x)", 100))  # x-derived exponent > 64 is guarded too
+
+
+def test_complex_and_type_errors_become_nan() -> None:
+    assert math.isnan(evaluate("x ** 0.5", -4.0))  # math.pow: negative base -> ValueError
+    assert math.isnan(evaluate("sin(x ** 0.5)", -4.0))
+    assert math.isnan(evaluate("round(1.5, x)", 0.5))
+
+
+def test_boolean_constants_rejected() -> None:
+    with pytest.raises(ValueError, match="numeric constants"):
+        evaluate("True + 1", 0)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"x_range": (float("nan"), 5.0)},
+        {"x_range": (0.0, float("inf"))},
+        {"x_range": (1.0, 1.0)},
+        {"y_range": (-float("inf"), 1.0)},
+        {"y_range": (1.0, -1.0)},
+    ],
+)
+def test_plot_source_rejects_bad_ranges(kwargs: dict[str, object]) -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        PlotSource(expression="x", **kwargs)  # type: ignore[arg-type]
+
+
+def test_plot_source_equal_y_range_is_allowed() -> None:
+    assert PlotSource(expression="3", y_range=(1.0, 1.0)).y_range == (1.0, 1.0)
+
+
+def test_pow_guard_result_too_large() -> None:
+    # 64-bit base ** 17 = 1088-bit result: operands pass, the result is capped.
+    assert math.isnan(evaluate("9223372036854775808 ** 17", 0))
+
+
+def test_sample_rejects_equal_range_directly() -> None:
+    from vicp.core.plot import _sample
+
+    with pytest.raises(ValueError, match="increasing"):
+        _sample("x", (1.0, 1.0), 10)

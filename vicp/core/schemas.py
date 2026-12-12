@@ -7,6 +7,7 @@ frame index, so a render is reproducible and verifiable frame by frame.
 
 from __future__ import annotations
 
+import math
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -302,6 +303,20 @@ class PlotSource(Strict):
     height: float = Field(0.8, gt=0, le=1, description="Plot area, fraction of frame height")
     line_width: int = Field(3, ge=1, le=20)
 
+    @model_validator(mode="after")
+    def _ranges(self) -> PlotSource:
+        # NaN/inf endpoints would silently blank the plot; reject them early.
+        if not (math.isfinite(self.x_range[0]) and math.isfinite(self.x_range[1])):
+            raise ValueError("x_range must be finite")
+        if self.x_range[1] <= self.x_range[0]:
+            raise ValueError("x_range must be increasing")
+        if self.y_range is not None:
+            if not (math.isfinite(self.y_range[0]) and math.isfinite(self.y_range[1])):
+                raise ValueError("y_range must be finite")
+            if self.y_range[1] < self.y_range[0]:
+                raise ValueError("y_range must not be decreasing")
+        return self
+
 
 class ShaderSource(Strict):
     """A full-frame generative SkSL shader (Skia backend), fframes GPU-shader style.
@@ -314,7 +329,7 @@ class ShaderSource(Strict):
     kind: Literal["shader"] = "shader"
     sksl: str = Field(min_length=1, max_length=8000, description="SkSL fragment shader: half4 main(float2 coord)")
     uniforms: list[float] = Field(default_factory=list, max_length=64, description="Uniform floats, declaration order")
-    animate: bool = Field(True, description="Append the layer time (seconds) as the last uniform")
+    animate: bool = Field(False, description="Append the layer time (seconds) as the last uniform")
     color: Color = Field("#101018", description="Flat fallback when Skia is unavailable")
 
 

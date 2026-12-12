@@ -77,6 +77,7 @@ class SkiaCanvas:
             self._surface = skia.Surface(self._array)
             self.gpu = False
         self._canvas = self._surface.getCanvas()
+        self._effects: dict[str, Any] = {}  # compiled SkSL per source string
 
     def close(self) -> None:
         if self._context is not None:
@@ -236,26 +237,43 @@ class SkiaCanvas:
     def draw_shader(self, sksl: str, uniforms: list[float]) -> None:
         """Draw a full-frame generative SkSL shader (no child shaders).
 
-        ``uniforms`` are packed as little-endian float32 in declaration order;
-        their count must match the shader's uniform slots exactly so a typo
-        fails loudly instead of sampling garbage.
+        ``uniforms`` are packed as native-endian values in declaration order:
+        float32 for float types and int32 for int types. The count must match
+        the shader's uniform slots exactly so a typo fails loudly instead of
+        sampling garbage.
         """
         if not sksl.strip():
             raise ValueError("sksl must be non-empty")
-        try:
-            effect = skia.RuntimeEffect.MakeForShader(sksl)
-        except RuntimeError as exc:
-            raise ValueError(f"SkSL shader failed to compile: {str(exc)[:200]}") from exc
+        effect = self._effects.get(sksl)
         if effect is None:
-            raise ValueError("SkSL shader failed to compile")
+            try:
+                effect = skia.RuntimeEffect.MakeForShader(sksl)
+            except RuntimeError as exc:
+                raise ValueError(f"SkSL shader failed to compile: {str(exc)[:200]}") from exc
+            if effect is None:
+                raise ValueError("SkSL shader failed to compile")
+            self._effects[sksl] = effect
         if len(effect.children()):
             raise ValueError("draw_shader supports generative shaders only (no child shaders)")
-        slots = sum(self._UNIFORM_SLOTS.get(uniform.type.name, 0) for uniform in effect.uniforms())
-        if slots != len(uniforms):
-            raise ValueError(f"shader expects {slots} uniform floats, got {len(uniforms)}")
-        data = skia.Data.MakeWithCopy(struct.pack(f"<{len(uniforms)}f", *uniforms))
-        paint = skia.Paint(Shader=effect.makeShader(data))
-        self._canvas.drawRect(skia.Rect(0, 0, self.width, self.height), paint)
+        # Build one struct format from the declared uniforms: kInt* take 4-byte
+        # integers, everything else floats. Unknown types are an error, not 0.
+        codes = ""
+        for uniform in effect.uniforms():
+            slots = self._UNIFORM_SLOTS.get(uniform.type.name)
+            if slots is None:
+                raise ValueError(f"unsupported shader uniform type: {uniform.type.name}")
+            codes += ("i" if uniform.type.name.startswith("kInt") else "f") * slots
+        if len(codes) != len(uniforms):
+            raise ValueError(f"shader expects {len(codes)} uniform values, got {len(uniforms)}")
+        values = [int(value) if code == "i" else float(value) for value, code in zip(uniforms, codes, strict=True)]
+        try:
+            data = skia.Data.MakeWithCopy(struct.pack("=" + codes, *values))
+        except (struct.error, OverflowError) as exc:
+            raise ValueError(f"invalid shader uniform value: {exc}") from exc
+        shader = effect.makeShader(data)
+        if shader is None:
+            raise ValueError("skia rejected the uniform data (size/type mismatch)")
+        self._canvas.drawRect(skia.Rect(0, 0, self.width, self.height), skia.Paint(Shader=shader))
 
     def save_png(self, path: str) -> None:
         img = self._surface.makeImageSnapshot()

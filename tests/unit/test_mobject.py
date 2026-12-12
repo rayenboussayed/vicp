@@ -40,7 +40,7 @@ def test_frame_at_extended_kinds() -> None:
     assert indicate.scale == pytest.approx(1.2)
     assert mobject.frame_at(MobjectAnimation(kind="indicate"), 1.0).scale == pytest.approx(1.0)
     edge = mobject.frame_at(MobjectAnimation(kind="grow_from_edge", edge="up"), 0.4)
-    assert edge.reveal == pytest.approx(0.4) and edge.reveal_dir == "up"
+    assert edge.reveal == pytest.approx(0.4) and edge.reveal_dir == "down"  # grows from the top edge downward
     path = mobject.frame_at(MobjectAnimation(kind="move_along_path", path=[(0.0, 0.0), (0.1, 0.2)]), 0.5)
     assert path.dx == pytest.approx(0.05) and path.dy == pytest.approx(0.1)
     three = mobject.frame_at(MobjectAnimation(kind="move_along_path", path=[(0.0, 0.0), (0.1, 0.0), (0.1, 0.2)]), 0.75)
@@ -129,7 +129,7 @@ def test_progress_windows() -> None:
     anim = MobjectAnimation(kind="fade_in", start_f=10, end_f=20, ease="linear")
     assert mobject.progress(anim, 5, 100) == 0.0  # before window
     assert mobject.progress(anim, 10, 100) == 0.0
-    assert mobject.progress(anim, 15, 100) == pytest.approx(0.5)
+    assert mobject.progress(anim, 15, 100) == pytest.approx(5 / 9)  # half-open window: last frame reaches 1
     assert mobject.progress(anim, 20, 100) == 1.0  # after window
     assert mobject.progress(MobjectAnimation(kind="fade_in", start_f=5, end_f=5), 5, 100) is None
 
@@ -138,7 +138,7 @@ def test_frame_for_defaults_and_identity() -> None:
     assert mobject.frame_for(None, 0, 30) == mobject.MobjectFrame()
     assert mobject.frame_for(MobjectAnimation(kind="fade_in"), 0, 0) == mobject.MobjectFrame()
     anim = MobjectAnimation(kind="fade_in", ease="linear")
-    assert mobject.frame_for(anim, 15, 30).opacity == pytest.approx(0.5)
+    assert mobject.frame_for(anim, 15, 30).opacity == pytest.approx(15 / 29)
 
 
 def test_layer_schema_accepts_animation() -> None:
@@ -201,3 +201,41 @@ def test_compositor_flash_brightens() -> None:
     middle = int(np.asarray(c.frame(15)).sum())
     edge = int(np.asarray(c.frame(0)).sum())
     assert middle > edge
+
+
+def test_last_window_frame_reaches_full_progress() -> None:
+    # Half-open window: frame end-1 must show the final pose (regression for the
+    # off-by-one where a whole-layer fade_out never reached 0).
+    anim = MobjectAnimation(kind="fade_out", ease="linear")
+    assert mobject.frame_for(anim, 29, 30).opacity == pytest.approx(0.0)
+
+
+def test_succession_keeps_future_children_untouched() -> None:
+    group = MobjectAnimation(
+        group=[MobjectAnimation(kind="fade_in", ease="linear"), MobjectAnimation(kind="fade_in", ease="linear")],
+        group_mode="succession",
+    )
+    # First child halfway; the second must not multiply the opacity by 0.
+    assert mobject.frame_at(group, 0.25).opacity == pytest.approx(0.5)
+    assert mobject.frame_at(group, 0.0).opacity == pytest.approx(0.0)
+
+
+def test_overshooting_ease_is_not_clamped():
+    # outBack overshoots past 1; the clamp must not flatten it.
+    from vicp.core.media.easing import ease
+
+    u = ease("outBack", 0.6)
+    assert u > 1.0
+    assert mobject.frame_at(MobjectAnimation(kind="scale_in_place", target_scale=2.0), u).scale > 2.0
+
+
+def test_grow_from_edge_maps_to_travel_direction() -> None:
+    # Manim's GrowFromEdge(LEFT) anchors left and the front travels right.
+    assert mobject.frame_at(MobjectAnimation(kind="grow_from_edge", edge="left"), 0.5).reveal_dir == "right"
+    assert mobject.frame_at(MobjectAnimation(kind="grow_from_edge", edge="up"), 0.5).reveal_dir == "down"
+
+
+def test_unknown_kind_is_an_assertion_not_a_silent_transform() -> None:
+    bogus = MobjectAnimation.model_construct(kind="bogus")
+    with pytest.raises(AssertionError):
+        mobject.frame_at(bogus, 0.5)

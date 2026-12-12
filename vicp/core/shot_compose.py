@@ -52,14 +52,20 @@ def parse_duration_frames(duration: str, fps: int = 30, default: int = 150) -> i
     if seconds:
         frames = round(float(seconds.group(1)) * fps)
     else:
-        frame_values = [int(n) for n in re.findall(r"(\d+)\s*f", duration)]
+        frame_values = [int(n) for n in re.findall(r"(\d+)\s*f(?!p)", duration)]
         frames = max(frame_values) if frame_values else default
     return max(_MIN_FRAMES, min(frames, _MAX_FRAMES))
 
 
 def _is_high_energy(energy: str) -> bool:
-    """Recipe energies are Chinese descriptors; 高 marks the punchy ones."""
-    return "高" in energy
+    """Recipe energies are Chinese descriptors; only the leading token counts.
+
+    Cards often explain themselves in the parenthetical (a low-energy card
+    can mention "high-energy shots"), so a substring search would
+    misclassify them. Only the leading token counts.
+    """
+    head = energy.split("\uff08", maxsplit=1)[0].split("(", maxsplit=1)[0]
+    return "\u9ad8" in head
 
 
 def _category_layers(category: str, frames: int, accent: str) -> list[Layer]:
@@ -171,12 +177,12 @@ def compose_shot(recipe: ShotRecipe, *, width: int = 1280, height: int = 720, fp
         ),
         Layer(
             id="subtitle",
-            start_f=title_end // 3,
+            start_f=title_end,
             end_f=frames,
             z=3,
             source=TextSource(text=one_liner[:200] or recipe_id, size=0.045, color="#d0d0d8", max_width=0.8),
             transform={"x": 0.5, "y": 0.55},
-            animation=MobjectAnimation(kind="fade_in", end_f=max(1, frames - title_end // 3)),
+            animation=MobjectAnimation(kind="fade_in", end_f=max(1, frames - title_end)),
         ),
     ]
     return Timeline(
