@@ -275,6 +275,19 @@ class VisualizerSource(Strict):
     color: Color = "#57b4ad"
 
 
+class NumberSource(Strict):
+    """An animated number (Manim DecimalNumber driven by a ValueTracker)."""
+
+    kind: Literal["number"] = "number"
+    start: float = 0.0
+    end: float = 100.0
+    decimals: int = Field(0, ge=0, le=6)
+    prefix: str = Field("", max_length=32)
+    suffix: str = Field("", max_length=32)
+    size: float = Field(0.1, gt=0, le=1, description="Font size, fraction of frame height")
+    color: Color = "#ffffff"
+
+
 class PlotSource(Strict):
     """A plotted function curve (Manim Axes.plot): safe math expression in x."""
 
@@ -327,6 +340,7 @@ Source = Annotated[
     | MathSource
     | PixelFxSource
     | VisualizerSource
+    | NumberSource
     | PlotSource
     | ShaderSource
     | ParticlesSource,

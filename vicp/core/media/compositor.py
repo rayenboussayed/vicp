@@ -39,6 +39,7 @@ from ..schemas import (
     Layer,
     LottieSource,
     MathSource,
+    NumberSource,
     ParticlesSource,
     PixelFxSource,
     PlotSource,
@@ -494,6 +495,8 @@ class Compositor:
                 return self._math_frame(src)
             case PixelFxSource():
                 return self._pixel_fx_frame(src, t)
+            case NumberSource():
+                return self._number_frame(layer, src, rel)
             case ShaderSource():
                 return self._shader_frame(src, t)
             case PlotSource():
@@ -504,6 +507,17 @@ class Compositor:
                 raise ValueError(f"compound layer {layer.id!r} was not expanded before render")
             case _:
                 return self._particles_frame(layer.id, src, t)
+
+    def _number_frame(self, layer: Layer, src: NumberSource, rel: int) -> Image.Image:
+        """Animated number: linear from start to end across the layer (last frame = end)."""
+        span = max(1, layer.end_f - layer.start_f - 1)
+        value = src.start + (src.end - src.start) * min(1.0, rel / span)
+        label = f"{src.prefix}{value:.{src.decimals}f}{src.suffix}"
+        spec = TextSource(text=label, size=src.size, color=src.color)
+        # Cache by the formatted label: many frames share a value (e.g. integers).
+        return self._cached(
+            ("number", label, src.size, src.color), lambda: render_text(spec, self.w, self.h, find_font(label))
+        )
 
     def _math_frame(self, src: MathSource) -> Image.Image:
         return self._cached(

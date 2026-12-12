@@ -334,3 +334,39 @@ def test_shader_source_bad_shader_falls_back_and_disables_skia(monkeypatch: pyte
     assert tuple(c.frame(2)[0, 0]) == (0x44, 0x55, 0x66)
     if skia_available():
         assert c.backend == "pillow" and c._skia is None
+
+
+def test_number_source_animates_and_caches() -> None:
+    layer = {
+        "id": "n",
+        "start_f": 0,
+        "end_f": 31,
+        "source": {"kind": "number", "start": 0, "end": 100, "decimals": 0, "prefix": "$", "suffix": "k"},
+    }
+    c = Compositor(tl([layer], duration_f=31), no_assets)
+    first = c.source(c.tl.layers[0], 0)
+    last = c.source(c.tl.layers[0], 30)
+    assert first.width < last.width  # "$0k" is narrower than "$100k"
+    # Frames sharing a formatted value share the cached image object (slow ramp:
+    # consecutive frames still round to the same integer).
+    slow = {
+        "id": "n",
+        "start_f": 0,
+        "end_f": 31,
+        "source": {"kind": "number", "start": 0, "end": 2, "decimals": 0},
+    }
+    c2 = Compositor(tl([slow], duration_f=31), no_assets)
+    assert c2.source(c2.tl.layers[0], 1) is c2.source(c2.tl.layers[0], 2)
+
+
+def test_number_source_decimals_and_bounds() -> None:
+    from pydantic import ValidationError
+
+    from vicp.core.schemas import NumberSource
+
+    src = NumberSource(start=-1.5, end=1.5, decimals=2, prefix="v=", suffix="V")
+    assert src.decimals == 2 and src.prefix == "v=" and src.suffix == "V"
+    with pytest.raises(ValidationError):
+        NumberSource(decimals=7)
+    with pytest.raises(ValidationError):
+        NumberSource(size=0)
