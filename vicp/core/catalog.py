@@ -82,7 +82,7 @@ SOURCES = {
     "math": "a rendered math expression (LaTeX/mathtext subset) with colour and size",
     "pixel_fx": "a procedural pixel-art effect (fire, rain, snow, sparkles, explosion) full-frame",
     "visualizer": "audio-reactive full-frame bars, spectrum or oscilloscope from an audio asset",
-    "chart": "a bar chart with zero baseline, labels and value labels (Manim BarChart)",
+    "chart": "a bar chart with zero baseline or a pie chart, with labels (Manim BarChart)",
     "code": "a syntax-highlighted code block with line numbers (Manim Code)",
     "angle": "two rays from a vertex with an arc and a degree label (Manim Angle)",
     "number_line": "a horizontal number line with ticks, labels and dot markers (Manim NumberLine)",

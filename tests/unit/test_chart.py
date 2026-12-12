@@ -62,3 +62,22 @@ def test_chart_layer_in_compositor() -> None:
     )
     frame = Compositor(timeline, lambda _r: None).frame(3)
     assert frame.shape == (90, 160, 3) and frame.any()
+
+
+def test_render_pie_chart() -> None:
+    img = render_chart(ChartSource(mode="pie", values=[1, 2, 3], labels=["a", "b", "c"]), 320, 180)
+    arr = np.asarray(img)
+    assert img.size == (320, 180)
+    assert arr[..., 3].any()
+    # Wedges have distinct palette colours.
+    colours = {tuple(px) for px in arr[arr[..., 3] > 0][:, :3].tolist()}
+    assert len(colours) >= 3
+
+
+def test_render_pie_chart_validates() -> None:
+    with pytest.raises(ValueError, match="positive"):
+        render_chart(ChartSource(mode="pie", values=[0, 0]), 100, 100)
+    img = render_chart(ChartSource(mode="pie", values=[-1, 2], labels=["neg", "pos"]), 100, 100)
+    assert np.asarray(img)[..., 3].any()  # negative/zero slices are skipped
+    # Fewer labels than values: unlabelled wedges still draw.
+    assert np.asarray(render_chart(ChartSource(mode="pie", values=[1, 2], labels=["only"]), 100, 100))[..., 3].any()

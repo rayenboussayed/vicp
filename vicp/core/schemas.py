@@ -314,9 +314,10 @@ class NumberSource(Strict):
 
 
 class ChartSource(Strict):
-    """A bar chart with a zero baseline, optional labels and value labels (Manim BarChart)."""
+    """A bar or pie chart with labels (Manim BarChart / pie mobject)."""
 
     kind: Literal["chart"] = "chart"
+    mode: Literal["bar", "pie"] = "bar"
     values: list[float] = Field(min_length=1, max_length=64)
     labels: list[str] = Field(default_factory=list, max_length=64)
     colors: list[Color] = Field(default_factory=list, max_length=8)

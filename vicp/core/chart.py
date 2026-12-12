@@ -1,13 +1,16 @@
-"""Bar charts (Manim's ``BarChart``) as a layer.
+"""Bar and pie charts (Manim's ``BarChart`` and pie charts) as a layer.
 
-Values map to bars around a zero baseline (negative values grow downward), with
-an optional axis line, category labels under each slot and value labels above
-(or below) the bars. Rendering is plain Pillow and deterministic: the same spec
-always yields the same image, and the whole thing is cached per spec by the
-compositor.
+Bar mode maps values to bars around a zero baseline (negative values grow
+downward), with an optional axis line, category labels under each slot and
+value labels above (or below) the bars. Pie mode draws proportional wedges of
+the positive values with labels outside each wedge. Rendering is plain Pillow
+and deterministic: the same spec always yields the same image, and the whole
+thing is cached per spec by the compositor.
 """
 
 from __future__ import annotations
+
+import math
 
 from PIL import Image, ImageDraw
 
@@ -24,8 +27,46 @@ def _bar_color(spec: ChartSource, index: int) -> tuple[int, int, int, int]:
     return rgba(colors[index % len(colors)])
 
 
+def _render_pie(spec: ChartSource, width: int, height: int) -> Image.Image:
+    """Proportional wedges of the positive values, labelled outside each one."""
+    values = [max(0.0, value) for value in spec.values]
+    total = sum(values)
+    if total <= 0:
+        raise ValueError("pie chart needs at least one positive value")
+    img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    box = (
+        (width - spec.width * width) / 2,
+        (height - spec.height * height) / 2,
+        (width + spec.width * width) / 2,
+        (height + spec.height * height) / 2,
+    )
+    radius = min(box[2] - box[0], box[3] - box[1]) / 2
+    cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    font = load_font(find_font("".join(spec.labels) or "0"), max(4, round(spec.size * height)))
+    angle = -90.0  # start at 12 o'clock
+    for index, value in enumerate(values):
+        if value <= 0:
+            continue
+        sweep = 360.0 * value / total
+        draw.pieslice(box, start=angle, end=angle + sweep, fill=_bar_color(spec, index))
+        if index < len(spec.labels):
+            mid = math.radians(angle + sweep / 2)
+            draw.text(
+                (cx + radius * 1.15 * math.cos(mid), cy + radius * 1.15 * math.sin(mid)),
+                spec.labels[index],
+                font=font,
+                fill=(255, 255, 255, 220),
+                anchor="mm",
+            )
+        angle += sweep
+    return img
+
+
 def render_chart(spec: ChartSource, width: int, height: int) -> Image.Image:
     """Render ``spec`` to an RGBA image of ``width`` x ``height``."""
+    if spec.mode == "pie":
+        return _render_pie(spec, width, height)
     values = spec.values
     vmax = max(0.0, *values)
     vmin = min(0.0, *values)
