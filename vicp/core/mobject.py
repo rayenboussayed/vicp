@@ -43,6 +43,10 @@ The kinds mirror Manim's core animations:
   (``GrowFromPoint``); scaling around a point is a scale plus a compensating offset.
 * ``fade_transform`` - crossfade into the target pose, invisible mid-way
   (``FadeTransform``).
+* ``fade_in_from_point`` / ``fade_out_to_point`` - fade while sliding from or
+  towards ``path[0]`` (``FadeInFromPoint`` / ``FadeOutToPoint``).
+* ``show_creation_then_fade_out`` - wipe in over the first 60%, then fade out
+  (``ShowCreationThenFadeOut``).
 
 Without the optional dependencies this module is pure stdlib + pydantic.
 """
@@ -223,6 +227,16 @@ def frame_at(anim: MobjectAnimation, u: float) -> MobjectFrame:
         # Scaling around an anchor a is s*x + a*(1-s): the scale plus a compensating offset.
         ax, ay = anim.path[0] if anim.path else (0.0, 0.0)
         return MobjectFrame(scale=u, opacity=min(1.0, 2 * u), dx=ax * (1.0 - u), dy=ay * (1.0 - u))
+    if anim.kind == "fade_in_from_point":
+        ax, ay = anim.path[0] if anim.path else (0.0, 0.0)
+        return MobjectFrame(opacity=min(1.0, u), dx=ax * (1.0 - u), dy=ay * (1.0 - u))
+    if anim.kind == "fade_out_to_point":
+        ax, ay = anim.path[0] if anim.path else (0.0, 0.0)
+        return MobjectFrame(opacity=max(0.0, 1.0 - u), dx=ax * u, dy=ay * u)
+    if anim.kind == "show_creation_then_fade_out":
+        # Wipe in over the first 60%, then fade what was drawn back out.
+        opacity = 1.0 if u < 0.6 else max(0.0, 1.0 - (u - 0.6) / 0.4)
+        return MobjectFrame(reveal=min(1.0, u / 0.6), reveal_dir="right", opacity=opacity)
     if anim.kind == "fade_transform":
         # Fade out to the midpoint, then in again at the target pose (triangular opacity).
         return MobjectFrame(

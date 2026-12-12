@@ -512,6 +512,9 @@ MobjectKind = Literal[
     "broadcast",
     "grow_from_point",
     "fade_transform",
+    "fade_in_from_point",
+    "fade_out_to_point",
+    "show_creation_then_fade_out",
 ]
 
 

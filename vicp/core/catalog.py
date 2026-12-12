@@ -65,6 +65,9 @@ MOBJECT_ANIMATIONS = {
     "broadcast": "expand outward from the anchor while fading (Manim Broadcast)",
     "grow_from_point": "grow from path[0] instead of the anchor, center when omitted (Manim GrowFromPoint)",
     "fade_transform": "crossfade into the target pose, invisible mid-way (Manim FadeTransform)",
+    "fade_in_from_point": "fade in while sliding from path[0] into place (Manim FadeInFromPoint)",
+    "fade_out_to_point": "fade out while sliding towards path[0] (Manim FadeOutToPoint)",
+    "show_creation_then_fade_out": "wipe in, then fade out (Manim ShowCreationThenFadeOut)",
 }
 IDLES = {
     "float": "slow vertical float",

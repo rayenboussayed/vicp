@@ -109,6 +109,24 @@ def test_frame_at_grow_from_point_and_fade_transform() -> None:
     assert mobject.frame_at(MobjectAnimation(kind="transform", target_opacity=1.0), 1.5).opacity == pytest.approx(1.0)
 
 
+def test_frame_at_fade_point_kinds() -> None:
+    fade_in = mobject.frame_at(MobjectAnimation(kind="fade_in_from_point", path=[(0.2, -0.1)]), 0.5)
+    assert fade_in.opacity == pytest.approx(0.5)
+    assert fade_in.dx == pytest.approx(0.1) and fade_in.dy == pytest.approx(-0.05)
+    centered = mobject.frame_at(MobjectAnimation(kind="fade_in_from_point"), 0.0)
+    assert centered.dx == pytest.approx(0.0) and centered.dy == pytest.approx(0.0)
+
+    fade_out = mobject.frame_at(MobjectAnimation(kind="fade_out_to_point", path=[(0.2, -0.1)]), 0.5)
+    assert fade_out.opacity == pytest.approx(0.5)
+    assert fade_out.dx == pytest.approx(0.1) and fade_out.dy == pytest.approx(-0.05)
+    assert mobject.frame_at(MobjectAnimation(kind="fade_out_to_point"), 1.0).opacity == pytest.approx(0.0)
+
+    creation = mobject.frame_at(MobjectAnimation(kind="show_creation_then_fade_out"), 0.3)
+    assert creation.reveal == pytest.approx(0.5) and creation.opacity == pytest.approx(1.0)
+    fading = mobject.frame_at(MobjectAnimation(kind="show_creation_then_fade_out"), 0.8)
+    assert fading.reveal == pytest.approx(1.0) and fading.opacity == pytest.approx(0.5)
+
+
 def test_group_composes_children() -> None:
     group = MobjectAnimation(
         group=[MobjectAnimation(kind="fade_in", ease="linear"), MobjectAnimation(kind="indicate", ease="linear")]
