@@ -18,7 +18,7 @@ from typing import Self
 from .db import Blob, Store
 
 KINDS: dict[str, frozenset[str]] = {
-    "image": frozenset({"png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff"}),
+    "image": frozenset({"png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "svg"}),
     "video": frozenset({"mp4", "mov", "mkv", "webm", "avi", "m4v"}),
     "audio": frozenset({"wav", "mp3", "flac", "ogg", "m4a", "aac", "opus"}),
     "font": frozenset({"ttf", "otf", "ttc"}),

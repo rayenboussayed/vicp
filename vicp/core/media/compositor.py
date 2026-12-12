@@ -54,6 +54,7 @@ from ..schemas import (
     PlotSource,
     ShaderSource,
     ShapeSource,
+    SvgSource,
     TableSource,
     TextSource,
     Timeline,
@@ -67,6 +68,7 @@ from .colors import rgba
 from .easing import ease
 from .fx import EFFECTS, FxTime
 from .shapes import brace_points, dashed_paths, shape_paths
+from .skia_canvas import render_svg
 from .text import find_font, load_font, render_text, text_direction
 
 DEFAULT_EASE: dict[str, Ease] = {"pop": "outBack", "drop": "outBounce"}
@@ -526,6 +528,8 @@ class Compositor:
                 return self._cached(src.model_dump_json(), lambda: render_code(src, self.w, self.h))
             case AngleSource():
                 return self._cached(src.model_dump_json(), lambda: render_angle(src, self.w, self.h))
+            case SvgSource():
+                return self._svg_frame(layer, src)
             case ChartSource():
                 return self._cached(src.model_dump_json(), lambda: render_chart(src, self.w, self.h))
             case PlotSource():
@@ -779,6 +783,12 @@ class Compositor:
             case _:  # line
                 d.rectangle(box, fill=fill)
         return img.resize((w, h), Image.Resampling.LANCZOS)
+
+    def _svg_frame(self, layer: Layer, src: SvgSource) -> Image.Image:
+        """Rasterize an SVG asset through Skia, fitted to its box (cached per layer)."""
+        path = self.resolve(src.asset)
+        box = (max(1, round(src.width * self.w)), max(1, round(src.height * self.h)))
+        return self._cached((layer.id, str(path), *box), lambda: Image.fromarray(render_svg(str(path), *box)))
 
     def _shader_frame(self, src: ShaderSource, t: float) -> Image.Image:
         """Render a generative SkSL shader via Skia; flat colour fallback otherwise."""

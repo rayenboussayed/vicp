@@ -72,6 +72,7 @@ IDLES = {
 }
 SOURCES = {
     "image": "an image asset (PNG with alpha for cut-outs)",
+    "svg": "an SVG vector asset rasterized through Skia, fitted to a box (needs the graphics extra)",
     "video": "a video asset, with offset, speed, loop, sound",
     "lottie": "a Lottie .json animation asset, with speed and loop (needs the lottie extra)",
     "color": "full-frame solid colour",

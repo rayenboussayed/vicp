@@ -53,6 +53,35 @@ def _make_gpu_surface(width: int, height: int) -> tuple[Any, Any]:
         return None, None
 
 
+def render_svg(path: str, box_w: int, box_h: int) -> NDArray[np.uint8]:
+    """Rasterize an SVG into an RGBA array fitting ``box_w`` x ``box_h`` (aspect preserved).
+
+    The SVG's intrinsic size sets the aspect ratio; the fit box scales it
+    down/up like Manim's ``SVGMobject``. Requires the ``graphics`` extra.
+    """
+    if not _SKIA_AVAILABLE:
+        raise RuntimeError("skia is not available; install vicp[graphics] and libegl1")
+    stream = skia.Stream.MakeFromFile(path)
+    if stream is None:
+        raise ValueError(f"cannot read SVG: {path}")
+    dom = skia.SVGDOM.MakeFromStream(stream)
+    if dom is None:
+        raise ValueError(f"invalid SVG: {path}")
+    intrinsic = dom.containerSize()
+    intrinsic_w, intrinsic_h = float(intrinsic.width()), float(intrinsic.height())
+    if intrinsic_w <= 0 or intrinsic_h <= 0:  # no viewBox/size: fill the box
+        intrinsic_w, intrinsic_h = float(box_w), float(box_h)
+    scale = min(box_w / intrinsic_w, box_h / intrinsic_h)
+    out_w, out_h = max(1, round(intrinsic_w * scale)), max(1, round(intrinsic_h * scale))
+    dom.setContainerSize(skia.Size.Make(float(out_w), float(out_h)))
+    surface = skia.Surface(out_w, out_h)
+    dom.render(surface.getCanvas())
+    # Raster surfaces are BGRA/premul on little-endian hosts: convert explicitly.
+    image = surface.makeImageSnapshot().convert(colorType=skia.kRGBA_8888_ColorType, alphaType=skia.kUnpremul_AlphaType)
+    arr: NDArray[np.uint8] = image.toarray()
+    return arr
+
+
 class SkiaCanvas:
     """A raster canvas that draws into a caller-owned RGBA numpy array.
 

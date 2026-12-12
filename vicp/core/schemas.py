@@ -339,6 +339,15 @@ class CodeSource(Strict):
     padding: float = Field(0.02, ge=0, le=0.2, description="Padding, fraction of frame height")
 
 
+class SvgSource(Strict):
+    """An SVG vector asset rasterized through Skia (Manim SVGMobject)."""
+
+    kind: Literal["svg"] = "svg"
+    asset: AssetRef
+    width: float = Field(1.0, gt=0, le=1, description="Fit box width, fraction of frame width")
+    height: float = Field(1.0, gt=0, le=1, description="Fit box height, fraction of frame height")
+
+
 class AngleSource(Strict):
     """An angle marker: two rays, an arc and an optional label (Manim Angle)."""
 
@@ -462,6 +471,7 @@ Source = Annotated[
     | TableSource
     | ChartSource
     | CodeSource
+    | SvgSource
     | AngleSource
     | NumberLineSource
     | ShaderSource
