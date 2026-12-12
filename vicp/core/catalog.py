@@ -161,6 +161,7 @@ def catalog(section: str = "all") -> dict[str, Any]:
         },
         "sources": SOURCES,
         "function_kinds": SIGNATURES,
+        "camera": "timeline-level virtual camera: zoom and pan, optionally keyframed (Manim MovingCameraScene)",
         "style": STYLE_GUIDE,
     }
     return sections if section == "all" else {section: sections[section]}

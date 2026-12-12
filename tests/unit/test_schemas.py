@@ -49,6 +49,7 @@ def test_catalog_sections_and_checks() -> None:
         "function_kinds",
         "style",
         "ease_specs",
+        "camera",
     }
     assert catalog.catalog("eases") == {"eases": everything["eases"]}
     tl = Timeline.model_validate(

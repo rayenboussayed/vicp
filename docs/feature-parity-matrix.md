@@ -43,6 +43,7 @@ Line numbers are indicative; module paths are the stable reference.
 | Frame-based integer timeline at fixed fps | `core/schemas.py::Timeline` | cloned | all durations are integer frames |
 | SVG/scene composition | `core/media/skia_canvas.py` + compositor | cloned | optional skia backend, Pillow fallback |
 | Springs / easings / timeline interpolation | `core/media/easing.py`, `compositor.apply_motion` | cloned | 23 eases, parametric motion |
+| Camera moves (`MovingCameraScene`) | `Timeline.camera` (zoom/pan + keyframes) in the compositor | cloned | `camera_at` interpolation, crop-and-rescale |
 | Looping animations (`animate_loop`) | `Layer.loop_f` in the compositor | cloned | keyframes + mobject animation repeat every N frames |
 | Scene overlap (`Overlap::Previous`) | `CompoundSource.overlap_f` in `precompose` | cloned | nested content starts earlier, window extends, cross-fade keyframe |
 | Scene audio (`Scene::audio`) | nested `AudioTrack`s inlined by `precompose` | cloned | tracks shift with the compound offset (incl. overlap), clamped at 0 |

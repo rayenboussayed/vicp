@@ -1101,5 +1101,39 @@ class Compositor:
         # Skip the conversion+transition pass entirely when no transitions exist
         # (the common case); the passthrough still needs an RGB array.
         if not self.tl.transitions:
-            return np.asarray(canvas.convert("RGB"))
-        return transitions.apply(np.asarray(canvas.convert("RGB")), f, self.tl.transitions)
+            return self._apply_camera(np.asarray(canvas.convert("RGB")), f)
+        return self._apply_camera(transitions.apply(np.asarray(canvas.convert("RGB")), f, self.tl.transitions), f)
+
+    def camera_at(self, f: int) -> tuple[float, float, float]:
+        """Camera (x, y, zoom) at frame ``f``, interpolated from its keyframes."""
+        camera = self.tl.camera
+        if camera is None:
+            return 0.5, 0.5, 1.0
+        tracks: dict[str, list[tuple[int, float, EaseSpec]]] = {}
+        for name, base in (("x", camera.x), ("y", camera.y), ("zoom", camera.zoom)):
+            points: list[tuple[int, float, EaseSpec]] = [(0, base, "linear")]
+            points += [
+                (keyframe.f, value, keyframe.ease)
+                for keyframe in camera.keyframes
+                if (value := getattr(keyframe, name)) is not None
+            ]
+            tracks[name] = points
+        return (
+            interpolate(tracks["x"], f),
+            interpolate(tracks["y"], f),
+            max(1e-3, interpolate(tracks["zoom"], f)),
+        )
+
+    def _apply_camera(self, frame: NDArray[np.uint8], f: int) -> NDArray[np.uint8]:
+        """Crop the zoomed camera window and scale it back to the frame size."""
+        camera = self.tl.camera
+        if camera is None:
+            return frame
+        x, y, zoom = self.camera_at(f)
+        if zoom == 1.0 and (x, y) == (0.5, 0.5):
+            return frame
+        crop_w, crop_h = max(1, round(self.w / zoom)), max(1, round(self.h / zoom))
+        left = min(max(0, round(x * self.w - crop_w / 2)), self.w - crop_w)
+        top = min(max(0, round(y * self.h - crop_h / 2)), self.h - crop_h)
+        img = Image.fromarray(frame).crop((left, top, left + crop_w, top + crop_h))
+        return np.asarray(img.resize((self.w, self.h), Image.Resampling.LANCZOS))

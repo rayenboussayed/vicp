@@ -558,6 +558,30 @@ class Captions(Strict):
     max_gap_s: float = Field(0.35, gt=0)
 
 
+class CameraKeyframe(Strict):
+    """A camera pose at a frame (Manim MovingCameraScene)."""
+
+    f: int = Field(ge=0)
+    zoom: float = Field(1.0, gt=0, le=20)
+    x: float = Field(0.5, ge=0, le=1, description="View centre, fraction of frame width")
+    y: float = Field(0.5, ge=0, le=1, description="View centre, fraction of frame height")
+    ease: EaseSpec = Field("inOutCubic", description="Ease of the segment that ends at this keyframe")
+
+
+class Camera(Strict):
+    """A virtual camera: crop a zoomed window around (x, y) and scale it back up."""
+
+    zoom: float = Field(1.0, gt=0, le=20)
+    x: float = Field(0.5, ge=0, le=1)
+    y: float = Field(0.5, ge=0, le=1)
+    keyframes: list[CameraKeyframe] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _order(self) -> Camera:
+        self.keyframes.sort(key=lambda keyframe: keyframe.f)
+        return self
+
+
 class Timeline(Strict):
     fps: int = Field(30, ge=1, le=120)
     width: int = Field(1920, ge=16, le=7680)
@@ -570,6 +594,7 @@ class Timeline(Strict):
     ducking: Ducking = Field(default_factory=Ducking)
     captions: Captions | None = None
     loudness_lufs: float | None = Field(None, ge=-40, le=-5, description="Default: the server's runtime setting")
+    camera: Camera | None = Field(None, description="Virtual camera (zoom/pan over time)")
 
     @model_validator(mode="after")
     def _check(self) -> Timeline:

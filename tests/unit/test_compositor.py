@@ -418,3 +418,77 @@ def test_gradient_grid_is_cached_per_size() -> None:
     second = c.source(c.tl.layers[0], 10)
     assert len(c._gradient_grids) == 1  # grid reused across frames
     assert first.size == second.size and first.tobytes() != second.tobytes()
+
+
+def _camera_tl(**camera: Any) -> Any:
+    from vicp.core.schemas import Timeline
+
+    return Timeline.model_validate(
+        {
+            "width": 320,
+            "height": 180,
+            "duration_f": 30,
+            "background": "#000000",
+            "camera": camera or None,
+            "layers": [
+                {
+                    "id": "s",
+                    "start_f": 0,
+                    "end_f": 30,
+                    "source": {"kind": "shape", "shape": "rect", "width": 0.05, "height": 0.05, "color": "#ffffff"},
+                }
+            ],
+        }
+    )
+
+
+def _white_area(frame: np.ndarray) -> int:
+    return int((frame[..., 0] > 128).sum())
+
+
+def test_camera_zoom_enlarges_content() -> None:
+    plain = Compositor(_camera_tl(), no_assets).frame(5)
+    zoomed = Compositor(_camera_tl(zoom=2.0), no_assets).frame(5)
+    assert _white_area(zoomed) > 3 * _white_area(plain)
+
+
+def test_camera_pan_moves_content() -> None:
+    centred = centroid(Compositor(_camera_tl(), no_assets).frame(5))[0]
+    panned = centroid(Compositor(_camera_tl(zoom=2.0, x=0.3), no_assets).frame(5))[0]
+    assert panned > centred  # the window moved left, so content shifts right
+
+
+def test_camera_keyframes_interpolate() -> None:
+    t = _camera_tl(keyframes=[{"f": 10, "zoom": 3.0, "x": 0.2, "ease": "linear"}])
+    c = Compositor(t, no_assets)
+    assert c.camera_at(0) == (0.5, 0.5, 1.0)
+    x, y, zoom = c.camera_at(5)
+    assert zoom == pytest.approx(2.0)
+    assert x == pytest.approx(0.35)
+    assert y == pytest.approx(0.5)
+    assert c.camera_at(10) == (0.2, 0.5, 3.0)
+
+
+def test_camera_none_is_identity() -> None:
+    t = _camera_tl()
+    c = Compositor(t, no_assets)
+    frame = c.frame(5)
+    assert c.camera_at(5) == (0.5, 0.5, 1.0)
+    assert np.array_equal(c._apply_camera(frame, 5), frame)
+    # An explicit default camera is also an identity (fast path, no crop).
+    default_cam = Compositor(_camera_tl(zoom=1.0, x=0.5, y=0.5), no_assets)
+    assert default_cam.tl.camera is not None
+    assert np.array_equal(default_cam._apply_camera(frame, 5), frame)
+
+
+def test_camera_validates() -> None:
+    from pydantic import ValidationError
+
+    from vicp.core.schemas import Camera
+
+    with pytest.raises(ValidationError):
+        Camera(zoom=0)
+    with pytest.raises(ValidationError):
+        Camera(x=1.5)
+    cam = Camera(keyframes=[{"f": 10, "zoom": 2.0}, {"f": 2, "zoom": 1.5}])
+    assert [k.f for k in cam.keyframes] == [2, 10]  # sorted
