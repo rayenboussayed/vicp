@@ -441,6 +441,7 @@ def create_app(svc: Service) -> FastAPI:
     from .finish_editor import make_router as make_finish_router
     from .pipeline_editor import router as pipeline_router
     from .screening_editor import make_router as make_screening_router
+    from .shot_editor import make_router as make_shot_router
 
     app.include_router(backlot_router)
     app.include_router(make_canvas_router(svc))
@@ -451,6 +452,7 @@ def create_app(svc: Service) -> FastAPI:
     app.include_router(make_finish_router(svc))
     app.include_router(pipeline_router)
     app.include_router(make_screening_router(svc))
+    app.include_router(make_shot_router(svc))
 
     app.mount("/", mcp_app)  # serves /mcp; mounted last so the routes above win
     app.add_middleware(Guard, svc=svc)
