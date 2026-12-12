@@ -27,7 +27,7 @@ Line numbers are indicative; module paths are the stable reference.
 | Document/decision/cost/event persistence | `core/db.py` generic documents + `audit/` | cloned | Session-scoped Canvas/Color/Finish/Corpus editors |
 | Backlot living storyboard | `server/web/backlot.py` + SSE + replay scrubber | cloned | `board_endpoint`, `stream_endpoint`, `replay_endpoint` |
 | Motion-graphics templates | `core/graphics.py` 9 builders | cloned | `template_layers`, MCP `graphics_template`, `shot_recipe_apply` |
-| Shot recipe cards | `core/shot_recipes.py` 124 recipes + `core/shot_compose.py` staged compositions | partial | `shot_recipe_apply` builds a 4-layer timeline (bg/accent/title/subtitle) with mobject animations; the TS/Remotion demo compositions are not ported |
+| Shot recipe cards | `core/shot_recipes.py` 124 recipes + `core/shot_compose.py` staged compositions with per-category props | partial | `shot_recipe_apply` builds a staged timeline (bg/accent/title/subtitle plus a meter/burst/card/frame/kicker per category) with mobject animations; the TS/Remotion demo compositions are not ported |
 | Pipeline manifests | `core/pipeline_defs/` 16 YAMLs | cloned | `pipeline_manifest_path`, wheel packaging verified |
 | Cached batch processing | `core/batch.py` | cloned | MCP `batch_process` |
 | Plugin loader + dependency order | `core/plugins.py` | cloned | `discover_plugins`, `order_plugins`, entry confinement |

@@ -62,6 +62,82 @@ def _is_high_energy(energy: str) -> bool:
     return "高" in energy
 
 
+def _category_layers(category: str, frames: int, accent: str) -> list[Layer]:
+    """Category-specific staging extras, inserted under the title.
+
+    Each recipe family gets one extra prop that hints at its motion idiom:
+    a meter for data, a burst ring for effects, a card for UI entrances, a
+    moving frame for camera moves and a kicker for typography. Unknown
+    categories get no extras, so the base composition is always valid.
+    """
+    short = min(frames, 40)
+    if category == "data":
+        return [
+            Layer(
+                id="meter",
+                start_f=0,
+                end_f=frames,
+                z=1,
+                source=ShapeSource(shape="rect", width=0.5, height=0.02, color=accent),
+                transform={"x": 0.5, "y": 0.68},
+                animation=MobjectAnimation(kind="grow_from_edge", edge="left", end_f=frames),
+            )
+        ]
+    if category == "effects":
+        return [
+            Layer(
+                id="burst",
+                start_f=0,
+                end_f=frames,
+                z=1,
+                source=ShapeSource(shape="ring", width=0.3, height=0.3, color=accent, outline_width=0.02),
+                transform={"x": 0.5, "y": 0.3},
+                animation=MobjectAnimation(kind="flash", end_f=short),
+            )
+        ]
+    if category == "ui-entrance":
+        return [
+            Layer(
+                id="card",
+                start_f=0,
+                end_f=frames,
+                z=1,
+                source=ShapeSource(shape="rounded", width=0.5, height=0.3, color="#1c1c24"),
+                transform={"x": 0.5, "y": 0.5},
+                animation=MobjectAnimation(kind="grow_from_center", end_f=short),
+            )
+        ]
+    if category == "camera":
+        return [
+            Layer(
+                id="frame",
+                start_f=0,
+                end_f=frames,
+                z=1,
+                source=ShapeSource(
+                    shape="rect", width=0.9, height=0.9, color=accent, outline=accent, outline_width=0.005
+                ),
+                transform={"x": 0.5, "y": 0.5},
+                animation=MobjectAnimation(
+                    kind="move_along_path", path=[(-0.02, 0.0), (0.02, 0.01), (0.0, 0.0)], end_f=frames
+                ),
+            )
+        ]
+    if category == "typography":
+        return [
+            Layer(
+                id="kicker",
+                start_f=0,
+                end_f=frames,
+                z=1,
+                source=TextSource(text="TYPOGRAPHY", size=0.03, color=accent),
+                transform={"x": 0.5, "y": 0.3},
+                animation=MobjectAnimation(kind="wiggle", end_f=short),
+            )
+        ]
+    return []
+
+
 def compose_shot(recipe: ShotRecipe, *, width: int = 1280, height: int = 720, fps: int = 30) -> Timeline:
     """Build the staged timeline for one recipe card."""
     recipe_id, category = recipe.id, recipe.category
@@ -82,6 +158,7 @@ def compose_shot(recipe: ShotRecipe, *, width: int = 1280, height: int = 720, fp
             transform={"x": 0.5, "y": 0.62},
             animation=MobjectAnimation(kind="indicate", end_f=frames),
         ),
+        *_category_layers(category, frames, accent),
         Layer(
             id="title",
             start_f=0,

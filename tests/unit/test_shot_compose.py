@@ -43,7 +43,7 @@ def test_is_high_energy() -> None:
 def test_compose_shot_stages_layers() -> None:
     timeline = compose_shot(_recipe(duration="4s"))
     assert timeline.duration_f == 120
-    assert [layer.id for layer in timeline.layers] == ["bg", "accent", "title", "subtitle"]
+    assert [layer.id for layer in timeline.layers] == ["bg", "accent", "frame", "title", "subtitle"]
     by_id = {layer.id: layer for layer in timeline.layers}
     assert by_id["title"].animation is not None and by_id["title"].animation.kind == "fade_in"
     assert by_id["title"].enter is not None and by_id["title"].enter.type == "fade"
@@ -69,5 +69,28 @@ def test_compose_shot_real_recipe() -> None:
     recipe = get("crash-zoom-punch")
     assert recipe is not None
     timeline = compose_shot(recipe)
-    assert len(timeline.layers) == 4
+    assert len(timeline.layers) == 5  # camera adds its frame prop
     assert 60 <= timeline.duration_f <= 600
+
+
+@pytest.mark.parametrize(
+    ("category", "extra_id", "animation"),
+    [
+        ("data", "meter", "grow_from_edge"),
+        ("effects", "burst", "flash"),
+        ("ui-entrance", "card", "grow_from_center"),
+        ("camera", "frame", "move_along_path"),
+        ("typography", "kicker", "wiggle"),
+    ],
+)
+def test_compose_shot_category_variants(category: str, extra_id: str, animation: str) -> None:
+    timeline = compose_shot(_recipe(category=category, duration="4s"))
+    ids = [layer.id for layer in timeline.layers]
+    assert ids[:2] == ["bg", "accent"] and extra_id in ids and ids.index(extra_id) < ids.index("title")
+    extra = next(layer for layer in timeline.layers if layer.id == extra_id)
+    assert extra.animation is not None and extra.animation.kind == animation
+
+
+def test_compose_shot_unknown_category_has_no_extras() -> None:
+    timeline = compose_shot(_recipe(category="unknown-category"))
+    assert [layer.id for layer in timeline.layers] == ["bg", "accent", "title", "subtitle"]
