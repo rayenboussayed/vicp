@@ -322,6 +322,7 @@ def test_finish_reframe_probes_missing_meta(
     monkeypatch.setattr(service_mod.ffmpeg, "probe", _probe_raises)
     bad = sync_svc.finish_reframe(sid, f"sha256:{asset.sha256}", 90, 160, "bad.mp4")
     assert bad["ok"] is False and bad["returncode"] != 0
+    assert not (settings.data_dir / "outputs" / "bad.mp4").exists()  # partial output cleaned up
 
 
 # -------------------------------------------------------------------------------------- finish_silence_cut
@@ -368,6 +369,17 @@ def test_finish_silence_cut_probe_failure_and_missing_ffprobe(
     monkeypatch.setattr(sync_svc.settings, "ffprobe", str(tmp_path / "missing-ffprobe"))
     missing = sync_svc.finish_silence_cut(sid, "clip.mp4", "no-probe.mp4")
     assert missing["ok"] is False and "ffprobe failed" in missing["error"]
+
+
+def test_finish_validates_output_before_writing(sync_svc: Service, settings: Any, media: dict[str, Path]) -> None:
+    sid = _seed(sync_svc, media, "clip.mp4")
+    with pytest.raises(ValueError, match="invalid asset name"):
+        sync_svc.finish_reframe(sid, "clip.mp4", 90, 90, "../../escape.mp4")
+    assert not (settings.data_dir / "escape.mp4").exists()
+    with pytest.raises(ValueError, match="invalid asset name"):
+        sync_svc.finish_silence_cut(sid, "clip.mp4", "../escape.mp4")
+    with pytest.raises(ValueError, match="invalid asset name"):
+        sync_svc.finish_audio_mix(sid, "clip.mp4", [], "../escape.mp4")
 
 
 # -------------------------------------------------------------------------------------- finish_audio_mix

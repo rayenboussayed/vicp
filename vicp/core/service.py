@@ -1331,35 +1331,41 @@ class Service:
             else:
                 sw, sh = int(stream["width"]), int(stream["height"])
         plan = plan_reframe(sw, sh, dst_w, dst_h)
-        dest = self.settings.data_dir / "outputs" / output
+        # Validate the name before building the path: an unvalidated name could
+        # escape outputs/ before output_name() raised.
+        name = self.output_name(output, "mp4")
+        dest = self.settings.data_dir / "outputs" / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         result = apply_reframe(src, dest, plan.ffmpeg_crop())
         if not result.get("ok"):
+            dest.unlink(missing_ok=True)  # never leave a partial file behind
             return result
-        saved = self.save_output(session_id, self.output_name(output, "mp4"), dest, {"source": "finish_reframe"})
-        return {"ok": True, "asset": saved.name, "sha256": saved.sha256, **result}
+        saved = self.save_output(session_id, name, dest, {"source": "finish_reframe"})
+        return {"ok": True, "asset": saved.name, "sha256": saved.sha256, "crop": plan.ffmpeg_crop(), **result}
 
     def finish_silence_cut(self, session_id: str, asset: str, output: str) -> dict[str, Any]:
         from .media.finish import apply_silence_cut
         from .silence_cutter import cut_plan, detect_silence
 
         src = self.resolve(session_id, asset)
-        intervals = detect_silence(src)
         # The cut plan needs the real duration; a failed probe must surface
-        # instead of silently planning against a zero-length timeline.
+        # instead of silently planning against a zero-length timeline. Probe
+        # before the expensive silence detection so a bad file fails fast.
         try:
             duration = float((ffmpeg.probe(self.settings.ffprobe, src).get("format") or {}).get("duration", 0) or 0)
         except (OSError, ffmpeg.FFmpegError, ValueError) as exc:
             return {"ok": False, "error": f"ffprobe failed: {exc}"}
         if duration <= 0:
             return {"ok": False, "error": "could not determine duration"}
-        ranges = cut_plan(intervals, duration)
-        dest = self.settings.data_dir / "outputs" / output
+        ranges = cut_plan(detect_silence(src), duration)
+        name = self.output_name(output, "mp4")  # validate before building the path
+        dest = self.settings.data_dir / "outputs" / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         result = apply_silence_cut(src, dest, ranges)
         if not result.get("ok"):
+            dest.unlink(missing_ok=True)
             return result
-        saved = self.save_output(session_id, self.output_name(output, "mp4"), dest, {"source": "finish_silence_cut"})
+        saved = self.save_output(session_id, name, dest, {"source": "finish_silence_cut"})
         return {"ok": True, "asset": saved.name, "sha256": saved.sha256, "ranges": ranges, **result}
 
     def finish_audio_mix(
@@ -1371,12 +1377,14 @@ class Service:
         resolved: list[tuple[str, float]] = []
         for t in tracks:
             resolved.append((str(self.resolve(session_id, str(t.get("asset", "")))), float(t.get("gain_db", 0.0))))
-        dest = self.settings.data_dir / "outputs" / output
+        name = self.output_name(output, "mp4")  # validate before building the path
+        dest = self.settings.data_dir / "outputs" / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         result = apply_audio_mix(src, resolved, dest)
         if not result.get("ok"):
+            dest.unlink(missing_ok=True)
             return result
-        saved = self.save_output(session_id, self.output_name(output, "mp4"), dest, {"source": "finish_audio_mix"})
+        saved = self.save_output(session_id, name, dest, {"source": "finish_audio_mix"})
         return {"ok": True, "asset": saved.name, "sha256": saved.sha256, **result}
 
     # --- ffmpeg-skill operations (typed file ops over session assets) ---
