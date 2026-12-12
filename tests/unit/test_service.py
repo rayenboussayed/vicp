@@ -437,6 +437,18 @@ async def test_speech_jobs(svc: Service, media: dict[str, Path], monkeypatch: py
     monkeypatch.setattr(service_mod.speech, "transcribe", transcribe)
     tts = await done(svc, svc.tts(s.id, "Hello", "voice", speaker_asset="ref.wav"))
     assert tts.result["duration_s"] == pytest.approx(1.0, abs=0.05) and tts.result["model"] == svc.runtime.tts_model
+
+    seen: dict[str, Any] = {}
+
+    def synthesize_sentences(*_a: Any, out: Path, **kw: Any) -> dict[str, Any]:
+        seen.update(kw)
+        out.write_bytes(media["tone"].read_bytes())
+        return {"model": kw["model"], "device": "cpu", "sentences": [{"text": t} for t in kw["sentences"]]}
+
+    monkeypatch.setattr(service_mod.speech, "synthesize", synthesize_sentences)
+    timed = await done(svc, svc.tts(s.id, "One. Two.", "timed", sentence_timings=True, sentence_pause_s=0.5))
+    assert seen["sentences"] == ["One.", "Two."] and seen["pause_s"] == 0.5
+    assert [sentence["text"] for sentence in timed.result["sentences"]] == ["One.", "Two."]
     stt = await done(svc, svc.stt(s.id, "voice.wav", "words", model="tiny"))
     assert json.loads(svc.resolve(s.id, "words.json").read_text())["model"] == "tiny" and stt.result["words"]
 

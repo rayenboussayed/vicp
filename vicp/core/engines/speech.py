@@ -10,6 +10,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from ..jobs import ModelCache
 from ..media import ffmpeg
 from .models import ModelManager, ct2_device, optional, torch_device
@@ -29,6 +31,10 @@ def synthesize(
     speaker_wav: Path | None = None,
     language: str | None = None,
     speaker: str | None = None,
+    sentences: list[str] | None = None,
+    pause_s: float = 0.0,
+    ffmpeg_bin: str = "ffmpeg",
+    ffprobe_bin: str = "ffprobe",
 ) -> dict[str, Any]:
     models.ensure("tts", model, auto_install, tos_agreed)
     dev = torch_device(device)
@@ -45,8 +51,57 @@ def synthesize(
             kwargs["speaker_wav"] = str(speaker_wav)
         elif tts.is_multi_speaker:
             kwargs["speaker"] = speaker or tts.speakers[0]
-        tts.tts_to_file(text=text, file_path=str(out), split_sentences=True, **kwargs)
-    return {"model": model, "device": dev, **{k: v for k, v in kwargs.items() if k != "speaker_wav"}}
+        timings: list[dict[str, Any]] = []
+        if sentences is not None and len(sentences) > 1:
+            # One call per sentence keeps the join points measurable, so captions
+            # and pacing can align to the narration.
+            timings = _synthesize_sentences(tts, sentences, out, kwargs, pause_s, ffmpeg_bin, ffprobe_bin)
+        else:
+            tts.tts_to_file(text=text, file_path=str(out), split_sentences=True, **kwargs)
+    info: dict[str, Any] = {"model": model, "device": dev, **{k: v for k, v in kwargs.items() if k != "speaker_wav"}}
+    if timings:
+        info["sentences"] = timings
+    return info
+
+
+def _synthesize_sentences(
+    tts: Any,
+    sentences: list[str],
+    out: Path,
+    kwargs: dict[str, Any],
+    pause_s: float,
+    ffmpeg_bin: str,
+    ffprobe_bin: str,
+) -> list[dict[str, Any]]:
+    """One TTS call per sentence, concatenated with pauses; returns per-sentence timings.
+
+    Parts are temporary files next to ``out`` (same filesystem) and are always
+    removed; the joined wav keeps the first part's sample rate and channels.
+    """
+    parts = [out.with_name(f"{out.stem}.{index:04d}{out.suffix}") for index in range(len(sentences))]
+    try:
+        for sentence, part in zip(sentences, parts, strict=True):
+            tts.tts_to_file(text=sentence, file_path=str(part), split_sentences=True, **kwargs)
+        stream = next(s for s in ffmpeg.probe(ffprobe_bin, parts[0])["streams"] if s.get("codec_type") == "audio")
+        sr, channels = int(stream["sample_rate"]), int(stream["channels"])
+        pause = np.zeros((round(pause_s * sr), channels), dtype=np.float32)
+        pieces: list[np.ndarray] = []
+        timings: list[dict[str, Any]] = []
+        cursor = 0.0
+        for index, (sentence, part) in enumerate(zip(sentences, parts, strict=True)):
+            samples = ffmpeg.decode_audio(ffmpeg_bin, part, sr=sr, channels=channels)
+            start = cursor + (len(pause) / sr if index else 0.0)
+            end = start + len(samples) / sr
+            timings.append({"text": sentence, "start_s": round(start, 3), "end_s": round(end, 3)})
+            if index:
+                pieces.append(pause)
+            pieces.append(samples)
+            cursor = end
+        ffmpeg.write_wav(ffmpeg_bin, out, np.concatenate(pieces), sr)
+        return timings
+    finally:
+        for part in parts:
+            part.unlink(missing_ok=True)
 
 
 def transcribe(

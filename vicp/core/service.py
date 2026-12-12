@@ -25,7 +25,18 @@ import psutil
 from fontTools.ttLib import TTFont
 from PIL import Image
 
-from . import __version__, fonts, graphics, math_text, sandbox, scene, shot_compose, shot_recipes, shot_sequence
+from . import (
+    __version__,
+    fonts,
+    graphics,
+    math_text,
+    sandbox,
+    scene,
+    shot_compose,
+    shot_recipes,
+    shot_sequence,
+    text_segment,
+)
 from .assets import KINDS, AssetStore, check_name
 from .audio_analysis import (
     audio_summary,
@@ -840,6 +851,8 @@ class Service:
         language: str | None = None,
         speaker: str | None = None,
         voice_id: str | None = None,
+        sentence_timings: bool = False,
+        sentence_pause_s: float = 0.25,
     ) -> Job:
         runtime = self.runtime
         model = model or runtime.tts_model
@@ -860,6 +873,10 @@ class Service:
                 speaker_wav=speaker_wav,
                 language=language,
                 speaker=speaker,
+                sentences=(text_segment.segment_sentences(text, language or "en") if sentence_timings else None),
+                pause_s=sentence_pause_s,
+                ffmpeg_bin=self.settings.ffmpeg,
+                ffprobe_bin=self.settings.ffprobe,
             )
             return {**info, "duration_s": float(ffmpeg.probe(self.settings.ffprobe, out)["format"]["duration"])}
 

@@ -387,12 +387,29 @@ def build_server(svc: Service) -> MCPServer:
         voice_id: Annotated[
             str | None, Field(description="Enrolled voice id (mutually exclusive with speaker_asset)")
         ] = None,
+        sentence_timings: Annotated[
+            bool, Field(description="Return per-sentence start/end seconds (synthesizes sentence by sentence)")
+        ] = False,
+        sentence_pause_s: Annotated[float, Field(ge=0, le=5, description="Silence between sentences")] = 0.25,
         wait_s: WaitS = 60,
     ) -> Job:
         """Speech from text with coqui-tts. Send one to three sentences per call; clone only a voice you have
         consent for. Models run one at a time unless the operator raises the TTS concurrency."""
         return await follow(
-            svc.tts(session_id, text, output, model, speaker_asset, language, speaker, voice_id), wait_s, ctx
+            svc.tts(
+                session_id,
+                text,
+                output,
+                model,
+                speaker_asset,
+                language,
+                speaker,
+                voice_id,
+                sentence_timings,
+                sentence_pause_s,
+            ),
+            wait_s,
+            ctx,
         )
 
     # Enrolled cloning voices (Service.voice_*): enroll a session asset once with consent, then reuse

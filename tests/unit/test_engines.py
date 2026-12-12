@@ -16,10 +16,11 @@ import pytest
 from PIL import Image
 from pydantic import ValidationError
 
-from tests.conftest import FF
+from tests.conftest import FF, FP
 from vicp.core.engines import blender, models, speech
 from vicp.core.engines.models import ModelManager
 from vicp.core.jobs import ModelCache
+from vicp.core.media import ffmpeg
 
 # Heavy optional engines: bpy wheel is ~430MB and Blender binaries are not
 # present in minimal containers. Skip (don't fail) when neither exists.
@@ -189,6 +190,42 @@ def test_synthesize_picks_arguments_by_model(
     speech.synthesize(mm, cache, model="single", text="hi", out=tmp_path / "c.wav", **common)
     assert FakeTTS.calls[-2] == {"language": "en", "speaker": "p1"} and FakeTTS.calls[-1] == {}
     assert cache.loaded() == {"tts:multi:cpu": 1, "tts:single:cpu": 1}
+
+
+def test_synthesize_per_sentence_timings(
+    tmp_path: Path, media: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    FakeTTS.source = media["tone"]  # type: ignore[attr-defined]
+    mm, cache = ModelManager(tmp_path), ModelCache()
+    mm.path("tts", "multi").mkdir(parents=True)
+    (mm.path("tts", "multi") / "m").write_bytes(b"1")
+    real_optional = models.optional
+    api = fake_module("api", TTS=lambda n, progress_bar: FakeTTS(n, progress_bar))
+    monkeypatch.setattr(speech, "optional", lambda mod, extra: api if mod == "TTS.api" else real_optional(mod, extra))
+    common = {"device": "cpu", "limit": 1, "auto_install": False, "tos_agreed": False}
+    info = speech.synthesize(
+        mm,
+        cache,
+        model="multi",
+        text="One. Two.",
+        out=tmp_path / "sent.wav",
+        sentences=["One.", "Two."],
+        pause_s=0.5,
+        ffmpeg_bin=FF,
+        ffprobe_bin=FP,
+        **common,
+    )
+    timings = info["sentences"]
+    assert [t["text"] for t in timings] == ["One.", "Two."]
+    assert timings[0]["start_s"] == 0.0
+    assert timings[1]["start_s"] == pytest.approx(1.5, abs=0.05)  # 1s tone + 0.5s pause
+    duration = float(ffmpeg.probe(FP, tmp_path / "sent.wav")["format"]["duration"])
+    assert duration == pytest.approx(2.5, abs=0.1)
+    # A single sentence falls back to the plain call, without timings.
+    single = speech.synthesize(
+        mm, cache, model="multi", text="Solo", out=tmp_path / "one.wav", sentences=["Solo"], **common
+    )
+    assert "sentences" not in single
 
 
 def test_transcribe_returns_words_and_segments(
