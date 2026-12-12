@@ -694,6 +694,31 @@ class Compositor:
                     outline=outline,
                     width=lw,
                 )
+            case "brace":
+                # A curly brace (Manim Brace): tips and centre point on the
+                # baseline, the long arms at half height, drawn as a polyline.
+                radius = min(h * ss, w * ss / 8)
+                mid = h * ss
+                points: list[tuple[float, float]] = []
+
+                def quad(p0: tuple[float, float], p1: tuple[float, float], p2: tuple[float, float]) -> None:
+                    for step in range(13):
+                        t = step / 12
+                        points.append(
+                            (
+                                (1 - t) ** 2 * p0[0] + 2 * (1 - t) * t * p1[0] + t * t * p2[0],
+                                (1 - t) ** 2 * p0[1] + 2 * (1 - t) * t * p1[1] + t * t * p2[1],
+                            )
+                        )
+
+                half = w * ss / 2
+                quad((0, mid), (0, mid / 2), (radius, mid / 2))
+                points.append((half - radius, mid / 2))
+                quad((half - radius, mid / 2), (half, mid / 2), (half, mid))
+                quad((half, mid), (half, mid / 2), (half + radius, mid / 2))
+                points.append((w * ss - radius, mid / 2))
+                quad((w * ss - radius, mid / 2), (w * ss, mid / 2), (w * ss, mid))
+                d.line(points, fill=fill, width=max(1, lw or round(0.03 * min(w, h) * ss)), joint="curve")
             case _:  # line
                 d.rectangle(box, fill=fill)
         return img.resize((w, h), Image.Resampling.LANCZOS)

@@ -239,7 +239,7 @@ class TextSource(Strict):
 
 class ShapeSource(Strict):
     kind: Literal["shape"] = "shape"
-    shape: Literal["rect", "rounded", "circle", "ellipse", "triangle", "star", "arrow", "line", "ring"]
+    shape: Literal["rect", "rounded", "circle", "ellipse", "triangle", "star", "arrow", "line", "ring", "brace"]
     width: float = Field(0.2, gt=0, le=4, description="Fraction of frame width")
     height: float = Field(0.2, gt=0, le=4, description="Fraction of frame height")
     color: Color = "#ffffff"
