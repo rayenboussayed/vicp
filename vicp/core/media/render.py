@@ -11,6 +11,7 @@ chosen at start-up (a GPU encoder when one really works, else x264).
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import itertools
 import json
 import os
@@ -138,8 +139,17 @@ def render_video(spec: RenderSpec, start: int, end: int, work: Path, progress: P
     parts = [work / f"seg{i:03d}.mp4" for i in range(len(segments))]
     counters = [p.with_suffix(".progress") for p in parts]
     logs = [p.with_suffix(".log") for p in parts]
+    # Render resume (openfilm-style): a segment is reused only when the spec and
+    # its frame range are identical and the worker reported the full range done.
+    spec_digest = hashlib.sha256(spec_file.read_bytes()).hexdigest()
     procs = []
+    proc_logs: list[Path] = []
     for (a, b), part, counter, log in zip(segments, parts, counters, logs, strict=True):
+        signature = part.with_suffix(".sig")
+        expected = f"{spec_digest}:{a}:{b}"
+        if part.exists() and signature.exists() and signature.read_text() == expected and _done(counter) >= b - a:
+            continue  # identical inputs, already rendered: resume
+        signature.write_text(expected)
         with log.open("wb") as err:
             procs.append(
                 subprocess.Popen(
@@ -158,6 +168,7 @@ def render_video(spec: RenderSpec, start: int, end: int, work: Path, progress: P
                     stderr=err,
                 )
             )
+        proc_logs.append(log)
     total = end - start
     try:
         while any(p.poll() is None for p in procs):
@@ -170,7 +181,7 @@ def render_video(spec: RenderSpec, start: int, end: int, work: Path, progress: P
             p.wait()
     failed = [
         log.read_text(encoding="utf-8", errors="replace") or f"exit code {p.returncode}"
-        for p, log in zip(procs, logs, strict=True)
+        for p, log in zip(procs, proc_logs, strict=True)
         if p.returncode
     ]
     if failed:

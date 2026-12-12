@@ -65,6 +65,7 @@ Line numbers are indicative; module paths are the stable reference.
 | pixelfx | `core/pixel_fx.py` + `PixelFxSource` | cloned | 5 procedural effects, cached per frame |
 | ffmpeg-skill | `core/media/ffmpeg_tools.py` | cloned | 6 clusters of native ffmpeg tools |
 | Seekable copies (openfilm) | `make_proxy(gop=1)` | cloned | all-intra re-encode for fast seeking |
+| Render resume (openfilm) | signature-checked segment reuse in `media/render.render_video` | cloned | identical spec+range skips finished segments |
 | mcp-for-blender | `core/engines/blender_socket.py` | cloned | JSON-lines client; interactive Blender required (helper only) |
 | react-three-rapier | none | out of scope | Web-only 3D physics for React Three Fiber; no Python rendering API |
 | playwright / browser skills | not applicable | n/a | vicp is a headless render server; no browser-driven UI tests in scope |

@@ -177,6 +177,32 @@ def test_render_worker_that_dies_silently(tmp_path: Path, monkeypatch: pytest.Mo
         render.render_video(spec(tmp_path, TL), 0, 30, work, lambda *_: None)
 
 
+def test_render_video_resumes_completed_segments(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    work = tmp_path / "w"
+    work.mkdir()
+    s = spec(tmp_path, TL)
+    render.render_video(s, 0, 30, work, lambda *_: None)
+
+    spawned: list[object] = []
+    real_popen = render.subprocess.Popen
+
+    def counting(*args: object, **kwargs: object) -> object:
+        cmd = args[0]
+        if isinstance(cmd, list) and "vicp.core.media.render" in cmd:  # ignore ffmpeg concat
+            spawned.append(cmd)
+        return real_popen(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(render.subprocess, "Popen", counting)
+    # Identical spec and range: every segment is resumed, no worker is spawned.
+    video, segments = render.render_video(s, 0, 30, work, lambda *_: None)
+    assert spawned == [] and video.exists() and segments >= 1
+
+    # A changed timeline invalidates the signatures and re-renders.
+    changed = render.dataclasses.replace(s, timeline_json=s.timeline_json.replace('"fps":30', '"fps":30 '))
+    render.render_video(changed, 0, 30, work, lambda *_: None)
+    assert spawned
+
+
 def test_render_segment_and_main_in_process(tmp_path: Path) -> None:
     s = spec(tmp_path, TL)
     render.render_segment(s, 0, 7, tmp_path / "a.mp4", 1)
