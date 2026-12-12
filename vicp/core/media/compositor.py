@@ -546,9 +546,9 @@ class Compositor:
                 return self._particles_frame(layer.id, src, t)
 
     def _number_frame(self, layer: Layer, src: NumberSource, rel: int) -> Image.Image:
-        """Animated number: linear from start to end across the layer (last frame = end)."""
+        """Animated number from start to end across the layer (last frame = end), optionally eased."""
         span = max(1, layer.end_f - layer.start_f - 1)
-        value = src.start + (src.end - src.start) * min(1.0, rel / span)
+        value = src.start + (src.end - src.start) * ease(src.ease, min(1.0, rel / span))
         label = f"{src.prefix}{value:.{src.decimals}f}{src.suffix}"
         spec = TextSource(text=label, size=src.size, color=src.color)
         # Cache by the formatted label: many frames share a value (e.g. integers).
@@ -842,6 +842,13 @@ class Compositor:
                 if spec.closed and len(pts) > 2:
                     pts = [*pts, pts[0]]
                 d.line(pts, fill=fill, width=max(1, lw or 1), joint="curve")
+            case "double_arrow":
+                # Manim DoubleArrow: a shaft with a filled head at both ends.
+                head = min(h * ss / 2, w * ss * 0.2)
+                shaft = max(1, round(h * ss * 0.12))
+                d.line(((head, cy), (w * ss - 1 - head, cy)), fill=fill, width=shaft)
+                d.polygon([(0, cy), (head, cy - head), (head, cy + head)], fill=fill)
+                d.polygon([(w * ss - 1, cy), (w * ss - 1 - head, cy - head), (w * ss - 1 - head, cy + head)], fill=fill)
             case "elbow":
                 # Manim Elbow: a right-angle connector.
                 d.line(

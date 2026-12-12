@@ -266,6 +266,7 @@ class ShapeSource(Strict):
         "elbow",
         "polygram",
         "polyline",
+        "double_arrow",
     ]
     width: float = Field(0.2, gt=0, le=4, description="Fraction of frame width")
     height: float = Field(0.2, gt=0, le=4, description="Fraction of frame height")
@@ -333,6 +334,7 @@ class NumberSource(Strict):
     suffix: str = Field("", max_length=32)
     size: float = Field(0.1, gt=0, le=1, description="Font size, fraction of frame height")
     color: Color = "#ffffff"
+    ease: EaseSpec = Field("linear", description="Ease of the value ramp (an eased ValueTracker)")
 
 
 class ChartSource(Strict):

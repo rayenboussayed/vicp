@@ -29,6 +29,7 @@ SHAPES = [
     "polar_grid",
     "elbow",
     "polygram",
+    "double_arrow",
 ]
 
 
@@ -64,6 +65,9 @@ def test_new_shape_geometry() -> None:
     assert len(star) == 1 and len(star[0]) == 6  # one closed 5-point loop (a pentagram)
     double = shape_paths(ShapeSource(shape="polygram", points=6, step=2), 100.0, 100.0)
     assert len(double) == 2 and all(len(loop) == 4 for loop in double)  # two triangles
+    double = shape_paths(ShapeSource(shape="double_arrow"), 100.0, 60.0)
+    assert len(double) == 3  # shaft plus one head outline per end
+    assert double[0][0] == pytest.approx((20.0, 30.0))  # head = min(height/2, width*0.2)
     polar = shape_paths(ShapeSource(shape="polar_grid", points=4), 100.0, 60.0)
     assert len(polar) == 4 + 8  # four rings plus two spokes per ring
     assert polar[3][0] == pytest.approx((99.0, 29.5))  # outermost ring stays inside the pixel bounds

@@ -147,6 +147,7 @@ def test_all_sources_motions_effects_and_blends_render(media: dict[str, Path]) -
         "polar_grid",
         "elbow",
         "polygram",
+        "double_arrow",
     ]
     layers = [
         {"id": "bg", "start_f": 0, "end_f": 30, "source": {"kind": "gradient", "colors": ["#112233", "#ffaa00"]}},
@@ -396,6 +397,23 @@ def test_number_source_decimals_and_bounds() -> None:
         NumberSource(size=0)
 
 
+def test_number_source_eases_the_value() -> None:
+    from vicp.core.media.text import find_font, render_text
+    from vicp.core.schemas import TextSource
+
+    layer = {
+        "id": "n",
+        "start_f": 0,
+        "end_f": 11,
+        "source": {"kind": "number", "start": 0, "end": 100, "ease": "inQuad"},
+    }
+    t = tl([layer])
+    c = Compositor(t, no_assets)
+    img = c.source(t.layers[0], 5)  # u = 0.5 -> inQuad -> 0.25 -> "25"
+    expected = render_text(TextSource(text="25", size=0.1), c.w, c.h, find_font("25"))
+    assert img.tobytes() == expected.tobytes()
+
+
 def test_time_varying_cache_is_bounded_and_reused() -> None:
     layer = {"id": "fx", "start_f": 0, "end_f": 60, "source": {"kind": "pixel_fx", "effect": "fire", "seed": 1}}
     c = Compositor(tl([layer], duration_f=60), no_assets)
@@ -525,6 +543,7 @@ def test_camera_validates() -> None:
         "polar_grid",
         "elbow",
         "polygram",
+        "double_arrow",
     ],
 )
 def test_every_shape_supports_dashed_strokes(shape: str) -> None:

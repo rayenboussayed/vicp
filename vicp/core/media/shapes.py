@@ -198,6 +198,14 @@ def shape_paths(spec: ShapeSource, width: float, height: float) -> list[list[Poi
         # Manim Polyline (open) / Polygon(*vertices) (closed): explicit box points.
         points = [(x * (width - 1), y * (height - 1)) for x, y in spec.vertices]
         return [[*points, points[0]] if spec.closed and len(points) > 2 else points]
+    if shape == "double_arrow":
+        # Manim DoubleArrow: a shaft with a head outline at each end.
+        head = min(height / 2, width * 0.2)
+        return [
+            [(head, cy), (width - 1 - head, cy)],
+            [(0, cy), (head, cy - head), (head, cy + head), (0, cy)],
+            [(width - 1, cy), (width - 1 - head, cy - head), (width - 1 - head, cy + head), (width - 1, cy)],
+        ]
     if shape == "elbow":
         # Right-angle connector (Manim Elbow): down the left edge, then across.
         return [[(0, 0), (0, height - 1), (width - 1, height - 1)]]

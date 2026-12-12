@@ -89,7 +89,7 @@ SOURCES = {
     "text": "styled text: outline, glow, pill, wrapping, typewriter reveal, Arabic/Hebrew shaping",
     "shape": (
         "rect, rounded, circle, ellipse, triangle, star, arrow, line, ring, brace, arc, polygon, grid, cross, "
-        "annulus, sector, polar_grid, elbow, polygram, polyline"
+        "annulus, sector, polar_grid, elbow, polygram, polyline, double_arrow"
     ),
     "math": "a rendered math expression (LaTeX/mathtext subset) with colour and size",
     "pixel_fx": "a procedural pixel-art effect (fire, rain, snow, sparkles, explosion) full-frame",
