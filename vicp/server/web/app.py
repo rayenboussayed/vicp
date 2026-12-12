@@ -439,6 +439,10 @@ def create_app(svc: Service) -> FastAPI:
     async def finish_page(request: Request) -> HTMLResponse:
         return page(request, "finish.html")
 
+    @app.get("/ui/corpus", response_class=HTMLResponse)
+    async def corpus_page(request: Request) -> HTMLResponse:
+        return page(request, "corpus.html")
+
     # -------------------------------------------------------------------------------- editors/backlot
     from .backlot import router as backlot_router
     from .canvas_editor import make_router as make_canvas_router

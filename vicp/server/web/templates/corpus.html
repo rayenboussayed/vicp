@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block title %}Corpus editor{% endblock %}
+{% block body %}
+<section class="p-6 space-y-4">
+  <h1 class="text-2xl font-bold">Corpus editor</h1>
+  <p class="text-sm opacity-70">Build a CLIP-searchable stock corpus per session, then search the saved index.</p>
+
+  <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <div class="space-y-2">
+      <label class="label">Session id</label>
+      <input id="session" class="input input-bordered w-full" placeholder="session id" />
+
+      <label class="label">Clips JSON</label>
+      <textarea id="clips" class="textarea textarea-bordered w-full h-40" placeholder='[{"source":"pexels","url":"https://…","tags":["rain","city"]}]'></textarea>
+      <div class="flex gap-2">
+        <button class="btn btn-sm" onclick="saveIndex()">Save index</button>
+        <button class="btn btn-sm" onclick="buildStateless()">Build (stateless)</button>
+      </div>
+
+      <label class="label">Search</label>
+      <div class="flex gap-2">
+        <input id="query" class="input input-bordered w-full" placeholder="query" />
+        <input id="k" class="input input-bordered w-24" value="10" />
+        <button class="btn btn-sm" onclick="searchSaved()">Search saved</button>
+      </div>
+    </div>
+
+    <div class="space-y-2">
+      <div class="text-xs uppercase opacity-60">Result</div>
+      <pre id="out" class="text-xs bg-base-200 p-2 rounded min-h-24 overflow-auto"></pre>
+      <ul id="hits" class="text-sm space-y-1"></ul>
+    </div>
+  </div>
+</section>
+<script>
+const OUT = document.getElementById('out');
+function log(x) { OUT.textContent = typeof x === 'string' ? x : JSON.stringify(x, null, 2); }
+function session() { return document.getElementById('session').value.trim(); }
+function clips() {
+  try { return JSON.parse(document.getElementById('clips').value || '[]'); } catch (e) { log(`invalid clips JSON: ${e.message}`); return null; }
+}
+function showHits(payload) {
+  const list = document.getElementById('hits');
+  list.innerHTML = '';
+  for (const hit of payload.hits || []) {
+    const li = document.createElement('li');
+    li.textContent = `[${hit.source}] ${hit.url} ${(hit.tags || []).join(', ')}`;
+    list.appendChild(li);
+  }
+  log(payload);
+}
+async function saveIndex() {
+  const body = clips(); if (body === null) return;
+  const r = await fetch(`/api/corpus/${session()}/index`, {method:'PUT', headers:{'Content-Type':'application/json','HX-Request':'true'}, body: JSON.stringify({clips: body})});
+  log(await r.json());
+}
+async function buildStateless() {
+  const body = clips(); if (body === null) return;
+  const r = await fetch('/api/corpus/build', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({clips: body})});
+  log(await r.json());
+}
+async function searchSaved() {
+  const params = new URLSearchParams({query: document.getElementById('query').value.trim(), k: document.getElementById('k').value || '10'});
+  const r = await fetch(`/api/corpus/${session()}/search?` + params);
+  showHits(await r.json());
+}
+</script>
+{% endblock %}
