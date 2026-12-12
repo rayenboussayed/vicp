@@ -566,10 +566,15 @@ class Service:
         return {"duration_f": fitted, "old_duration_f": tl.duration_f, **saved}
 
     def shot_sequence_apply(
-        self, session_id: str, name: str, recipe_ids: list[str] | None = None, total_frames: int = 900
+        self,
+        session_id: str,
+        name: str,
+        recipe_ids: list[str] | None = None,
+        total_frames: int = 900,
+        arc: str = "promo-energy-arc",
     ) -> dict[str, Any]:
         """Create a session timeline arranging several shot recipes in sequence."""
-        timeline = shot_sequence.compose_sequence(recipe_ids, total_frames=total_frames)
+        timeline = shot_sequence.compose_sequence(recipe_ids, total_frames=total_frames, arc=arc)
         saved = self.save_timeline(session_id, name, timeline)
         return {"shots": len(timeline.transitions) + 1, "end_f": timeline.duration_f, **saved}
 

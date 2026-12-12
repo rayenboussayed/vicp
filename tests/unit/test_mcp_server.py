@@ -202,6 +202,8 @@ async def test_shot_sequence_apply_tool(svc: Service) -> None:
         sid = (await call(c, "session_create", title="sequence"))["id"]
         out = await call(c, "shot_sequence_apply", session_id=sid, name="promo", total_frames=120)
         assert out["shots"] == 4 and out["end_f"] == 120
+        explainer = await call(c, "shot_sequence_apply", session_id=sid, name="explainer", arc="explainer")
+        assert explainer["shots"] == 5
 
 
 async def test_shot_recipe_apply_tool(svc: Service) -> None:

@@ -530,6 +530,24 @@ def test_every_shape_supports_dashed_strokes(shape: str) -> None:
     assert frame.shape == (180, 320, 3) and frame.any()
 
 
+def test_annulus_degenerate_radii_render() -> None:
+    # radius 0 and a 1px box used to invert the hole bbox and crash Pillow;
+    # a large radius with an outline used to erase the outline itself.
+    for extra in (
+        {"radius": 0.0},
+        {"width": 0.0001, "height": 0.0001},
+        {"radius": 0.5, "outline": "#ff0000", "outline_width": 0.1},
+    ):
+        layer = {
+            "id": "a",
+            "start_f": 0,
+            "end_f": 10,
+            "source": {"kind": "shape", "shape": "annulus", "width": 0.4, "height": 0.3, **extra},
+        }
+        frame = Compositor(tl([layer]), no_assets).frame(0)
+        assert frame.shape == (180, 320, 3)
+
+
 def test_dash_validation() -> None:
     from pydantic import ValidationError
 

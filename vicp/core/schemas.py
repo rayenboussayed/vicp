@@ -272,8 +272,10 @@ class ShapeSource(Strict):
     dash: float | None = Field(
         None, gt=0, le=0.5, description="Draw the outline dashed with this dash length, fraction of the shorter side"
     )
-    radius: float = Field(0.2, ge=0, le=0.5, description="Corner radius for 'rounded', fraction of the shorter side")
-    points: int = Field(5, ge=3, le=24, description="Points of a star")
+    radius: float = Field(
+        0.2, ge=0, le=0.5, description="Corner radius for 'rounded' / hole scale for 'annulus', shorter-side fraction"
+    )
+    points: int = Field(5, ge=3, le=24, description="Star points, polygon sides, grid cells or polar rings")
     angle: float = Field(90.0, gt=0, le=360, description="Sweep of a 'sector', in degrees")
 
 
@@ -517,7 +519,7 @@ class MobjectAnimation(Strict):
     """One Manim-style animation attached to a layer.
 
     ``start_f``/``end_f`` are relative to the layer start (default: the whole
-    layer). ``target_*`` fields are only used by ``transform``.
+    layer). ``target_*`` fields are used by ``transform`` and ``fade_transform``.
     """
 
     kind: MobjectKind = "fade_in"
@@ -529,7 +531,8 @@ class MobjectAnimation(Strict):
     target_opacity: float = Field(1.0, ge=0, le=1)
     edge: Literal["left", "right", "up", "down"] = Field("left", description="Reveal edge for grow_from_edge")
     path: list[tuple[float, float]] = Field(
-        default_factory=list, description="Offsets (fractions of frame) for move_along_path"
+        default_factory=list,
+        description="Offsets (fractions of frame) for move_along_path; grow_from_point uses path[0]",
     )
     group: list[MobjectAnimation] = Field(
         default_factory=list, max_length=16, description="Grouped animations (AnimationGroup); kind is ignored"

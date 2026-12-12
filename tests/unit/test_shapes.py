@@ -45,13 +45,20 @@ def test_dashed_paths_draws_ink(shape: str) -> None:
 
 
 def test_new_shape_geometry() -> None:
+    from vicp.core.media.shapes import annulus_hole
+
+    assert annulus_hole(100.0, 60.0, 0.25) == (50.0, 30.0, 25.0, 15.0)  # hole = outer scaled by 2*radius
+    assert annulus_hole(100.0, 60.0, 0.5)[2] == pytest.approx(49.5)  # capped so a hairline ring remains
     annulus = shape_paths(ShapeSource(shape="annulus", radius=0.25), 100.0, 60.0)
     assert len(annulus) == 2  # outer ellipse plus the hole
-    assert annulus[1][0][0] < annulus[0][0][0]  # hole starts inside the outer ellipse
-    sector = shape_paths(ShapeSource(shape="sector", angle=180), 100.0, 60.0)
+    assert annulus[1][0] == pytest.approx((75.0, 30.0))  # dashed hole matches the solid hole geometry
+    sector = shape_paths(ShapeSource(shape="sector", angle=90), 100.0, 60.0)
     assert sector[0][0] == (50.0, 30.0) and sector[0][-1] == (50.0, 30.0)  # closes back to the center
+    assert sector[0][1] == pytest.approx((100.0, 30.0))  # Manim starts at 3 o'clock...
+    assert sector[0][-2] == pytest.approx((50.0, 0.0))  # ...and turns counter-clockwise (up on screen)
     polar = shape_paths(ShapeSource(shape="polar_grid", points=4), 100.0, 60.0)
     assert len(polar) == 4 + 8  # four rings plus two spokes per ring
+    assert polar[3][0] == pytest.approx((99.0, 29.5))  # outermost ring stays inside the pixel bounds
 
 
 def test_dashed_paths_zero_dash_is_a_no_op() -> None:

@@ -60,10 +60,10 @@ MOBJECT_ANIMATIONS = {
     "focus_on": "small scale-up pulse with a glow (Manim FocusOn)",
     "unwrite": "right-to-left erase, the reverse of write (Manim Unwrite)",
     "spin_in": "grow from the anchor while spinning into place (Manim SpinIn)",
-    "draw_border_then_fill": "outline draws first, then the fill fades in (Manim DrawBorderThenFill)",
+    "draw_border_then_fill": "outline wipes in first, approximating the later fill fade (Manim DrawBorderThenFill)",
     "blink": "opacity blinks a few times and settles visible (Manim Blink)",
     "broadcast": "expand outward from the anchor while fading (Manim Broadcast)",
-    "grow_from_point": "grow from path[0] instead of the anchor (Manim GrowFromPoint)",
+    "grow_from_point": "grow from path[0] instead of the anchor, center when omitted (Manim GrowFromPoint)",
     "fade_transform": "crossfade into the target pose, invisible mid-way (Manim FadeTransform)",
 }
 IDLES = {
@@ -84,7 +84,10 @@ SOURCES = {
     "color": "full-frame solid colour",
     "gradient": "full-frame multi-stop gradient, optionally turning",
     "text": "styled text: outline, glow, pill, wrapping, typewriter reveal, Arabic/Hebrew shaping",
-    "shape": "rect, rounded, circle, ellipse, triangle, star, arrow, line, ring, brace, arc, polygon, grid, cross",
+    "shape": (
+        "rect, rounded, circle, ellipse, triangle, star, arrow, line, ring, brace, arc, polygon, grid, cross, "
+        "annulus, sector, polar_grid"
+    ),
     "math": "a rendered math expression (LaTeX/mathtext subset) with colour and size",
     "pixel_fx": "a procedural pixel-art effect (fire, rain, snow, sparkles, explosion) full-frame",
     "visualizer": "audio-reactive full-frame bars, spectrum or oscilloscope from an audio asset",

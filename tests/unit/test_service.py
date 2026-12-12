@@ -237,6 +237,8 @@ async def test_shot_sequence_apply_creates_timeline(svc: Service) -> None:
     assert out["shots"] == 2 and out["end_f"] == 120
     default = svc.shot_sequence_apply(sid, "promo-arc")
     assert default["shots"] == 4
+    teaser = svc.shot_sequence_apply(sid, "teaser", total_frames=200, arc="social-teaser")
+    assert teaser["shots"] == 4 and teaser["end_f"] == 200
 
 
 async def test_shot_recipe_apply_creates_timeline(svc: Service) -> None:

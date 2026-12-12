@@ -67,7 +67,7 @@ from .captions import CaptionTrack, load_words
 from .colors import rgba
 from .easing import ease
 from .fx import EFFECTS, FxTime
-from .shapes import brace_points, dashed_paths, shape_paths
+from .shapes import annulus_hole, brace_points, dashed_paths, shape_paths
 from .skia_canvas import render_svg
 from .text import find_font, load_font, render_text, text_direction
 
@@ -781,32 +781,39 @@ class Compositor:
                     joint="curve",
                 )
             case "annulus":
-                # Manim Annulus: a ring whose hole radius is ``radius`` of the shorter side.
-                inner = min(0.49, spec.radius) * min(w, h) * ss
-                thickness = min(w, h) * ss / 2 - inner
-                d.ellipse(box, fill=fill, outline=outline, width=lw)
+                # Manim Annulus: ring whose hole is the outer ellipse scaled by 2*radius.
+                hole_cx, hole_cy, hole_rx, hole_ry = annulus_hole(w * ss, h * ss, spec.radius)
+                hole = (hole_cx - hole_rx, hole_cy - hole_ry, hole_cx + hole_rx, hole_cy + hole_ry)
+                d.ellipse(box, fill=fill)
                 # Erase the hole (ImageDraw replaces RGBA pixels; it does not blend).
-                # radius is capped at 0.49, so the hole is always inside the outer ellipse.
-                d.ellipse((thickness, thickness, w * ss - 1 - thickness, h * ss - 1 - thickness), fill=(0, 0, 0, 0))
+                d.ellipse(hole, fill=(0, 0, 0, 0))
+                if outline is not None:
+                    # Stroke after the erase so the hole cannot eat the outline.
+                    d.ellipse(box, outline=outline, width=lw)
+                    d.ellipse(hole, outline=outline, width=lw)
             case "sector":
-                # Manim Sector: a pie slice starting at 12 o'clock, sweeping ``angle`` degrees.
-                d.pieslice(box, start=-90, end=-90 + spec.angle, fill=fill, outline=outline, width=lw)
+                # Manim Sector: counter-clockwise from 3 o'clock in y-up space, which is
+                # clockwise on screen; PIL angles already run clockwise.
+                d.pieslice(box, start=-spec.angle, end=0, fill=fill, outline=outline, width=lw)
             case "polar_grid":
-                # Manim PolarPlane: concentric ellipses plus radial spokes.
-                rings = max(1, spec.points)
+                # Manim PolarPlane: concentric ellipses plus radial spokes; a stroke shape
+                # honours ``outline`` like the dashed path does.
+                rings = spec.points
                 stroke = max(1, lw or 1)
+                color = outline or fill
+                pcx, pcy = (w * ss - 1) / 2, (h * ss - 1) / 2
                 for index in range(1, rings + 1):
                     k = index / rings
                     d.ellipse(
-                        (cx - w * ss / 2 * k, cy - h * ss / 2 * k, cx + w * ss / 2 * k, cy + h * ss / 2 * k),
-                        outline=fill,
+                        (pcx - pcx * k, pcy - pcy * k, pcx + pcx * k, pcy + pcy * k),
+                        outline=color,
                         width=stroke,
                     )
                 for index in range(2 * rings):
                     angle = math.pi * index / rings
                     d.line(
-                        ((cx, cy), (cx + w * ss / 2 * math.cos(angle), cy + h * ss / 2 * math.sin(angle))),
-                        fill=fill,
+                        ((pcx, pcy), (pcx + pcx * math.cos(angle), pcy + pcy * math.sin(angle))),
+                        fill=color,
                         width=stroke,
                     )
             case _:  # line

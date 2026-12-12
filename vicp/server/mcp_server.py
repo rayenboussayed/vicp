@@ -265,10 +265,14 @@ def build_server(svc: Service) -> MCPServer:
 
     @tool
     async def shot_sequence_apply(
-        session_id: SessionId, name: str, recipe_ids: list[str] | None = None, total_frames: int = 900
+        session_id: SessionId,
+        name: str,
+        recipe_ids: list[str] | None = None,
+        total_frames: int = 900,
+        arc: str = "promo-energy-arc",
     ) -> dict[str, Any]:
         """Create a session timeline arranging several shot recipes in sequence."""
-        return await asyncio.to_thread(svc.shot_sequence_apply, session_id, name, recipe_ids, total_frames)
+        return await asyncio.to_thread(svc.shot_sequence_apply, session_id, name, recipe_ids, total_frames, arc)
 
     @tool
     async def media_probe(path: str, fps: int = 30) -> dict[str, Any]:

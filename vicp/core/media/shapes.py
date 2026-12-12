@@ -109,6 +109,16 @@ def _arc_points(width: float, height: float) -> list[Point]:
     return points
 
 
+def annulus_hole(width: float, height: float, radius: float) -> tuple[float, float, float, float]:
+    """Hole ellipse (cx, cy, rx, ry) of an annulus: the outer ellipse scaled by 2*radius.
+
+    Shared by the solid and dashed renderers so the two can never drift; the
+    scale is capped just below 1 so a maximal radius keeps a hairline ring.
+    """
+    k = min(0.99, 2 * radius)
+    return width / 2, height / 2, width / 2 * k, height / 2 * k
+
+
 def shape_paths(spec: ShapeSource, width: float, height: float) -> list[list[Point]]:
     """Outline polylines for ``spec`` in a ``width`` x ``height`` box.
 
@@ -156,34 +166,32 @@ def shape_paths(spec: ShapeSource, width: float, height: float) -> list[list[Poi
             paths.append([(0, position), (width - 1, position)])
         return paths
     if shape == "annulus":
-        # Ring outline: the outer ellipse plus the hole.
-        inner = min(0.49, spec.radius) * min(width, height)
-        return [
-            ellipse_points(cx, cy, width / 2, height / 2),
-            ellipse_points(cx, cy, width / 2 - inner, height / 2 - inner),
-        ]
+        # Ring outline: the outer ellipse plus the hole (same geometry as the solid path).
+        hole_cx, hole_cy, hole_rx, hole_ry = annulus_hole(width, height, spec.radius)
+        return [ellipse_points(cx, cy, width / 2, height / 2), ellipse_points(hole_cx, hole_cy, hole_rx, hole_ry)]
     if shape == "sector":
-        # Pie outline: the arc plus the two radii back to the center.
+        # Pie outline: the arc plus the two radii back to the center. Manim angles are
+        # counter-clockwise in y-up space, which is clockwise on screen.
         sweep = math.radians(spec.angle)
-        start = -math.pi / 2
         arc = [
             (
-                cx + width / 2 * math.cos(start + sweep * step / _ARC_STEPS),
-                cy + height / 2 * math.sin(start + sweep * step / _ARC_STEPS),
+                cx + width / 2 * math.cos(-sweep * step / _ARC_STEPS),
+                cy + height / 2 * math.sin(-sweep * step / _ARC_STEPS),
             )
             for step in range(_ARC_STEPS + 1)
         ]
         return [[(cx, cy), *arc, (cx, cy)]]
     if shape == "polar_grid":
-        # PolarPlane: concentric ellipses plus radial spokes.
-        rings = max(1, spec.points)
+        # PolarPlane: concentric ellipses plus radial spokes, centered inside the pixel bounds.
+        pcx, pcy = (width - 1) / 2, (height - 1) / 2
+        rings = spec.points
         paths = []
         for index in range(1, rings + 1):
             k = index / rings
-            paths.append(ellipse_points(cx, cy, width / 2 * k, height / 2 * k))
+            paths.append(ellipse_points(pcx, pcy, pcx * k, pcy * k))
         for index in range(2 * rings):
             angle = math.pi * index / rings
-            paths.append([(cx, cy), (cx + width / 2 * math.cos(angle), cy + height / 2 * math.sin(angle))])
+            paths.append([(pcx, pcy), (pcx + pcx * math.cos(angle), pcy + pcy * math.sin(angle))])
         return paths
     # cross
     return [[(0, 0), (width - 1, height - 1)], [(width - 1, 0), (0, height - 1)]]

@@ -6,11 +6,13 @@ import pytest
 
 from vicp.core.shot_recipes import RECIPES
 from vicp.core.shot_sequence import (
+    ARCS,
     PROMO_ENERGY_ARC,
     SequenceSlot,
     allocate_frames,
     arc_recipes,
     compose_sequence,
+    resolve_arc,
 )
 
 
@@ -35,6 +37,24 @@ def test_arc_recipes_follows_slot_categories() -> None:
     assert all(r in RECIPES for r in recipes)
     with pytest.raises(ValueError, match="no shot recipe"):
         arc_recipes((SequenceSlot("x", 1.0, "missing-category", "low"),))
+
+
+def test_named_arcs_resolve_and_validate() -> None:
+    assert resolve_arc("promo-energy-arc") is PROMO_ENERGY_ARC
+    custom = (SequenceSlot("x", 1.0, "opening", "low"),)
+    assert resolve_arc(custom) is custom
+    with pytest.raises(ValueError, match="unknown sequence arc"):
+        resolve_arc("nope")
+    # Every named arc maps onto real recipe categories and positive shares.
+    for name, arc in ARCS.items():
+        assert len(arc_recipes(arc)) == len(arc), name
+        assert all(slot.share > 0 for slot in arc), name
+
+
+def test_compose_sequence_by_arc_name() -> None:
+    timeline = compose_sequence(total_frames=240, arc="social-teaser")
+    assert timeline.duration_f == 240
+    assert len(timeline.transitions) == len(ARCS["social-teaser"]) - 1
 
 
 def test_compose_sequence_from_arc() -> None:

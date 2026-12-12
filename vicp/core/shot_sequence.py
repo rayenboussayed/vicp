@@ -44,6 +44,41 @@ PROMO_ENERGY_ARC: tuple[SequenceSlot, ...] = (
     SequenceSlot("launch", 0.17, "outro", "peak"),
 )
 
+# Named arc catalogue. Each is a full-film skeleton built from the same slot
+# vocabulary, so a caller picks one by id instead of importing a tuple.
+ARCS: dict[str, tuple[SequenceSlot, ...]] = {
+    "promo-energy-arc": PROMO_ENERGY_ARC,
+    "launch-teaser": (
+        SequenceSlot("brand-open", 0.12, "opening", "low"),
+        SequenceSlot("hook", 0.18, "effects", "medium"),
+        SequenceSlot("feature-climb", 0.52, "ui-entrance", "high"),
+        SequenceSlot("launch", 0.18, "outro", "peak"),
+    ),
+    "explainer": (
+        SequenceSlot("intro", 0.10, "opening", "low"),
+        SequenceSlot("concept", 0.30, "typography", "medium"),
+        SequenceSlot("evidence", 0.32, "data", "high"),
+        SequenceSlot("walkthrough", 0.18, "interaction", "high"),
+        SequenceSlot("outro", 0.10, "outro", "medium"),
+    ),
+    "social-teaser": (
+        SequenceSlot("hook", 0.15, "opening", "medium"),
+        SequenceSlot("punch", 0.35, "effects", "high"),
+        SequenceSlot("seam", 0.20, "transition", "high"),
+        SequenceSlot("payoff", 0.30, "outro", "peak"),
+    ),
+}
+
+
+def resolve_arc(arc: tuple[SequenceSlot, ...] | str) -> tuple[SequenceSlot, ...]:
+    """Resolve a named arc to its slots, passing tuples through unchanged."""
+    if not isinstance(arc, str):
+        return arc
+    try:
+        return ARCS[arc]
+    except KeyError:
+        raise ValueError(f"unknown sequence arc: {arc!r} (known: {', '.join(ARCS)})") from None
+
 
 def arc_recipes(arc: tuple[SequenceSlot, ...] = PROMO_ENERGY_ARC) -> list[ShotRecipe]:
     """First recipe (catalogue order) of each slot's category; deterministic."""
@@ -125,7 +160,7 @@ def compose_sequence(
     *,
     total_frames: int = 900,
     fps: int = 30,
-    arc: tuple[SequenceSlot, ...] = PROMO_ENERGY_ARC,
+    arc: tuple[SequenceSlot, ...] | str = PROMO_ENERGY_ARC,
 ) -> Timeline:
     """Build one timeline from a sequence arc or an explicit recipe list.
 
@@ -136,6 +171,7 @@ def compose_sequence(
     """
     if recipe_ids is not None and not recipe_ids:
         raise ValueError("recipe_ids must be non-empty")
+    arc = resolve_arc(arc)
     if recipe_ids:
         recipes: list[ShotRecipe] = []
         for recipe_id in recipe_ids:

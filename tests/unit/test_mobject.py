@@ -73,9 +73,9 @@ def test_frame_at_manim_extras() -> None:
 
     border = mobject.frame_at(MobjectAnimation(kind="draw_border_then_fill"), 0.3)
     assert border.reveal == pytest.approx(0.5) and border.reveal_dir == "right"
-    assert border.opacity == pytest.approx(0.0)  # outline phase: fill still hidden
+    assert border.opacity == pytest.approx(1.0)  # the wipe must stay visible
     fill = mobject.frame_at(MobjectAnimation(kind="draw_border_then_fill"), 0.8)
-    assert fill.reveal == pytest.approx(1.0) and fill.opacity == pytest.approx(0.5)
+    assert fill.reveal == pytest.approx(1.0) and fill.opacity == pytest.approx(1.0)
 
     assert mobject.frame_at(MobjectAnimation(kind="blink"), 0.0).opacity == pytest.approx(1.0)
     assert mobject.frame_at(MobjectAnimation(kind="blink"), 1 / 6).opacity == pytest.approx(0.0)
@@ -102,6 +102,11 @@ def test_frame_at_grow_from_point_and_fade_transform() -> None:
     assert mid.scale == pytest.approx(1.5) and mid.rotation == pytest.approx(45.0)
     end = mobject.frame_at(anim, 1.0)
     assert end.opacity == pytest.approx(0.5) and end.scale == pytest.approx(2.0)
+    # Opacity is physically bounded: overshooting easings clamp it to [0, 1].
+    assert mobject.frame_at(MobjectAnimation(kind="fade_transform", target_opacity=0.0), 1.1).opacity == pytest.approx(
+        0.0
+    )
+    assert mobject.frame_at(MobjectAnimation(kind="transform", target_opacity=1.0), 1.5).opacity == pytest.approx(1.0)
 
 
 def test_group_composes_children() -> None:
@@ -231,6 +236,17 @@ def test_compositor_write_reveals() -> None:
     early = c.frame(2)
     late = c.frame(27)
     assert int(np.asarray(late).sum()) > int(np.asarray(early).sum())
+
+
+def test_compositor_draw_border_is_visible_early() -> None:
+    from vicp.core.media.compositor import Compositor
+
+    t = _timeline({"kind": "draw_border_then_fill", "ease": "linear"})
+    c = Compositor(t, lambda _r: None)
+    early = c.frame(2)  # outline phase: previously fully transparent
+    late = c.frame(27)
+    assert int(np.asarray(early).sum()) > 0
+    assert int(np.asarray(late).sum()) >= int(np.asarray(early).sum())
 
 
 def test_compositor_flash_brightens() -> None:

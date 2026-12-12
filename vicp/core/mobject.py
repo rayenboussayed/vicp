@@ -209,9 +209,10 @@ def frame_at(anim: MobjectAnimation, u: float) -> MobjectFrame:
         # "spin into place" pose; opacity ramps twice as fast so it is visible early.
         return MobjectFrame(scale=u, rotation=-360.0 * (1.0 - u), opacity=min(1.0, 2 * u))
     if anim.kind == "draw_border_then_fill":
-        # The first 60% traces the outline (reveal), the rest fades the fill in.
-        outline = min(1.0, u / 0.6)
-        return MobjectFrame(reveal=outline, reveal_dir="right", opacity=min(1.0, max(0.0, (u - 0.6) / 0.4)))
+        # The outline wipes in over the first 60%. Manim then fades the fill in,
+        # but fill and outline share one raster channel here, so a fade would
+        # hide the outline too; opacity stays 1 and the wipe carries the draw.
+        return MobjectFrame(reveal=min(1.0, u / 0.6), reveal_dir="right")
     if anim.kind == "blink":
         # Three smooth blink cycles that start and end visible (cosine dips to 0).
         return MobjectFrame(opacity=0.5 + 0.5 * math.cos(6 * math.pi * u))
@@ -227,13 +228,14 @@ def frame_at(anim: MobjectAnimation, u: float) -> MobjectFrame:
         return MobjectFrame(
             scale=1.0 + (anim.target_scale - 1.0) * u,
             rotation=(anim.target_rotation or 0.0) * u,
-            opacity=abs(2 * u - 1) * (1.0 + (anim.target_opacity - 1.0) * u),
+            # Opacity is physically bounded, so overshooting easings clamp here.
+            opacity=max(0.0, min(1.0, abs(2 * u - 1) * (1.0 + (anim.target_opacity - 1.0) * u))),
         )
     if anim.kind == "transform":
         return MobjectFrame(
             scale=1.0 + (anim.target_scale - 1.0) * u,
             rotation=(anim.target_rotation or 0.0) * u,
-            opacity=min(1.0, 1.0 + (anim.target_opacity - 1.0) * u),
+            opacity=max(0.0, min(1.0, 1.0 + (anim.target_opacity - 1.0) * u)),
         )
     assert_never(anim.kind)
 
