@@ -306,6 +306,10 @@ MobjectKind = Literal[
     "indicate",
     "grow_from_edge",
     "move_along_path",
+    "rotate",
+    "scale_in_place",
+    "shift",
+    "show_passing_flash",
 ]
 
 

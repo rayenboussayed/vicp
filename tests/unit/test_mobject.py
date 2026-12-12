@@ -48,6 +48,22 @@ def test_frame_at_extended_kinds() -> None:
     assert math.isclose(mobject.frame_at(MobjectAnimation(kind="flash"), 2.0).flash, 0.0, abs_tol=1e-9)
 
 
+def test_frame_at_further_kinds() -> None:
+    import math
+
+    rotate = mobject.frame_at(MobjectAnimation(kind="rotate"), 0.25)
+    assert rotate.rotation == pytest.approx(90.0)
+    half = mobject.frame_at(MobjectAnimation(kind="rotate", target_rotation=180.0), 0.5)
+    assert half.rotation == pytest.approx(90.0)
+    scale = mobject.frame_at(MobjectAnimation(kind="scale_in_place", target_scale=2.0), 0.5)
+    assert scale.scale == pytest.approx(1.5)
+    shift = mobject.frame_at(MobjectAnimation(kind="shift", path=[(0.0, 0.0), (0.0, -0.1)]), 1.0)
+    assert shift.dy == pytest.approx(-0.1)
+    passing = mobject.frame_at(MobjectAnimation(kind="show_passing_flash"), 0.5)
+    assert passing.flash == pytest.approx(1.0)
+    assert math.isclose(mobject.frame_at(MobjectAnimation(kind="show_passing_flash"), 0.0).flash, 0.0)
+
+
 def test_move_along_path_validates() -> None:
     with pytest.raises(ValueError, match="at least two"):
         MobjectAnimation(kind="move_along_path", path=[(0.0, 0.0)])

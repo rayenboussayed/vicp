@@ -51,6 +51,10 @@ MOBJECT_ANIMATIONS = {
     "indicate": "scale pulse up and back (Manim Indicate)",
     "grow_from_edge": "wipe reveal anchored at one edge (Manim GrowFromEdge)",
     "move_along_path": "offset along a polyline of frame-fraction points (Manim MoveAlongPath)",
+    "rotate": "full turn (or target_rotation) over the window (Manim Rotate)",
+    "scale_in_place": "scale to target_scale keeping the anchor (Manim ScaleInPlace)",
+    "shift": "offset to the last path point (Manim Shift)",
+    "show_passing_flash": "narrow brightness band sweeping across (Manim ShowPassingFlash)",
 }
 IDLES = {
     "float": "slow vertical float",

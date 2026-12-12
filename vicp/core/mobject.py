@@ -19,6 +19,12 @@ The kinds mirror Manim's core animations:
 * ``grow_from_edge`` - wipe reveal anchored at one edge (``GrowFromEdge``).
 * ``move_along_path`` - offset along a polyline of frame-fraction points
   (``MoveAlongPath``), linearly interpolated per segment.
+* ``rotate`` - full turn (or ``target_rotation`` degrees) over the window
+  (``Rotate``).
+* ``scale_in_place`` - scale to ``target_scale`` keeping the anchor (``ScaleInPlace``).
+* ``shift`` - offset to the last path point (``Shift``); needs a path.
+* ``show_passing_flash`` - narrow brightness band sweeping across
+  (``ShowPassingFlash``).
 
 Without the optional dependencies this module is pure stdlib + pydantic.
 """
@@ -101,6 +107,14 @@ def frame_at(anim: MobjectAnimation, u: float) -> MobjectFrame:
         return MobjectFrame(reveal=u, reveal_dir=anim.edge)
     if anim.kind == "move_along_path":
         return _along_path(anim.path, u)
+    if anim.kind == "rotate":
+        return MobjectFrame(rotation=(anim.target_rotation or 360.0) * u)
+    if anim.kind == "scale_in_place":
+        return MobjectFrame(scale=1.0 + (anim.target_scale - 1.0) * u)
+    if anim.kind == "shift":
+        return _along_path(anim.path, u)
+    if anim.kind == "show_passing_flash":
+        return MobjectFrame(flash=math.sin(math.pi * u) ** 2)
     # transform: interpolate from the identity pose to the target pose.
     return MobjectFrame(
         scale=1.0 + (anim.target_scale - 1.0) * u,
