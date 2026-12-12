@@ -1288,8 +1288,19 @@ class Service:
         src = self.resolve(session_id, asset)
         info = self.store.get_asset(session_id, asset) if not asset.startswith("sha256:") else None
         sw, sh = 1920, 1080
-        if info is not None and info.meta.get("width"):
+        if info is not None and info.meta.get("width") and info.meta.get("height"):
             sw, sh = int(info.meta["width"]), int(info.meta["height"])
+        else:
+            # Stored metadata can be missing (sha256: refs, assets linked without
+            # dimensions): probe the real video stream instead of guessing 1080p.
+            try:
+                stream = next(
+                    s for s in ffmpeg.probe(self.settings.ffprobe, src)["streams"] if s.get("codec_type") == "video"
+                )
+            except (OSError, ffmpeg.FFmpegError, StopIteration, KeyError, TypeError, ValueError):
+                pass  # unreadable media keeps the conservative default plan
+            else:
+                sw, sh = int(stream["width"]), int(stream["height"])
         plan = plan_reframe(sw, sh, dst_w, dst_h)
         dest = self.settings.data_dir / "outputs" / output
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -1305,25 +1316,14 @@ class Service:
 
         src = self.resolve(session_id, asset)
         intervals = detect_silence(src)
-        # Probe duration via ffprobe.
-        import json as _json
-        import shutil
-        import subprocess
-
-        ffprobe = shutil.which("ffprobe")
-        duration = 0.0
-        if ffprobe:
-            try:
-                out = subprocess.run(
-                    [ffprobe, "-v", "error", "-show_format", "-of", "json", str(src)],
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
-                    check=False,
-                )
-                duration = float((_json.loads(out.stdout or "{}").get("format", {}) or {}).get("duration", 0) or 0)
-            except Exception:
-                duration = 0.0
+        # The cut plan needs the real duration; a failed probe must surface
+        # instead of silently planning against a zero-length timeline.
+        try:
+            duration = float((ffmpeg.probe(self.settings.ffprobe, src).get("format") or {}).get("duration", 0) or 0)
+        except (OSError, ffmpeg.FFmpegError, ValueError) as exc:
+            return {"ok": False, "error": f"ffprobe failed: {exc}"}
+        if duration <= 0:
+            return {"ok": False, "error": "could not determine duration"}
         ranges = cut_plan(intervals, duration)
         dest = self.settings.data_dir / "outputs" / output
         dest.parent.mkdir(parents=True, exist_ok=True)

@@ -24,8 +24,8 @@ Status markers: [x] done, [ ] pending, [~] partial.
 
 - [ ] Audio-visualization source kind (done? verify) — verify docs status.
 - [ ] Finish/Corpus editors fully session-scoped (done for reframe/silence/mix/index).
-- [ ] Finish editor: asset metadata (width/height) more accurate in reframe.
-- [ ] Finish editor: silence-cut uses ffprobe; ensure errors surface.
+- [x] Finish editor: asset metadata (width/height) more accurate in reframe (probes the stream when meta is missing).
+- [x] Finish editor: silence-cut uses ffprobe; ensure errors surface (shared probe helper, explicit errors).
 - [ ] Repo-wide 100% branch coverage for optional-dep paths (skia/torch/clip/lottie) via CI.
 - [x] Remove flat import shims (v0.5.0) — done
 - [x] Vendor-specific provider payload flows (fal submit/poll, ElevenLabs TTS bodies) — done (v0.5.1)

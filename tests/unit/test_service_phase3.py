@@ -292,25 +292,36 @@ def test_enhance_image_ops_and_unknown_op(sync_svc: Service, media: dict[str, Pa
 
 
 # -------------------------------------------------------------------------------------- finish_reframe
-def test_finish_reframe_meta_dims_and_default_plan_failure(
-    sync_svc: Service, settings: Any, media: dict[str, Path]
+def _probe_raises(*_args: object, **_kwargs: object) -> dict[str, Any]:
+    raise service_mod.ffmpeg.FFmpegError("cannot probe")
+
+
+def test_finish_reframe_probes_missing_meta(
+    sync_svc: Service, settings: Any, media: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sid = _seed(sync_svc, media, "clip.mp4")
-    # No width/height in the asset meta: the wrapper assumes 1920x1080, whose crop the 160x90 clip rejects.
-    bad = sync_svc.finish_reframe(sid, "clip.mp4", 90, 160, "reframed.mp4")
-    assert bad["ok"] is False and bad["returncode"] != 0
+    # No width/height in the asset meta: the real stream size is probed (160x90),
+    # so the portrait plan fits instead of assuming 1080p and failing.
+    dest = settings.data_dir / "outputs" / "reframed.mp4"
+    result = sync_svc.finish_reframe(sid, "clip.mp4", 90, 160, "reframed.mp4")
+    assert result["ok"] is True and _video_size(dest, settings) == (90, 160)
 
+    # Partial meta still probes the missing side; complete meta skips the probe.
     asset = sync_svc.store.get_asset(sid, "clip.mp4")
+    sync_svc.store.link_asset(sid, "clip.mp4", asset.sha256, {"source": "path", "width": 160})
+    assert sync_svc.finish_reframe(sid, "clip.mp4", 90, 160, "half.mp4")["ok"] is True
     sync_svc.store.link_asset(sid, "clip.mp4", asset.sha256, {"source": "path", "width": 160, "height": 90})
-    dest = settings.data_dir / "outputs" / "portrait.mp4"
-    result = sync_svc.finish_reframe(sid, "clip.mp4", 90, 160, "portrait.mp4")
-    assert result["ok"] is True and result["asset"] == "portrait.mp4" and result["sha256"]
-    assert sync_svc.store.get_asset(sid, "portrait.mp4").sha256 == result["sha256"]
-    assert dest.is_file() and _video_size(dest, settings) == (90, 160)
+    assert sync_svc.finish_reframe(sid, "clip.mp4", 90, 160, "meta.mp4")["ok"] is True
 
-    # A sha256: ref skips the meta lookup entirely, so it falls back to the (too large) default plan.
+    # sha256: refs have no store row either; probing makes them work too.
     by_sha = sync_svc.finish_reframe(sid, f"sha256:{asset.sha256}", 90, 160, "by_sha.mp4")
-    assert by_sha["ok"] is False
+    assert by_sha["ok"] is True
+
+    # An unreadable probe keeps the conservative 1080p default, whose crop the 160x90 clip rejects.
+    # The sha256: ref has no store row, so the probe branch is the one that runs.
+    monkeypatch.setattr(service_mod.ffmpeg, "probe", _probe_raises)
+    bad = sync_svc.finish_reframe(sid, f"sha256:{asset.sha256}", 90, 160, "bad.mp4")
+    assert bad["ok"] is False and bad["returncode"] != 0
 
 
 # -------------------------------------------------------------------------------------- finish_silence_cut
@@ -328,17 +339,35 @@ def test_finish_silence_cut_succeeds_and_silence_has_no_ranges(
     assert nothing == {"ok": False, "error": "no kept ranges"}
 
 
+def test_finish_silence_cut_surfaces_probe_failures(
+    sync_svc: Service, media: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sid = _seed(sync_svc, media, "clip.mp4")
+    # A failed probe must surface instead of silently planning against duration 0.
+    monkeypatch.setattr(service_mod.ffmpeg, "probe", _probe_raises)
+    failed = sync_svc.finish_silence_cut(sid, "clip.mp4", "failed.mp4")
+    assert failed["ok"] is False and "ffprobe failed" in failed["error"]
+
+    monkeypatch.setattr(service_mod.ffmpeg, "probe", lambda *_a, **_k: {"format": {}})
+    unknown = sync_svc.finish_silence_cut(sid, "clip.mp4", "unknown.mp4")
+    assert unknown == {"ok": False, "error": "could not determine duration"}
+
+
 def test_finish_silence_cut_probe_failure_and_missing_ffprobe(
     sync_svc: Service, media: dict[str, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     sid = _seed(sync_svc, media, "clip.mp4")
-    _bad_ffprobe(monkeypatch, tmp_path)
+    # finish_silence_cut reads the configured ffprobe (not shutil.which), so point it at broken binaries.
+    script = tmp_path / "ffprobe-bad"
+    script.write_text("#!/bin/sh\necho 'this is not json'\n", encoding="utf-8")
+    script.chmod(0o755)
+    monkeypatch.setattr(sync_svc.settings, "ffprobe", str(script))
     failed = sync_svc.finish_silence_cut(sid, "clip.mp4", "probe-failed.mp4")
-    assert failed == {"ok": False, "error": "no kept ranges"}
+    assert failed["ok"] is False and "ffprobe failed" in failed["error"]
 
-    _no_ffprobe(monkeypatch)
+    monkeypatch.setattr(sync_svc.settings, "ffprobe", str(tmp_path / "missing-ffprobe"))
     missing = sync_svc.finish_silence_cut(sid, "clip.mp4", "no-probe.mp4")
-    assert missing == {"ok": False, "error": "no kept ranges"}
+    assert missing["ok"] is False and "ffprobe failed" in missing["error"]
 
 
 # -------------------------------------------------------------------------------------- finish_audio_mix
