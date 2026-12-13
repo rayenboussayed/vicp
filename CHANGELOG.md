@@ -9,6 +9,9 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- `PlotSource.unit_grid`: a light integer-unit grid behind the curve
+  (Manim `NumberPlane`).
+
 - `TextSource.bullets`: bulleted paragraphs with a hanging indent for wrapped
   lines (Manim `BulletedList`).
 

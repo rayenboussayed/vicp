@@ -202,6 +202,14 @@ def render_plot(spec: PlotSource, width: int, height: int) -> Image.Image:
     def py(y: float) -> float:
         return top + area_h - (y - y_lo) / (y_hi - y_lo) * area_h
 
+    if spec.unit_grid:
+        # Manim NumberPlane: a light grid at each integer unit of the plot area.
+        grid_color = (255, 255, 255, 40)
+        for unit in range(math.ceil(spec.x_range[0]), math.floor(spec.x_range[1]) + 1):
+            draw.line((px(unit), top, px(unit), top + area_h), fill=grid_color, width=1)
+        for unit in range(math.ceil(y_lo), math.floor(y_hi) + 1):
+            draw.line((left, py(unit), left + area_w, py(unit)), fill=grid_color, width=1)
+
     if spec.axes:
         axis_color = (255, 255, 255, 90)
         # Zero may lie outside the plotted range: pin the axis to the border.

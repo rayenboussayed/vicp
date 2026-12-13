@@ -102,6 +102,14 @@ def test_axis_labels() -> None:
     assert int(both[..., 3].sum()) > int(x_only[..., 3].sum())
 
 
+def test_unit_grid_adds_ink() -> None:
+    plain = np.asarray(render_plot(PlotSource(expression="x", width=0.5, height=0.5, axes=False), 200, 120))
+    grid = np.asarray(
+        render_plot(PlotSource(expression="x", width=0.5, height=0.5, axes=False, unit_grid=True), 200, 120)
+    )
+    assert int(grid[..., 3].sum()) > int(plain[..., 3].sum())  # the integer-unit grid adds ink
+
+
 def test_tangent_range_validates() -> None:
     with pytest.raises(ValueError, match="tangent_at"):
         PlotSource(expression="x", x_range=(0.0, 1.0), tangent_at=2.0)
