@@ -584,9 +584,12 @@ class Service:
         total_frames: int = 900,
         arc: str = "promo-energy-arc",
         transition: TransitionType = "whip",
+        slot_recipes: list[str] | None = None,
     ) -> dict[str, Any]:
         """Create a session timeline arranging several shot recipes in sequence."""
-        timeline = shot_sequence.compose_sequence(recipe_ids, total_frames=total_frames, arc=arc, transition=transition)
+        timeline = shot_sequence.compose_sequence(
+            recipe_ids, total_frames=total_frames, arc=arc, transition=transition, slot_recipes=slot_recipes
+        )
         saved = self.save_timeline(session_id, name, timeline)
         return {"shots": len(timeline.transitions) + 1, "end_f": timeline.duration_f, **saved}
 

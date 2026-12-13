@@ -162,12 +162,14 @@ def compose_sequence(
     fps: int = 30,
     arc: tuple[SequenceSlot, ...] | str = PROMO_ENERGY_ARC,
     transition: TransitionType = "whip",
+    slot_recipes: list[str] | None = None,
 ) -> Timeline:
     """Build one timeline from a sequence arc or an explicit recipe list.
 
     With ``recipe_ids`` the duration is split evenly across the given shots (the
     arc's shares are ignored); otherwise the arc picks a recipe per slot and
-    uses its shares. Every shot is rescaled to its allocated frames and a short
+    uses its shares. ``slot_recipes`` overrides the recipe of each arc slot
+    while keeping the arc's shares. Every shot is rescaled to its allocated frames and a short
     transition (default whip) marks each seam.
     """
     if recipe_ids is not None and not recipe_ids:
@@ -184,6 +186,17 @@ def compose_sequence(
     else:
         recipes = arc_recipes(arc)
         shares = [slot.share for slot in arc]
+        if slot_recipes is not None:
+            # Keep the arc's shape but choose the recipe per slot.
+            if len(slot_recipes) != len(recipes):
+                raise ValueError(f"slot_recipes must have one id per slot ({len(recipes)})")
+            chosen: list[ShotRecipe] = []
+            for recipe_id in slot_recipes:
+                recipe = get(recipe_id)
+                if recipe is None:
+                    raise ValueError(f"unknown shot recipe: {recipe_id}")
+                chosen.append(recipe)
+            recipes = chosen
     allocated = allocate_frames(shares, total_frames)
 
     layers: list[Layer] = []

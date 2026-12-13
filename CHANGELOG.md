@@ -9,6 +9,9 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- `shot_sequence_apply(slot_recipes=...)`: keep an arc's timing but choose the
+  recipe per slot (validated against the catalogue).
+
 - `Timeline.sections`: named ranges compiled from `Scene.next_section`, validated
   (ordered, inside the timeline) and preserved through save/render specs.
 

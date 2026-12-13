@@ -69,6 +69,18 @@ def test_compose_sequence_from_arc() -> None:
     assert timeline.transitions[0].at_f > 0
 
 
+def test_compose_sequence_slot_recipes() -> None:
+    default = compose_sequence(total_frames=240)
+    same = compose_sequence(total_frames=240, slot_recipes=[recipe.id for recipe in arc_recipes()])
+    assert same.model_dump() == default.model_dump()  # the same ids keep the default staging
+    custom = compose_sequence(total_frames=240, slot_recipes=["crash-zoom-punch"] * len(PROMO_ENERGY_ARC))
+    assert custom.duration_f == 240 and custom.model_dump() != default.model_dump()
+    with pytest.raises(ValueError, match="one id per slot"):
+        compose_sequence(total_frames=240, slot_recipes=["crash-zoom-punch"])
+    with pytest.raises(ValueError, match="unknown shot recipe"):
+        compose_sequence(total_frames=240, slot_recipes=["nope"] * len(PROMO_ENERGY_ARC))
+
+
 def test_compose_sequence_from_explicit_ids() -> None:
     timeline = compose_sequence(["crash-zoom-punch", "radial-wave"], total_frames=120)
     assert timeline.duration_f == 120

@@ -298,10 +298,13 @@ def build_server(svc: Service) -> MCPServer:
         total_frames: int = 900,
         arc: str = "promo-energy-arc",
         transition: TransitionType = "whip",
+        slot_recipes: Annotated[
+            list[str] | None, Field(description="Override the recipe of each arc slot (one id per slot)")
+        ] = None,
     ) -> dict[str, Any]:
         """Create a session timeline arranging several shot recipes in sequence."""
         return await asyncio.to_thread(
-            svc.shot_sequence_apply, session_id, name, recipe_ids, total_frames, arc, transition
+            svc.shot_sequence_apply, session_id, name, recipe_ids, total_frames, arc, transition, slot_recipes
         )
 
     @tool
