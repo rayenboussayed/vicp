@@ -43,6 +43,12 @@ class TimelineSaveBody(BaseModel):
     timeline: dict[str, Any]
 
 
+class SceneBody(BaseModel):
+    session_id: str
+    name: str
+    script: dict[str, Any]
+
+
 class RenderBody(BaseModel):
     session_id: str
     timeline: str
@@ -459,6 +465,14 @@ def create_app(svc: Service) -> FastAPI:
     @app.get("/ui/render", response_class=HTMLResponse)
     async def render_page(request: Request) -> HTMLResponse:
         return page(request, "render.html")
+
+    @app.get("/ui/scene", response_class=HTMLResponse)
+    async def scene_page(request: Request) -> HTMLResponse:
+        return page(request, "scene.html")
+
+    @app.post("/api/scene")
+    def apply_scene(body: SceneBody) -> JSONResponse:
+        return JSONResponse(svc.scene_apply(body.session_id, body.name, body.script))
 
     @app.post("/api/render")
     async def submit_render(body: RenderBody) -> JSONResponse:

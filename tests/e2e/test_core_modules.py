@@ -88,3 +88,19 @@ def test_render_endpoint_renders_and_downloads(client: TestClient, service: Serv
         time.sleep(0.1)
     assert status["status"] == "done", status
     assert client.get(f"/api/sessions/{sid}/assets/out.mp4").status_code == 200
+
+
+def test_scene_endpoint_compiles_script(client: TestClient, service: Service) -> None:
+    sid = service.create_session("scene").id
+    r = client.post(
+        "/api/scene",
+        json={
+            "session_id": sid,
+            "name": "scene",
+            "script": {
+                "tracks": {"t": {"source": {"kind": "text", "text": "Hi"}}},
+                "steps": [{"play": [{"track": "t", "animation": {"kind": "fade_in"}, "frames": 10}]}],
+            },
+        },
+    )
+    assert r.status_code == 200 and r.json()["end_f"] == 10

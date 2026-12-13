@@ -9,6 +9,9 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Scene editor page (`/ui/scene`) and `POST /api/scene`, compiling a Manim-style
+  scene script into a session timeline through `Service.scene_apply`.
+
 - Drift-aware multicam: `multicam_sync(windows=...)` fits each camera's clock
   drift and `multicam_cut(drifts=...)` maps switch times through it
   (`camera_time` helper), exposed on the Service and MCP tools.

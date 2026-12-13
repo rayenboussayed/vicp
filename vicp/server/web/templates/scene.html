@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}Scene editor{% endblock %}
+{% block body %}
+<section class="p-6 space-y-4">
+  <h1 class="text-2xl font-bold">Scene editor</h1>
+  <p class="text-sm opacity-70">Compile an ordered Manim-style scene script (tracks + play/wait/section steps) into a session timeline.</p>
+
+  <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <div class="space-y-2">
+      <label class="label">Session id</label>
+      <input id="session" class="input input-bordered w-full" placeholder="session id" />
+      <label class="label">Timeline name</label>
+      <input id="name" class="input input-bordered w-full" value="scene" />
+      <label class="label">Scene script (JSON)</label>
+      <textarea id="script" class="textarea textarea-bordered w-full font-mono text-xs" rows="16">{
+  "fps": 30,
+  "width": 1280,
+  "height": 720,
+  "tracks": {
+    "title": {"source": {"kind": "text", "text": "Hello", "size": 0.14}}
+  },
+  "steps": [
+    {"play": [{"track": "title", "animation": {"kind": "write"}, "frames": 30}]},
+    {"wait": 15},
+    {"play": [{"track": "title", "animation": {"kind": "fade_out"}, "frames": 20}], "run_time": 24},
+    {"section": "outro"}
+  ]
+}</textarea>
+      <button class="btn btn-sm" onclick="applyScene()">Apply scene</button>
+    </div>
+
+    <div class="space-y-2">
+      <div class="text-xs uppercase opacity-60">Result</div>
+      <pre id="out" class="text-xs bg-base-200 p-2 rounded min-h-24 overflow-auto"></pre>
+    </div>
+  </div>
+</section>
+<script>
+const OUT = document.getElementById('out');
+function log(x) { OUT.textContent = typeof x === 'string' ? x : JSON.stringify(x, null, 2); }
+async function applyScene() {
+  let script;
+  try { script = JSON.parse(document.getElementById('script').value); } catch (e) { log(`invalid script JSON: ${e.message}`); return; }
+  const body = {
+    session_id: document.getElementById('session').value.trim(),
+    name: document.getElementById('name').value.trim(),
+    script,
+  };
+  const r = await fetch('/api/scene', {method:'POST', headers:{'Content-Type':'application/json','HX-Request':'true'}, body: JSON.stringify(body)});
+  log(await r.json());
+}
+</script>
+{% endblock %}

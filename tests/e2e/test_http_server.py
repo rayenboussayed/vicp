@@ -103,6 +103,7 @@ def test_editor_pages_render(server: str) -> None:
             ("/ui/corpus", "Corpus editor"),
             ("/ui/pipeline", "Pipeline editor"),
             ("/ui/render", "Render"),
+            ("/ui/scene", "Scene editor"),
         ):
             r = web.get(path)
             assert r.status_code == 200, path
