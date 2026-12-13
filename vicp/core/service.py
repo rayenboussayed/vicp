@@ -68,7 +68,7 @@ from .media.compositor import Compositor
 from .media.text import RAQM
 from .plugins import discover_plugins, order_plugins
 from .precompose import expand_compound
-from .schemas import Effect, TextSource, Timeline
+from .schemas import Effect, TextSource, Timeline, TransitionType
 from .stock_fetch import iter_download_chunks
 from .text_segment import segment_sentences
 from .uploads import UploadStore
@@ -583,9 +583,12 @@ class Service:
         recipe_ids: list[str] | None = None,
         total_frames: int = 900,
         arc: str = "promo-energy-arc",
+        transition: TransitionType = "whip",
     ) -> dict[str, Any]:
         """Create a session timeline arranging several shot recipes in sequence."""
-        timeline = shot_sequence.compose_sequence(recipe_ids, total_frames=total_frames, arc=arc)
+        timeline = shot_sequence.compose_sequence(
+            recipe_ids, total_frames=total_frames, arc=arc, transition=transition
+        )
         saved = self.save_timeline(session_id, name, timeline)
         return {"shots": len(timeline.transitions) + 1, "end_f": timeline.duration_f, **saved}
 

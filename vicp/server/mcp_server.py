@@ -28,7 +28,7 @@ from ..core.db import FINISHED, Function, Job, Session, SessionAsset
 from ..core.engines.blender import BlenderScene
 from ..core.graphics import GraphicsSpec, GraphicsTemplate, Position
 from ..core.sandbox import FunctionKind
-from ..core.schemas import Effect, Timeline
+from ..core.schemas import Effect, Timeline, TransitionType
 from ..core.service import Service
 from ..core.voices import Voice
 
@@ -297,9 +297,12 @@ def build_server(svc: Service) -> MCPServer:
         recipe_ids: list[str] | None = None,
         total_frames: int = 900,
         arc: str = "promo-energy-arc",
+        transition: TransitionType = "whip",
     ) -> dict[str, Any]:
         """Create a session timeline arranging several shot recipes in sequence."""
-        return await asyncio.to_thread(svc.shot_sequence_apply, session_id, name, recipe_ids, total_frames, arc)
+        return await asyncio.to_thread(
+            svc.shot_sequence_apply, session_id, name, recipe_ids, total_frames, arc, transition
+        )
 
     @tool
     async def scene_apply(session_id: SessionId, name: str, script: dict[str, Any]) -> dict[str, Any]:

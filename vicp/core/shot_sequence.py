@@ -18,7 +18,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from .schemas import Layer, Timeline, Transition
+from .schemas import Layer, Timeline, Transition, TransitionType
 from .shot_compose import compose_shot
 from .shot_recipes import RECIPES, ShotRecipe, get
 
@@ -161,13 +161,14 @@ def compose_sequence(
     total_frames: int = 900,
     fps: int = 30,
     arc: tuple[SequenceSlot, ...] | str = PROMO_ENERGY_ARC,
+    transition: TransitionType = "whip",
 ) -> Timeline:
     """Build one timeline from a sequence arc or an explicit recipe list.
 
     With ``recipe_ids`` the duration is split evenly across the given shots (the
     arc's shares are ignored); otherwise the arc picks a recipe per slot and
     uses its shares. Every shot is rescaled to its allocated frames and a short
-    whip transition marks each seam.
+    transition (default whip) marks each seam.
     """
     if recipe_ids is not None and not recipe_ids:
         raise ValueError("recipe_ids must be non-empty")
@@ -191,6 +192,6 @@ def compose_sequence(
     for index, (recipe, frames) in enumerate(zip(recipes, allocated, strict=True)):
         layers.extend(_rescale(compose_shot(recipe, fps=fps), frames, offset, str(index)))
         if index:
-            transitions.append(Transition(at_f=offset, type="whip", frames=8))
+            transitions.append(Transition(at_f=offset, type=transition, frames=8))
         offset += frames
     return Timeline(fps=fps, width=1280, height=720, duration_f=offset, layers=layers, transitions=transitions)

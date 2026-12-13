@@ -9,6 +9,9 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- `shot_sequence_apply` accepts a `transition` type for the seam between shots
+  (default `whip`), exposed through the Service and MCP tool.
+
 - Render surface in the dashboard: `POST /api/render`, `GET /api/jobs/{id}` and
   the `/ui/render` page (submit, poll, download the produced MP4).
 

@@ -55,6 +55,9 @@ def test_compose_sequence_by_arc_name() -> None:
     timeline = compose_sequence(total_frames=240, arc="social-teaser")
     assert timeline.duration_f == 240
     assert len(timeline.transitions) == len(ARCS["social-teaser"]) - 1
+    assert all(transition.type == "whip" for transition in timeline.transitions)  # default seam
+    wiped = compose_sequence(total_frames=240, arc="social-teaser", transition="wipe")
+    assert all(transition.type == "wipe" for transition in wiped.transitions)
 
 
 def test_compose_sequence_from_arc() -> None:

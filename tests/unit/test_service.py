@@ -239,6 +239,8 @@ async def test_shot_sequence_apply_creates_timeline(svc: Service) -> None:
     assert default["shots"] == 4
     teaser = svc.shot_sequence_apply(sid, "teaser", total_frames=200, arc="social-teaser")
     assert teaser["shots"] == 4 and teaser["end_f"] == 200
+    wiped = svc.shot_sequence_apply(sid, "wiped", total_frames=200, arc="social-teaser", transition="wipe")
+    assert wiped["shots"] == 4
 
 
 async def test_scene_apply_creates_timeline(svc: Service) -> None:
