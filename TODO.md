@@ -16,6 +16,21 @@ Active work plan. Shipped history lives in `CHANGELOG.md`, `LESSON.md` and the g
 - [-] OTIO `.drt`: no library/format support exists; FCP7 XML and OTIO JSON cover Resolve.
 - [-] Host-clock pinning and community sharing (OpenFilm): a web service, not a render feature.
 
+## Queued review findings (from the eight-agent adversarial round)
+
+- [ ] `font_install`: reject `sha256:` refs consistently (extension check runs on the ref string),
+  guard concurrent installs, and document that it writes to a process-wide fonts dir.
+- [ ] Document tools: validate `name`/session on get and list, report a real `deleted` flag, cap the
+  stored body size.
+- [ ] Finish tools: pass the configured ffmpeg binary into `media/finish.py` (it uses
+  `shutil.which("ffmpeg")`), and handle silent video inputs in `apply_silence_cut`.
+- [ ] Graph source: keep edges visible when node spacing is at most twice the radius, and decide
+  self-loop behaviour explicitly.
+- [ ] Shape outlines: make the solid renderer honour `outline` for stroke shapes and share one
+  half-pixel box between solid and dashed geometry.
+- [ ] `TextSource.runs`: document that a run spanning a wrapped line is not painted (only the first
+  occurrence per line).
+
 ## Notes
 
 - Python 3.13; `.venv` with the dev/stt/nle/blender/graphics/analysis/lottie extras.
