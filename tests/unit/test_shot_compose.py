@@ -62,6 +62,25 @@ def test_compose_shot_high_energy_uses_write() -> None:
     assert title.enter is not None and title.enter.type == "pop"
 
 
+def test_title_animation_follows_recipe_idiom() -> None:
+    from vicp.core.shot_compose import title_animation
+    from vicp.core.shot_recipes import ShotRecipe
+
+    def recipe(one_liner: str, energy: str = "中") -> ShotRecipe:
+        return ShotRecipe(id="x", category="typography", one_liner=one_liner, duration="1s", energy=energy, tags="")
+
+    assert title_animation(recipe("打字机敲命令")).kind == "write"
+    assert title_animation(recipe("屏幕故障闪烁")).kind == "wiggle"
+    assert title_animation(recipe("相机旋转")).kind == "rotate"
+    zoom = title_animation(recipe("急推到特写"))
+    assert zoom.kind == "scale_in_place" and zoom.target_scale == pytest.approx(1.15)
+    # No idiom in the prose: the energy decides.
+    assert title_animation(recipe("安静地出现")).kind == "fade_in"
+    assert title_animation(recipe("快速出现", energy="高")).kind == "write"
+    # Each call returns its own copy (the catalogue templates are shared).
+    assert title_animation(recipe("打字")) is not title_animation(recipe("打字"))
+
+
 def test_compose_shot_deterministic_and_default_palette() -> None:
     recipe = _recipe(category="unknown-category")
     first, second = compose_shot(recipe), compose_shot(recipe)

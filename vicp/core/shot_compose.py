@@ -68,6 +68,28 @@ def _is_high_energy(energy: str) -> bool:
     return "\u9ad8" in head
 
 
+# Motion idioms named by the recipe prose, checked in order (specific first).
+_TITLE_IDIOMS: tuple[tuple[tuple[str, ...], MobjectAnimation], ...] = (
+    (("打字", "typewriter"), MobjectAnimation(kind="write")),
+    (("故障", "glitch", "抖动", "shake"), MobjectAnimation(kind="wiggle")),
+    (("旋转", "spin"), MobjectAnimation(kind="rotate")),
+    (("缩放", "zoom", "急推", "拉远"), MobjectAnimation(kind="scale_in_place", target_scale=1.15)),
+)
+
+
+def title_animation(recipe: ShotRecipe) -> MobjectAnimation:
+    """Title animation matching the recipe's own motion idiom, else its energy.
+
+    The prose names the move (typewriter, glitch, spin, zoom...), so the staged
+    timeline echoes that instead of using one template for every recipe.
+    """
+    prose = f"{recipe.one_liner} {recipe.energy} {recipe.id}"
+    for keywords, animation in _TITLE_IDIOMS:
+        if any(keyword in prose for keyword in keywords):
+            return animation.model_copy()
+    return MobjectAnimation(kind="write" if _is_high_energy(recipe.energy) else "fade_in")
+
+
 def _category_layers(category: str, frames: int, accent: str) -> list[Layer]:
     """Category-specific staging extras, inserted under the title.
 
@@ -175,13 +197,7 @@ def compose_shot(recipe: ShotRecipe, *, width: int = 1280, height: int = 720, fp
             enter=Motion(type="pop" if punchy else "fade", frames=8),
             # The title composes two Manim primitives: a write/fade entrance
             # with a focus pulse shortly after (LaggedStart).
-            animation=MobjectAnimation(
-                group=[
-                    MobjectAnimation(kind="write" if punchy else "fade_in"),
-                    MobjectAnimation(kind="focus_on"),
-                ],
-                lag=0.3,
-            ),
+            animation=MobjectAnimation(group=[title_animation(recipe), MobjectAnimation(kind="focus_on")], lag=0.3),
         ),
         Layer(
             id="subtitle",

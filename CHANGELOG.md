@@ -9,6 +9,9 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Shot staging picks the title animation from each recipe's prose idiom
+  (typewriter, glitch, spin, zoom) instead of one template per energy.
+
 - `PlotSource.curve` and `complex_axis`: draw a bare plane and label axes
   with real/imaginary values (Manim `ComplexPlane`).
 

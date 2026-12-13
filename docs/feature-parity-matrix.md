@@ -27,7 +27,7 @@ Line numbers are indicative; module paths are the stable reference.
 | Document/decision/cost/event persistence | `core/db.py` generic documents + `audit/` | cloned | Session-scoped Canvas/Color/Finish/Corpus editors (all four with dashboard pages) |
 | Backlot living storyboard | `server/web/backlot.py` + SSE + replay scrubber | cloned | `board_endpoint`, `stream_endpoint`, `replay_endpoint` |
 | Motion-graphics templates | `core/graphics.py` 9 builders | cloned | `template_layers`, MCP `graphics_template`, `shot_recipe_apply` |
-| Shot recipe cards | `core/shot_recipes.py` 124 recipes + `core/shot_compose.py` staged compositions + `core/shot_sequence.py` full-film arcs | partial | `shot_recipe_apply` builds a staged timeline with per-category props; `shot_sequence_apply` arranges shots along a named energy arc (promo/launch/explainer/social) with a configurable per-seam transition. The TS/Remotion demo compositions themselves are not ported. |
+| Shot recipe cards | `core/shot_recipes.py` 124 recipes + `core/shot_compose.py` staged compositions + `core/shot_sequence.py` full-film arcs | partial | `shot_recipe_apply` builds a staged timeline with per-category props and a title animation matched to each recipe's prose idiom; `shot_sequence_apply` arranges shots along a named energy arc (promo/launch/explainer/social) with a configurable per-seam transition. The TS/Remotion demo compositions themselves are not ported. |
 | Pipeline manifests | `core/pipeline_defs/` 16 YAMLs | cloned | `pipeline_manifest_path`, wheel packaging verified |
 | Cached batch processing | `core/batch.py` | cloned | MCP `batch_process` |
 | Plugin loader + dependency order | `core/plugins.py` | cloned | `discover_plugins`, `order_plugins`, entry confinement |
