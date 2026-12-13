@@ -81,6 +81,16 @@ def test_title_animation_follows_recipe_idiom() -> None:
     assert title_animation(recipe("打字")) is not title_animation(recipe("打字"))
 
 
+def test_category_prop_motion_follows_energy() -> None:
+    from vicp.core.shot_compose import _category_layers
+
+    fast = _category_layers("effects", 200, "#ff0000", True)[0].animation
+    calm = _category_layers("effects", 200, "#ff0000", False)[0].animation
+    assert fast is not None and calm is not None
+    assert fast.end_f == 24 and calm.end_f == 48  # punchy props are snappier
+    assert _category_layers("unknown-category", 200, "#ff0000", True) == []
+
+
 def test_compose_shot_deterministic_and_default_palette() -> None:
     recipe = _recipe(category="unknown-category")
     first, second = compose_shot(recipe), compose_shot(recipe)

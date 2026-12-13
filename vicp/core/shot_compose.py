@@ -90,15 +90,16 @@ def title_animation(recipe: ShotRecipe) -> MobjectAnimation:
     return MobjectAnimation(kind="write" if _is_high_energy(recipe.energy) else "fade_in")
 
 
-def _category_layers(category: str, frames: int, accent: str) -> list[Layer]:
+def _category_layers(category: str, frames: int, accent: str, punchy: bool) -> list[Layer]:
     """Category-specific staging extras, inserted under the title.
 
     Each recipe family gets one extra prop that hints at its motion idiom:
     a meter for data, a burst ring for effects, a card for UI entrances, a
-    moving frame for camera moves and a kicker for typography. Unknown
-    categories get no extras, so the base composition is always valid.
+    moving frame for camera moves and a kicker for typography. High-energy
+    recipes get a snappier prop than calm ones. Unknown categories get no
+    extras, so the base composition is always valid.
     """
-    short = min(frames, 40)
+    short = min(frames, 24 if punchy else 48)
     if category == "data":
         return [
             Layer(
@@ -186,7 +187,7 @@ def compose_shot(recipe: ShotRecipe, *, width: int = 1280, height: int = 720, fp
             transform={"x": 0.5, "y": 0.62},
             animation=MobjectAnimation(kind="indicate", end_f=frames),
         ),
-        *_category_layers(category, frames, accent),
+        *_category_layers(category, frames, accent, punchy),
         Layer(
             id="title",
             start_f=0,
