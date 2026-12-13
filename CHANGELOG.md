@@ -9,6 +9,9 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- `TextSource.runs`: inline coloured text spans repainted at their measured
+  position (Manim `MarkupText`).
+
 - Shot staging picks the title animation from each recipe's prose idiom
   (typewriter, glitch, spin, zoom) instead of one template per energy.
 

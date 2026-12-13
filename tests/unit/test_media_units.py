@@ -197,6 +197,23 @@ def test_render_text_bullets() -> None:
     assert decorated.size[0] > 0
 
 
+def test_render_text_colour_runs() -> None:
+    font = text.find_font("hello world")
+    plain = np.asarray(text.render_text(TextSource(text="hello world", size=0.15), 640, 360, font))
+    run = np.asarray(
+        text.render_text(
+            TextSource(text="hello world", size=0.15, runs=[{"text": "world", "color": "#00ff00"}]), 640, 360, font
+        )
+    )
+    green = (run[..., 1] > 200) & (run[..., 0] < 60) & (run[..., 2] < 60)
+    assert green.any() and not ((plain[..., 1] > 200) & (plain[..., 0] < 60) & (plain[..., 2] < 60)).any()
+    # A run that is not on the line is skipped without changing the render.
+    missing = np.asarray(
+        text.render_text(TextSource(text="hello world", size=0.15, runs=[{"text": "zzz"}]), 640, 360, font)
+    )
+    assert missing.tobytes() == plain.tobytes()
+
+
 def test_text_wrap_keeps_long_words() -> None:
     font = text.load_font(text.find_font("x"), 20)
     assert text.wrap("supercalifragilistic tiny", font, 10, None) == ["supercalifragilistic", "tiny"]

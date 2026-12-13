@@ -294,7 +294,7 @@ def render_text(spec: TextSource, frame_w: int, frame_h: int, font_path: str, ch
         draw_lines(halo, rgba(spec.glow), stroke + max(1, glow // 3), rgba(spec.glow))
         img.alpha_composite(halo.filter(ImageFilter.GaussianBlur(max(1, glow / 2))))
     draw_lines(img, rgba(spec.color), stroke, rgba(spec.stroke_color))
-    if spec.emphasis or spec.highlight:
+    if spec.emphasis or spec.highlight or spec.runs:
         # Manim's Text(t2c=...): repaint listed words in the accent colour at
         # their measured position; ``highlight`` is Manim's word -> colour map.
         # Prefix widths rely on logical (LTR) order, so bidi text is rejected
@@ -318,6 +318,13 @@ def render_text(spec: TextSource, frame_w: int, frame_h: int, font_path: str, ch
                 elif key in wanted:
                     d.text((x, baseline), word, font=font, fill=accent)
                 x += font.getlength(word + " ")
+            line_x = {"left": pad, "center": (w - widths[index]) / 2, "right": w - pad - widths[index]}[
+                spec.align
+            ] + indents[index]
+            for run in spec.runs:
+                at = line.find(run.text)
+                if at >= 0:
+                    d.text((line_x + font.getlength(line[:at]), baseline), run.text, font=font, fill=rgba(run.color))
     if spec.underline or spec.strike:
         # Annotation lines follow each rendered line's own width and alignment.
         d = ImageDraw.Draw(img)

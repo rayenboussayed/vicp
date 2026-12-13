@@ -219,6 +219,13 @@ class GradientSource(Strict):
     speed: float = Field(0.0, description="Degrees per second the gradient turns")
 
 
+class TextRun(Strict):
+    """One inline coloured run of text (Manim MarkupText span)."""
+
+    text: str = Field(min_length=1, max_length=200)
+    color: Color = "#ffcc00"
+
+
 class TextSource(Strict):
     kind: Literal["text"] = "text"
     text: str = Field(min_length=1, max_length=2000)
@@ -246,6 +253,9 @@ class TextSource(Strict):
     )
     bullets: bool = Field(
         False, description="Prefix each line with a bullet and hang wrapped lines (Manim BulletedList)"
+    )
+    runs: list[TextRun] = Field(
+        default_factory=list, max_length=32, description="Inline coloured runs repainted at their position"
     )
 
 
