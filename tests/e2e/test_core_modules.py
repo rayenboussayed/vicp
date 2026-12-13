@@ -2,21 +2,30 @@
 
 from __future__ import annotations
 
+import time
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
 from vicp.core.config import Settings
+from vicp.core.schemas import Timeline
 from vicp.core.service import Service
 from vicp.server.web.app import create_app
 
 
 @pytest.fixture
-def client(tmp_path: Path) -> TestClient:
-    settings = Settings(data_dir=tmp_path / "data", allowed_hosts=["testserver"])
-    svc = Service(settings)
-    with TestClient(create_app(svc)) as c:
+def service(tmp_path: Path) -> Iterator[Service]:
+    svc = Service(Settings(data_dir=tmp_path / "data", allowed_hosts=["testserver"]))
+    yield svc
+    svc.store.close()
+
+
+@pytest.fixture
+def client(service: Service) -> Iterator[TestClient]:
+    with TestClient(create_app(service)) as c:
         yield c
 
 
@@ -53,3 +62,28 @@ def test_corpus_endpoints(client: TestClient) -> None:
 def test_lut_endpoint(client: TestClient) -> None:
     r = client.post("/api/editors/lut/load", json={"path": "/nope.cube"})
     assert r.status_code == 404
+
+
+def test_render_endpoint_renders_and_downloads(client: TestClient, service: Service) -> None:
+    sid = service.create_session("render").id
+    service.save_timeline(
+        sid,
+        "main",
+        Timeline(
+            width=320,
+            height=180,
+            duration_f=5,
+            layers=[{"id": "c", "start_f": 0, "end_f": 5, "source": {"kind": "color", "color": "#ff0000"}}],
+        ),
+    )
+    submitted = client.post("/api/render", json={"session_id": sid, "timeline": "main", "output": "out.mp4"})
+    assert submitted.status_code == 200
+    job = submitted.json()["job"]
+    status: dict[str, Any] = {}
+    for _ in range(600):
+        status = client.get(f"/api/jobs/{job}").json()
+        if status["status"] in {"done", "failed", "cancelled"}:
+            break
+        time.sleep(0.02)
+    assert status["status"] == "done", status
+    assert client.get(f"/api/sessions/{sid}/assets/out.mp4").status_code == 200

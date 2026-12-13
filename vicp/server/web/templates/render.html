@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block title %}Render{% endblock %}
+{% block body %}
+<section class="p-6 space-y-4">
+  <h1 class="text-2xl font-bold">Render</h1>
+  <p class="text-sm opacity-70">Render a stored session timeline to MP4 and download the result.</p>
+
+  <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <div class="space-y-2">
+      <label class="label">Session id</label>
+      <input id="session" class="input input-bordered w-full" placeholder="session id" />
+      <label class="label">Timeline name</label>
+      <input id="timeline" class="input input-bordered w-full" value="main" />
+      <label class="label">Output name</label>
+      <input id="output" class="input input-bordered w-full" value="render.mp4" />
+      <div class="flex gap-2">
+        <input id="start" class="input input-bordered w-full" type="number" value="0" placeholder="start frame" />
+        <input id="end" class="input input-bordered w-full" type="number" placeholder="end frame (optional)" />
+        <label class="label cursor-pointer gap-2">
+          <input id="draft" type="checkbox" class="checkbox checkbox-sm" />
+          <span class="label-text">Draft</span>
+        </label>
+      </div>
+      <button class="btn btn-sm" onclick="submitRender()">Render</button>
+    </div>
+
+    <div class="space-y-2">
+      <div class="text-xs uppercase opacity-60">Status</div>
+      <pre id="out" class="text-xs bg-base-200 p-2 rounded min-h-24 overflow-auto"></pre>
+      <a id="download" class="btn btn-sm hidden" href="#">Download</a>
+    </div>
+  </div>
+</section>
+<script>
+const OUT = document.getElementById('out');
+const LINK = document.getElementById('download');
+function log(x) { OUT.textContent = typeof x === 'string' ? x : JSON.stringify(x, null, 2); }
+function session() { return document.getElementById('session').value.trim(); }
+async function submitRender() {
+  LINK.classList.add('hidden');
+  const body = {
+    session_id: session(),
+    timeline: document.getElementById('timeline').value.trim(),
+    output: document.getElementById('output').value.trim(),
+    start_f: parseInt(document.getElementById('start').value || '0', 10),
+    draft: document.getElementById('draft').checked,
+  };
+  const end = document.getElementById('end').value.trim();
+  if (end) body.end_f = parseInt(end, 10);
+  const r = await fetch('/api/render', {method:'POST', headers:{'Content-Type':'application/json','HX-Request':'true'}, body: JSON.stringify(body)});
+  const submitted = await r.json();
+  log(submitted);
+  if (submitted.job) poll(submitted.job);
+}
+async function poll(job) {
+  const status = await (await fetch(`/api/jobs/${job}`)).json();
+  log(status);
+  if (status.status === 'done') {
+    LINK.href = `/api/sessions/${session()}/assets/${document.getElementById('output').value.trim()}`;
+    LINK.classList.remove('hidden');
+    return;
+  }
+  if (status.status === 'failed' || status.status === 'cancelled') return;
+  setTimeout(() => poll(job), 1000);
+}
+</script>
+{% endblock %}

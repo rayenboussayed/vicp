@@ -43,6 +43,15 @@ class TimelineSaveBody(BaseModel):
     timeline: dict[str, Any]
 
 
+class RenderBody(BaseModel):
+    session_id: str
+    timeline: str
+    output: str = "render.mp4"
+    start_f: int = 0
+    end_f: int | None = None
+    draft: bool = False
+
+
 class StockDownloadBody(BaseModel):
     session_id: str
     url: str
@@ -446,6 +455,32 @@ def create_app(svc: Service) -> FastAPI:
     @app.get("/ui/pipeline", response_class=HTMLResponse)
     async def pipeline_page(request: Request) -> HTMLResponse:
         return page(request, "pipeline.html")
+
+    @app.get("/ui/render", response_class=HTMLResponse)
+    async def render_page(request: Request) -> HTMLResponse:
+        return page(request, "render.html")
+
+    @app.post("/api/render")
+    async def submit_render(body: RenderBody) -> JSONResponse:
+        # Jobs are scheduled on the running event loop, so this must not run in the threadpool.
+        job = svc.render(
+            body.session_id, body.timeline, body.output, start_f=body.start_f, end_f=body.end_f, draft=body.draft
+        )
+        return JSONResponse({"job": job.id, "status": job.status.value})
+
+    @app.get("/api/jobs/{job_id}")
+    def job_status(job_id: str) -> JSONResponse:
+        job = svc.store.get_job(job_id)
+        return JSONResponse(
+            {
+                "id": job.id,
+                "status": job.status.value,
+                "progress": job.progress,
+                "message": job.message,
+                "result": job.result,
+                "error": job.error,
+            }
+        )
 
     # -------------------------------------------------------------------------------- editors/backlot
     from .backlot import router as backlot_router

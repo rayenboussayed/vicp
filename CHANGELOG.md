@@ -9,6 +9,9 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Render surface in the dashboard: `POST /api/render`, `GET /api/jobs/{id}` and
+  the `/ui/render` page (submit, poll, download the produced MP4).
+
 - OpenAI text-to-speech helpers: `openai_tts_path()` and `openai_tts_payload()`
   (model, voice, speed 0.25-4, response format), exported from
   `vicp.core.providers`, with validation and unit tests.
