@@ -1,0 +1,14 @@
+# Changelog
+
+All notable changes to vicp are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/). Earlier history (through 0.5.84)
+lives in the git log and the release wheels under `dist/`.
+
+## [Unreleased]
+
+### Added
+
+- OpenAI text-to-speech helpers: `openai_tts_path()` and `openai_tts_payload()`
+  (model, voice, speed 0.25-4, response format), exported from
+  `vicp.core.providers`, with validation and unit tests.

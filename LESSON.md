@@ -1,0 +1,59 @@
+# Lessons
+
+Durable, transferable lessons from working on vicp.
+
+## 2026-12-13 - Shared container `/tmp` is volatile
+
+- **When / trigger:** a full pytest run vanished mid-flight and `/tmp/opencode`
+  (test logs, venvs, extracted shared libraries) was empty; skia/bpy imports
+  then failed with missing `libEGL.so.1` / `libSM.so.6`.
+- **Why it matters:** a wiped `/tmp` looks like a code regression (six failing
+  tests, coverage dropped to 97%) but is an environment artifact; mistaking it
+  for one wastes a debugging round.
+- **What to solve:** keep reproducible state out of `/tmp` and rebuild it on
+  demand instead of trusting it across turns.
+- **Investigation:**
+  1. `ls /tmp/opencode` showed only fresh directories, and the pytest process
+     was gone.
+  2. `ldd` on the skia extension reported the missing system libraries.
+  3. Extracting the Debian packages into `/tmp/opencode/glibs` restored both
+     `import skia` and `import bpy`.
+- **Root cause:** another agent session shares this container, and `/tmp`
+  cleanup removed the directory between turns.
+- **Solution:** re-download the needed Debian packages with a writable apt
+  state (`apt-get -o Dir::State::lists=/tmp/opencode/apt/lists ...`) and extract
+  them into `/tmp/opencode/glibs`; export `LD_LIBRARY_PATH` for tests.
+- **Verification:** `python -c "import skia, bpy"` succeeds after extraction.
+- **Prevention:** treat `/tmp` content as disposable, never rely on it across
+  turns, and check imports before blaming code.
+- **Resources:** `/etc/opencode/AGENTS.md` (DinD and workspace notes).
+- **Related / supersedes:** none.
+
+## 2026-12-13 - Rebuildable state belongs in `~/.cache`, not `/tmp`
+
+- **When / trigger:** `/tmp` was wiped a third time mid-run; later a container
+  restart left only Liberation fonts, so Arabic/Hebrew text tests failed with
+  `no installed font covers ...` and skia tests failed with missing `libEGL`.
+- **Why it matters:** each wipe looks like a regression (failures plus a
+  coverage drop), and re-downloading libraries every turn burns the loop.
+- **What to solve:** keep rebuildable artifacts on a persisted path and make
+  the restore a one-liner.
+- **Investigation:**
+  1. `ls /tmp/opencode` was empty again while the repo was intact.
+  2. Re-extracting the Debian packages fixed skia/bpy imports.
+  3. Remaining text failures showed `fc-list` with 12 fonts and no Arabic
+     coverage; after adding Noto Arabic a mixed-script test failed because
+     `find_font` prefers Noto and `NotoSansArabic-Bold` lacks Latin glyphs.
+- **Root cause:** `/tmp` is shared and disposable; the recreated image lacked
+  the DejaVu font set the tests expect.
+- **Solution:** keep the apt lists, downloaded `.deb`s and extracted libraries
+  under `~/.cache/vicp-{apt,debs,glibs}`; install DejaVu into
+  `~/.local/share/fonts` for the session; export
+  `LD_LIBRARY_PATH=~/.cache/vicp-glibs/usr/lib/x86_64-linux-gnu`.
+- **Verification:** `import skia, bpy` succeeds and the five affected tests
+  pass.
+- **Prevention:** before diagnosing test failures, check imports and
+  `fc-list` coverage; ask the user to add missing system packages (`fonts-dejavu-core`,
+  `fonts-noto-core`) to `PACKAGES` for a permanent fix.
+- **Related / supersedes:** supersedes the earlier `/tmp` entry for the
+  library location.

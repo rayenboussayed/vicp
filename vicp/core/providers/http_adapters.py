@@ -264,6 +264,35 @@ def openai_adapter(
     )
 
 
+def openai_tts_path() -> str:
+    """Text-to-speech endpoint path (OpenAI ``/v1/audio/speech``)."""
+    return "v1/audio/speech"
+
+
+def openai_tts_payload(
+    text: str,
+    *,
+    model: str = "tts-1",
+    voice: str = "alloy",
+    speed: float = 1.0,
+    response_format: str = "mp3",
+) -> dict[str, Any]:
+    """Build the JSON body for an OpenAI text-to-speech request."""
+    if not text or not text.strip():
+        raise ValueError("text must be non-empty")
+    if not voice or not voice.strip():
+        raise ValueError("voice must be non-empty")
+    if not 0.25 <= speed <= 4.0:
+        raise ValueError("speed must be in [0.25, 4]")
+    return {
+        "model": model,
+        "input": text,
+        "voice": voice.strip(),
+        "speed": speed,
+        "response_format": response_format,
+    }
+
+
 def fal_submit_payload(
     prompt: str,
     *,

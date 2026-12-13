@@ -32,6 +32,8 @@ from vicp.core.providers import (
     get_available,
     normalize_context,
     openai_adapter,
+    openai_tts_path,
+    openai_tts_payload,
     select_provider,
     support_envelope,
 )
@@ -563,6 +565,24 @@ def test_elevenlabs_tts_path_and_payload() -> None:
     assert body["text"] == "hello"
     assert body["model_id"] == "eleven_multilingual_v2"
     assert body["voice_settings"]["use_speaker_boost"] is False
+
+
+def test_openai_tts_path_and_payload() -> None:
+    assert openai_tts_path() == "v1/audio/speech"
+    body = openai_tts_payload("hello", model="tts-1-hd", voice="nova", speed=1.5, response_format="wav")
+    assert body == {
+        "model": "tts-1-hd",
+        "input": "hello",
+        "voice": "nova",
+        "speed": 1.5,
+        "response_format": "wav",
+    }
+    with pytest.raises(ValueError, match="non-empty"):
+        openai_tts_payload("   ")
+    with pytest.raises(ValueError, match="non-empty"):
+        openai_tts_payload("hi", voice=" ")
+    with pytest.raises(ValueError, match=r"\[0.25, 4\]"):
+        openai_tts_payload("hi", speed=5.0)
 
 
 def test_elevenlabs_tts_payload_validates() -> None:

@@ -16,6 +16,8 @@ from vicp.core.providers.http_adapters import (
     fal_submit_path,
     fal_submit_payload,
     openai_adapter,
+    openai_tts_path,
+    openai_tts_payload,
 )
 from vicp.core.providers.selector import ProviderScore, ProviderSpec, find_fallback, normalize_context, select_provider
 
@@ -39,6 +41,8 @@ __all__ = [
     "get_available",
     "normalize_context",
     "openai_adapter",
+    "openai_tts_path",
+    "openai_tts_payload",
     "select_provider",
     "support_envelope",
 ]
