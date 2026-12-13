@@ -62,3 +62,36 @@ idle machine.
   active one; `vicp/core/media/skia_canvas.py` is the integration point. Don't make skia a hard dep.
 - CI (`ci.yml`) triggers on `push` to `main` and every `pull_request`, with
   `cancel-in-progress`. Concurrency group is per-ref.
+
+## Design decisions
+
+### D-001: core/server split with enforced import direction
+- Status: accepted.
+- Context: logic was entangled with FastAPI/MCP wiring.
+- Options: (A) keep a flat package, (B) split `core/` and `server/` with import-linter contracts.
+- Decision: B. `vicp/core/` never imports `vicp/server/` or framework libraries; the old flat paths were
+  removed in v0.5.0.
+- Consequences: every feature is usable from library code, the MCP server and the dashboard; contracts
+  fail CI on violations.
+
+### D-002: the Timeline is the single interchange format
+- Status: accepted.
+- Decision: every feature (film import, shot sequences, scenes, compound clips, NLE export) compiles to
+  or consumes `Timeline`: integer frames at a fixed fps, sizes and positions as fractions of the frame.
+- Consequences: features compose without new renderers; stored timelines, the render spec and the
+  editors all share one schema.
+
+### D-003: Python Skia replaces the Rust/Skia fframes renderer
+- Status: accepted (documented as partial in `docs/feature-parity-matrix.md`).
+- Context: the objective requires a Python-only ecosystem.
+- Options: (A) embed the Rust renderer, (B) implement the same drawing surface with `skia-python`
+  and a Pillow fallback.
+- Decision: B. `vicp/core/media/skia_canvas.py` is the integration point; Pillow covers everything when
+  Skia cannot import.
+
+### D-004: MCP tools and editors are thin callers of `Service`
+- Status: accepted.
+- Decision: one `Service` method per operation; `vicp/server/mcp_server.py` registers typed wrappers
+  and `vicp/server/web/` routes call the same methods. No business logic in either layer.
+- Consequences: 130 MCP tools and the dashboard stay in lockstep; a feature without a surface is an
+  audit finding, not a second implementation.
