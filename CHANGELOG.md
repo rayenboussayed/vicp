@@ -45,6 +45,15 @@ lives in the git log and the release wheels under `dist/`.
 
 - Reframe planning uses the rotation-aware display size, so phone videos stored
   sideways with a display-matrix tag are cropped correctly.
+- Adversarial review round: exact rational frame allocation in shot sequences and
+  span-clamped rescaling; transition/`slot_recipes` validation; the peak energy
+  label counted as high energy; real x-axis tick labels on complex planes, origin
+  snapping, magnitude-scaled padding, a bounded unit grid and clipped plot content;
+  a terminating dash loop, a real `line` shape and per-axis dashed grid spacing;
+  centred graph layouts; 4xx mapping for `/api/scene` and `/api/render`, bounded
+  render frame fields, NaN-safe job status, CSRF header on the corpus page and the
+  saved-asset download link; the multicam `camera_time` sign and a guard against
+  collapsed segments.
 
 - `TextSource.bullets`: bulleted paragraphs with a hanging indent for wrapped
   lines (Manim `BulletedList`).

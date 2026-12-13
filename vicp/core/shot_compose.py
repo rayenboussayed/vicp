@@ -65,7 +65,7 @@ def _is_high_energy(energy: str) -> bool:
     misclassify them. Only the leading token counts.
     """
     head = energy.split("\uff08", maxsplit=1)[0].split("(", maxsplit=1)[0]
-    return "\u9ad8" in head
+    return "\u9ad8" in head or "\u5cf0" in head  # 高 or 峰 (peak)
 
 
 # Motion idioms named by the recipe prose, checked in order (specific first).

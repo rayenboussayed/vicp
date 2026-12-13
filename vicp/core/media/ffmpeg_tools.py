@@ -2308,12 +2308,14 @@ code{{background:#f4f4f4;padding:.1rem .3rem}}h1{{margin-bottom:.2rem}}</style><
 def camera_time(t: float, offset_s: float, drift_slope: float = 0.0) -> float:
     """Map a reference-timeline time onto one camera's own clock.
 
-    ``offset_s`` is the camera's start offset (from :func:`sync_cameras`) and
-    ``drift_slope`` its clock drift in seconds per second (from
+    ``offset_s`` is the camera's start offset (from :func:`sync_cameras`,
+    positive when its content is delayed) and ``drift_slope`` its clock drift
+    in seconds per second (the slope of the offset, from
     :func:`vicp.core.media.audio.fit_drift`): the camera clock runs
-    ``1 + slope`` times the reference clock.
+    ``1 + slope`` times the reference clock, so camera time is
+    ``(1 + slope) * t + offset``.
     """
-    return t - offset_s - drift_slope * t
+    return t + offset_s + drift_slope * t
 
 
 def sync_cameras(
@@ -2419,8 +2421,14 @@ def multicam_cut(
             raise ValueError(f"camera {camera} is out of range")
         previous_end = end
         slope = slopes[camera]
-        source_start = max(0.0, camera_time(start, offsets[camera], slope))
-        source_end = max(source_start, camera_time(end, offsets[camera], slope))
+        source_start = camera_time(start, offsets[camera], slope)
+        source_end = camera_time(end, offsets[camera], slope)
+        if source_start < 0 or source_end <= source_start:
+            # Clamping would silently shift or empty the segment.
+            raise ValueError(
+                f"segment ({start}, {end}) maps outside camera {camera}'s timeline "
+                f"({source_start:.3f}s..{source_end:.3f}s): check the offsets"
+            )
         if infos[camera].duration_s and source_end > infos[camera].duration_s + 0.05:
             raise ValueError(
                 f"segment ({start}, {end}) on camera {camera} runs past its duration "

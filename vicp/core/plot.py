@@ -181,6 +181,25 @@ def _draw_tangent(
     draw.line((px(x1), py(y1), px(x2), py(y2)), fill=rgba(spec.tangent_color), width=max(1, spec.line_width // 2))
 
 
+_MAX_GRID_LINES = 100
+
+
+def grid_units(lo: float, hi: float, limit: int = _MAX_GRID_LINES) -> list[float]:
+    """Multiples of one unit in [lo, hi], widening the stride so there are at most ``limit``."""
+    stride = max(1.0, (hi - lo) / limit)
+    unit = math.ceil(lo / stride) * stride
+    units: list[float] = []
+    while unit <= hi:
+        units.append(unit)
+        unit += stride
+    return units
+
+
+def snap_zero(value: float, span: float) -> float:
+    """Snap floating-point noise around the origin to exactly zero."""
+    return 0.0 if abs(value) <= 1e-9 * span else value
+
+
 def tick_label(value: float, imaginary: bool = False) -> str:
     """Tick text for a real or imaginary axis; the shared origin is left unlabelled."""
     if value == 0:
@@ -200,7 +219,9 @@ def render_plot(spec: PlotSource, width: int, height: int) -> Image.Image:
         raise ValueError(f"expression {spec.expression!r} produced no finite values")
     y_lo, y_hi = spec.y_range if spec.y_range is not None else (min(finite), max(finite))
     if y_hi <= y_lo:  # constant function: pad so the curve sits mid-frame
-        y_lo, y_hi = y_lo - 0.5, y_hi + 0.5
+        # Scale the pad to the magnitude: a fixed 0.5 vanishes next to 1e17.
+        pad = max(0.5, abs(y_lo) * 1e-3)
+        y_lo, y_hi = y_lo - pad, y_hi + pad
 
     img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
@@ -214,11 +235,12 @@ def render_plot(spec: PlotSource, width: int, height: int) -> Image.Image:
         return top + area_h - (y - y_lo) / (y_hi - y_lo) * area_h
 
     if spec.unit_grid:
-        # Manim NumberPlane: a light grid at each integer unit of the plot area.
+        # Manim NumberPlane: a light grid at each integer unit, bounded so a
+        # huge range widens the stride instead of looping forever.
         grid_color = (255, 255, 255, 40)
-        for unit in range(math.ceil(spec.x_range[0]), math.floor(spec.x_range[1]) + 1):
+        for unit in grid_units(spec.x_range[0], spec.x_range[1]):
             draw.line((px(unit), top, px(unit), top + area_h), fill=grid_color, width=1)
-        for unit in range(math.ceil(y_lo), math.floor(y_hi) + 1):
+        for unit in grid_units(y_lo, y_hi):
             draw.line((left, py(unit), left + area_w, py(unit)), fill=grid_color, width=1)
 
     if spec.axes:
@@ -235,14 +257,15 @@ def render_plot(spec: PlotSource, width: int, height: int) -> Image.Image:
             font = load_font(font_path, max(6, round(height * 0.018)))
             x_step = (spec.x_range[1] - spec.x_range[0]) / spec.ticks
             for index in range(spec.ticks + 1):
-                value = spec.x_range[0] + index * x_step
+                value = snap_zero(spec.x_range[0] + index * x_step, spec.x_range[1] - spec.x_range[0])
                 sx = px(value)
                 draw.line((sx, axis_y - 3, sx, axis_y + 3), fill=axis_color, width=1)
-                if label := tick_label(value, spec.complex_axis):
+                # The x axis is the real axis, even on a complex plane.
+                if label := tick_label(value):
                     draw.text((sx, axis_y + 4), label, font=font, fill=label_color, anchor="ma")
             y_step = (y_hi - y_lo) / spec.ticks
             for index in range(spec.ticks + 1):
-                value = y_lo + index * y_step
+                value = snap_zero(y_lo + index * y_step, y_hi - y_lo)
                 sy = py(value)
                 draw.line((axis_x - 3, sy, axis_x + 3, sy), fill=axis_color, width=1)
                 if label := tick_label(value, imaginary=spec.complex_axis):
@@ -252,7 +275,7 @@ def render_plot(spec: PlotSource, width: int, height: int) -> Image.Image:
         if x_label or y_label:
             # Axis labels (Manim Axes.get_axis_labels): the y one is rotated to
             # read bottom-to-top along the vertical axis.
-            label_font = load_font(find_font("xy"), max(8, round(height * 0.03)))
+            label_font = load_font(find_font(f"{x_label}{y_label}xy"), max(8, round(height * 0.03)))
             label_color = (255, 255, 255, 200)
             if x_label:
                 draw.text((left + area_w, axis_y + 6), x_label, font=label_font, fill=label_color, anchor="ra")
@@ -260,29 +283,37 @@ def render_plot(spec: PlotSource, width: int, height: int) -> Image.Image:
                 rotated = _label_image(y_label, label_font, label_color).rotate(90, expand=True)
                 img.alpha_composite(rotated, (max(0, round(axis_x - rotated.width - 4)), max(0, round(top))))
 
+    # Curve, markers and tangent share a clipped overlay: values outside the plot
+    # range (or overflowing the pixel mapping) must never bleed into the margins.
+    content = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    content_draw = ImageDraw.Draw(content)
     if spec.curve:
         color = rgba(spec.color)
         segment: list[tuple[float, float]] = []
         for x, y in points:
-            if math.isfinite(y):
-                segment.append((px(x), py(y)))
+            screen_y = py(y) if math.isfinite(y) else math.inf
+            if math.isfinite(screen_y):
+                segment.append((px(x), screen_y))
                 continue
-            # A gap (domain error): flush the current run, drop a lone point.
+            # A gap (domain error or overflow): flush the current run, drop a lone point.
             if len(segment) > 1:
-                draw.line(segment, fill=color, width=spec.line_width)
+                content_draw.line(segment, fill=color, width=spec.line_width)
             segment = []
         if len(segment) > 1:
-            draw.line(segment, fill=color, width=spec.line_width)
+            content_draw.line(segment, fill=color, width=spec.line_width)
     for mark_x, mark_y in spec.marker_points:
         if not (math.isfinite(mark_x) and math.isfinite(mark_y)):
             continue  # nothing to draw for a non-finite data point
         mx, my = px(mark_x), py(mark_y)
-        draw.ellipse(
+        if not (math.isfinite(mx) and math.isfinite(my)):
+            continue
+        content_draw.ellipse(
             (mx - spec.marker_size, my - spec.marker_size, mx + spec.marker_size, my + spec.marker_size),
             fill=rgba(spec.marker_color),
         )
-
     if spec.tangent_at is not None:
         # On top of the curve so a horizontal tangent at a flat point stays visible.
-        _draw_tangent(draw, spec, px, py, (y_lo, y_hi))
+        _draw_tangent(content_draw, spec, px, py, (y_lo, y_hi))
+    plot_box = (round(left), round(top), round(left + area_w), round(top + area_h))
+    img.alpha_composite(content.crop(plot_box), (plot_box[0], plot_box[1]))
     return img

@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from fractions import Fraction
+from typing import get_args
 
 from .schemas import Layer, Timeline, Transition, TransitionType
 from .shot_compose import compose_shot
@@ -106,13 +108,15 @@ def allocate_frames(shares: list[float], total_frames: int) -> list[int]:
     if total_frames < minimum:
         raise ValueError(f"total_frames must be at least {minimum}")
     extra = total_frames - minimum
-    weight = sum(shares)
-    exact = [extra * share / weight for share in shares]
+    # Exact rationals: float shares overflow to inf (or lose precision past
+    # 2**53) on adversarial totals, breaking the exact-sum contract.
+    weight = sum(Fraction(share) for share in shares)
+    exact = [Fraction(extra) * Fraction(share) / weight for share in shares]
     allocated = [_MIN_FRAMES_PER_SHOT + int(value) for value in exact]
     remainder = total_frames - sum(allocated)
     by_fraction = sorted(range(len(shares)), key=lambda index: exact[index] - int(exact[index]), reverse=True)
-    for index in by_fraction[:remainder]:
-        allocated[index] += 1
+    for position in range(remainder):
+        allocated[by_fraction[position % len(by_fraction)]] += 1
     assert sum(allocated) == total_frames
     return allocated
 
@@ -128,29 +132,33 @@ def _rescale(shot: Timeline, frames: int, offset: int, prefix: str) -> list[Laye
     ratio = frames / shot.duration_f
     layers: list[Layer] = []
     for layer in shot.layers:
-        updates: dict[str, object] = {
-            "id": f"{prefix}-{layer.id}",
-            "start_f": offset + round(layer.start_f * ratio),
-            "end_f": offset + max(1, round(layer.end_f * ratio)),
-        }
+        start = offset + round(layer.start_f * ratio)
+        # Independent rounding must never collapse a layer to zero length.
+        end = max(start + 1, offset + round(layer.end_f * ratio))
+        span = end - start
+        updates: dict[str, object] = {"id": f"{prefix}-{layer.id}", "start_f": start, "end_f": end}
         if layer.keyframes:
             updates["keyframes"] = [
-                keyframe.model_copy(update={"f": round(keyframe.f * ratio)}) for keyframe in layer.keyframes
+                {**keyframe.model_dump(), "f": min(span, round(keyframe.f * ratio))} for keyframe in layer.keyframes
             ]
         for motion_name in ("enter", "exit"):
             motion = getattr(layer, motion_name)
             if motion is not None:
-                updates[motion_name] = motion.model_copy(update={"frames": max(1, round(motion.frames * ratio))})
+                # Motion.frames is bounded by the schema (<= 600), so clamp to both.
+                updates[motion_name] = {
+                    **motion.model_dump(),
+                    "frames": max(1, min(span, 600, round(motion.frames * ratio))),
+                }
         if layer.animation is not None:
             animation = layer.animation
-            updates["animation"] = animation.model_copy(
-                update={
-                    "start_f": round(animation.start_f * ratio),
-                    "end_f": max(1, round(animation.end_f * ratio)) if animation.end_f is not None else None,
-                }
-            )
+            updates["animation"] = {
+                **animation.model_dump(),
+                "start_f": min(max(0, span - 1), round(animation.start_f * ratio)),
+                "end_f": min(span, round(animation.end_f * ratio)) if animation.end_f is not None else None,
+            }
         if layer.loop_f:
             updates["loop_f"] = max(1, round(layer.loop_f * ratio))
+        # Revalidate from a dict: pydantic does not revalidate already-built models.
         layers.append(Layer.model_validate({**layer.model_dump(), **updates}))
     return layers
 
@@ -174,7 +182,10 @@ def compose_sequence(
     """
     if recipe_ids is not None and not recipe_ids:
         raise ValueError("recipe_ids must be non-empty")
-    arc = resolve_arc(arc)
+    if recipe_ids and slot_recipes is not None:
+        raise ValueError("slot_recipes only applies to arcs (omit recipe_ids)")
+    if transition not in get_args(TransitionType):
+        raise ValueError(f"unknown transition: {transition!r}")
     if recipe_ids:
         recipes: list[ShotRecipe] = []
         for recipe_id in recipe_ids:
@@ -184,6 +195,7 @@ def compose_sequence(
             recipes.append(recipe)
         shares = [1.0] * len(recipes)
     else:
+        arc = resolve_arc(arc)
         recipes = arc_recipes(arc)
         shares = [slot.share for slot in arc]
         if slot_recipes is not None:

@@ -53,10 +53,14 @@ async function submitRender() {
   if (submitted.job) poll(submitted.job);
 }
 async function poll(job) {
-  const status = await (await fetch(`/api/jobs/${job}`)).json();
+  const r = await fetch(`/api/jobs/${job}`);
+  if (r.status === 404) { log(`job ${job} not found`); return; }
+  const status = await r.json();
   log(status);
   if (status.status === 'done') {
-    LINK.href = `/api/sessions/${session()}/assets/${document.getElementById('output').value.trim()}`;
+    // Link the asset the server actually saved, not the typed name.
+    const asset = (status.result && status.result.asset) || document.getElementById('output').value.trim();
+    LINK.href = `/api/sessions/${session()}/assets/${asset}`;
     LINK.classList.remove('hidden');
     return;
   }

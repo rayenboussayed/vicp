@@ -56,7 +56,7 @@ async function saveIndex() {
 }
 async function buildStateless() {
   const body = clips(); if (body === null) return;
-  const r = await fetch('/api/corpus/build', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({clips: body})});
+  const r = await fetch('/api/corpus/build', {method:'POST', headers:{'Content-Type':'application/json','HX-Request':'true'}, body: JSON.stringify({clips: body})});
   log(await r.json());
 }
 async function searchSaved() {

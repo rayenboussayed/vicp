@@ -104,3 +104,17 @@ def test_scene_endpoint_compiles_script(client: TestClient, service: Service) ->
         },
     )
     assert r.status_code == 200 and r.json()["end_f"] == 10
+
+
+def test_scene_and_render_error_mapping(client: TestClient, service: Service) -> None:
+    sid = service.create_session("errors").id
+    # A malformed script is a 422, not a 500.
+    assert client.post("/api/scene", json={"session_id": sid, "name": "x", "script": {"bogus": 1}}).status_code == 422
+    # A bad output name is a 400 (check_name), before any file is written.
+    good_script = {"tracks": {"t": {"source": {"kind": "text", "text": "Hi"}}}, "steps": [{"wait": 5}]}
+    bad_name = client.post("/api/scene", json={"session_id": sid, "name": "../bad", "script": good_script})
+    assert bad_name.status_code == 400
+    # Unknown timeline and job are 404s; negative frame bounds are rejected up front.
+    assert client.post("/api/render", json={"session_id": sid, "timeline": "nope"}).status_code == 404
+    assert client.post("/api/render", json={"session_id": sid, "timeline": "main", "start_f": -5}).status_code == 422
+    assert client.get("/api/jobs/does-not-exist").status_code == 404

@@ -104,8 +104,9 @@ def test_multicam_cut_switches_cameras(tmp_path: Path, media: dict[str, Path]) -
 
 
 def test_camera_time_and_drifted_multicam(tmp_path: Path, media: dict[str, Path]) -> None:
-    assert tools.camera_time(10.0, 2.0) == pytest.approx(8.0)
-    assert tools.camera_time(10.0, 2.0, 0.001) == pytest.approx(7.99)  # the drift pulls in further
+    # A delayed camera shows reference content later, so reference time maps forward.
+    assert tools.camera_time(10.0, 2.0) == pytest.approx(12.0)
+    assert tools.camera_time(10.0, 2.0, 0.001) == pytest.approx(12.01)  # a faster clock adds drift
 
     synced = tools.sync_cameras([media["clip"], media["clip"]], windows=0.2, ffmpeg_bin=FF, ffprobe_bin=FP)
     assert all(abs(row["drift_slope"]) < 1e-3 for row in synced)  # identical clocks: no drift
@@ -122,6 +123,15 @@ def test_camera_time_and_drifted_multicam(tmp_path: Path, media: dict[str, Path]
         ffprobe_bin=FP,
     )
     assert out["ok"] is True
+    with pytest.raises(ValueError, match="maps outside"):
+        tools.multicam_cut(
+            [media["clip"]],
+            [-2.0],  # the segment starts before this camera's timeline
+            [(0.0, 0.5, 0)],
+            tmp_path / "outside.mp4",
+            ffmpeg_bin=FF,
+            ffprobe_bin=FP,
+        )
 
 
 def test_multicam_validation(tmp_path: Path, media: dict[str, Path]) -> None:

@@ -108,6 +108,11 @@ def test_marker_points_add_ink_and_skip_non_finite() -> None:
         render_plot(PlotSource(expression="x", width=0.5, height=0.5, marker_points=[(0.0, 0.0)]), 200, 120)
     )
     assert int(marked[..., 3].sum()) > int(plain[..., 3].sum())
+    # A finite data point whose pixel mapping overflows is skipped too.
+    overflow = np.asarray(
+        render_plot(PlotSource(expression="x", width=0.5, height=0.5, marker_points=[(1e308, 0.0)]), 200, 120)
+    )
+    assert int(overflow[..., 3].sum()) == int(plain[..., 3].sum())
     # A non-finite point draws nothing (and must not crash on nan coordinates).
     skipped = np.asarray(
         render_plot(PlotSource(expression="x", width=0.5, height=0.5, marker_points=[(float("nan"), 0.0)]), 200, 120)

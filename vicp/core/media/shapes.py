@@ -162,9 +162,11 @@ def shape_paths(spec: ShapeSource, width: float, height: float) -> list[list[Poi
         cells = max(1, spec.points)
         paths: list[list[Point]] = []
         for index in range(cells + 1):
-            position = index * (width - 1) / cells
-            paths.append([(position, 0), (position, height - 1)])
-            paths.append([(0, position), (width - 1, position)])
+            # Each axis is spaced by its own extent, like the solid renderer.
+            pos_x = index * (width - 1) / cells
+            pos_y = index * (height - 1) / cells
+            paths.append([(pos_x, 0), (pos_x, height - 1)])
+            paths.append([(0, pos_y), (width - 1, pos_y)])
         return paths
     if shape == "annulus":
         # Ring outline: the outer ellipse plus the hole (same geometry as the solid path).
@@ -237,6 +239,9 @@ def dashed_paths(draw: Any, paths: list[list[Point]], fill: Any, width: int, das
     """Stroke ``paths`` with dashes of length ``dash`` (pixels) and 0.6x gaps."""
     if dash <= 0:
         return
+    # Sub-pixel dashes are invisible anyway, and a dash below one ulp makes the
+    # advance loop stop making progress (an infinite loop).
+    dash = max(dash, 1.0)
     gap = dash * 0.6
     for points in paths:
         drawing, remaining = True, dash

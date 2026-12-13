@@ -28,8 +28,8 @@ def _positions(spec: GraphSource, width: int, height: int) -> dict[str, tuple[fl
     if spec.layout == "grid":
         columns = math.ceil(math.sqrt(count))
         rows = math.ceil(count / columns)
-        step_x = area_w / columns if columns > 1 else 0.0
-        step_y = area_h / rows if rows > 1 else 0.0
+        step_x = area_w / columns
+        step_y = area_h / rows
         return {
             name: (left + step_x * (index % columns + 0.5), top + step_y * (index // columns + 0.5))
             for index, name in enumerate(spec.nodes)

@@ -60,6 +60,13 @@ def test_compose_sequence_by_arc_name() -> None:
     assert all(transition.type == "wipe" for transition in wiped.transitions)
 
 
+def test_compose_sequence_validates_options() -> None:
+    with pytest.raises(ValueError, match="only applies to arcs"):
+        compose_sequence(["crash-zoom-punch"], total_frames=120, slot_recipes=["crash-zoom-punch"])
+    with pytest.raises(ValueError, match="unknown transition"):
+        compose_sequence(total_frames=120, transition="bogus")  # type: ignore[arg-type]
+
+
 def test_compose_sequence_from_arc() -> None:
     timeline = compose_sequence(total_frames=300)
     assert timeline.duration_f == 300

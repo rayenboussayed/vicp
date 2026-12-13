@@ -869,7 +869,7 @@ class Compositor:
                 for loop in shape_paths(spec, w * ss, h * ss):
                     d.line(loop, fill=fill, width=max(1, lw or 1), joint="curve")
             case _:  # line
-                d.rectangle(box, fill=fill)
+                d.line(((0, cy), (w * ss - 1, cy)), fill=fill, width=max(1, lw or 1))
         return img.resize((w, h), Image.Resampling.LANCZOS)
 
     def _svg_frame(self, layer: Layer, src: SvgSource) -> Image.Image:

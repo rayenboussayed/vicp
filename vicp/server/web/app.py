@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import http.client
+import json
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -21,7 +22,7 @@ from fastapi import FastAPI, Form, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from mcp.server.transport_security import TransportSecuritySettings
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -53,8 +54,8 @@ class RenderBody(BaseModel):
     session_id: str
     timeline: str
     output: str = "render.mp4"
-    start_f: int = 0
-    end_f: int | None = None
+    start_f: int = Field(0, ge=0)
+    end_f: int | None = Field(None, gt=0)
     draft: bool = False
 
 
@@ -209,6 +210,14 @@ def create_app(svc: Service) -> FastAPI:
     @app.exception_handler(NotFoundError)
     async def not_found(_request: Request, exc: NotFoundError) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=404)
+
+    @app.exception_handler(ValidationError)
+    async def invalid_payload(_request: Request, exc: ValidationError) -> JSONResponse:
+        return JSONResponse({"error": exc.errors(include_url=False)}, status_code=422)
+
+    @app.exception_handler(ValueError)
+    async def bad_request(_request: Request, exc: ValueError) -> JSONResponse:
+        return JSONResponse({"error": str(exc)}, status_code=400)
 
     @app.get("/healthz")
     async def healthz() -> dict[str, bool]:
@@ -482,19 +491,20 @@ def create_app(svc: Service) -> FastAPI:
         )
         return JSONResponse({"job": job.id, "status": job.status.value})
 
-    @app.get("/api/jobs/{job_id}")
-    def job_status(job_id: str) -> JSONResponse:
+    @app.get("/api/jobs/{job_id}", response_model=None)
+    def job_status(job_id: str) -> Response:
         job = svc.store.get_job(job_id)
-        return JSONResponse(
-            {
-                "id": job.id,
-                "status": job.status.value,
-                "progress": job.progress,
-                "message": job.message,
-                "result": job.result,
-                "error": job.error,
-            }
-        )
+        payload = {
+            "id": job.id,
+            "status": job.status.value,
+            "progress": job.progress,
+            "message": job.message,
+            "result": job.result,
+            "error": job.error,
+        }
+        # Same serializer as the store (default=str allows NaN/Infinity, which
+        # JSONResponse would reject).
+        return Response(content=json.dumps(payload, default=str), media_type="application/json")
 
     # -------------------------------------------------------------------------------- editors/backlot
     from .backlot import router as backlot_router
