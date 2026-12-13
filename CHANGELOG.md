@@ -9,6 +9,9 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- `PlotSource.curve` and `complex_axis`: draw a bare plane and label axes
+  with real/imaginary values (Manim `ComplexPlane`).
+
 - `PlotSource.marker_points`: dots at data coordinates on the plot
   (Manim `Dot` on `Axes`), with non-finite points skipped.
 

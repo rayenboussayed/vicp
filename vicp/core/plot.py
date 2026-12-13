@@ -181,6 +181,17 @@ def _draw_tangent(
     draw.line((px(x1), py(y1), px(x2), py(y2)), fill=rgba(spec.tangent_color), width=max(1, spec.line_width // 2))
 
 
+def tick_label(value: float, imaginary: bool = False) -> str:
+    """Tick text for a real or imaginary axis; the shared origin is left unlabelled."""
+    if value == 0:
+        return ""
+    if not imaginary:
+        return f"{value:.3g}"
+    body = f"{abs(value):.3g}"
+    body = "" if body == "1" else body
+    return f"{'-' if value < 0 else ''}{body}i"
+
+
 def render_plot(spec: PlotSource, width: int, height: int) -> Image.Image:
     """Render a function plot to an RGBA image of ``width`` x ``height``."""
     points = _sample(spec.expression, spec.x_range, spec.samples)
@@ -227,36 +238,41 @@ def render_plot(spec: PlotSource, width: int, height: int) -> Image.Image:
                 value = spec.x_range[0] + index * x_step
                 sx = px(value)
                 draw.line((sx, axis_y - 3, sx, axis_y + 3), fill=axis_color, width=1)
-                draw.text((sx, axis_y + 4), f"{value:.3g}", font=font, fill=label_color, anchor="ma")
+                if label := tick_label(value, spec.complex_axis):
+                    draw.text((sx, axis_y + 4), label, font=font, fill=label_color, anchor="ma")
             y_step = (y_hi - y_lo) / spec.ticks
             for index in range(spec.ticks + 1):
                 value = y_lo + index * y_step
                 sy = py(value)
                 draw.line((axis_x - 3, sy, axis_x + 3, sy), fill=axis_color, width=1)
-                draw.text((axis_x + 5, sy), f"{value:.3g}", font=font, fill=label_color, anchor="lm")
-        if spec.x_label or spec.y_label:
+                if label := tick_label(value, imaginary=spec.complex_axis):
+                    draw.text((axis_x + 5, sy), label, font=font, fill=label_color, anchor="lm")
+        x_label = spec.x_label or ("Re" if spec.complex_axis else "")
+        y_label = spec.y_label or ("Im" if spec.complex_axis else "")
+        if x_label or y_label:
             # Axis labels (Manim Axes.get_axis_labels): the y one is rotated to
             # read bottom-to-top along the vertical axis.
             label_font = load_font(find_font("xy"), max(8, round(height * 0.03)))
             label_color = (255, 255, 255, 200)
-            if spec.x_label:
-                draw.text((left + area_w, axis_y + 6), spec.x_label, font=label_font, fill=label_color, anchor="ra")
-            if spec.y_label:
-                rotated = _label_image(spec.y_label, label_font, label_color).rotate(90, expand=True)
+            if x_label:
+                draw.text((left + area_w, axis_y + 6), x_label, font=label_font, fill=label_color, anchor="ra")
+            if y_label:
+                rotated = _label_image(y_label, label_font, label_color).rotate(90, expand=True)
                 img.alpha_composite(rotated, (max(0, round(axis_x - rotated.width - 4)), max(0, round(top))))
 
-    color = rgba(spec.color)
-    segment: list[tuple[float, float]] = []
-    for x, y in points:
-        if math.isfinite(y):
-            segment.append((px(x), py(y)))
-            continue
-        # A gap (domain error): flush the current run, drop a lone point.
+    if spec.curve:
+        color = rgba(spec.color)
+        segment: list[tuple[float, float]] = []
+        for x, y in points:
+            if math.isfinite(y):
+                segment.append((px(x), py(y)))
+                continue
+            # A gap (domain error): flush the current run, drop a lone point.
+            if len(segment) > 1:
+                draw.line(segment, fill=color, width=spec.line_width)
+            segment = []
         if len(segment) > 1:
             draw.line(segment, fill=color, width=spec.line_width)
-        segment = []
-    if len(segment) > 1:
-        draw.line(segment, fill=color, width=spec.line_width)
     for mark_x, mark_y in spec.marker_points:
         if not (math.isfinite(mark_x) and math.isfinite(mark_y)):
             continue  # nothing to draw for a non-finite data point

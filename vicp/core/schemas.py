@@ -496,6 +496,10 @@ class PlotSource(Strict):
     tangent_at: float | None = Field(None, description="Draw the tangent line at this x (Manim TangentLine)")
     tangent_color: Color = "#ffcc00"
     unit_grid: bool = Field(False, description="Light unit grid behind the curve (Manim NumberPlane)")
+    curve: bool = Field(True, description="Draw the function curve (off for a bare Axes/ComplexPlane)")
+    complex_axis: bool = Field(
+        False, description="Label the axes as a complex plane: reals on x, imaginary units on y"
+    )
     marker_points: list[tuple[float, float]] = Field(
         default_factory=list, max_length=64, description="Dots at data coordinates (Manim Dot on Axes)"
     )

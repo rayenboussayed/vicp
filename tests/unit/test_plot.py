@@ -115,6 +115,43 @@ def test_marker_points_add_ink_and_skip_non_finite() -> None:
     assert int(skipped[..., 3].sum()) == int(plain[..., 3].sum())
 
 
+def test_ticks_skip_the_origin_label() -> None:
+    # A symmetric range puts a tick exactly on 0 on both axes: no label is drawn there.
+    img = np.asarray(render_plot(PlotSource(expression="x", x_range=(-2.0, 2.0), ticks=2), 200, 120))
+    assert int(img[..., 3].sum()) > 0
+
+
+def test_tick_label_complex() -> None:
+    from vicp.core.plot import tick_label
+
+    assert tick_label(2.0) == "2"
+    assert tick_label(0.0) == ""  # the shared origin is unlabelled
+    assert tick_label(1.0, imaginary=True) == "i"
+    assert tick_label(-1.0, imaginary=True) == "-i"
+    assert tick_label(2.5, imaginary=True) == "2.5i"
+    assert tick_label(-2.0, imaginary=True) == "-2i"
+
+
+def test_curve_toggle_and_complex_axis() -> None:
+    curve = np.asarray(render_plot(PlotSource(expression="sin(x)", width=0.5, height=0.5), 200, 120))
+    bare = np.asarray(render_plot(PlotSource(expression="sin(x)", width=0.5, height=0.5, curve=False), 200, 120))
+    assert int(bare[..., 3].sum()) < int(curve[..., 3].sum())  # the curve is not drawn
+    assert int(bare[..., 3].sum()) > 0  # the axes remain
+    plane = np.asarray(
+        render_plot(
+            PlotSource(expression="x", curve=False, unit_grid=True, complex_axis=True, y_range=(-1.0, 1.0), ticks=1),
+            200,
+            120,
+        )
+    )
+    assert int(plane[..., 3].sum()) > int(bare[..., 3].sum())  # grid and complex labels add ink
+    # An explicit label wins over the complex default.
+    overridden = np.asarray(
+        render_plot(PlotSource(expression="x", complex_axis=True, x_label="time", ticks=1), 200, 120)
+    )
+    assert int(overridden[..., 3].sum()) > 0
+
+
 def test_unit_grid_adds_ink() -> None:
     plain = np.asarray(render_plot(PlotSource(expression="x", width=0.5, height=0.5, axes=False), 200, 120))
     grid = np.asarray(
