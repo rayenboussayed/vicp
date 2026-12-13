@@ -586,9 +586,7 @@ class Service:
         transition: TransitionType = "whip",
     ) -> dict[str, Any]:
         """Create a session timeline arranging several shot recipes in sequence."""
-        timeline = shot_sequence.compose_sequence(
-            recipe_ids, total_frames=total_frames, arc=arc, transition=transition
-        )
+        timeline = shot_sequence.compose_sequence(recipe_ids, total_frames=total_frames, arc=arc, transition=transition)
         saved = self.save_timeline(session_id, name, timeline)
         return {"shots": len(timeline.transitions) + 1, "end_f": timeline.duration_f, **saved}
 

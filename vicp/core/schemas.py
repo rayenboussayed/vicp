@@ -299,6 +299,18 @@ class ShapeSource(Strict):
         return self
 
 
+class PathSource(Strict):
+    """An arbitrary vector path (Manim VMobject) from absolute SVG-style commands."""
+
+    kind: Literal["path"] = "path"
+    d: str = Field(min_length=1, max_length=4000, description="SVG path data: M/L/H/V/Q/C/Z (absolute)")
+    width: float = Field(0.5, gt=0, le=4, description="Box width, fraction of frame width")
+    height: float = Field(0.5, gt=0, le=4, description="Box height, fraction of frame height")
+    color: Color = "#ffffff"
+    fill: bool = Field(False, description="Fill closed subpaths")
+    line_width: int = Field(3, ge=1, le=20)
+
+
 class MathSource(Strict):
     """A rendered math expression (LaTeX/mathtext subset) as a layer."""
 
@@ -534,6 +546,7 @@ Source = Annotated[
     | GradientSource
     | TextSource
     | ShapeSource
+    | PathSource
     | MathSource
     | PixelFxSource
     | VisualizerSource

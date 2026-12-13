@@ -575,6 +575,17 @@ def test_annulus_degenerate_radii_render() -> None:
         assert frame.shape == (180, 320, 3)
 
 
+def test_path_source_renders() -> None:
+    layer = {
+        "id": "p",
+        "start_f": 0,
+        "end_f": 10,
+        "source": {"kind": "path", "d": "M 0 0 L 10 0 L 10 10 Z", "width": 0.4, "height": 0.4},
+    }
+    frame = Compositor(tl([layer]), no_assets).frame(0)
+    assert frame.shape == (180, 320, 3) and frame.any()
+
+
 def test_graph_source_renders() -> None:
     layer = {
         "id": "g",

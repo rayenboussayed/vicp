@@ -33,6 +33,7 @@ from ..graph import render_graph
 from ..math_text import render_math
 from ..mobject import frame_for
 from ..number_line import render_number_line
+from ..path_shape import render_path
 from ..pixel_fx import render_effect
 from ..plot import render_plot
 from ..schemas import (
@@ -52,6 +53,7 @@ from ..schemas import (
     NumberLineSource,
     NumberSource,
     ParticlesSource,
+    PathSource,
     PixelFxSource,
     PlotSource,
     ShaderSource,
@@ -535,6 +537,8 @@ class Compositor:
                 return self._cached(src.model_dump_json(), lambda: render_angle(src, self.w, self.h))
             case SvgSource():
                 return self._svg_frame(layer, src)
+            case PathSource():
+                return self._cached(src.model_dump_json(), lambda: render_path(src, self.w, self.h))
             case ChartSource():
                 return self._chart_frame(layer, src, rel)
             case GraphSource():

@@ -9,6 +9,9 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- `PathSource`: arbitrary vector paths (Manim `VMobject`) from absolute
+  SVG-style path data (`M/L/H/V/Q/C/Z`), fitted into the layer box.
+
 - `shot_sequence_apply` accepts a `transition` type for the seam between shots
   (default `whip`), exposed through the Service and MCP tool.
 

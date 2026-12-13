@@ -92,6 +92,7 @@ SOURCES = {
         "annulus, sector, polar_grid, elbow, polygram, polyline, double_arrow"
     ),
     "math": "a rendered math expression (LaTeX/mathtext subset) with colour and size",
+    "path": "an arbitrary vector path from absolute SVG path data (Manim VMobject)",
     "pixel_fx": "a procedural pixel-art effect (fire, rain, snow, sparkles, explosion) full-frame",
     "visualizer": "audio-reactive full-frame bars, spectrum or oscilloscope from an audio asset",
     "chart": "a bar chart with zero baseline or a pie chart, with labels (Manim BarChart)",
