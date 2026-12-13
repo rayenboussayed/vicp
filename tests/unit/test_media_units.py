@@ -214,6 +214,48 @@ def test_render_text_colour_runs() -> None:
     assert missing.tobytes() == plain.tobytes()
 
 
+def test_line_x_hanging_indent() -> None:
+    from vicp.core.media.text import line_x
+
+    assert line_x("left", 100, 2, 40, 10) == 12
+    assert line_x("center", 100, 2, 40, 10) == pytest.approx(40.0)  # centers the 40px item, then indents
+    assert line_x("right", 100, 2, 40, 10) == pytest.approx(68.0)
+    assert line_x("center", 100, 2, 40, 0) == pytest.approx(30.0)
+
+
+def test_word_key_normalizes() -> None:
+    from vicp.core.media.text import word_key
+
+    assert word_key("(World),") == "world"
+    assert word_key("\u00abhello\u00bb") == "hello"
+    assert word_key("...") == ""
+
+
+def test_render_text_normalizes_line_endings_and_tabs() -> None:
+    font = text.find_font("ab cd")
+    crlf = np.asarray(text.render_text(TextSource(text="ab\r\ncd"), 640, 360, font))
+    lf = np.asarray(text.render_text(TextSource(text="ab\ncd"), 640, 360, font))
+    assert crlf.tobytes() == lf.tobytes()
+    tabbed = np.asarray(text.render_text(TextSource(text="a\tb"), 640, 360, font))
+    spaced = np.asarray(text.render_text(TextSource(text="a   b"), 640, 360, font))  # tab stop of 4
+    assert tabbed.tobytes() == spaced.tobytes()
+
+
+def test_layout_lines_empty_paragraph_has_no_bullet() -> None:
+    font = text.load_font(text.find_font("ab"), 20)
+    laid = text.layout_lines("a\n\nb", font, 500, None, bullets=True)
+    assert [(line.text, line.bullet) for line in laid] == [("a", True), ("", False), ("b", True)]
+
+
+def test_highlight_matches_normalized_words() -> None:
+    font = text.find_font("hello world")
+    base = TextSource(text="(hello) world", size=0.15)
+    plain = np.asarray(text.render_text(base, 640, 360, font))
+    painted = np.asarray(text.render_text(base.model_copy(update={"highlight": {"hello": "#00ff00"}}), 640, 360, font))
+    green = (painted[..., 1] > 200) & (painted[..., 0] < 60) & (painted[..., 2] < 60)
+    assert green.any() and not ((plain[..., 1] > 200) & (plain[..., 0] < 60) & (plain[..., 2] < 60)).any()
+
+
 def test_text_wrap_keeps_long_words() -> None:
     font = text.load_font(text.find_font("x"), 20)
     assert text.wrap("supercalifragilistic tiny", font, 10, None) == ["supercalifragilistic", "tiny"]

@@ -145,6 +145,24 @@ def wrap(text: str, font: FontType, max_px: float, direction: str | None) -> lis
     return _break_lines(text, font, max_px, direction, break_long=False)
 
 
+_WORD_STRIP = ".,!?;:()[]{}'\"\u00ab\u00bb\u2026-\u2013\u2014"
+
+
+def word_key(word: str) -> str:
+    """Normalized word used to match emphasis/highlight entries to rendered words."""
+    return word.lower().strip(_WORD_STRIP)
+
+
+def line_x(align: str, w: int, pad: int, line_w: float, indent: int) -> float:
+    """Left edge of a line's text: align the whole item (indent included), then step past it.
+
+    The item is bullet plus text, so aligning only the text and then adding the
+    indent would push centered/right-aligned text past the image edge.
+    """
+    base = {"left": pad, "center": (w - line_w) / 2, "right": w - pad - line_w}[align]
+    return base + indent
+
+
 @dataclass(frozen=True)
 class _Line:
     """One laid-out line: text, left indent in px, and whether it opens a bullet item."""
@@ -171,7 +189,7 @@ def layout_lines(
     laid: list[_Line] = []
     for paragraph in text.split("\n"):
         wrapped = wrap(paragraph, font, max(1.0, max_width - bullet_w), direction)
-        laid.extend(_Line(line, bullet_w, index == 0) for index, line in enumerate(wrapped))
+        laid.extend(_Line(line, bullet_w, index == 0 and bool(line)) for index, line in enumerate(wrapped))
     return laid
 
 
@@ -237,10 +255,11 @@ def text_fit(
 
 def render_text(spec: TextSource, frame_w: int, frame_h: int, font_path: str, chars: int | None = None) -> Image.Image:
     """Draw a text block as an RGBA image sized to its content."""
-    text = spec.text if chars is None else spec.text[:chars]
+    # Line splitting assumes LF, and a raw tab draws a tofu box: normalize first.
+    text = (spec.text if chars is None else spec.text[:chars]).replace("\r\n", "\n").replace("\r", "\n").expandtabs(4)
     if not text.strip():
         return Image.new("RGBA", (1, 1))
-    missing = missing_glyphs(font_path, text)
+    missing = missing_glyphs(font_path, text + ("\u2022" if spec.bullets else ""))
     if missing:
         raise ValueError(f"font {Path(font_path).name} lacks {missing!r}")
     size = max(4, round(spec.size * frame_h))
@@ -263,7 +282,7 @@ def render_text(spec: TextSource, frame_w: int, frame_h: int, font_path: str, ch
     def draw_lines(layer: Image.Image, fill: tuple[int, ...], stroke_w: int, stroke_fill: tuple[int, ...]) -> None:
         d = ImageDraw.Draw(layer)
         for i, (line, lw) in enumerate(zip(lines, widths, strict=True)):
-            x = {"left": pad, "center": (w - lw) / 2, "right": w - pad - lw}[spec.align] + indents[i]
+            x = line_x(spec.align, w, pad, lw, indents[i])
             if laid[i].bullet:
                 # The bullet hangs left of the indented item text.
                 d.text(
@@ -303,35 +322,31 @@ def render_text(spec: TextSource, frame_w: int, frame_h: int, font_path: str, ch
             raise ValueError("emphasis is not supported for right-to-left text")
         d = ImageDraw.Draw(img)
         accent = rgba(spec.emphasis_color)
-        wanted = {word.lower() for word in spec.emphasis}
-        highlights = {word.lower(): rgba(color) for word, color in spec.highlight.items()}
+        wanted = {word_key(word) for word in spec.emphasis}
+        highlights = {word_key(word): rgba(color) for word, color in spec.highlight.items()}
         for index, line in enumerate(lines):
-            x = {"left": pad, "center": (w - widths[index]) / 2, "right": w - pad - widths[index]}[
-                spec.align
-            ] + indents[index]
+            x = line_x(spec.align, w, pad, widths[index], indents[index])
             baseline = pad + index * line_h
             for word in line.split(" "):
-                key = word.lower().strip(".,!?;:")
+                key = word_key(word)
                 word_color = highlights.get(key)
                 if word_color is not None:
                     d.text((x, baseline), word, font=font, fill=word_color)
                 elif key in wanted:
                     d.text((x, baseline), word, font=font, fill=accent)
                 x += font.getlength(word + " ")
-            line_x = {"left": pad, "center": (w - widths[index]) / 2, "right": w - pad - widths[index]}[
-                spec.align
-            ] + indents[index]
+            run_x = line_x(spec.align, w, pad, widths[index], indents[index])
             for run in spec.runs:
                 at = line.find(run.text)
                 if at >= 0:
-                    d.text((line_x + font.getlength(line[:at]), baseline), run.text, font=font, fill=rgba(run.color))
+                    d.text((run_x + font.getlength(line[:at]), baseline), run.text, font=font, fill=rgba(run.color))
     if spec.underline or spec.strike:
         # Annotation lines follow each rendered line's own width and alignment.
         d = ImageDraw.Draw(img)
         line_color = rgba(spec.color)
         thickness = max(1, round(size * 0.06))
         for index, line_w in enumerate(widths):
-            x = {"left": pad, "center": (w - line_w) / 2, "right": w - pad - line_w}[spec.align] + indents[index]
+            x = line_x(spec.align, w, pad, line_w, indents[index])
             text_w = line_w - indents[index]  # annotate the text, not the hanging indent
             baseline = pad + index * line_h + ascent
             if spec.underline:

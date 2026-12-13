@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from vicp.core.path_shape import parse_path, render_path
+from vicp.core.path_shape import _fit, parse_path, render_path
 from vicp.core.schemas import PathSource
 
 
@@ -17,7 +17,9 @@ def test_parse_simple_polygon() -> None:
 
 
 def test_parse_z_with_nothing_open_is_a_no_op() -> None:
-    assert parse_path("M 0 0 Z Z") == [[(0.0, 0.0), (0.0, 0.0)]]
+    assert parse_path("M 0 0 Z Z") == []  # nothing to close, nothing drawn
+    # Drawing after Z continues from the closed subpath's initial point.
+    assert parse_path("M 0 0 L 5 0 Z L 2 2") == [[(0.0, 0.0), (5.0, 0.0), (0.0, 0.0)], [(0.0, 0.0), (2.0, 2.0)]]
 
 
 def test_parse_multiple_subpaths_and_hv() -> None:
@@ -60,3 +62,22 @@ def test_render_path_fits_box_and_fills() -> None:
     assert int(filled[..., 3].sum()) > int(img[..., 3].sum())  # fill adds ink
     # A moveto-only subpath has a single point and draws nothing.
     assert not np.asarray(render_path(PathSource(d="M 5 5"), 100, 100))[..., 3].any()
+
+
+def test_parse_rejects_unfittable_coordinates() -> None:
+    with pytest.raises(ValueError, match="out of range"):
+        parse_path("M 0 0 L " + "9" * 400 + " 5")
+    with pytest.raises(ValueError, match="too large to fit"):
+        _fit([[(-1e308, 0.0), (1e308, 0.0)]], 100.0, 100.0)
+
+
+def test_fit_ignores_undrawn_points_and_keeps_precision() -> None:
+    fitted = _fit([[(100.0, 100.0)], [(0.0, 0.0), (10.0, 10.0)]], 100.0, 100.0)
+    assert len(fitted) == 1  # the bare moveto is ignored
+    assert fitted[0][0] == pytest.approx((0.0, 0.0)) and fitted[0][1] == pytest.approx((100.0, 100.0))
+    # Far from the origin with a small span: no catastrophic cancellation.
+    far = _fit([[(1e18, 0.0), (1e18 + 1024.0, 10.0)]], 100.0, 100.0)
+    assert far[0][1][0] - far[0][0][0] == pytest.approx(100.0, abs=1e-6)
+    # A zero-span path (two identical points) falls back to scale 1 and centers.
+    dot = _fit([[(0.0, 0.0), (0.0, 0.0)]], 100.0, 100.0)
+    assert dot[0] == [(50.0, 50.0), (50.0, 50.0)]

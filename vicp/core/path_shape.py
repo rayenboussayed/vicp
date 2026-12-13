@@ -72,7 +72,10 @@ def parse_path(d: str) -> list[list[Point]]:
         for _ in range(arity):
             if index >= len(tokens) or tokens[index] in _ARITY:
                 raise ValueError(f"command {command} needs {arity} numbers")
-            args.append(float(tokens[index]))
+            value = float(tokens[index])
+            if not math.isfinite(value):
+                raise ValueError(f"coordinate out of range: {tokens[index]}")
+            args.append(value)
             index += 1
         if command == "M":
             if current:
@@ -80,11 +83,12 @@ def parse_path(d: str) -> list[list[Point]]:
             cursor = (args[0], args[1])
             current = [cursor]
         elif command == "Z":
-            if current:
-                current.append(current[0])
+            if len(current) > 1:
+                cursor = current[0]
+                current.append(cursor)
                 subpaths.append(current)
-                current = []
-                cursor = subpaths[-1][0]
+            # SVG continues from the closed subpath's initial point.
+            current = [cursor]
         elif not current:
             raise ValueError(f"{command} before a moveto (M)")
         elif command == "L":
@@ -102,22 +106,29 @@ def parse_path(d: str) -> list[list[Point]]:
         else:  # C
             current.extend(_cubic(cursor, (args[0], args[1]), (args[2], args[3]), (args[4], args[5]), _CUBIC_STEPS))
             cursor = (args[4], args[5])
-    if current:
+    if len(current) > 1:
         subpaths.append(current)
     return subpaths
 
 
 def _fit(subpaths: list[list[Point]], width: float, height: float) -> list[list[Point]]:
-    """Map path coordinates into the box, preserving aspect and centering."""
-    xs = [x for path in subpaths for x, _ in path]
-    ys = [y for path in subpaths for _, y in path]
-    span_x, span_y = max(xs) - min(xs), max(ys) - min(ys)
+    """Map drawn path coordinates into the box, preserving aspect and centering."""
+    drawn = [path for path in subpaths if len(path) > 1]
+    if not drawn:
+        return []  # nothing drawable (a bare moveto or an empty path)
+    xs = [x for path in drawn for x, _ in path]
+    ys = [y for path in drawn for _, y in path]
+    min_x, min_y = min(xs), min(ys)
+    span_x, span_y = max(xs) - min_x, max(ys) - min_y
+    if not (math.isfinite(span_x) and math.isfinite(span_y)):
+        raise ValueError("path coordinates are too large to fit")
     scale = min(width / span_x if span_x else math.inf, height / span_y if span_y else math.inf)
     if not math.isfinite(scale):
         scale = 1.0
-    offset_x = (width - span_x * scale) / 2 - min(xs) * scale
-    offset_y = (height - span_y * scale) / 2 - min(ys) * scale
-    return [[(x * scale + offset_x, y * scale + offset_y) for x, y in path] for path in subpaths]
+    offset_x = (width - span_x * scale) / 2
+    offset_y = (height - span_y * scale) / 2
+    # Relative to the minimum first: large coordinates would cancel otherwise.
+    return [[((x - min_x) * scale + offset_x, (y - min_y) * scale + offset_y) for x, y in path] for path in drawn]
 
 
 def render_path(spec: PathSource, width: int, height: int) -> Image.Image:
@@ -130,8 +141,7 @@ def render_path(spec: PathSource, width: int, height: int) -> Image.Image:
     draw = ImageDraw.Draw(img)
     color = rgba(spec.color)
     for path in subpaths:
-        if len(path) < 2:
-            continue
+        # _fit only returns drawn subpaths (at least two points).
         if spec.fill and path[0] == path[-1]:
             draw.polygon(path, fill=color)
         draw.line(path, fill=color, width=spec.line_width, joint="curve")

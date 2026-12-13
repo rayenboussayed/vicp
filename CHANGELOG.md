@@ -7,6 +7,16 @@ lives in the git log and the release wheels under `dist/`.
 
 ## [Unreleased]
 
+### Fixed
+
+- `PathSource` edge cases: non-finite coordinates are rejected, `Z` follows SVG
+  semantics (close only a real subpath, then continue from its start), the fit
+  ignores non-drawing points, guards overflowing spans and avoids cancellation
+  for paths far from the origin.
+- Text layout: a true hanging indent for left/center/right bullets, CRLF and tabs
+  normalized before layout, empty paragraphs left unbulleted, the bullet glyph
+  font-checked, and one word-key normalizer shared by emphasis and highlight.
+
 ### Added
 
 - `shot_sequence_apply(slot_recipes=...)`: keep an arc's timing but choose the
