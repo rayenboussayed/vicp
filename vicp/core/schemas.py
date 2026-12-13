@@ -752,6 +752,13 @@ class Camera(Strict):
         return self
 
 
+class Section(Strict):
+    """A named time range inside a timeline (Manim's ``Scene.next_section``)."""
+
+    name: str = Field(min_length=1, max_length=64)
+    start_f: int = Field(ge=0)
+
+
 class Timeline(Strict):
     fps: int = Field(30, ge=1, le=120)
     width: int = Field(1920, ge=16, le=7680)
@@ -765,6 +772,7 @@ class Timeline(Strict):
     captions: Captions | None = None
     loudness_lufs: float | None = Field(None, ge=-40, le=-5, description="Default: the server's runtime setting")
     camera: Camera | None = Field(None, description="Virtual camera (zoom/pan over time)")
+    sections: list[Section] = Field(default_factory=list, description="Named ranges (Manim sections)")
 
     @model_validator(mode="after")
     def _check(self) -> Timeline:
@@ -773,6 +781,11 @@ class Timeline(Strict):
         ids = [layer.id for layer in self.layers]
         if len(ids) != len(set(ids)):
             raise ValueError("layer ids must be unique")
+        section_starts = [section.start_f for section in self.sections]
+        if section_starts != sorted(section_starts):
+            raise ValueError("sections must be in time order")
+        if section_starts and section_starts[-1] > self.duration_f:
+            raise ValueError("sections must start inside the timeline")
         return self
 
     @property

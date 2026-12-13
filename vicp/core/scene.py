@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pydantic import Field, model_validator
 
 from .mobject import frame_at
-from .schemas import Layer, MobjectAnimation, Source, Strict, Timeline, Transform
+from .schemas import Layer, MobjectAnimation, Section, Source, Strict, Timeline, Transform
 
 # One step of a play: (track id, animation, frames).
 Step = tuple[str, MobjectAnimation, int]
@@ -169,7 +169,14 @@ class Scene:
                         end = self._cursor
                     layers.append(layer.model_copy(update={"end_f": max(layer.end_f, end)}))
         layers.sort(key=lambda layer: layer.start_f)
-        return Timeline(fps=self.fps, width=self.width, height=self.height, duration_f=self._cursor, layers=layers)
+        return Timeline(
+            fps=self.fps,
+            width=self.width,
+            height=self.height,
+            duration_f=self._cursor,
+            layers=layers,
+            sections=[Section(name=name, start_f=start) for name, start in self.sections],
+        )
 
 
 class ScenePlay(Strict):

@@ -9,6 +9,9 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- `Timeline.sections`: named ranges compiled from `Scene.next_section`, validated
+  (ordered, inside the timeline) and preserved through save/render specs.
+
 - Scene editor page (`/ui/scene`) and `POST /api/scene`, compiling a Manim-style
   scene script into a session timeline through `Service.scene_apply`.
 

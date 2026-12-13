@@ -27,6 +27,20 @@ def test_invalid_timelines_are_rejected(patch: dict[str, object], message: str) 
         Timeline.model_validate({"duration_f": 10, **patch})
 
 
+def test_timeline_sections_validate() -> None:
+    from vicp.core.schemas import Section, Timeline
+
+    plain = Timeline(duration_f=30)
+    assert plain.sections == []
+    marked = Timeline(duration_f=30, sections=[{"name": "intro", "start_f": 0}, {"name": "outro", "start_f": 20}])
+    assert [section.name for section in marked.sections] == ["intro", "outro"]
+    with pytest.raises(ValueError, match="time order"):
+        Timeline(duration_f=30, sections=[{"name": "b", "start_f": 20}, {"name": "a", "start_f": 5}])
+    with pytest.raises(ValueError, match="inside the timeline"):
+        Timeline(duration_f=30, sections=[{"name": "late", "start_f": 31}])
+    assert Section(name="x", start_f=0).name == "x"
+
+
 def test_keyframes_are_sorted_and_duration() -> None:
     tl = Timeline.model_validate(
         {"duration_f": 60, "fps": 30, "layers": [{**LAYER, "keyframes": [{"f": 4, "x": 1}, {"f": 1, "x": 0}]}]}

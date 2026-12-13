@@ -63,6 +63,8 @@ def test_sections_record_cursor() -> None:
     scene.play(("title", MobjectAnimation(kind="fade_in"), 10))
     scene.next_section("outro")
     assert scene.sections == [("intro", 0), ("outro", 10)]
+    # The markers survive into the compiled timeline.
+    assert [(section.name, section.start_f) for section in scene.build().sections] == [("intro", 0), ("outro", 10)]
 
 
 def test_validation_errors() -> None:
