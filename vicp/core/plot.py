@@ -257,6 +257,15 @@ def render_plot(spec: PlotSource, width: int, height: int) -> Image.Image:
         segment = []
     if len(segment) > 1:
         draw.line(segment, fill=color, width=spec.line_width)
+    for mark_x, mark_y in spec.marker_points:
+        if not (math.isfinite(mark_x) and math.isfinite(mark_y)):
+            continue  # nothing to draw for a non-finite data point
+        mx, my = px(mark_x), py(mark_y)
+        draw.ellipse(
+            (mx - spec.marker_size, my - spec.marker_size, mx + spec.marker_size, my + spec.marker_size),
+            fill=rgba(spec.marker_color),
+        )
+
     if spec.tangent_at is not None:
         # On top of the curve so a horizontal tangent at a flat point stays visible.
         _draw_tangent(draw, spec, px, py, (y_lo, y_hi))

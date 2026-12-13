@@ -102,6 +102,19 @@ def test_axis_labels() -> None:
     assert int(both[..., 3].sum()) > int(x_only[..., 3].sum())
 
 
+def test_marker_points_add_ink_and_skip_non_finite() -> None:
+    plain = np.asarray(render_plot(PlotSource(expression="x", width=0.5, height=0.5), 200, 120))
+    marked = np.asarray(
+        render_plot(PlotSource(expression="x", width=0.5, height=0.5, marker_points=[(0.0, 0.0)]), 200, 120)
+    )
+    assert int(marked[..., 3].sum()) > int(plain[..., 3].sum())
+    # A non-finite point draws nothing (and must not crash on nan coordinates).
+    skipped = np.asarray(
+        render_plot(PlotSource(expression="x", width=0.5, height=0.5, marker_points=[(float("nan"), 0.0)]), 200, 120)
+    )
+    assert int(skipped[..., 3].sum()) == int(plain[..., 3].sum())
+
+
 def test_unit_grid_adds_ink() -> None:
     plain = np.asarray(render_plot(PlotSource(expression="x", width=0.5, height=0.5, axes=False), 200, 120))
     grid = np.asarray(

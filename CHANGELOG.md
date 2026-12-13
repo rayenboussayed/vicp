@@ -9,6 +9,9 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- `PlotSource.marker_points`: dots at data coordinates on the plot
+  (Manim `Dot` on `Axes`), with non-finite points skipped.
+
 - `PlotSource.unit_grid`: a light integer-unit grid behind the curve
   (Manim `NumberPlane`).
 

@@ -496,6 +496,11 @@ class PlotSource(Strict):
     tangent_at: float | None = Field(None, description="Draw the tangent line at this x (Manim TangentLine)")
     tangent_color: Color = "#ffcc00"
     unit_grid: bool = Field(False, description="Light unit grid behind the curve (Manim NumberPlane)")
+    marker_points: list[tuple[float, float]] = Field(
+        default_factory=list, max_length=64, description="Dots at data coordinates (Manim Dot on Axes)"
+    )
+    marker_color: Color = "#ff6e9c"
+    marker_size: int = Field(5, ge=1, le=40, description="Marker radius in pixels")
     x_label: str = Field("", max_length=32, description="Label at the end of the x axis (Manim Axes labels)")
     y_label: str = Field("", max_length=32, description="Rotated label along the y axis")
 
