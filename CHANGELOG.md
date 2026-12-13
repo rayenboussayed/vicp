@@ -9,6 +9,10 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Fixed
 
+- Scene builder: re-adding a removed track honours a new `transform`, shows the
+  mobject immediately (a hold layer superseded by the next play), and `play` is
+  atomic (a failed play commits nothing).
+
 - `PathSource` edge cases: non-finite coordinates are rejected, `Z` follows SVG
   semantics (close only a real subpath, then continue from its start), the fit
   ignores non-drawing points, guards overflowing spans and avoids cancellation

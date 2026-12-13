@@ -64,12 +64,28 @@ class Scene:
         if existing is not None:
             if not existing.removed:
                 raise ValueError(f"track {track!r} already added")
-            # Re-adding keeps the accumulated pose and history but starts a new
-            # segment, so persistence never bridges the off-screen gap.
+            # Re-adding keeps the accumulated pose (unless a new one is given)
+            # and history but starts a new segment, so persistence never
+            # bridges the off-screen gap. Like Manim's add, the mobject is on
+            # screen immediately: a hold layer covers the gap until the next play.
             existing.removed = False
             existing.source = source
             existing.z = z
-            existing.segments.append([])
+            if transform is not None:
+                existing.transform = transform
+            existing.segments.append(
+                [
+                    Layer(
+                        id=f"{track}-{self._play_index}",
+                        start_f=self._cursor,
+                        end_f=self._cursor + 1,
+                        z=z,
+                        source=source,
+                        transform=existing.transform,
+                    )
+                ]
+            )
+            self._play_index += 1
             return self
         self._tracks[track] = _Track(source=source, transform=transform or Transform(), z=z)
         return self
@@ -114,6 +130,7 @@ class Scene:
         longest = max(span for _, _, span in steps)
         if run_time is not None and run_time < longest:
             raise ValueError(f"run_time {run_time} is shorter than the longest step ({longest})")
+        pending: list[tuple[_Track, Layer, Transform]] = []
         for track, items in grouped.items():
             state = self._tracks[track]
             animation = (
@@ -122,20 +139,25 @@ class Scene:
                 else MobjectAnimation(group=[child for child, _ in items], group_mode="parallel")
             )
             span = items[0][1]
+            layer = Layer(
+                id=f"{track}-{self._play_index}",
+                start_f=self._cursor,
+                end_f=self._cursor + span,
+                z=state.z,
+                source=state.source,
+                transform=state.transform,
+                animation=animation.model_copy(update={"start_f": 0, "end_f": span}),
+            )
+            pending.append((state, layer, _carry(state.transform, animation)))
+        # Commit only after every layer built: a failed play must not poison the scene.
+        for state, layer, pose in pending:
             if not state.segments:
                 state.segments.append([])
-            state.segments[-1].append(
-                Layer(
-                    id=f"{track}-{self._play_index}",
-                    start_f=self._cursor,
-                    end_f=self._cursor + span,
-                    z=state.z,
-                    source=state.source,
-                    transform=state.transform,
-                    animation=animation.model_copy(update={"start_f": 0, "end_f": span}),
-                )
-            )
-            state.transform = _carry(state.transform, animation)
+            segment = state.segments[-1]
+            if segment and segment[-1].animation is None and segment[-1].start_f == self._cursor:
+                segment.pop()  # this play supersedes the re-add hold at the same frame
+            segment.append(layer)
+            state.transform = pose
         self._cursor += run_time if run_time is not None else longest
         self._play_index += 1
         return self

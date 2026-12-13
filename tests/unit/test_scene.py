@@ -6,7 +6,7 @@ import pytest
 
 from vicp.core.mobject import frame_at
 from vicp.core.scene import Scene
-from vicp.core.schemas import MobjectAnimation, TextSource
+from vicp.core.schemas import MobjectAnimation, TextSource, Transform
 
 
 def _scene() -> Scene:
@@ -133,6 +133,39 @@ def test_remove_validates_and_blocks_play() -> None:
         scene.remove("title")
     with pytest.raises(ValueError, match="was removed"):
         scene.play(("title", MobjectAnimation(kind="fade_in"), 5))
+
+
+def test_readd_can_reset_the_pose() -> None:
+    scene = _scene().play(("title", MobjectAnimation(kind="shift", path=[(0.0, 0.0), (0.1, 0.0)]), 10))
+    scene.remove("title")
+    scene.add("title", TextSource(text="Back"), transform=Transform(x=0.9))
+    scene.play(("title", MobjectAnimation(kind="fade_in"), 5))
+    timeline = scene.build()
+    assert timeline.layers[-1].transform.x == pytest.approx(0.9)
+
+
+def test_readd_shows_immediately() -> None:
+    scene = _scene().play(("title", MobjectAnimation(kind="fade_in"), 10)).remove("title")
+    scene.add("title", TextSource(text="Back"))
+    scene.wait(5)
+    scene.play(("title", MobjectAnimation(kind="fade_out"), 10))
+    timeline = scene.build()
+    holds = [layer for layer in timeline.layers if layer.animation is None]
+    assert holds and holds[0].start_f == 10 and holds[0].end_f == 15  # covers the gap until the play
+
+
+def test_failed_play_does_not_poison_the_scene() -> None:
+    scene = _scene().add("sub", TextSource(text="sub"))
+    scene.play(("title", MobjectAnimation(kind="fade_in"), 5))
+    bad_child = MobjectAnimation(group=[MobjectAnimation(kind="fade_in")])
+    with pytest.raises(ValueError, match="must not be groups"):
+        scene.play(
+            ("title", MobjectAnimation(kind="fade_out"), 5),
+            ("sub", bad_child, 5),
+            ("sub", MobjectAnimation(kind="fade_in"), 5),
+        )
+    # Nothing from the failed play was committed.
+    assert [layer.id for layer in scene.build().layers] == ["title-0"]
 
 
 def test_step_spans_and_run_time_validate() -> None:
