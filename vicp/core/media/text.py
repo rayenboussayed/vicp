@@ -12,6 +12,7 @@ import math
 import shutil
 import subprocess
 import unicodedata
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -144,6 +145,36 @@ def wrap(text: str, font: FontType, max_px: float, direction: str | None) -> lis
     return _break_lines(text, font, max_px, direction, break_long=False)
 
 
+@dataclass(frozen=True)
+class _Line:
+    """One laid-out line: text, left indent in px, and whether it opens a bullet item."""
+
+    text: str
+    indent: int = 0
+    bullet: bool = False
+
+
+def layout_lines(
+    text: str, font: FontType, max_width: float, direction: str | None, bullets: bool = False
+) -> list[_Line]:
+    """Wrapped lines plus hanging-indent metadata.
+
+    Without ``bullets`` this is exactly :func:`wrap`. With it, each paragraph
+    (split on newlines) is bulleted and every wrapped line is indented by the
+    bullet width so continuation lines align under the item text
+    (Manim BulletedList).
+    """
+    if not bullets:
+        return [_Line(line) for line in wrap(text, font, max_width, direction)]
+    bullet = "\u2022 "
+    bullet_w = round(font.getlength(bullet))
+    laid: list[_Line] = []
+    for paragraph in text.split("\n"):
+        wrapped = wrap(paragraph, font, max(1.0, max_width - bullet_w), direction)
+        laid.extend(_Line(line, bullet_w, index == 0) for index, line in enumerate(wrapped))
+    return laid
+
+
 def text_width(text: str, font: str, size: int, direction: str | None = None) -> float:
     """Advance width in px of ``text`` set in ``font`` (a path, see :func:`find_font`) at ``size`` px."""
     return load_font(font, size).getlength(text, direction=direction)
@@ -215,8 +246,10 @@ def render_text(spec: TextSource, frame_w: int, frame_h: int, font_path: str, ch
     size = max(4, round(spec.size * frame_h))
     font = load_font(font_path, size)
     direction = text_direction(text, spec.direction)
-    lines = wrap(text, font, spec.max_width * frame_w, direction)
-    widths = [font.getlength(line, direction=direction) for line in lines]
+    laid = layout_lines(text, font, spec.max_width * frame_w, direction, bullets=spec.bullets)
+    lines = [line.text for line in laid]
+    indents = [line.indent for line in laid]
+    widths = [indent + font.getlength(line, direction=direction) for line, indent in zip(lines, indents, strict=True)]
     ascent, descent = font.getmetrics()
     line_h = max(round(size * spec.line_spacing), ascent + descent)
     stroke = round(spec.stroke * size)
@@ -230,7 +263,18 @@ def render_text(spec: TextSource, frame_w: int, frame_h: int, font_path: str, ch
     def draw_lines(layer: Image.Image, fill: tuple[int, ...], stroke_w: int, stroke_fill: tuple[int, ...]) -> None:
         d = ImageDraw.Draw(layer)
         for i, (line, lw) in enumerate(zip(lines, widths, strict=True)):
-            x = {"left": pad, "center": (w - lw) / 2, "right": w - pad - lw}[spec.align]
+            x = {"left": pad, "center": (w - lw) / 2, "right": w - pad - lw}[spec.align] + indents[i]
+            if laid[i].bullet:
+                # The bullet hangs left of the indented item text.
+                d.text(
+                    (x - indents[i], pad + i * line_h),
+                    "\u2022 ",
+                    font=font,
+                    fill=fill,
+                    stroke_width=stroke_w,
+                    stroke_fill=stroke_fill,
+                    direction=direction,
+                )
             d.text(
                 (x, pad + i * line_h),
                 line,
@@ -262,7 +306,9 @@ def render_text(spec: TextSource, frame_w: int, frame_h: int, font_path: str, ch
         wanted = {word.lower() for word in spec.emphasis}
         highlights = {word.lower(): rgba(color) for word, color in spec.highlight.items()}
         for index, line in enumerate(lines):
-            x = {"left": pad, "center": (w - widths[index]) / 2, "right": w - pad - widths[index]}[spec.align]
+            x = {"left": pad, "center": (w - widths[index]) / 2, "right": w - pad - widths[index]}[
+                spec.align
+            ] + indents[index]
             baseline = pad + index * line_h
             for word in line.split(" "):
                 key = word.lower().strip(".,!?;:")
@@ -278,12 +324,13 @@ def render_text(spec: TextSource, frame_w: int, frame_h: int, font_path: str, ch
         line_color = rgba(spec.color)
         thickness = max(1, round(size * 0.06))
         for index, line_w in enumerate(widths):
-            x = {"left": pad, "center": (w - line_w) / 2, "right": w - pad - line_w}[spec.align]
+            x = {"left": pad, "center": (w - line_w) / 2, "right": w - pad - line_w}[spec.align] + indents[index]
+            text_w = line_w - indents[index]  # annotate the text, not the hanging indent
             baseline = pad + index * line_h + ascent
             if spec.underline:
                 y = baseline + descent * 0.5
-                d.rectangle((x, y, x + line_w, y + thickness), fill=line_color)
+                d.rectangle((x, y, x + text_w, y + thickness), fill=line_color)
             if spec.strike:
                 y = pad + index * line_h + ascent * 0.55
-                d.rectangle((x, y, x + line_w, y + thickness), fill=line_color)
+                d.rectangle((x, y, x + text_w, y + thickness), fill=line_color)
     return img

@@ -244,6 +244,9 @@ class TextSource(Strict):
     highlight: dict[str, Color] = Field(
         default_factory=dict, description="Word -> colour map applied like emphasis (Manim t2c)"
     )
+    bullets: bool = Field(
+        False, description="Prefix each line with a bullet and hang wrapped lines (Manim BulletedList)"
+    )
 
 
 class ShapeSource(Strict):

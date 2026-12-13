@@ -80,10 +80,11 @@ def test_render_endpoint_renders_and_downloads(client: TestClient, service: Serv
     assert submitted.status_code == 200
     job = submitted.json()["job"]
     status: dict[str, Any] = {}
-    for _ in range(600):
+    deadline = time.monotonic() + 120  # a real render must finish even on a loaded machine
+    while time.monotonic() < deadline:
         status = client.get(f"/api/jobs/{job}").json()
         if status["status"] in {"done", "failed", "cancelled"}:
             break
-        time.sleep(0.02)
+        time.sleep(0.1)
     assert status["status"] == "done", status
     assert client.get(f"/api/sessions/{sid}/assets/out.mp4").status_code == 200

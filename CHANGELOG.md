@@ -9,6 +9,9 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- `TextSource.bullets`: bulleted paragraphs with a hanging indent for wrapped
+  lines (Manim `BulletedList`).
+
 - `PathSource`: arbitrary vector paths (Manim `VMobject`) from absolute
   SVG-style path data (`M/L/H/V/Q/C/Z`), fitted into the layer box.
 

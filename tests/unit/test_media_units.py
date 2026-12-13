@@ -175,6 +175,28 @@ def test_render_text_emphasis() -> None:
         text.render_text(base.model_copy(update={"emphasis": ["world"], "direction": "rtl"}), 640, 360, font)
 
 
+def test_layout_lines_bullets() -> None:
+    font = text.load_font(text.find_font("hello world"), 20)
+    plain = text.layout_lines("hello world", font, 500, None)
+    assert [(line.text, line.indent, line.bullet) for line in plain] == [("hello world", 0, False)]
+    laid = text.layout_lines("alpha beta\ngamma", font, 60, None, bullets=True)
+    assert all(line.indent > 0 for line in laid)  # every bulleted line hangs
+    assert laid[0].bullet is True and laid[-1].bullet is True and laid[-1].text == "gamma"
+    assert any(line.bullet is False for line in laid)  # wrapped continuations are not re-bulleted
+
+
+def test_render_text_bullets() -> None:
+    font = text.find_font("hello world")
+    base = TextSource(text="hello world", size=0.15)
+    plain = np.asarray(text.render_text(base, 640, 360, font))
+    bulleted = np.asarray(text.render_text(base.model_copy(update={"bullets": True}), 640, 360, font))
+    assert int(bulleted[..., 3].sum()) > int(plain[..., 3].sum())  # the bullet adds ink
+    decorated = text.render_text(
+        base.model_copy(update={"bullets": True, "underline": True, "strike": True}), 640, 360, font
+    )
+    assert decorated.size[0] > 0
+
+
 def test_text_wrap_keeps_long_words() -> None:
     font = text.load_font(text.find_font("x"), 20)
     assert text.wrap("supercalifragilistic tiny", font, 10, None) == ["supercalifragilistic", "tiny"]
