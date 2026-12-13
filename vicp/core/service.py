@@ -2169,19 +2169,38 @@ class Service:
         )
         return {"ok": True, "asset": saved.name, "sha256": saved.sha256, "bytes": len(html)}
 
-    def multicam_sync(self, session_id: str, assets: list[str], reference_index: int = 0) -> list[dict[str, Any]]:
-        """Align several session recordings by audio cross-correlation (offsets + confidence)."""
+    def multicam_sync(
+        self, session_id: str, assets: list[str], reference_index: int = 0, windows: float = 0.0
+    ) -> list[dict[str, Any]]:
+        """Align several session recordings by audio cross-correlation (offsets + confidence).
+
+        ``windows`` (seconds > 0) also fits each camera's clock drift.
+        """
         from .media.ffmpeg_tools import sync_cameras
 
         paths = [self.resolve(session_id, asset) for asset in assets]
         return sync_cameras(
-            paths, reference_index=reference_index, ffmpeg_bin=self.settings.ffmpeg, ffprobe_bin=self.settings.ffprobe
+            paths,
+            reference_index=reference_index,
+            windows=windows,
+            ffmpeg_bin=self.settings.ffmpeg,
+            ffprobe_bin=self.settings.ffprobe,
         )
 
     def multicam_cut(
-        self, session_id: str, cameras: list[str], offsets: list[float], switch_list: list[list[float]], output: str
+        self,
+        session_id: str,
+        cameras: list[str],
+        offsets: list[float],
+        switch_list: list[list[float]],
+        output: str,
+        drifts: list[float] | None = None,
     ) -> dict[str, Any]:
-        """Cut a multicam edit from (start_s, end_s, camera) rows into a session asset."""
+        """Cut a multicam edit from (start_s, end_s, camera) rows into a session asset.
+
+        ``drifts`` adds each camera's clock-drift slope from :meth:`multicam_sync`
+        (pass its ``drift_intercept_s`` values as ``offsets``).
+        """
         from .media.ffmpeg_tools import multicam_cut as cut_multicam
 
         paths = [self.resolve(session_id, camera) for camera in cameras]
@@ -2192,6 +2211,12 @@ class Service:
             "mp4",
             "multicam_cut",
             lambda dest: cut_multicam(
-                paths, offsets, switches, dest, ffmpeg_bin=self.settings.ffmpeg, ffprobe_bin=self.settings.ffprobe
+                paths,
+                offsets,
+                switches,
+                dest,
+                drifts=drifts,
+                ffmpeg_bin=self.settings.ffmpeg,
+                ffprobe_bin=self.settings.ffprobe,
             ),
         )

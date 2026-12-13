@@ -722,6 +722,8 @@ async def test_doctor_report_and_multicam_tools(svc: Service, media: dict[str, P
         await call(c, "asset_import", session_id=sid, name="clip.mp4", data_base64=b64(media["clip"]))
         synced = unwrap(await call(c, "multicam_sync", session_id=sid, assets=["clip.mp4", "clip.mp4"]))
         assert [row["camera"] for row in synced] == [0, 1]
+        drifted = unwrap(await call(c, "multicam_sync", session_id=sid, assets=["clip.mp4", "clip.mp4"], windows=0.2))
+        assert all(abs(row["drift_slope"]) < 1e-3 for row in drifted)
         cut = await call(
             c,
             "multicam_cut",
@@ -730,6 +732,7 @@ async def test_doctor_report_and_multicam_tools(svc: Service, media: dict[str, P
             offsets=[0.0, 0.0],
             switch_list=[[0.0, 0.5, 0], [0.5, 1.0, 1]],
             output="multi.mp4",
+            drifts=[0.0, 0.0],
         )
         assert cut["ok"] is True
         html = await call(c, "review_report", session_id=sid, asset="clip.mp4", output="report.html", platform="custom")

@@ -1489,10 +1489,18 @@ def build_server(svc: Service) -> MCPServer:
 
     @tool
     async def multicam_sync(
-        session_id: SessionId, assets: list[AssetName], reference_index: int = 0
+        session_id: SessionId,
+        assets: list[AssetName],
+        reference_index: int = 0,
+        windows: Annotated[
+            float, Field(ge=0, le=600, description="Window size in seconds for drift fitting (0 = one global offset)")
+        ] = 0.0,
     ) -> list[dict[str, Any]]:
         """Align several recordings by audio cross-correlation: offsets and confidence per camera."""
-        return _jsonable(await asyncio.to_thread(svc.multicam_sync, session_id, assets, reference_index))  # type: ignore[no-any-return]
+        synced: list[dict[str, Any]] = _jsonable(
+            await asyncio.to_thread(svc.multicam_sync, session_id, assets, reference_index, windows)
+        )
+        return synced
 
     @tool
     async def multicam_cut(
@@ -1501,9 +1509,15 @@ def build_server(svc: Service) -> MCPServer:
         offsets: list[float],
         switch_list: list[list[float]],
         output: str,
+        drifts: Annotated[
+            list[float] | None, Field(description="Per-camera clock-drift slopes from multicam_sync windows")
+        ] = None,
     ) -> dict[str, Any]:
         """Cut a multicam edit from [start_s, end_s, camera] rows (times in the shared timeline)."""
-        return _jsonable(await asyncio.to_thread(svc.multicam_cut, session_id, cameras, offsets, switch_list, output))  # type: ignore[no-any-return]
+        cut: dict[str, Any] = _jsonable(
+            await asyncio.to_thread(svc.multicam_cut, session_id, cameras, offsets, switch_list, output, drifts)
+        )
+        return cut
 
     @tool
     async def batch_process(

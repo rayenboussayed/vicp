@@ -103,6 +103,27 @@ def test_multicam_cut_switches_cameras(tmp_path: Path, media: dict[str, Path]) -
     assert _has_audio(tmp_path / "cut.mp4")
 
 
+def test_camera_time_and_drifted_multicam(tmp_path: Path, media: dict[str, Path]) -> None:
+    assert tools.camera_time(10.0, 2.0) == pytest.approx(8.0)
+    assert tools.camera_time(10.0, 2.0, 0.001) == pytest.approx(7.99)  # the drift pulls in further
+
+    synced = tools.sync_cameras([media["clip"], media["clip"]], windows=0.2, ffmpeg_bin=FF, ffprobe_bin=FP)
+    assert all(abs(row["drift_slope"]) < 1e-3 for row in synced)  # identical clocks: no drift
+    assert [row["drift_intercept_s"] for row in synced] == pytest.approx([row["offset_s"] for row in synced])
+
+    clip2 = _make_clip(tmp_path / "cam2.mp4")
+    out = tools.multicam_cut(
+        [media["clip"], clip2],
+        [0.0, 0.0],
+        [(0.0, 0.5, 0), (0.5, 1.0, 1)],
+        tmp_path / "drifted.mp4",
+        drifts=[0.0, 0.001],
+        ffmpeg_bin=FF,
+        ffprobe_bin=FP,
+    )
+    assert out["ok"] is True
+
+
 def test_multicam_validation(tmp_path: Path, media: dict[str, Path]) -> None:
     out = tmp_path / "x.mp4"
     with pytest.raises(ValueError, match="at least two cameras"):
@@ -111,6 +132,10 @@ def test_multicam_validation(tmp_path: Path, media: dict[str, Path]) -> None:
         tools.sync_cameras([media["clip"], media["clip"]], reference_index=5, ffmpeg_bin=FF, ffprobe_bin=FP)
     with pytest.raises(ValueError, match="max_offset_s"):
         tools.sync_cameras([media["clip"], media["clip"]], max_offset_s=0, ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="windows"):
+        tools.sync_cameras([media["clip"], media["clip"]], windows=-1, ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="one entry per camera"):
+        tools.multicam_cut([media["clip"]], [0.0], [(0.0, 0.5, 0)], out, drifts=[], ffmpeg_bin=FF, ffprobe_bin=FP)
     with pytest.raises(ValueError, match="no audio"):
         tools.sync_cameras([media["clip"], media["silent"]], ffmpeg_bin=FF, ffprobe_bin=FP)
     with pytest.raises(ValueError, match="at least one camera"):

@@ -9,6 +9,10 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Drift-aware multicam: `multicam_sync(windows=...)` fits each camera's clock
+  drift and `multicam_cut(drifts=...)` maps switch times through it
+  (`camera_time` helper), exposed on the Service and MCP tools.
+
 - Clock-drift-aware audio alignment: `audio.align_audio_windows` + `fit_drift`,
   exposed as `audio_align(windows=...)` in the Service and MCP tool, returning
   per-window offsets and the fitted drift line.

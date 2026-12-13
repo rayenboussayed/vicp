@@ -2305,21 +2305,36 @@ code{{background:#f4f4f4;padding:.1rem .3rem}}h1{{margin-bottom:.2rem}}</style><
 # -------------------------------------------------------------------------------------- multicam
 
 
+def camera_time(t: float, offset_s: float, drift_slope: float = 0.0) -> float:
+    """Map a reference-timeline time onto one camera's own clock.
+
+    ``offset_s`` is the camera's start offset (from :func:`sync_cameras`) and
+    ``drift_slope`` its clock drift in seconds per second (from
+    :func:`vicp.core.media.audio.fit_drift`): the camera clock runs
+    ``1 + slope`` times the reference clock.
+    """
+    return t - offset_s - drift_slope * t
+
+
 def sync_cameras(
     cameras: Sequence[str | Path],
     *,
     reference_index: int = 0,
     max_offset_s: float = 10.0,
+    windows: float = 0.0,
     ffmpeg_bin: str | None = None,
     ffprobe_bin: str | None = None,
 ) -> list[dict[str, Any]]:
     """Align several recordings by audio cross-correlation against one reference.
 
-    Each row: ``{"camera": i, "offset_s": s, "confidence": c}`` where a
-    positive offset means camera i's own timeline starts s seconds later
-    than the reference (subtract it to map reference time to camera time).
+    Each row: ``{"camera": i, "offset_s": s, "confidence": c, "drift_slope": d,
+    "drift_intercept_s": b}`` where a positive offset means camera i's own
+    timeline starts s seconds later than the reference (subtract it to map
+    reference time to camera time). With ``windows`` (seconds > 0) the offset is
+    measured per window and a drift line ``offset(t) = b + d*t`` is fitted, so
+    long recordings whose clocks drift apart stay syncable.
     """
-    from .audio import align_audio
+    from .audio import align_audio, align_audio_windows, fit_drift
 
     ff = _default_ffmpeg(ffmpeg_bin)
     fp = _default_ffprobe(ffprobe_bin)
@@ -2333,11 +2348,25 @@ def sync_cameras(
         raise ValueError(f"reference_index {reference_index} is out of range")
     if max_offset_s <= 0:
         raise ValueError("max_offset_s must be positive")
+    if windows < 0:
+        raise ValueError("windows must be >= 0")
     reference = ffmpeg.decode_audio(ff, sources[reference_index])
     rows: list[dict[str, Any]] = []
     for index, source in enumerate(sources):
-        result = align_audio(reference, ffmpeg.decode_audio(ff, source), max_offset_s=max_offset_s)
-        rows.append({"camera": index, "offset_s": result["offset_s"], "confidence": result["confidence"]})
+        samples = ffmpeg.decode_audio(ff, source)
+        result = align_audio(reference, samples, max_offset_s=max_offset_s)
+        row: dict[str, Any] = {
+            "camera": index,
+            "offset_s": result["offset_s"],
+            "confidence": result["confidence"],
+            # A slope of 0 makes the drift line the plain offset.
+            "drift_slope": 0.0,
+            "drift_intercept_s": result["offset_s"],
+        }
+        if windows > 0:
+            fitted = fit_drift(align_audio_windows(reference, samples, window_s=windows, max_offset_s=max_offset_s))
+            row["drift_slope"], row["drift_intercept_s"] = fitted["slope"], fitted["intercept_s"]
+        rows.append(row)
     return rows
 
 
@@ -2347,6 +2376,7 @@ def multicam_cut(
     switch_list: Sequence[tuple[float, float, int]],
     output_path: str | Path,
     *,
+    drifts: Sequence[float] | None = None,
     ffmpeg_bin: str | None = None,
     ffprobe_bin: str | None = None,
     overwrite: bool = False,
@@ -2355,8 +2385,10 @@ def multicam_cut(
     """Cut a multicam edit from a switch list of (start_s, end_s, camera) rows.
 
     Times are in the shared (reference) timeline; ``offsets[i]`` (from
-    :func:`sync_cameras`) maps them onto camera i's own clock. Segments are
-    normalized to the first camera's frame and joined into one file.
+    :func:`sync_cameras`) maps them onto camera i's own clock. ``drifts`` adds
+    each camera's clock-drift slope (pass the fitted intercepts as ``offsets``
+    when using windowed sync). Segments are normalized to the first camera's
+    frame and joined into one file.
     """
     ff = _default_ffmpeg(ffmpeg_bin)
     fp = _default_ffprobe(ffprobe_bin)
@@ -2365,6 +2397,9 @@ def multicam_cut(
         raise ValueError("multicam_cut needs at least one camera")
     if len(offsets) != len(sources):
         raise ValueError("offsets must have one entry per camera")
+    slopes = list(drifts) if drifts is not None else [0.0] * len(sources)
+    if len(slopes) != len(sources):
+        raise ValueError("drifts must have one entry per camera")
     if not switch_list:
         raise ValueError("switch_list is empty")
     infos = [_media_info(fp, source) for source in sources]
@@ -2383,8 +2418,9 @@ def multicam_cut(
         if not 0 <= camera < len(sources):
             raise ValueError(f"camera {camera} is out of range")
         previous_end = end
-        source_start = max(0.0, start - offsets[camera])
-        source_end = max(source_start, end - offsets[camera])
+        slope = slopes[camera]
+        source_start = max(0.0, camera_time(start, offsets[camera], slope))
+        source_end = max(source_start, camera_time(end, offsets[camera], slope))
         if infos[camera].duration_s and source_end > infos[camera].duration_s + 0.05:
             raise ValueError(
                 f"segment ({start}, {end}) on camera {camera} runs past its duration "
