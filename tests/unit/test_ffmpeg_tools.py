@@ -60,6 +60,18 @@ def test_guard_output_refusals(tmp_path: Path, media: dict[str, Path]) -> None:
     guard_output([src], tmp_path / "new.mp4")
 
 
+def test_display_size_applies_rotation() -> None:
+    from vicp.core.media.ffmpeg import display_size
+
+    assert display_size({"width": 160, "height": 90}) == (160, 90)
+    assert display_size({"width": 160, "height": 90, "side_data_list": [{"rotation": -90}]}) == (90, 160)
+    assert display_size({"width": 160, "height": 90, "tags": {"rotate": "270"}}) == (90, 160)  # legacy tag
+    assert display_size({"width": 160, "height": 90, "side_data_list": [{"rotation": 180}]}) == (160, 90)
+    # Malformed side data, a tag dict without rotate, and a missing size are tolerated.
+    assert display_size({"width": 160, "height": 90, "side_data_list": ["x"], "tags": {}}) == (160, 90)
+    assert display_size({}) == (0, 0)
+
+
 def test_probe_summary_and_filter_detection(media: dict[str, Path]) -> None:
     summary = probe_summary(FP, media["clip"])
     assert summary["duration_s"] == pytest.approx(1.0, abs=0.1)

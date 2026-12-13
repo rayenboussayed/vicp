@@ -73,6 +73,27 @@ def probe(ffprobe: str, path: Path) -> dict[str, Any]:
     return _probe_cached(ffprobe, str(path.resolve()), stat.st_size, stat.st_mtime_ns)
 
 
+def display_size(stream: dict[str, Any]) -> tuple[int, int]:
+    """Coded width/height with the display-matrix rotation applied.
+
+    Phone videos are often stored landscape with a 90/270 rotation tag; ffmpeg
+    autorotates on decode, so any planning (crop, reframe) must use the display
+    size. Both the modern ``side_data_list`` rotation and the legacy
+    ``tags.rotate`` are honoured.
+    """
+    width, height = int(stream.get("width", 0)), int(stream.get("height", 0))
+    rotation = 0
+    for side_data in stream.get("side_data_list") or []:
+        if isinstance(side_data, dict) and side_data.get("rotation") is not None:
+            rotation = int(float(side_data["rotation"]))
+    tags = stream.get("tags")
+    if isinstance(tags, dict) and tags.get("rotate") is not None:
+        rotation = int(float(tags["rotate"]))
+    if rotation % 180:
+        width, height = height, width
+    return width, height
+
+
 def has_audio(ffprobe: str, path: Path) -> bool:
     return any(s.get("codec_type") == "audio" for s in probe(ffprobe, path).get("streams", []))
 

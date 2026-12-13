@@ -12,6 +12,11 @@ lives in the git log and the release wheels under `dist/`.
 - `PlotSource.unit_grid`: a light integer-unit grid behind the curve
   (Manim `NumberPlane`).
 
+### Fixed
+
+- Reframe planning uses the rotation-aware display size, so phone videos stored
+  sideways with a display-matrix tag are cropped correctly.
+
 - `TextSource.bullets`: bulleted paragraphs with a hanging indent for wrapped
   lines (Manim `BulletedList`).
 

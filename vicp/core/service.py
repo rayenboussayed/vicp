@@ -1330,7 +1330,7 @@ class Service:
             except (OSError, ffmpeg.FFmpegError, StopIteration, KeyError, TypeError, ValueError):
                 pass  # unreadable media keeps the conservative default plan
             else:
-                sw, sh = int(stream["width"]), int(stream["height"])
+                sw, sh = ffmpeg.display_size(stream)  # rotation-aware: phone videos are stored sideways
         plan = plan_reframe(sw, sh, dst_w, dst_h)
         # Validate the name before building the path: an unvalidated name could
         # escape outputs/ before output_name() raised.
