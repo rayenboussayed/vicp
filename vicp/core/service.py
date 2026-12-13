@@ -2092,13 +2092,26 @@ class Service:
         )
 
     def audio_align(
-        self, session_id: str, reference_asset: str, other_asset: str, max_offset_s: float = 10.0
+        self,
+        session_id: str,
+        reference_asset: str,
+        other_asset: str,
+        max_offset_s: float = 10.0,
+        windows: float = 0.0,
     ) -> dict[str, Any]:
-        """Offset (seconds) of one audio asset relative to another by cross-correlation."""
-        from .media.audio import align_audio
+        """Offset (seconds) of one audio asset relative to another by cross-correlation.
+
+        ``windows`` (seconds > 0) aligns each window separately and returns the
+        per-window offsets plus the fitted clock drift, for recordings whose
+        clocks drift apart over a long take.
+        """
+        from .media.audio import align_audio, align_audio_windows, fit_drift
 
         reference = ffmpeg.decode_audio(self.settings.ffmpeg, self.resolve(session_id, reference_asset))
         other = ffmpeg.decode_audio(self.settings.ffmpeg, self.resolve(session_id, other_asset))
+        if windows > 0:
+            offsets = align_audio_windows(reference, other, window_s=windows, max_offset_s=max_offset_s)
+            return {"windows": offsets, "drift": fit_drift(offsets)}
         return align_audio(reference, other, max_offset_s=max_offset_s)
 
     def metadata_write(

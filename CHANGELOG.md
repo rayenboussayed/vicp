@@ -9,6 +9,10 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Clock-drift-aware audio alignment: `audio.align_audio_windows` + `fit_drift`,
+  exposed as `audio_align(windows=...)` in the Service and MCP tool, returning
+  per-window offsets and the fitted drift line.
+
 - `TextSource.runs`: inline coloured text spans repainted at their measured
   position (Manim `MarkupText`).
 

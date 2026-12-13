@@ -178,6 +178,23 @@ def test_envelope_interpolation_modes() -> None:
         _fx("envelope", x, points=[(-1.0, 0.0)])
 
 
+def test_align_audio_windows_and_fit_drift() -> None:
+    rng = np.random.default_rng(5)
+    reference = rng.standard_normal(48000 * 6).astype(np.float32)  # 6 s
+    drift = 0.002  # ``other`` plays 0.2% fast
+    other = np.interp(np.arange(len(reference)) * (1 + drift), np.arange(len(reference)), reference).astype(np.float32)
+    windows = audio.align_audio_windows(reference, other, window_s=1.0)
+    assert len(windows) >= 4
+    fitted = audio.fit_drift(windows)
+    # ``other`` runs ahead, so its offset is negative and grows with time.
+    assert fitted["slope"] == pytest.approx(-drift, rel=0.2)
+    assert fitted["residual_s"] < 0.01
+    with pytest.raises(ValueError, match="shorter than one window"):
+        audio.align_audio_windows(reference[:100], other[:100], window_s=1.0)
+    with pytest.raises(ValueError, match="at least two"):
+        audio.fit_drift(windows[:1])
+
+
 def test_align_audio_finds_offset() -> None:
     rng = np.random.default_rng(3)
     reference = rng.standard_normal(48000).astype(np.float32)

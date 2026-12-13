@@ -365,6 +365,49 @@ def align_audio(
     }
 
 
+def align_audio_windows(
+    reference: NDArray[np.floating],
+    other: NDArray[np.floating],
+    window_s: float = 10.0,
+    max_offset_s: float = 10.0,
+) -> list[dict[str, float]]:
+    """Per-window offsets of ``other`` relative to ``reference`` (clock drift).
+
+    Each window is aligned independently with :func:`align_audio` and reported
+    at its midpoint, so a linear fit over the list gives the drift. Useful when
+    two recorders' clocks drift apart: one global offset cannot keep a long
+    recording in sync.
+    """
+    ref, oth = np.asarray(reference), np.asarray(other)
+    span = min(len(ref), len(oth))
+    window = max(2, round(window_s * SR))
+    if span < 2 * window:
+        raise ValueError("signals are shorter than one window (need at least two)")
+    return [
+        {
+            "at_s": (start + window / 2) / SR,
+            **align_audio(ref[start : start + window], oth[start : start + window], max_offset_s),
+        }
+        for start in range(0, span - window + 1, window)
+    ]
+
+
+def fit_drift(offsets: list[dict[str, float]]) -> dict[str, float]:
+    """Least-squares line through window offsets: ``offset(t) = intercept + slope*t``.
+
+    ``slope`` is the clock drift in seconds per second (1e-4 is 0.36 s/hour),
+    ``residual_s`` the RMS distance of the windows from the line - a large
+    residual means the offsets are cuts, not drift.
+    """
+    if len(offsets) < 2:
+        raise ValueError("fit_drift needs at least two windows")
+    times = np.array([item["at_s"] for item in offsets], np.float64)
+    values = np.array([item["offset_s"] for item in offsets], np.float64)
+    slope, intercept = np.polyfit(times, values, 1)
+    residual = float(np.sqrt(np.mean((values - (intercept + slope * times)) ** 2)))
+    return {"slope": float(slope), "intercept_s": float(intercept), "residual_s": residual}
+
+
 def _follow(level: NDArray[np.floating], attack_s: float, release_s: float, rate: float = SR) -> NDArray[np.float64]:
     """Asymmetric one-pole envelope follower, run on 1 ms block peaks so the Python loop stays short.
 

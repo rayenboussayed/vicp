@@ -374,6 +374,11 @@ async def test_session_asset_finish_tools(svc: Service, media: dict[str, Path], 
 
         # Same recording aligned with itself: zero offset, high confidence.
         aligned = await call(c, "audio_align", session_id=sid, reference_asset="tone.wav", other_asset="tone.wav")
+        drifted = await call(
+            c, "audio_align", session_id=sid, reference_asset="tone.wav", other_asset="tone.wav", windows=0.2
+        )
+        assert len(drifted["windows"]) >= 2
+        assert drifted["drift"]["residual_s"] == pytest.approx(0.0, abs=0.01)
         assert aligned["offset_s"] == pytest.approx(0.0, abs=0.001)
         assert aligned["confidence"] > 0.3
 

@@ -1207,11 +1207,17 @@ def build_server(svc: Service) -> MCPServer:
 
     @tool
     async def audio_align(
-        session_id: SessionId, reference_asset: AssetName, other_asset: AssetName, max_offset_s: float = 10.0
+        session_id: SessionId,
+        reference_asset: AssetName,
+        other_asset: AssetName,
+        max_offset_s: float = 10.0,
+        windows: Annotated[
+            float, Field(ge=0, le=600, description="Window size in seconds for drift analysis (0 = one global offset)")
+        ] = 0.0,
     ) -> dict[str, Any]:
         """Offset (seconds) between two audio assets by cross-correlation, with confidence (sync/multicam)."""
         return _jsonable(  # type: ignore[no-any-return]
-            await asyncio.to_thread(svc.audio_align, session_id, reference_asset, other_asset, max_offset_s)
+            await asyncio.to_thread(svc.audio_align, session_id, reference_asset, other_asset, max_offset_s, windows)
         )
 
     @tool
