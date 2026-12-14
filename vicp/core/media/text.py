@@ -153,6 +153,28 @@ def word_key(word: str) -> str:
     return word.lower().strip(_WORD_STRIP)
 
 
+def run_spans(lines: list[str], needle: str) -> list[tuple[int, int, int]]:
+    """(line index, start column, end column) for every occurrence of ``needle``.
+
+    Matching happens on the lines joined by single spaces, so a run that the
+    wrapper split across two lines still paints its pieces on both.
+    """
+    virtual = " ".join(lines)
+    spans: list[tuple[int, int, int]] = []
+    at = virtual.find(needle)
+    while at >= 0:
+        end = at + len(needle)
+        cursor = 0
+        for index, line in enumerate(lines):
+            line_start, line_end = cursor, cursor + len(line)
+            overlap_start, overlap_end = max(at, line_start), min(end, line_end)
+            if overlap_start < overlap_end:
+                spans.append((index, overlap_start - line_start, overlap_end - line_start))
+            cursor = line_end + 1  # the joining space
+        at = virtual.find(needle, end)
+    return spans
+
+
 def line_x(align: str, w: int, pad: int, line_w: float, indent: int) -> float:
     """Left edge of a line's text: align the whole item (indent included), then step past it.
 
@@ -335,11 +357,15 @@ def render_text(spec: TextSource, frame_w: int, frame_h: int, font_path: str, ch
                 elif key in wanted:
                     d.text((x, baseline), word, font=font, fill=accent)
                 x += font.getlength(word + " ")
-            run_x = line_x(spec.align, w, pad, widths[index], indents[index])
-            for run in spec.runs:
-                at = line.find(run.text)
-                if at >= 0:
-                    d.text((run_x + font.getlength(line[:at]), baseline), run.text, font=font, fill=rgba(run.color))
+        for run in spec.runs:
+            for index, start, end in run_spans(lines, run.text):
+                run_x = line_x(spec.align, w, pad, widths[index], indents[index])
+                d.text(
+                    (run_x + font.getlength(lines[index][:start]), pad + index * line_h),
+                    lines[index][start:end],
+                    font=font,
+                    fill=rgba(run.color),
+                )
     if spec.underline or spec.strike:
         # Annotation lines follow each rendered line's own width and alignment.
         d = ImageDraw.Draw(img)
