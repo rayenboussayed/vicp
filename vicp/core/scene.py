@@ -90,6 +90,13 @@ class Scene:
         self._tracks[track] = _Track(source=source, transform=transform or Transform(), z=z)
         return self
 
+    def _take_off_screen(self, state: _Track) -> None:
+        """End the track's last layer at the cursor and mark it removed."""
+        if state.segments and state.segments[-1]:
+            last = state.segments[-1][-1]
+            state.segments[-1][-1] = last.model_copy(update={"end_f": max(last.start_f + 1, self._cursor)})
+        state.removed = True
+
     def remove(self, track: str) -> Scene:
         """Take a track off screen at the cursor (Manim's ``Scene.remove``)."""
         state = self._tracks.get(track)
@@ -97,10 +104,14 @@ class Scene:
             raise ValueError(f"unknown track {track!r}")
         if state.removed:
             raise ValueError(f"track {track!r} is already removed")
-        if state.segments and state.segments[-1]:
-            last = state.segments[-1][-1]
-            state.segments[-1][-1] = last.model_copy(update={"end_f": max(last.start_f + 1, self._cursor)})
-        state.removed = True
+        self._take_off_screen(state)
+        return self
+
+    def clear(self) -> Scene:
+        """Take every track off screen at the cursor (Manim's ``Scene.clear``)."""
+        for state in self._tracks.values():
+            if not state.removed:
+                self._take_off_screen(state)
         return self
 
     def play(self, *steps: Step, run_time: int | None = None) -> Scene:

@@ -9,6 +9,9 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- `Scene.clear()`: take every track off screen at the cursor (Manim's
+  `Scene.clear`), with tracks re-addable afterwards.
+
 - Graph node labels are fitted: long names truncate with an ellipsis (or vanish on
   a tiny node) instead of overflowing it.
 

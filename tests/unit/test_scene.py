@@ -168,6 +168,20 @@ def test_failed_play_does_not_poison_the_scene() -> None:
     assert [layer.id for layer in scene.build().layers] == ["title-0"]
 
 
+def test_clear_removes_every_track() -> None:
+    scene = _scene().add("sub", TextSource(text="s"))
+    scene.play(("title", MobjectAnimation(kind="fade_in"), 10), ("sub", MobjectAnimation(kind="fade_in"), 10))
+    scene.clear().clear()  # the second clear skips the already-removed tracks
+    scene.wait(5)
+    with pytest.raises(ValueError, match="was removed"):
+        scene.play(("title", MobjectAnimation(kind="fade_in"), 5))
+    # A track can come back after clear, in a new segment.
+    scene.add("title", TextSource(text="Back"))
+    scene.play(("title", MobjectAnimation(kind="fade_in"), 5))
+    timeline = scene.build()
+    assert [(layer.start_f, layer.end_f) for layer in timeline.layers] == [(0, 10), (0, 10), (15, 20)]
+
+
 def test_step_spans_and_run_time_validate() -> None:
     scene = _scene()
     animation = MobjectAnimation(kind="fade_in")
