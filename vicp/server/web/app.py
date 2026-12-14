@@ -411,6 +411,10 @@ def create_app(svc: Service) -> FastAPI:
             return JSONResponse({"error": str(exc)}, status_code=400)
         return FileResponse(svc.resolve(session_id, name), filename=name)
 
+    @app.get("/api/sessions/{session_id}/timelines/{name}", response_model=None)
+    def api_get_timeline(session_id: str, name: str) -> JSONResponse:
+        return JSONResponse(svc.get_timeline(session_id, name).model_dump(mode="json"))
+
     @app.put("/api/sessions/{session_id}/timelines/{name}")
     async def api_save_timeline(session_id: str, name: str, body: TimelineSaveBody) -> JSONResponse:
         try:

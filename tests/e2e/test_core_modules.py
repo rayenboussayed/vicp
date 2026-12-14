@@ -90,6 +90,18 @@ def test_render_endpoint_renders_and_downloads(client: TestClient, service: Serv
     assert client.get(f"/api/sessions/{sid}/assets/out.mp4").status_code == 200
 
 
+def test_timeline_read_back(client: TestClient, service: Service) -> None:
+    sid = service.create_session("read").id
+    service.save_timeline(
+        sid,
+        "main",
+        Timeline(width=320, height=180, duration_f=10, sections=[{"name": "intro", "start_f": 0}]),
+    )
+    body = client.get(f"/api/sessions/{sid}/timelines/main").json()
+    assert body["duration_f"] == 10 and body["sections"][0]["name"] == "intro"
+    assert client.get(f"/api/sessions/{sid}/timelines/missing").status_code == 404
+
+
 def test_scene_endpoint_compiles_script(client: TestClient, service: Service) -> None:
     sid = service.create_session("scene").id
     r = client.post(

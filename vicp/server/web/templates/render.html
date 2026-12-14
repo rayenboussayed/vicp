@@ -14,6 +14,12 @@
       <label class="label">Output name</label>
       <input id="output" class="input input-bordered w-full" value="render.mp4" />
       <div class="flex gap-2">
+        <select id="section" class="select select-bordered select-sm w-full" onchange="useSection()">
+          <option value="">(whole timeline)</option>
+        </select>
+        <button class="btn btn-sm" onclick="loadSections()">Load sections</button>
+      </div>
+      <div class="flex gap-2">
         <input id="start" class="input input-bordered w-full" type="number" value="0" placeholder="start frame" />
         <input id="end" class="input input-bordered w-full" type="number" placeholder="end frame (optional)" />
         <label class="label cursor-pointer gap-2">
@@ -51,6 +57,30 @@ async function submitRender() {
   const submitted = await r.json();
   log(submitted);
   if (submitted.job) poll(submitted.job);
+}
+let sections = [];
+async function loadSections() {
+  const r = await fetch(`/api/sessions/${session()}/timelines/${document.getElementById('timeline').value.trim()}`);
+  if (!r.ok) { log(await r.json()); return; }
+  const timeline = await r.json();
+  sections = timeline.sections || [];
+  const select = document.getElementById('section');
+  select.innerHTML = '<option value="">(whole timeline)</option>';
+  for (const section of sections) {
+    const option = document.createElement('option');
+    option.value = String(section.start_f);
+    option.textContent = `${section.name} @ ${section.start_f}f`;
+    select.appendChild(option);
+  }
+  log(`${sections.length} sections`);
+}
+function useSection() {
+  const value = document.getElementById('section').value;
+  if (value === '') return;
+  const start = parseInt(value, 10);
+  const next = sections.find((section) => section.start_f > start);
+  document.getElementById('start').value = String(start);
+  document.getElementById('end').value = next ? String(next.start_f) : '';
 }
 async function poll(job) {
   const r = await fetch(`/api/jobs/${job}`);
