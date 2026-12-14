@@ -95,3 +95,19 @@ def test_interpolate_values() -> None:
     assert interpolate_values(animated, 2.0) == [10, 20]
     with pytest.raises(ValidationError, match="match values"):
         ChartSource(values=[1, 2], from_values=[0])
+
+
+def test_render_horizontal_bar_chart() -> None:
+    vertical = np.asarray(render_chart(ChartSource(values=[1, 2, 3]), 200, 100))
+    horizontal = np.asarray(
+        render_chart(ChartSource(values=[1, 2, 3], horizontal=True, labels=["a", "b", "c"], show_values=True), 200, 100)
+    )
+    assert horizontal[..., 3].any() and not np.array_equal(horizontal, vertical)
+
+    # Negative bars grow left of the zero baseline; a short label list is fine.
+    mixed = np.asarray(
+        render_chart(ChartSource(values=[-2, 4], horizontal=True, labels=["only"], show_values=True), 200, 100)
+    )
+    zero_x = 20 + 160 / 3  # left + (0 - vmin) / span * area_w
+    columns = np.nonzero(mixed[..., 3])[1]
+    assert columns.min() < zero_x <= columns.max()

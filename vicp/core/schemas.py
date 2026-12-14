@@ -377,6 +377,7 @@ class ChartSource(Strict):
     height: float = Field(0.6, gt=0, le=1, description="Chart area, fraction of frame height")
     size: float = Field(0.03, gt=0, le=0.2, description="Label font size, fraction of frame height")
     show_values: bool = False
+    horizontal: bool = Field(False, description="Bars grow sideways from the zero baseline")
     from_values: list[float] = Field(
         default_factory=list,
         max_length=64,

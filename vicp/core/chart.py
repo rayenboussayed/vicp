@@ -93,11 +93,35 @@ def render_chart(spec: ChartSource, width: int, height: int) -> Image.Image:
 
     img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-    draw.line((left, zero_y, left + area_w, zero_y), fill=(255, 255, 255, 90), width=1)
-
     label_size = max(4, round(spec.size * height))
     font_path = find_font("".join(spec.labels) or "0")
     font = load_font(font_path, label_size)
+    if spec.horizontal:
+        # Sideways bars: rows instead of columns, the zero baseline is vertical.
+        zero_x = left + (0.0 - vmin) / span * area_w
+        draw.line((zero_x, top, zero_x, top + area_h), fill=(255, 255, 255, 90), width=1)
+        slot = area_h / len(values)
+        bar_h = slot * 0.7
+        for index, value in enumerate(values):
+            y0 = top + index * slot + (slot - bar_h) / 2
+            bar_w = abs(value) / span * area_w
+            x0 = zero_x - bar_w if value < 0 else zero_x
+            draw.rectangle((x0, y0, x0 + bar_w, y0 + bar_h), fill=_bar_color(spec, index))
+            if index < len(spec.labels):
+                draw.text(
+                    (left - 2, y0 + bar_h / 2), spec.labels[index], font=font, fill=(255, 255, 255, 220), anchor="rm"
+                )
+            if spec.show_values:
+                end = x0 if value < 0 else x0 + bar_w
+                draw.text(
+                    (end + (4 if value >= 0 else -4), y0 + bar_h / 2),
+                    f"{value:g}",
+                    font=font,
+                    fill=(255, 255, 255, 220),
+                    anchor="lm" if value >= 0 else "rm",
+                )
+        return img
+    draw.line((left, zero_y, left + area_w, zero_y), fill=(255, 255, 255, 90), width=1)
     slot = area_w / len(values)
     bar_w = slot * 0.7
     for index, value in enumerate(values):
