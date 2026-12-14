@@ -13,13 +13,16 @@ from pathlib import Path
 from typing import Any
 
 
-def _ffmpeg() -> str | None:
-    return shutil.which("ffmpeg")
+def _ffmpeg(ffmpeg_bin: str | None = None) -> str | None:
+    """The configured binary when given, else ffmpeg from PATH."""
+    return ffmpeg_bin or shutil.which("ffmpeg")
 
 
-def apply_reframe(input_path: str | Path, output_path: str | Path, crop_filter: str) -> dict[str, Any]:
+def apply_reframe(
+    input_path: str | Path, output_path: str | Path, crop_filter: str, ffmpeg_bin: str | None = None
+) -> dict[str, Any]:
     """Apply a crop/scale filter (from ``ReframePlan.ffmpeg_crop``) to a video."""
-    ff = _ffmpeg()
+    ff = _ffmpeg(ffmpeg_bin)
     if ff is None:
         return {"ok": False, "error": "ffmpeg not found"}
     try:
@@ -36,10 +39,13 @@ def apply_reframe(input_path: str | Path, output_path: str | Path, crop_filter: 
 
 
 def apply_silence_cut(
-    input_path: str | Path, output_path: str | Path, kept_ranges: list[tuple[float, float]]
+    input_path: str | Path,
+    output_path: str | Path,
+    kept_ranges: list[tuple[float, float]],
+    ffmpeg_bin: str | None = None,
 ) -> dict[str, Any]:
     """Keep only the given (start, end) ranges, concatenating them into one video."""
-    ff = _ffmpeg()
+    ff = _ffmpeg(ffmpeg_bin)
     if ff is None:
         return {"ok": False, "error": "ffmpeg not found"}
     if not kept_ranges:
@@ -82,9 +88,10 @@ def apply_audio_mix(
     video_path: str | Path,
     tracks: list[tuple[str, float]],
     output_path: str | Path,
+    ffmpeg_bin: str | None = None,
 ) -> dict[str, Any]:
     """Replace a video's audio with a mix of the given (audio_path, gain_db) tracks."""
-    ff = _ffmpeg()
+    ff = _ffmpeg(ffmpeg_bin)
     if ff is None:
         return {"ok": False, "error": "ffmpeg not found"}
     if not tracks:

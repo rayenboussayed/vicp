@@ -158,6 +158,15 @@ def test_audio_mix_keeps_gains_and_shortest(
     assert any("volume=-3.0dB" in part for part in command)
 
 
+def test_finish_uses_the_given_ffmpeg_binary(media: dict[str, Path], tmp_path: Path) -> None:
+    from vicp.core.silence_cutter import detect_silence
+
+    plan = plan_reframe(160, 90, 90, 90)
+    result = apply_reframe(media["clip"], tmp_path / "out.mp4", plan.ffmpeg_crop(), "/nonexistent/ffmpeg")
+    assert result["ok"] is False and "error" in result
+    assert detect_silence(media["clip"], ffmpeg_bin="/nonexistent/ffmpeg") == []
+
+
 def test_finish_missing_inputs(media: dict[str, Path], tmp_path: Path) -> None:
     missing = tmp_path / "gone.mp4"
     out = tmp_path / "out.mp4"

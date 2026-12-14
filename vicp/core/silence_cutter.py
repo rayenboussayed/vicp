@@ -12,9 +12,10 @@ def detect_silence(
     *,
     noise_db: float = -35.0,
     min_silence_s: float = 0.5,
+    ffmpeg_bin: str | None = None,
 ) -> list[dict[str, float]]:
     """Return list of {start, end} silence intervals via ffmpeg silencedetect."""
-    ffmpeg = shutil.which("ffmpeg")
+    ffmpeg = ffmpeg_bin or shutil.which("ffmpeg")
     if ffmpeg is None:
         return []
     try:

@@ -1358,7 +1358,9 @@ class Service:
             else:
                 sw, sh = ffmpeg.display_size(stream)  # rotation-aware: phone videos are stored sideways
         plan = plan_reframe(sw, sh, dst_w, dst_h)
-        dest, result = self._finish_output(output, lambda path: apply_reframe(src, path, plan.ffmpeg_crop()))
+        dest, result = self._finish_output(
+            output, lambda path: apply_reframe(src, path, plan.ffmpeg_crop(), self.settings.ffmpeg)
+        )
         if dest is None:
             return result
         saved = self.save_output(session_id, dest.name, dest, {"source": "finish_reframe"})
@@ -1378,8 +1380,10 @@ class Service:
             return {"ok": False, "error": f"ffprobe failed: {exc}"}
         if duration <= 0:
             return {"ok": False, "error": "could not determine duration"}
-        ranges = cut_plan(detect_silence(src), duration)
-        dest, result = self._finish_output(output, lambda path: apply_silence_cut(src, path, ranges))
+        ranges = cut_plan(detect_silence(src, ffmpeg_bin=self.settings.ffmpeg), duration)
+        dest, result = self._finish_output(
+            output, lambda path: apply_silence_cut(src, path, ranges, self.settings.ffmpeg)
+        )
         if dest is None:
             return result
         saved = self.save_output(session_id, dest.name, dest, {"source": "finish_silence_cut"})
@@ -1398,7 +1402,9 @@ class Service:
             if not math.isfinite(gain):
                 raise ValueError(f"gain_db must be finite, got {gain!r}")
             resolved.append((str(self.resolve(session_id, str(t.get("asset", "")))), gain))
-        dest, result = self._finish_output(output, lambda path: apply_audio_mix(src, resolved, path))
+        dest, result = self._finish_output(
+            output, lambda path: apply_audio_mix(src, resolved, path, self.settings.ffmpeg)
+        )
         if dest is None:
             return result
         saved = self.save_output(session_id, dest.name, dest, {"source": "finish_audio_mix"})
