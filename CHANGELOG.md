@@ -9,6 +9,12 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Fixed
 
+- Finish tools write to a partial file and rename it on success, so a failed run
+  can no longer delete a previous good output or a concurrent run's file.
+- `finish_audio_mix` validates `gain_db` (finite numbers; `null` means 0 dB), and
+  the mix honours the requested gains (`normalize=0`) without outlasting the
+  picture (`-shortest`).
+
 - Scene builder: re-adding a removed track honours a new `transform`, shows the
   mobject immediately (a hold layer superseded by the next play), and `play` is
   atomic (a failed play commits nothing).

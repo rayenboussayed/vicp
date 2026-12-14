@@ -97,9 +97,15 @@ def apply_audio_mix(
     for i, (_, gain) in enumerate(tracks, start=1):
         filters.append(f"[{i}:a]volume={gain}dB[a{i}]")
         labels.append(f"[a{i}]")
-    filters.append(f"{''.join(labels)}amix=inputs={len(tracks)}:duration=longest:dropout_transition=2[aout]")
+    # normalize=0 keeps the requested gains (amix otherwise divides by the input count),
+    # and -shortest keeps the sound inside the picture.
+    filters.append(
+        f"{''.join(labels)}amix=inputs={len(tracks)}:duration=longest:dropout_transition=2:normalize=0[aout]"
+    )
     graph = ";".join(filters)
-    args.extend(["-filter_complex", graph, "-map", "0:v", "-map", "[aout]", "-c:v", "copy", str(output_path)])
+    args.extend(
+        ["-filter_complex", graph, "-map", "0:v", "-map", "[aout]", "-c:v", "copy", "-shortest", str(output_path)]
+    )
     try:
         out = subprocess.run(args, capture_output=True, text=True, timeout=1800, check=False)
         return {"ok": out.returncode == 0, "returncode": out.returncode, "stderr": (out.stderr or "")[-500:]}

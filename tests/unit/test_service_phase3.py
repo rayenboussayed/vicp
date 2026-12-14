@@ -382,6 +382,32 @@ def test_finish_validates_output_before_writing(sync_svc: Service, settings: Any
         sync_svc.finish_audio_mix(sid, "clip.mp4", [], "../escape.mp4")
 
 
+def test_finish_failure_keeps_a_previous_output(
+    sync_svc: Service, settings: Any, media: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vicp.core.media import finish as finish_mod
+
+    sid = _seed(sync_svc, media, "clip.mp4")
+    dest = settings.data_dir / "outputs" / "keep.mp4"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(b"previous")
+    monkeypatch.setattr(finish_mod, "apply_reframe", lambda *_a, **_k: {"ok": False, "error": "boom"})
+    result = sync_svc.finish_reframe(sid, "clip.mp4", 90, 160, "keep.mp4")
+    assert result == {"ok": False, "error": "boom"}
+    assert dest.read_bytes() == b"previous"  # a failed run never deletes a good output
+    assert not (dest.parent / ".keep.partial.mp4").exists()
+
+
+def test_finish_audio_mix_validates_gains(sync_svc: Service, media: dict[str, Path]) -> None:
+    sid = _seed(sync_svc, media, "clip.mp4", "tone.wav")
+    with pytest.raises(ValueError):
+        sync_svc.finish_audio_mix(sid, "clip.mp4", [{"asset": "tone.wav", "gain_db": "abc"}], "x.mp4")
+    with pytest.raises(ValueError, match="finite"):
+        sync_svc.finish_audio_mix(sid, "clip.mp4", [{"asset": "tone.wav", "gain_db": float("nan")}], "x.mp4")
+    # An explicit null means 0 dB rather than a TypeError.
+    assert sync_svc.finish_audio_mix(sid, "clip.mp4", [{"asset": "tone.wav", "gain_db": None}], "null-gain.mp4")["ok"]
+
+
 # -------------------------------------------------------------------------------------- finish_audio_mix
 def test_finish_audio_mix_succeeds_and_bad_tracks(sync_svc: Service, settings: Any, media: dict[str, Path]) -> None:
     sid = _seed(sync_svc, media, "clip.mp4", "tone.wav")

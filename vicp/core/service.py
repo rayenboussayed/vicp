@@ -1314,6 +1314,26 @@ class Service:
         return {"ok": False, "error": f"unknown op: {op}"}
 
     # --- post-render finishing: reframe / silence cut / audio mix ---
+    def _finish_output(
+        self, output: str, operation: Callable[[Path], dict[str, Any]]
+    ) -> tuple[Path | None, dict[str, Any]]:
+        """Run ``operation`` into a partial file, renaming it over the output on success.
+
+        Returns the final path (None on failure) and the operation result. A
+        failure only ever removes this call's partial file: a previous good
+        output with the same name, or a concurrent run's file, is untouched.
+        """
+        name = self.output_name(output, "mp4")  # validate before building the path
+        dest = self.settings.data_dir / "outputs" / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        partial = dest.with_name(f".{dest.stem}.partial{dest.suffix}")
+        result = operation(partial)
+        if not result.get("ok"):
+            partial.unlink(missing_ok=True)
+            return None, result
+        partial.replace(dest)
+        return dest, result
+
     def finish_reframe(self, session_id: str, asset: str, dst_w: int, dst_h: int, output: str) -> dict[str, Any]:
         from .media.finish import apply_reframe
         from .reframe import plan_reframe
@@ -1335,16 +1355,10 @@ class Service:
             else:
                 sw, sh = ffmpeg.display_size(stream)  # rotation-aware: phone videos are stored sideways
         plan = plan_reframe(sw, sh, dst_w, dst_h)
-        # Validate the name before building the path: an unvalidated name could
-        # escape outputs/ before output_name() raised.
-        name = self.output_name(output, "mp4")
-        dest = self.settings.data_dir / "outputs" / name
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        result = apply_reframe(src, dest, plan.ffmpeg_crop())
-        if not result.get("ok"):
-            dest.unlink(missing_ok=True)  # never leave a partial file behind
+        dest, result = self._finish_output(output, lambda path: apply_reframe(src, path, plan.ffmpeg_crop()))
+        if dest is None:
             return result
-        saved = self.save_output(session_id, name, dest, {"source": "finish_reframe"})
+        saved = self.save_output(session_id, dest.name, dest, {"source": "finish_reframe"})
         return {"ok": True, "asset": saved.name, "sha256": saved.sha256, "crop": plan.ffmpeg_crop(), **result}
 
     def finish_silence_cut(self, session_id: str, asset: str, output: str) -> dict[str, Any]:
@@ -1362,14 +1376,10 @@ class Service:
         if duration <= 0:
             return {"ok": False, "error": "could not determine duration"}
         ranges = cut_plan(detect_silence(src), duration)
-        name = self.output_name(output, "mp4")  # validate before building the path
-        dest = self.settings.data_dir / "outputs" / name
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        result = apply_silence_cut(src, dest, ranges)
-        if not result.get("ok"):
-            dest.unlink(missing_ok=True)
+        dest, result = self._finish_output(output, lambda path: apply_silence_cut(src, path, ranges))
+        if dest is None:
             return result
-        saved = self.save_output(session_id, name, dest, {"source": "finish_silence_cut"})
+        saved = self.save_output(session_id, dest.name, dest, {"source": "finish_silence_cut"})
         return {"ok": True, "asset": saved.name, "sha256": saved.sha256, "ranges": ranges, **result}
 
     def finish_audio_mix(
@@ -1380,15 +1390,15 @@ class Service:
         src = self.resolve(session_id, video)
         resolved: list[tuple[str, float]] = []
         for t in tracks:
-            resolved.append((str(self.resolve(session_id, str(t.get("asset", "")))), float(t.get("gain_db", 0.0))))
-        name = self.output_name(output, "mp4")  # validate before building the path
-        dest = self.settings.data_dir / "outputs" / name
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        result = apply_audio_mix(src, resolved, dest)
-        if not result.get("ok"):
-            dest.unlink(missing_ok=True)
+            gain = t.get("gain_db", 0.0)
+            gain = 0.0 if gain is None else float(gain)
+            if not math.isfinite(gain):
+                raise ValueError(f"gain_db must be finite, got {gain!r}")
+            resolved.append((str(self.resolve(session_id, str(t.get("asset", "")))), gain))
+        dest, result = self._finish_output(output, lambda path: apply_audio_mix(src, resolved, path))
+        if dest is None:
             return result
-        saved = self.save_output(session_id, name, dest, {"source": "finish_audio_mix"})
+        saved = self.save_output(session_id, dest.name, dest, {"source": "finish_audio_mix"})
         return {"ok": True, "asset": saved.name, "sha256": saved.sha256, **result}
 
     # --- ffmpeg-skill operations (typed file ops over session assets) ---

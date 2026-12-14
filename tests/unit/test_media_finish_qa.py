@@ -137,6 +137,27 @@ def test_finish_audio_mix_happy_path(media: dict[str, Path], tmp_path: Path) -> 
     assert any(s.get("codec_type") == "audio" for s in info["streams"])
 
 
+def test_audio_mix_keeps_gains_and_shortest(
+    media: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vicp.core.media import finish as finish_mod
+
+    captured: list[list[str]] = []
+    real_run = finish_mod.subprocess.run
+
+    def spy(args: list[str], **kwargs: object) -> object:
+        captured.append(list(args))
+        return real_run(args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(finish_mod.subprocess, "run", spy)
+    result = apply_audio_mix(media["clip"], [(str(media["tone"]), -3.0), (str(media["tone"]), 0.0)], tmp_path / "m.mp4")
+    assert result["ok"] is True
+    command = captured[-1]
+    assert any("normalize=0" in part for part in command)  # requested gains are honoured
+    assert "-shortest" in command  # the sound never outlasts the picture
+    assert any("volume=-3.0dB" in part for part in command)
+
+
 def test_finish_missing_inputs(media: dict[str, Path], tmp_path: Path) -> None:
     missing = tmp_path / "gone.mp4"
     out = tmp_path / "out.mp4"
