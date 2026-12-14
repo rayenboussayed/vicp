@@ -254,6 +254,8 @@ def test_highlight_matches_normalized_words() -> None:
     painted = np.asarray(text.render_text(base.model_copy(update={"highlight": {"hello": "#00ff00"}}), 640, 360, font))
     green = (painted[..., 1] > 200) & (painted[..., 0] < 60) & (painted[..., 2] < 60)
     assert green.any() and not ((plain[..., 1] > 200) & (plain[..., 0] < 60) & (plain[..., 2] < 60)).any()
+    white = (painted[..., 0] > 200) & (painted[..., 1] > 200) & (painted[..., 2] > 200)
+    assert white.any()  # only the matched word is repainted; the rest stays white
 
 
 def test_text_wrap_keeps_long_words() -> None:

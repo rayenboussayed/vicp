@@ -120,10 +120,26 @@ def test_marker_points_add_ink_and_skip_non_finite() -> None:
     assert int(skipped[..., 3].sum()) == int(plain[..., 3].sum())
 
 
-def test_ticks_skip_the_origin_label() -> None:
-    # A symmetric range puts a tick exactly on 0 on both axes: no label is drawn there.
-    img = np.asarray(render_plot(PlotSource(expression="x", x_range=(-2.0, 2.0), ticks=2), 200, 120))
-    assert int(img[..., 3].sum()) > 0
+def test_ticks_skip_the_origin_label(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A symmetric range puts a tick exactly on 0 on both axes: no label is drawn
+    # there, and on a complex plane the x ticks are still labelled as reals.
+    from vicp.core import plot as plot_mod
+
+    calls: list[tuple[float, bool]] = []
+    real = plot_mod.tick_label
+
+    def spy(value: float, imaginary: bool = False) -> str:
+        calls.append((value, imaginary))
+        return real(value, imaginary)
+
+    monkeypatch.setattr(plot_mod, "tick_label", spy)
+    render_plot(
+        PlotSource(expression="x", x_range=(-2.0, 2.0), y_range=(-2.0, 2.0), ticks=2, complex_axis=True), 200, 120
+    )
+    x_calls = [value for value, imaginary in calls if not imaginary]
+    y_calls = [value for value, imaginary in calls if imaginary]
+    assert x_calls and y_calls  # x is the real axis even on a complex plane
+    assert any(abs(value) < 1e-12 for value in x_calls)  # the origin reaches tick_label as exactly 0
 
 
 def test_tick_label_complex() -> None:

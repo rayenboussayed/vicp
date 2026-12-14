@@ -184,7 +184,7 @@ def test_finish_empty_inputs() -> None:
 
 
 def test_finish_without_ffmpeg(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(finish_mod, "_ffmpeg", lambda: None)
+    monkeypatch.setattr(finish_mod, "_ffmpeg", lambda *_args: None)
     assert apply_reframe("in.mp4", "out.mp4", "crop=1:1:0:0") == {"ok": False, "error": "ffmpeg not found"}
     assert apply_silence_cut("in.mp4", "out.mp4", [(0.0, 1.0)]) == {"ok": False, "error": "ffmpeg not found"}
     assert apply_audio_mix("in.mp4", [("a.wav", 0.0)], "out.mp4") == {"ok": False, "error": "ffmpeg not found"}

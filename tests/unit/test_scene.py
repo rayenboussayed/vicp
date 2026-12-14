@@ -214,6 +214,44 @@ def test_compile_scene_script() -> None:
     assert timeline.layers[0].end_f == 15  # persisted to the end
 
 
+def test_script_remove_and_readd() -> None:
+    from vicp.core.scene import SceneScript, compile_scene
+
+    script = SceneScript.model_validate(
+        {
+            "tracks": {"t": {"source": {"kind": "text", "text": "Hi"}}},
+            "steps": [
+                {"play": [{"track": "t", "animation": {"kind": "fade_in"}, "frames": 10}]},
+                {"remove": "t"},
+                {"wait": 5},
+                {"add": "t"},
+                {"play": [{"track": "t", "animation": {"kind": "fade_out"}, "frames": 10}]},
+            ],
+        }
+    )
+    timeline, _ = compile_scene(script)
+    # Off screen between the removal and the re-add, never bridged.
+    assert [(layer.start_f, layer.end_f) for layer in timeline.layers] == [(0, 10), (15, 25)]
+
+
+def test_script_steps_validate() -> None:
+    from pydantic import ValidationError
+
+    from vicp.core.scene import SceneScript, compile_scene
+
+    def script(steps: list[dict[str, object]]) -> dict[str, object]:
+        return {"tracks": {"t": {"source": {"kind": "text", "text": "Hi"}}}, "steps": steps}
+
+    with pytest.raises(ValidationError, match="exactly one"):
+        SceneScript.model_validate(script([{"remove": "t", "wait": 3}]))
+    with pytest.raises(ValidationError, match="unknown tracks"):
+        SceneScript.model_validate(script([{"remove": "nope"}]))
+    with pytest.raises(ValidationError):
+        SceneScript.model_validate(script([{"section": ""}]))
+    with pytest.raises(ValueError, match="already added"):
+        compile_scene(SceneScript.model_validate(script([{"add": "t"}])))
+
+
 def test_scene_script_validates() -> None:
     from pydantic import ValidationError
 

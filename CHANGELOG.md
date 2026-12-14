@@ -7,6 +7,11 @@ lives in the git log and the release wheels under `dist/`.
 
 ## [Unreleased]
 
+### Added
+
+- Scene scripts accept `remove`/`add` steps, exposing segment-aware track toggling
+  through `scene_apply` and the `/ui/scene` editor; step track ids are validated.
+
 ### Fixed
 
 - Editor documents: `list_documents` rejects an unknown session instead of

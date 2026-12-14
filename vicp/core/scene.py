@@ -210,18 +210,26 @@ class ScenePlay(Strict):
 
 
 class SceneStep(Strict):
-    """One entry of a scene script: a play, a wait or a section marker."""
+    """One entry of a scene script: a play, a wait, a section or a track toggle."""
 
     play: list[ScenePlay] | None = None
     wait: int | None = Field(None, gt=0)
-    section: str | None = None
+    section: str | None = Field(None, min_length=1, max_length=64)
+    remove: str | None = Field(None, min_length=1, max_length=64, description="Take this track off screen")
+    add: str | None = Field(None, min_length=1, max_length=64, description="Put a removed track back")
     run_time: int | None = Field(None, gt=0, description="Advance override for a play")
 
     @model_validator(mode="after")
     def _one_action(self) -> SceneStep:
-        actions = [self.play is not None, self.wait is not None, self.section is not None]
+        actions = [
+            self.play is not None,
+            self.wait is not None,
+            self.section is not None,
+            self.remove is not None,
+            self.add is not None,
+        ]
         if sum(actions) != 1:
-            raise ValueError("every step needs exactly one of play/wait/section")
+            raise ValueError("every step needs exactly one of play/wait/section/remove/add")
         if self.run_time is not None and self.play is None:
             raise ValueError("run_time only applies to play")
         return self
@@ -244,6 +252,14 @@ class SceneScript(Strict):
     tracks: dict[str, SceneTrack] = Field(min_length=1)
     steps: list[SceneStep] = Field(min_length=1)
 
+    @model_validator(mode="after")
+    def _known_tracks(self) -> SceneScript:
+        referenced = {step.remove for step in self.steps} | {step.add for step in self.steps}
+        unknown = sorted(name for name in referenced if name is not None and name not in self.tracks)
+        if unknown:
+            raise ValueError(f"steps reference unknown tracks: {unknown}")
+        return self
+
 
 def compile_scene(script: SceneScript) -> tuple[Timeline, list[tuple[str, int]]]:
     """Compile a scene script into a timeline plus its section markers."""
@@ -255,9 +271,14 @@ def compile_scene(script: SceneScript) -> tuple[Timeline, list[tuple[str, int]]]
             scene.play(*[(p.track, p.animation, p.frames) for p in step.play], run_time=step.run_time)
         elif step.wait is not None:
             scene.wait(step.wait)
-        else:
-            assert step.section is not None
+        elif step.section is not None:
             scene.next_section(step.section)
+        elif step.remove is not None:
+            scene.remove(step.remove)
+        else:
+            assert step.add is not None
+            track = script.tracks[step.add]
+            scene.add(step.add, track.source, transform=track.transform, z=track.z)
     return scene.build(), scene.sections
 
 
