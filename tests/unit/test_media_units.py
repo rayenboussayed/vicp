@@ -272,6 +272,31 @@ def test_highlight_matches_normalized_words() -> None:
     assert white.any()  # only the matched word is repainted; the rest stays white
 
 
+def test_run_spans_maps_across_wrapped_lines() -> None:
+    from vicp.core.media.text import run_spans
+
+    assert run_spans(["aaa", "bbb"], "aaa bbb") == [(0, 0, 3), (1, 0, 3)]
+    assert run_spans(["foo foo"], "foo") == [(0, 0, 3), (0, 4, 7)]
+    assert run_spans(["abc"], "zzz") == []
+
+
+def test_render_text_run_across_wrapped_lines() -> None:
+    font = text.find_font("aaa bbb")
+    base = TextSource(text="aaa bbb", size=0.15, max_width=0.12)  # forces a wrap
+    plain = np.asarray(text.render_text(base, 640, 360, font))
+    painted = np.asarray(
+        text.render_text(
+            TextSource(text="aaa bbb", size=0.15, max_width=0.12, runs=[{"text": "aaa bbb", "color": "#00ff00"}]),
+            640,
+            360,
+            font,
+        )
+    )
+    green = (painted[..., 1] > 200) & (painted[..., 0] < 60) & (painted[..., 2] < 60)
+    rows = np.nonzero(green)[0]
+    assert rows.size and rows.min() < plain.shape[0] / 2 < rows.max()  # both wrapped lines painted
+
+
 def test_text_wrap_keeps_long_words() -> None:
     font = text.load_font(text.find_font("x"), 20)
     assert text.wrap("supercalifragilistic tiny", font, 10, None) == ["supercalifragilistic", "tiny"]
