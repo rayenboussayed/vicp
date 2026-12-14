@@ -18,8 +18,12 @@ from .media.text import find_font, load_font
 from .schemas import GraphSource
 
 
-def _positions(spec: GraphSource, width: int, height: int) -> dict[str, tuple[float, float]]:
-    """Node centers inside the diagram area: a ring or a near-square grid."""
+def _positions(spec: GraphSource, width: int, height: int) -> tuple[dict[str, tuple[float, float]], float]:
+    """Node centers in the diagram area plus the closest distance between two centers.
+
+    The spacing lets the renderer shrink nodes on a dense layout instead of
+    letting them swallow every edge.
+    """
     area_w, area_h = spec.width * width, spec.height * height
     left, top = (width - area_w) / 2, (height - area_h) / 2
     radius = max(1.0, spec.node_size * height)
@@ -30,19 +34,23 @@ def _positions(spec: GraphSource, width: int, height: int) -> dict[str, tuple[fl
         rows = math.ceil(count / columns)
         step_x = area_w / columns
         step_y = area_h / rows
-        return {
+        positions = {
             name: (left + step_x * (index % columns + 0.5), top + step_y * (index // columns + 0.5))
             for index, name in enumerate(spec.nodes)
         }
+        return positions, (min(step_x, step_y) if count > 1 else math.inf)
     # Keep the ring inside the area: leave room for the node radius on each side.
     ring = max(radius + 1.0, min(area_w, area_h) / 2 - radius)
-    return {
+    positions = {
         name: (
             cx + ring * math.cos(2 * math.pi * index / count - math.pi / 2),
             cy + ring * math.sin(2 * math.pi * index / count - math.pi / 2),
         )
         for index, name in enumerate(spec.nodes)
     }
+    # Chord between neighbouring ring nodes.
+    spacing = 2 * ring * math.sin(math.pi / count) if count > 1 else math.inf
+    return positions, spacing
 
 
 def _arrowhead(
@@ -61,10 +69,13 @@ def _arrowhead(
 
 def render_graph(spec: GraphSource, width: int, height: int) -> Image.Image:
     """Render ``spec`` to an RGBA image of ``width`` x ``height``."""
-    positions = _positions(spec, width, height)
+    positions, spacing = _positions(spec, width, height)
     img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-    radius = max(1.0, spec.node_size * height)
+    # Dense layouts shrink the nodes (never below a pixel) so edges stay visible.
+    base_radius = max(1.0, spec.node_size * height)
+    radius = min(base_radius, spacing / 2.5) if math.isfinite(spacing) else base_radius
+    radius = max(1.0, radius)
     edge_color = rgba(spec.edge_color)
     node_color = rgba(spec.color)
     stroke = max(1, round(radius * 0.15))

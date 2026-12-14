@@ -37,6 +37,14 @@ def test_render_graph_single_node_grid() -> None:
     assert _ink(render_graph(GraphSource(nodes=["only"], layout="grid"), 200, 100)) > 0
 
 
+def test_dense_grid_keeps_edges_visible() -> None:
+    nodes = [f"n{index}" for index in range(64)]
+    with_edge = GraphSource(nodes=nodes, edges=[("n0", "n8")], layout="grid")
+    without = GraphSource(nodes=nodes, layout="grid")
+    # Nodes shrink to the cell spacing instead of swallowing the short edge.
+    assert _ink(render_graph(with_edge, 320, 180)) > _ink(render_graph(without, 320, 180))
+
+
 def test_graph_source_validates() -> None:
     with pytest.raises(ValidationError, match="unique"):
         GraphSource(nodes=["a", "a"])
