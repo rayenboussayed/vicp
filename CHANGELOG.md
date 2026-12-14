@@ -9,6 +9,9 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Fixed
 
+- Stroke-only shapes (ring, arc, grid, cross, polyline, elbow, polygram,
+  double arrow, line) honour `outline` in solid rendering, matching dashed mode.
+
 - Finish tools write to a partial file and rename it on success, so a failed run
   can no longer delete a previous good output or a concurrent run's file.
 - `finish_audio_mix` validates `gain_db` (finite numbers; `null` means 0 dB), and

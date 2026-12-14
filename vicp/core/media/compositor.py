@@ -713,6 +713,8 @@ class Compositor:
         img = Image.new("RGBA", (w * ss, h * ss))
         d = ImageDraw.Draw(img)
         fill, outline = rgba(spec.color), rgba(spec.outline) if spec.outline else None
+        # Stroke-only shapes use the outline colour when set, matching dashed mode.
+        stroke_color = outline or fill
         lw = round(spec.outline_width * min(w, h) * ss)
         box = (0, 0, w * ss - 1, h * ss - 1)
         cx, cy, r = w * ss / 2, h * ss / 2, min(w, h) * ss / 2
@@ -737,7 +739,7 @@ class Compositor:
             case "ellipse":
                 d.ellipse(box, fill=fill, outline=outline, width=lw)
             case "ring":
-                d.ellipse(box, outline=fill, width=max(lw, round(0.12 * min(w, h) * ss)))
+                d.ellipse(box, outline=stroke_color, width=max(lw, round(0.12 * min(w, h) * ss)))
             case "triangle":
                 d.polygon([(cx, 0), (w * ss - 1, h * ss - 1), (0, h * ss - 1)], fill=fill, outline=outline, width=lw)
             case "star":
@@ -772,7 +774,7 @@ class Compositor:
                     box,
                     start=spec.start_angle,
                     end=spec.start_angle + spec.sweep,
-                    fill=fill,
+                    fill=stroke_color,
                     width=max(1, lw or round(0.06 * min(w, h) * ss)),
                 )
             case "polygon":
@@ -792,13 +794,13 @@ class Compositor:
                 for index in range(cells + 1):
                     gx = index * (w * ss - 1) / cells
                     gy = index * (h * ss - 1) / cells
-                    d.line(((gx, 0), (gx, h * ss - 1)), fill=fill, width=stroke)
-                    d.line(((0, gy), (w * ss - 1, gy)), fill=fill, width=stroke)
+                    d.line(((gx, 0), (gx, h * ss - 1)), fill=stroke_color, width=stroke)
+                    d.line(((0, gy), (w * ss - 1, gy)), fill=stroke_color, width=stroke)
             case "cross":
                 # Manim Cross: a diagonal X filling the box.
                 stroke = max(1, lw or round(0.08 * min(w, h) * ss))
-                d.line(((0, 0), (w * ss - 1, h * ss - 1)), fill=fill, width=stroke)
-                d.line(((w * ss - 1, 0), (0, h * ss - 1)), fill=fill, width=stroke)
+                d.line(((0, 0), (w * ss - 1, h * ss - 1)), fill=stroke_color, width=stroke)
+                d.line(((w * ss - 1, 0), (0, h * ss - 1)), fill=stroke_color, width=stroke)
             case "brace":
                 # A curly brace (Manim Brace) drawn as a polyline.
                 d.line(
@@ -848,28 +850,31 @@ class Compositor:
                 pts = [(x * (w * ss - 1), y * (h * ss - 1)) for x, y in spec.vertices]
                 if spec.closed and len(pts) > 2:
                     pts = [*pts, pts[0]]
-                d.line(pts, fill=fill, width=max(1, lw or 1), joint="curve")
+                d.line(pts, fill=stroke_color, width=max(1, lw or 1), joint="curve")
             case "double_arrow":
                 # Manim DoubleArrow: a shaft with a filled head at both ends.
                 head = min(h * ss / 2, w * ss * 0.2)
                 shaft = max(1, round(h * ss * 0.12))
-                d.line(((head, cy), (w * ss - 1 - head, cy)), fill=fill, width=shaft)
-                d.polygon([(0, cy), (head, cy - head), (head, cy + head)], fill=fill)
-                d.polygon([(w * ss - 1, cy), (w * ss - 1 - head, cy - head), (w * ss - 1 - head, cy + head)], fill=fill)
+                d.line(((head, cy), (w * ss - 1 - head, cy)), fill=stroke_color, width=shaft)
+                d.polygon([(0, cy), (head, cy - head), (head, cy + head)], fill=stroke_color)
+                d.polygon(
+                    [(w * ss - 1, cy), (w * ss - 1 - head, cy - head), (w * ss - 1 - head, cy + head)],
+                    fill=stroke_color,
+                )
             case "elbow":
                 # Manim Elbow: a right-angle connector.
                 d.line(
                     ((0, 0), (0, h * ss - 1), (w * ss - 1, h * ss - 1)),
-                    fill=fill,
+                    fill=stroke_color,
                     width=max(1, lw or 1),
                     joint="curve",
                 )
             case "polygram":
                 # Manim RegularPolygram: connect every ``step``-th vertex.
                 for loop in shape_paths(spec, w * ss, h * ss):
-                    d.line(loop, fill=fill, width=max(1, lw or 1), joint="curve")
+                    d.line(loop, fill=stroke_color, width=max(1, lw or 1), joint="curve")
             case _:  # line
-                d.line(((0, cy), (w * ss - 1, cy)), fill=fill, width=max(1, lw or 1))
+                d.line(((0, cy), (w * ss - 1, cy)), fill=stroke_color, width=max(1, lw or 1))
         return img.resize((w, h), Image.Resampling.LANCZOS)
 
     def _svg_frame(self, layer: Layer, src: SvgSource) -> Image.Image:

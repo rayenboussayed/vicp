@@ -609,6 +609,26 @@ def test_animated_bar_chart_grows() -> None:
     assert int(first.sum()) < int(last.sum())  # change_bar_values interpolates to the target
 
 
+def test_stroke_shapes_honour_outline() -> None:
+    # Stroke-only shapes must use the outline colour when one is set, like dashed mode.
+    for shape in ("ring", "arc", "grid", "cross", "polyline", "elbow", "polygram", "double_arrow", "line"):
+        source: dict[str, object] = {
+            "kind": "shape",
+            "shape": shape,
+            "width": 0.4,
+            "height": 0.3,
+            "outline": "#ff0000",
+        }
+        if shape == "polyline":
+            source["vertices"] = [[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]]
+        layer = {"id": "o", "start_f": 0, "end_f": 10, "source": source}
+        frame = Compositor(tl([layer]), no_assets).frame(0)
+        # Thin strokes are downscaled from the supersampled image, so accept any
+        # clearly red-dominant pixel rather than full-intensity red.
+        red = (frame[..., 0] > 90) & (frame[..., 1] < 50) & (frame[..., 2] < 50)
+        assert red.any(), shape
+
+
 def test_polyline_renders() -> None:
     # Open, closed, and a two-point "closed" path (nothing to close) cover every branch.
     for vertices, closed in (
