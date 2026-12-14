@@ -102,6 +102,17 @@ def test_font_install_success_and_rejections(sync_svc: Service, settings: Any, t
     assert dest == settings.fonts_dir / "brand.ttf"
     assert dest.read_bytes() == src.read_bytes()
 
+    # sha256: refs carry no extension themselves: the resolved blob decides.
+    asset = sync_svc.store.get_asset(sid, "brand.ttf")
+    by_sha = sync_svc.font_install(sid, f"sha256:{asset.sha256}")
+    assert by_sha.is_file() and by_sha.suffix == ".ttf"
+    png = tmp_path / "logo.png"
+    Image.new("RGBA", (8, 8)).save(png)
+    sync_svc.import_asset(sid, "logo.png", path=str(png))
+    png_asset = sync_svc.store.get_asset(sid, "logo.png")
+    with pytest.raises(ValueError, match=r"needs one of"):
+        sync_svc.font_install(sid, f"sha256:{png_asset.sha256}")
+
 
 # -------------------------------------------------------------------------------------- captions branch
 def test_captions_export_ass_and_unknown_format(sync_svc: Service, media: dict[str, Path]) -> None:

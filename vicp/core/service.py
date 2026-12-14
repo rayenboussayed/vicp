@@ -16,6 +16,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
@@ -75,6 +76,8 @@ from .uploads import UploadStore
 from .voices import Voice, check_consent, check_duration, check_extension, sample_duration, voice_dest
 
 RUNTIME_KEY = "runtime"
+# font_install copies into a process-wide directory; serialize it with the rescan.
+_FONT_INSTALL_LOCK = threading.Lock()
 # Function kind -> default output extension. ``None`` means "no file output"
 # (frame/data kinds resolve their extension from the input at call time).
 OUTPUT_EXT: dict[str, str | None] = {"frame": None, "audio": "wav", "image": "png", "data": None}
@@ -387,18 +390,24 @@ class Service:
     def font_install(self, session_id: str, name: str) -> Path:
         """Install a session font asset into ``Settings.fonts_dir`` so future lookups prefer it."""
         ext = Path(name).suffix.lower().lstrip(".")
-        if ext not in {"ttf", "otf", "ttc"}:
+        if ext and ext not in {"ttf", "otf", "ttc"}:
             raise ValueError(f"font asset {name!r} needs one of .ttf/.otf/.ttc")
         src = self.resolve(session_id, name)
+        # sha256: refs carry no extension themselves, so check the resolved blob too.
+        if src.suffix.lower().lstrip(".") not in {"ttf", "otf", "ttc"}:
+            raise ValueError(f"font asset {name!r} needs one of .ttf/.otf/.ttc")
         try:
             with TTFont(src, fontNumber=0, lazy=True) as font:
                 font.getBestCmap()
         except Exception as exc:
             raise ValueError(f"font asset {name!r} is not a readable font: {exc}") from exc
         self.settings.fonts_dir.mkdir(parents=True, exist_ok=True)
-        dest = self.settings.fonts_dir / Path(name).name
-        shutil.copyfile(src, dest)
-        fonts.refresh_fonts()
+        # A blob ref has no friendly name, so keep the stored file's name.
+        dest = self.settings.fonts_dir / (src.name if name.startswith("sha256:") else Path(name).name)
+        # Serialize copy+rescan: a concurrent render must never see a half-written font.
+        with _FONT_INSTALL_LOCK:
+            shutil.copyfile(src, dest)
+            fonts.refresh_fonts()
         return dest
 
     def save_output(self, session_id: str, name: str, path: Path, meta: dict[str, JsonValue]) -> SessionAsset:
