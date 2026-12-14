@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from vicp.core.media.ffmpeg import display_size
 from vicp.core.qc import inspect_media
 
 
@@ -17,6 +18,8 @@ def probe(path: str | Path) -> dict[str, Any]:
     streams = info.get("streams", []) or []
     video = next((s for s in streams if s.get("codec_type") == "video"), None)
     audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    # Display size: phone footage is stored sideways with a rotation tag.
+    width, height = display_size(video) if video else (0, 0)
     return {
         "path": str(path),
         "ok": True,
@@ -24,8 +27,8 @@ def probe(path: str | Path) -> dict[str, Any]:
         "size_bytes": int(fmt.get("size", 0) or 0),
         "format": fmt.get("format_name"),
         "video": {
-            "width": int(video.get("width", 0)) if video else None,
-            "height": int(video.get("height", 0)) if video else None,
+            "width": width if video else None,
+            "height": height if video else None,
             "codec": video.get("codec_name") if video else None,
             "fps": video.get("r_frame_rate") if video else None,
         }

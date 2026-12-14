@@ -5,6 +5,8 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
+import pytest
+
 from vicp.core.audio_enhance import enhance
 from vicp.core.audio_mixer import MixPlan, Track
 from vicp.core.color_grade import apply_lut
@@ -57,6 +59,21 @@ def test_source_media_probe_missing() -> None:
     assert facts["ok"] is False
     notes = planning_implications(facts)
     assert notes
+
+
+def test_source_media_probe_uses_display_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    import vicp.core.source_media as source_media
+
+    sideways = {
+        "format": {},
+        "streams": [
+            {"codec_type": "video", "width": 1920, "height": 1080, "side_data_list": [{"rotation": 90}]}
+        ],
+    }
+    monkeypatch.setattr(source_media, "inspect_media", lambda _path: sideways)
+    facts = source_media.probe("/x/phone.mp4")
+    assert (facts["video"]["width"], facts["video"]["height"]) == (1080, 1920)
+    assert any("portrait" in note for note in source_media.planning_implications(facts))
 
 
 def test_enhance_available() -> None:
