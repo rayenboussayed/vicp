@@ -152,6 +152,7 @@ def _label_image(text: str, font: Any, fill: tuple[int, int, int, int]) -> Image
 def _draw_tangent(
     draw: ImageDraw.ImageDraw,
     spec: PlotSource,
+    x0: float,
     px: Callable[[float], float],
     py: Callable[[float], float],
     y_range: tuple[float, float],
@@ -162,14 +163,21 @@ def _draw_tangent(
     safe evaluator), and the infinite line is clipped by intersecting it with
     the rectangle's four edges, keeping the points that fall inside.
     """
-    assert spec.tangent_at is not None
-    x0 = spec.tangent_at
     x_lo, x_hi = spec.x_range
-    step = (x_hi - x_lo) / max(1, spec.samples)
+    # A step for a numeric derivative, independent of the curve sampling.
+    step = max(1e-6, math.sqrt(math.ulp(1.0)) * max(1.0, abs(x0)))
     y0 = evaluate(spec.expression, x0)
-    slope = (evaluate(spec.expression, x0 + step) - evaluate(spec.expression, x0 - step)) / (2 * step)
-    if not (math.isfinite(y0) and math.isfinite(slope)):
+    ahead, behind = evaluate(spec.expression, x0 + step), evaluate(spec.expression, x0 - step)
+    if math.isfinite(ahead) and math.isfinite(behind):
+        slope = (ahead - behind) / (2 * step)
+    elif math.isfinite(ahead) and math.isfinite(y0):
+        slope = (ahead - y0) / step  # domain boundary: one-sided
+    elif math.isfinite(behind) and math.isfinite(y0):
+        slope = (y0 - behind) / step
+    else:
         return  # no honest tangent at a domain error
+    if not (math.isfinite(y0) and math.isfinite(slope)):
+        return
     y_lo, y_hi = y_range
     candidates = [(x, y0 + slope * (x - x0)) for x in (x_lo, x_hi)]
     if abs(slope) > 1e-12:
@@ -313,7 +321,7 @@ def render_plot(spec: PlotSource, width: int, height: int) -> Image.Image:
         )
     if spec.tangent_at is not None:
         # On top of the curve so a horizontal tangent at a flat point stays visible.
-        _draw_tangent(content_draw, spec, px, py, (y_lo, y_hi))
+        _draw_tangent(content_draw, spec, spec.tangent_at, px, py, (y_lo, y_hi))
     plot_box = (round(left), round(top), round(left + area_w), round(top + area_h))
     img.alpha_composite(content.crop(plot_box), (plot_box[0], plot_box[1]))
     return img

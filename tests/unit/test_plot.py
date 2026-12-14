@@ -173,12 +173,43 @@ def test_curve_toggle_and_complex_axis() -> None:
     assert int(overridden[..., 3].sum()) > 0
 
 
+def test_plot_content_is_clipped_to_the_box() -> None:
+    spec = PlotSource(
+        expression="x",
+        width=0.5,
+        height=0.5,
+        x_range=(-1.0, 1.0),
+        y_range=(-1.0, 1.0),
+        marker_points=[(50.0, 50.0)],  # far outside the plot range
+    )
+    arr = np.asarray(render_plot(spec, 200, 120))
+    ys, xs = np.nonzero(arr[..., 3])
+    # The box is x 50..150, y 30..90: the far marker must be clipped away.
+    assert xs.size and xs.min() >= 50 and xs.max() <= 150
+    assert ys.min() >= 30 and ys.max() <= 90
+
+
 def test_unit_grid_adds_ink() -> None:
     plain = np.asarray(render_plot(PlotSource(expression="x", width=0.5, height=0.5, axes=False), 200, 120))
     grid = np.asarray(
         render_plot(PlotSource(expression="x", width=0.5, height=0.5, axes=False, unit_grid=True), 200, 120)
     )
     assert int(grid[..., 3].sum()) > int(plain[..., 3].sum())  # the integer-unit grid adds ink
+
+
+def test_tangent_at_a_domain_boundary() -> None:
+    # sqrt(x) at 0: only the forward difference is valid, and the tangent is drawn.
+    forward = np.asarray(render_plot(PlotSource(expression="sqrt(x)", x_range=(0.0, 4.0), tangent_at=0.0), 200, 120))
+    assert _has_color(forward, (255, 204, 0))
+    # sqrt(5-x) at 5: only the backward difference is valid.
+    backward = np.asarray(render_plot(PlotSource(expression="sqrt(5-x)", x_range=(0.0, 5.0), tangent_at=5.0), 200, 120))
+    assert _has_color(backward, (255, 204, 0))
+
+
+def test_tangent_at_a_pole_draws_nothing() -> None:
+    # y0 is undefined at the pole even though both difference points are finite.
+    pole = np.asarray(render_plot(PlotSource(expression="1/x", x_range=(-2.0, 2.0), tangent_at=0.0), 200, 120))
+    assert not _has_color(pole, (255, 204, 0))
 
 
 def test_tangent_range_validates() -> None:

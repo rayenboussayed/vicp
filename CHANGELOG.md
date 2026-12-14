@@ -7,6 +7,11 @@ lives in the git log and the release wheels under `dist/`.
 
 ## [Unreleased]
 
+### Fixed
+
+- Plot tangents use a step independent of the curve sampling and fall back to a
+  one-sided difference at a domain boundary.
+
 ### Added
 
 - `Scene.clear()`: take every track off screen at the cursor (Manim's

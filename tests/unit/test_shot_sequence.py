@@ -115,9 +115,11 @@ def test_compose_sequence_rejects_empty_list() -> None:
         compose_sequence([], total_frames=120)
 
 
-def test_compose_sequence_rescales_relative_times() -> None:
-    # Compressed shots must keep animations inside their rescaled layer windows.
-    timeline = compose_sequence(["crash-zoom-punch", "grain-dissolve"], total_frames=24)
+@pytest.mark.parametrize("total", [24, 53, 97, 480])
+def test_compose_sequence_rescales_relative_times(total: int) -> None:
+    # Compressed shots must keep animations inside their rescaled layer windows;
+    # rounding used to push them one frame past on many totals (e.g. 53).
+    timeline = compose_sequence(["crash-zoom-punch", "grain-dissolve"], total_frames=total)
     for layer in timeline.layers:
         span = layer.end_f - layer.start_f
         if layer.animation is not None and layer.animation.end_f is not None:
