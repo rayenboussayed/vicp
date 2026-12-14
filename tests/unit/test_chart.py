@@ -111,3 +111,7 @@ def test_render_horizontal_bar_chart() -> None:
     zero_x = 20 + 160 / 3  # left + (0 - vmin) / span * area_w
     columns = np.nonzero(mixed[..., 3])[1]
     assert columns.min() < zero_x <= columns.max()
+
+    # Values can be hidden, and an unlabelled bar still renders.
+    plain = np.asarray(render_chart(ChartSource(values=[1], horizontal=True), 100, 60))
+    assert plain[..., 3].any()

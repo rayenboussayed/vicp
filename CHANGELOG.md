@@ -9,6 +9,9 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- `ChartSource.horizontal`: sideways bars from a vertical zero baseline
+  (Manim `BarChart` orientation), with labels and value tags.
+
 - Memory test tier (`tests/memory`, marker `memory`): tracemalloc budgets for a long
   composited render and an LRU-bound check of the process-local cache.
 
