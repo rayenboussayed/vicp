@@ -167,7 +167,23 @@ def test_export_fcp7_xml(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(not OTIO_MISSING, reason="OpenTimelineIO is installed")
-def test_missing_otio_extra(tmp_path: Path) -> None:
+def test_exports_carry_section_markers(tmp_path: Path) -> None:
+    from vicp.core.schemas import Section
+
+    tl = _timeline().model_copy(
+        update={"sections": [Section(name="intro", start_f=0), Section(name="outro", start_f=20)]}
+    )
+    otio_path = export_otio_json(tl, tmp_path / "m.otio")
+    assert "intro" in otio_path.read_text() and "outro" in otio_path.read_text()
+    xml_path = export_fcp7_xml(tl, tmp_path / "m.xml")
+    assert "intro" in xml_path.read_text() and "outro" in xml_path.read_text()
+
+
+def test_missing_otio_extra(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
+    # Force the import to fail whether or not the nle extra is installed.
+    monkeypatch.setitem(sys.modules, "opentimelineio", None)
     with pytest.raises(RuntimeError, match=r"vicp\[nle\]"):
         timeline_to_otio(_timeline(), tmp_path)
     with pytest.raises(RuntimeError, match=r"vicp\[nle\]"):

@@ -7,7 +7,15 @@ lives in the git log and the release wheels under `dist/`.
 
 ## [Unreleased]
 
+### Added
+
+- NLE export writes scene sections as markers on the top stack and keeps them in
+  the timeline metadata.
+
 ### Fixed
+
+- Source-media probing reports the rotation-aware display size, so portrait
+  phone footage is planned as portrait.
 
 - `apply_silence_cut` cuts video-only for silent inputs (configured ffprobe),
   drops zero-length ranges and surfaces probe failures.

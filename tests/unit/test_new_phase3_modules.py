@@ -66,9 +66,7 @@ def test_source_media_probe_uses_display_size(monkeypatch: pytest.MonkeyPatch) -
 
     sideways = {
         "format": {},
-        "streams": [
-            {"codec_type": "video", "width": 1920, "height": 1080, "side_data_list": [{"rotation": 90}]}
-        ],
+        "streams": [{"codec_type": "video", "width": 1920, "height": 1080, "side_data_list": [{"rotation": 90}]}],
     }
     monkeypatch.setattr(source_media, "inspect_media", lambda _path: sideways)
     facts = source_media.probe("/x/phone.mp4")

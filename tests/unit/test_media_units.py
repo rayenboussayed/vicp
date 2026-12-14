@@ -276,6 +276,8 @@ def test_run_spans_maps_across_wrapped_lines() -> None:
     from vicp.core.media.text import run_spans
 
     assert run_spans(["aaa", "bbb"], "aaa bbb") == [(0, 0, 3), (1, 0, 3)]
+    # Lines the run does not touch contribute nothing.
+    assert run_spans(["aaa", "bbb", "ccc"], "bbb") == [(1, 0, 3)]
     assert run_spans(["foo foo"], "foo") == [(0, 0, 3), (0, 4, 7)]
     assert run_spans(["abc"], "zzz") == []
 
