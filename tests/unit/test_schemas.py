@@ -39,6 +39,10 @@ def test_timeline_sections_validate() -> None:
     with pytest.raises(ValueError, match="inside the timeline"):
         Timeline(duration_f=30, sections=[{"name": "late", "start_f": 31}])
     assert Section(name="x", start_f=0).name == "x"
+    with pytest.raises(ValidationError):
+        Section(name="", start_f=0)  # a marker needs a name
+    with pytest.raises(ValidationError):
+        Section(name="x", start_f=-1)
 
 
 def test_keyframes_are_sorted_and_duration() -> None:

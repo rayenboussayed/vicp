@@ -142,3 +142,5 @@ def test_decisions_endpoints(client: TestClient, service: Service) -> None:
     client.post(f"/api/decisions/{sid}", json={"stage": "render", "choice": "x264"})
     assert len(client.get(f"/api/decisions/{sid}").json()) == 2
     assert [d["stage"] for d in client.get(f"/api/decisions/{sid}?stage=script").json()] == ["script"]
+    # Confidence is a probability: the request model rejects out-of-range values.
+    assert client.post(f"/api/decisions/{sid}", json={"stage": "x", "choice": "y", "confidence": 2}).status_code == 422

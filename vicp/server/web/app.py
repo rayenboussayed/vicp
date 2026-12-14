@@ -502,9 +502,7 @@ def create_app(svc: Service) -> FastAPI:
     @app.post("/api/decisions/{session_id}")
     def api_decision_record(session_id: str, body: DecisionBody) -> JSONResponse:
         return JSONResponse(
-            svc.decision_record(
-                session_id, body.stage, body.choice, body.confidence, body.alternatives, body.reasoning
-            )
+            svc.decision_record(session_id, body.stage, body.choice, body.confidence, body.alternatives, body.reasoning)
         )
 
     @app.post("/api/scene")
