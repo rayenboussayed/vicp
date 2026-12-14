@@ -9,6 +9,9 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Memory test tier (`tests/memory`, marker `memory`): tracemalloc budgets for a long
+  composited render and an LRU-bound check of the process-local cache.
+
 - Decision log over MCP: `decision_record` and `decision_list` persist a session's
   creative/technical choices (stage, alternatives, confidence, reasoning) in
   `data/decisions/<session>.json`.

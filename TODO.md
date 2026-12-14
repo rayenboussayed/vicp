@@ -31,6 +31,8 @@ Active work plan. Shipped history lives in `CHANGELOG.md`, `LESSON.md` and the g
 
 ## Notes
 
+- The memory tier now exists (`tests/memory`, `-m memory`), alongside `tests/perf`.
+
 - Python 3.13; `.venv` with the dev/stt/nle/blender/graphics/analysis/lottie extras.
 - `LD_LIBRARY_PATH=~/.cache/vicp-glibs/usr/lib/x86_64-linux-gnu` for skia/bpy imports. The prefix is
   rebuildable from Debian packages; `/tmp` is not stable in this shared container (see `LESSON.md`).
