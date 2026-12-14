@@ -124,6 +124,21 @@ def test_timeline_to_otio_tracks_and_gaps(tmp_path: Path) -> None:
     assert audio_clip.metadata["vicp"]["gain_db"] == -3.0
 
 
+def test_timeline_to_otio_sections_become_markers(tmp_path: Path) -> None:
+    from vicp.core.schemas import Section
+
+    tl = _timeline().model_copy(
+        update={"sections": [Section(name="intro", start_f=0), Section(name="outro", start_f=20)]}
+    )
+    comp = timeline_to_otio(tl, tmp_path)
+    markers = list(comp.tracks.markers)
+    assert [marker.name for marker in markers] == ["intro", "outro"]
+    assert markers[1].marked_range.start_time.to_frames() == 20
+    assert markers[0].marked_range.duration.to_frames() == 20  # runs until the next section
+    assert markers[1].marked_range.duration.to_frames() == tl.duration_f - 20
+    assert comp.metadata["vicp"]["sections"][0]["name"] == "intro"
+
+
 def test_export_otio_json(tmp_path: Path) -> None:
     _require_otio()
 

@@ -203,6 +203,17 @@ def timeline_to_otio(tl: Timeline, media_dir: str | Path = ".") -> opentimelinei
     # Assign the stack after construction: passing it to Timeline(tracks=...) would
     # try to re-parent tracks that already belong to the stack.
     timeline.tracks = otio.schema.Stack(name="vicp", children=tracks)
+    # Scene sections become markers on the top stack (OTIO has no timeline-level
+    # markers), so the editor shows the same parts.
+    for index, section in enumerate(tl.sections):
+        following = tl.sections[index + 1].start_f if index + 1 < len(tl.sections) else tl.duration_f
+        timeline.tracks.markers.append(
+            otio.schema.Marker(
+                name=section.name,
+                marked_range=_range(otio, section.start_f, max(1, following - section.start_f), tl.fps),
+                color="RED",
+            )
+        )
     timeline.metadata["vicp"] = {
         "fps": tl.fps,
         "width": tl.width,
@@ -210,6 +221,7 @@ def timeline_to_otio(tl: Timeline, media_dir: str | Path = ".") -> opentimelinei
         "duration_f": tl.duration_f,
         "background": tl.background,
         "transitions": [transition.model_dump(mode="json") for transition in tl.transitions],
+        "sections": [section.model_dump(mode="json") for section in tl.sections],
     }
     return cast("opentimelineio.core.Composition", timeline)
 
