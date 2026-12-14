@@ -50,6 +50,30 @@ def test_dense_grid_keeps_edges_visible() -> None:
     assert _ink(render_graph(with_edge, 320, 180)) > _ink(render_graph(without, 320, 180))
 
 
+def test_fit_label_truncates_to_the_node() -> None:
+    from vicp.core.graph import fit_label
+    from vicp.core.media.text import find_font, load_font
+
+    font = load_font(find_font("node"), 20)
+    assert fit_label("ab", font, 200) == "ab"  # fits: unchanged
+    long = fit_label("a-very-long-node-name", font, 40)
+    assert long.endswith("\u2026") and font.getlength(long) <= 40
+    assert fit_label("abc", font, 1) == ""  # not even the ellipsis fits
+    # A long label in a tiny node renders (the node does) instead of overflowing.
+    tiny = GraphSource(nodes=["a-very-long-node-name"], node_size=0.01)
+    assert _ink(render_graph(tiny, 100, 60)) > 0
+
+
+def test_ring_layout_is_symmetric() -> None:
+    from vicp.core.graph import _positions
+
+    positions, spacing = _positions(GraphSource(nodes=["a", "b"], width=1.0, height=1.0), 200, 100)
+    (ax, ay), (bx, by) = positions["a"], positions["b"]
+    assert ax == pytest.approx(100.0) and bx == pytest.approx(100.0)
+    assert ay + by == pytest.approx(100.0)  # symmetric about the centre
+    assert spacing == pytest.approx(by - ay)  # chord between neighbours
+
+
 def test_graph_source_validates() -> None:
     with pytest.raises(ValidationError, match="unique"):
         GraphSource(nodes=["a", "a"])

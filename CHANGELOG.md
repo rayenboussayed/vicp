@@ -9,6 +9,9 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Graph node labels are fitted: long names truncate with an ellipsis (or vanish on
+  a tiny node) instead of overflowing it.
+
 - `ChartSource.horizontal`: sideways bars from a vertical zero baseline
   (Manim `BarChart` orientation), with labels and value tags.
 

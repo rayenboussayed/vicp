@@ -14,7 +14,7 @@ import math
 from PIL import Image, ImageDraw
 
 from .media.colors import rgba
-from .media.text import find_font, load_font
+from .media.text import FontType, find_font, load_font
 from .schemas import GraphSource
 
 
@@ -51,6 +51,19 @@ def _positions(spec: GraphSource, width: int, height: int) -> tuple[dict[str, tu
     # Chord between neighbouring ring nodes.
     spacing = 2 * ring * math.sin(math.pi / count) if count > 1 else math.inf
     return positions, spacing
+
+
+def fit_label(label: str, font: FontType, max_width: float) -> str:
+    """Shortest prefix of ``label`` that fits ``max_width`` with an ellipsis.
+
+    Empty when not even the ellipsis fits, so a tiny node never draws a label
+    wider than itself.
+    """
+    if font.getlength(label) <= max_width:
+        return label
+    while label and font.getlength(f"{label}\u2026") > max_width:
+        label = label[:-1]
+    return f"{label}\u2026" if label else ""
 
 
 def _arrowhead(
@@ -111,5 +124,7 @@ def render_graph(spec: GraphSource, width: int, height: int) -> Image.Image:
     font = load_font(find_font("".join(spec.nodes)), max(4, round(spec.label_size * height)))
     for name, (x, y) in positions.items():
         draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=node_color)
-        draw.text((x, y), name, font=font, fill=(20, 20, 28, 255), anchor="mm")
+        label = fit_label(name, font, 2 * radius - 2)
+        if label:
+            draw.text((x, y), label, font=font, fill=(20, 20, 28, 255), anchor="mm")
     return img
