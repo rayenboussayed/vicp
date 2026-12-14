@@ -57,3 +57,16 @@ Durable, transferable lessons from working on vicp.
   `fonts-noto-core`) to `PACKAGES` for a permanent fix.
 - **Related / supersedes:** supersedes the earlier `/tmp` entry for the
   library location.
+
+## 2026-12-14 - Keep working in a worktree while the suite runs
+
+- **When / trigger:** every full gate takes many minutes, and the loop asks for
+  continuous progress meanwhile.
+- **Why it matters:** editing `vicp/` while pytest imports modules lazily makes the
+  run measure a moving target (half old code, half new), so its result proves nothing.
+- **What to solve:** keep making verified progress without poisoning the run.
+- **Solution:** `git worktree add ~/.cache/vicp-worktrees/<name> -b <name>`, implement
+  and test the chunk there, then merge once the gate reports. Test-file edits in the
+  main tree are safe because pytest collects test modules once at start.
+- **Prevention:** never edit measured source while a suite is running; use a worktree
+  or wait for the summary.
