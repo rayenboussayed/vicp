@@ -130,3 +130,15 @@ def test_scene_and_render_error_mapping(client: TestClient, service: Service) ->
     assert client.post("/api/render", json={"session_id": sid, "timeline": "nope"}).status_code == 404
     assert client.post("/api/render", json={"session_id": sid, "timeline": "main", "start_f": -5}).status_code == 422
     assert client.get("/api/jobs/does-not-exist").status_code == 404
+
+
+def test_decisions_endpoints(client: TestClient, service: Service) -> None:
+    sid = service.create_session("decisions").id
+    assert client.get(f"/api/decisions/{sid}").json() == []
+    recorded = client.post(
+        f"/api/decisions/{sid}", json={"stage": "script", "choice": "hook", "reasoning": "shorter"}
+    ).json()
+    assert recorded["stage"] == "script" and recorded["reasoning"] == "shorter"
+    client.post(f"/api/decisions/{sid}", json={"stage": "render", "choice": "x264"})
+    assert len(client.get(f"/api/decisions/{sid}").json()) == 2
+    assert [d["stage"] for d in client.get(f"/api/decisions/{sid}?stage=script").json()] == ["script"]

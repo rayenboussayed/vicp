@@ -44,6 +44,14 @@ class TimelineSaveBody(BaseModel):
     timeline: dict[str, Any]
 
 
+class DecisionBody(BaseModel):
+    stage: str
+    choice: str
+    confidence: float = Field(1.0, ge=0, le=1)
+    alternatives: list[str] = Field(default_factory=list)
+    reasoning: str = ""
+
+
 class SceneBody(BaseModel):
     session_id: str
     name: str
@@ -482,6 +490,22 @@ def create_app(svc: Service) -> FastAPI:
     @app.get("/ui/scene", response_class=HTMLResponse)
     async def scene_page(request: Request) -> HTMLResponse:
         return page(request, "scene.html")
+
+    @app.get("/ui/decisions", response_class=HTMLResponse)
+    async def decisions_page(request: Request) -> HTMLResponse:
+        return page(request, "decisions.html")
+
+    @app.get("/api/decisions/{session_id}")
+    def api_decisions(session_id: str, stage: str | None = None) -> JSONResponse:
+        return JSONResponse(svc.decision_list(session_id, stage))
+
+    @app.post("/api/decisions/{session_id}")
+    def api_decision_record(session_id: str, body: DecisionBody) -> JSONResponse:
+        return JSONResponse(
+            svc.decision_record(
+                session_id, body.stage, body.choice, body.confidence, body.alternatives, body.reasoning
+            )
+        )
 
     @app.post("/api/scene")
     def apply_scene(body: SceneBody) -> JSONResponse:
