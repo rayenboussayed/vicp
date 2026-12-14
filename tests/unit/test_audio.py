@@ -185,9 +185,12 @@ def test_align_audio_windows_and_fit_drift() -> None:
     other = np.interp(np.arange(len(reference)) * (1 + drift), np.arange(len(reference)), reference).astype(np.float32)
     windows = audio.align_audio_windows(reference, other, window_s=1.0)
     assert len(windows) >= 4
+    # Each offset is reported at its window midpoint.
+    assert [window["at_s"] for window in windows] == pytest.approx([0.5 + index for index in range(len(windows))])
     fitted = audio.fit_drift(windows)
     # ``other`` runs ahead, so its offset is negative and grows with time.
     assert fitted["slope"] == pytest.approx(-drift, rel=0.2)
+    assert fitted["intercept_s"] == pytest.approx(0.0, abs=0.01)
     assert fitted["residual_s"] < 0.01
     with pytest.raises(ValueError, match="shorter than one window"):
         audio.align_audio_windows(reference[:100], other[:100], window_s=1.0)

@@ -7,6 +7,14 @@ lives in the git log and the release wheels under `dist/`.
 
 ## [Unreleased]
 
+### Fixed
+
+- `apply_silence_cut` cuts video-only for silent inputs (configured ffprobe),
+  drops zero-length ranges and surfaces probe failures.
+- `display_size` swaps axes only for quarter turns, ignores unreadable rotation
+  values and prefers the display matrix over the legacy rotate tag.
+- Text runs paint every occurrence in a line, not just the first.
+
 ### Added
 
 - Scene scripts accept `remove`/`add` steps, exposing segment-aware track toggling

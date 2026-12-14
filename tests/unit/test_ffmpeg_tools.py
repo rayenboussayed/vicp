@@ -65,6 +65,12 @@ def test_display_size_applies_rotation() -> None:
 
     assert display_size({"width": 160, "height": 90}) == (160, 90)
     assert display_size({"width": 160, "height": 90, "side_data_list": [{"rotation": -90}]}) == (90, 160)
+    # Only quarter turns swap; a 45-degree rotation or an unreadable value does not.
+    assert display_size({"width": 160, "height": 90, "side_data_list": [{"rotation": 45}]}) == (160, 90)
+    assert display_size({"width": 160, "height": 90, "tags": {"rotate": "90deg"}}) == (160, 90)
+    # The display matrix wins over the legacy tag.
+    both = {"width": 160, "height": 90, "side_data_list": [{"rotation": 90}], "tags": {"rotate": "180"}}
+    assert display_size(both) == (90, 160)
     assert display_size({"width": 160, "height": 90, "tags": {"rotate": "270"}}) == (90, 160)  # legacy tag
     assert display_size({"width": 160, "height": 90, "side_data_list": [{"rotation": 180}]}) == (160, 90)
     # Malformed side data, a tag dict without rotate, and a missing size are tolerated.

@@ -18,18 +18,16 @@ Active work plan. Shipped history lives in `CHANGELOG.md`, `LESSON.md` and the g
 
 ## Queued review findings (from the eight-agent adversarial round)
 
-- [ ] `font_install`: reject `sha256:` refs consistently (extension check runs on the ref string),
-  guard concurrent installs, and document that it writes to a process-wide fonts dir.
-- [ ] Document tools: validate `name`/session on get and list, report a real `deleted` flag, cap the
-  stored body size.
-- [ ] Finish tools: pass the configured ffmpeg binary into `media/finish.py` (it uses
-  `shutil.which("ffmpeg")`), and handle silent video inputs in `apply_silence_cut`.
-- [ ] Graph source: keep edges visible when node spacing is at most twice the radius, and decide
-  self-loop behaviour explicitly.
-- [ ] Shape outlines: make the solid renderer honour `outline` for stroke shapes and share one
-  half-pixel box between solid and dashed geometry.
-- [ ] `TextSource.runs`: document that a run spanning a wrapped line is not painted (only the first
-  occurrence per line).
+- [x] `font_install`: sha256 refs resolve through the blob, installs are locked.
+- [x] Document tools: real session check on list, real `deleted` flag, size cap.
+- [x] Finish tools: configured ffmpeg binary; silent inputs and zero-length ranges in
+  `apply_silence_cut`.
+- [x] Graph source: nodes shrink to keep edges visible, self-loops are drawn.
+- [x] Shape outlines: stroke shapes honour `outline` in solid mode; dashed strokes keep their weight.
+- [x] `display_size`: quarter turns only, unreadable rotations ignored, display matrix wins.
+- [x] Text runs: every occurrence of a run is painted.
+- [ ] `TextSource.runs`: a run spanning a wrapped line is still not painted - document the
+  limitation in the schema description (needs a source edit, kept for the next batch).
 
 ## Notes
 

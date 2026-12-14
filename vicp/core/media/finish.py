@@ -12,6 +12,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from .ffmpeg import has_audio as _has_audio_stream
+
 
 def _ffmpeg(ffmpeg_bin: str | None = None) -> str | None:
     """The configured binary when given, else ffmpeg from PATH."""
@@ -43,42 +45,42 @@ def apply_silence_cut(
     output_path: str | Path,
     kept_ranges: list[tuple[float, float]],
     ffmpeg_bin: str | None = None,
+    ffprobe_bin: str | None = None,
 ) -> dict[str, Any]:
-    """Keep only the given (start, end) ranges, concatenating them into one video."""
+    """Keep only the given (start, end) ranges, concatenating them into one video.
+
+    A silent input is cut video-only; without ``ffprobe_bin`` the input is
+    assumed to have sound (the old behaviour).
+    """
     ff = _ffmpeg(ffmpeg_bin)
     if ff is None:
         return {"ok": False, "error": "ffmpeg not found"}
-    if not kept_ranges:
+    ranges = [(a, b) for a, b in kept_ranges if b > a]  # zero-length ranges break concat
+    if not ranges:
         return {"ok": False, "error": "no kept ranges"}
+    try:
+        with_sound = _has_audio_stream(ffprobe_bin, Path(input_path)) if ffprobe_bin else True
+    except (OSError, RuntimeError, ValueError) as exc:
+        return {"ok": False, "error": f"ffprobe failed: {exc}"}
     # Build a filter_complex with trim+concat for each kept range.
     parts: list[str] = []
-    labels: list[str] = []
-    for i, (a, b) in enumerate(kept_ranges):
+    video_labels: list[str] = []
+    audio_labels: list[str] = []
+    for i, (a, b) in enumerate(ranges):
         parts.append(f"[0:v]trim=start={a}:end={b},setpts=PTS-STARTPTS[v{i}]")
-        parts.append(f"[0:a]atrim=start={a}:end={b},asetpts=PTS-STARTPTS[a{i}]")
-        labels.append(f"[v{i}][a{i}]")
-    parts.append(f"{''.join(labels)}concat=n={len(kept_ranges)}:v=1:a=1[v][a]")
-    graph = ";".join(parts)
+        video_labels.append(f"[v{i}]")
+        if with_sound:
+            parts.append(f"[0:a]atrim=start={a}:end={b},asetpts=PTS-STARTPTS[a{i}]")
+            audio_labels.append(f"[a{i}]")
+    parts.append(f"{''.join(video_labels)}concat=n={len(ranges)}:v=1:a=0[v]")
+    if with_sound:
+        parts.append(f"{''.join(audio_labels)}concat=n={len(ranges)}:v=0:a=1[a]")
+    args = [ff, "-y", "-i", str(input_path), "-filter_complex", ";".join(parts), "-map", "[v]"]
+    if with_sound:
+        args += ["-map", "[a]"]
+    args.append(str(output_path))
     try:
-        out = subprocess.run(
-            [
-                ff,
-                "-y",
-                "-i",
-                str(input_path),
-                "-filter_complex",
-                graph,
-                "-map",
-                "[v]",
-                "-map",
-                "[a]",
-                str(output_path),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=1800,
-            check=False,
-        )
+        out = subprocess.run(args, capture_output=True, text=True, timeout=1800, check=False)
         return {"ok": out.returncode == 0, "returncode": out.returncode, "stderr": (out.stderr or "")[-500:]}
     except (OSError, subprocess.TimeoutExpired) as exc:
         return {"ok": False, "error": str(exc)}

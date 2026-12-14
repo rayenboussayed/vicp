@@ -127,6 +127,21 @@ def test_finish_silence_cut_happy_path(media: dict[str, Path], tmp_path: Path) -
     assert float(info["format"]["duration"]) == pytest.approx(1.0, abs=0.15)
 
 
+def test_silence_cut_silent_input_zero_ranges_and_bad_probe(media: dict[str, Path], tmp_path: Path) -> None:
+    out = tmp_path / "silent-cut.mp4"
+    result = apply_silence_cut(media["silent"], out, [(0.0, 0.5), (0.5, 1.0)], ffprobe_bin=FP)
+    assert result["ok"] is True and out.exists()
+    assert not any(stream.get("codec_type") == "audio" for stream in media_ffmpeg.probe(FP, out)["streams"])
+    # Zero-length ranges are dropped; all-empty means nothing to keep.
+    assert apply_silence_cut(media["clip"], tmp_path / "z.mp4", [(0.5, 0.5)]) == {
+        "ok": False,
+        "error": "no kept ranges",
+    }
+    # A broken probe surfaces instead of guessing.
+    bad = apply_silence_cut(media["clip"], tmp_path / "b.mp4", [(0.0, 0.5)], ffprobe_bin="/nonexistent/ffprobe")
+    assert bad["ok"] is False and "ffprobe failed" in bad["error"]
+
+
 def test_finish_audio_mix_happy_path(media: dict[str, Path], tmp_path: Path) -> None:
     out = tmp_path / "mixed.mp4"
     result = apply_audio_mix(media["clip"], [(str(media["tone"]), -3.0), (str(media["tone"]), 0.0)], out)

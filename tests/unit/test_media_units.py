@@ -207,6 +207,20 @@ def test_render_text_colour_runs() -> None:
     )
     green = (run[..., 1] > 200) & (run[..., 0] < 60) & (run[..., 2] < 60)
     assert green.any() and not ((plain[..., 1] > 200) & (plain[..., 0] < 60) & (plain[..., 2] < 60)).any()
+    # Every occurrence of a run is painted, not just the first.
+    twice = np.asarray(
+        text.render_text(
+            TextSource(text="foo foo", size=0.15, runs=[{"text": "foo", "color": "#00ff00"}]), 640, 360, font
+        )
+    )
+    once = np.asarray(
+        text.render_text(
+            TextSource(text="foo bar", size=0.15, runs=[{"text": "foo", "color": "#00ff00"}]), 640, 360, font
+        )
+    )
+    green_twice = (twice[..., 1] > 200) & (twice[..., 0] < 60) & (twice[..., 2] < 60)
+    green_once = (once[..., 1] > 200) & (once[..., 0] < 60) & (once[..., 2] < 60)
+    assert int(green_twice.sum()) > int(green_once.sum())
     # A run that is not on the line is skipped without changing the render.
     missing = np.asarray(
         text.render_text(TextSource(text="hello world", size=0.15, runs=[{"text": "zzz"}]), 640, 360, font)

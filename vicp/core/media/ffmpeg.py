@@ -85,13 +85,22 @@ def display_size(stream: dict[str, Any]) -> tuple[int, int]:
     rotation = 0
     for side_data in stream.get("side_data_list") or []:
         if isinstance(side_data, dict) and side_data.get("rotation") is not None:
-            rotation = int(float(side_data["rotation"]))
+            rotation = _rotation(side_data["rotation"])
     tags = stream.get("tags")
-    if isinstance(tags, dict) and tags.get("rotate") is not None:
-        rotation = int(float(tags["rotate"]))
-    if rotation % 180:
+    if not rotation and isinstance(tags, dict) and tags.get("rotate") is not None:
+        # The legacy tag is only a fallback: the display matrix is authoritative.
+        rotation = _rotation(tags["rotate"])
+    if rotation % 180 == 90:  # only quarter turns swap the axes
         width, height = height, width
     return width, height
+
+
+def _rotation(raw: object) -> int:
+    """Whole degrees from ffprobe's rotation value; unreadable values count as none."""
+    try:
+        return round(float(str(raw)))
+    except ValueError:
+        return 0
 
 
 def has_audio(ffprobe: str, path: Path) -> bool:

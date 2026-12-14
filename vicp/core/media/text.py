@@ -338,8 +338,9 @@ def render_text(spec: TextSource, frame_w: int, frame_h: int, font_path: str, ch
             run_x = line_x(spec.align, w, pad, widths[index], indents[index])
             for run in spec.runs:
                 at = line.find(run.text)
-                if at >= 0:
+                while at >= 0:
                     d.text((run_x + font.getlength(line[:at]), baseline), run.text, font=font, fill=rgba(run.color))
+                    at = line.find(run.text, at + len(run.text))
     if spec.underline or spec.strike:
         # Annotation lines follow each rendered line's own width and alignment.
         d = ImageDraw.Draw(img)

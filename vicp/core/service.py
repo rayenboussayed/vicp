@@ -1391,7 +1391,7 @@ class Service:
             return {"ok": False, "error": "could not determine duration"}
         ranges = cut_plan(detect_silence(src, ffmpeg_bin=self.settings.ffmpeg), duration)
         dest, result = self._finish_output(
-            output, lambda path: apply_silence_cut(src, path, ranges, self.settings.ffmpeg)
+            output, lambda path: apply_silence_cut(src, path, ranges, self.settings.ffmpeg, self.settings.ffprobe)
         )
         if dest is None:
             return result
