@@ -60,8 +60,11 @@ def test_store_round_trips(tmp_path: Path) -> None:
     assert store.list_documents(s.id) == ["canvas.board"]
     with pytest.raises(NotFoundError, match="document"):
         store.get_document(s.id, "missing")
-    store.delete_document(s.id, "canvas.board")
+    assert store.delete_document(s.id, "canvas.board") is True
+    assert store.delete_document(s.id, "canvas.board") is False  # nothing left to delete
     assert store.list_documents(s.id) == []
+    with pytest.raises(NotFoundError):
+        store.list_documents("00000000-0000-0000-0000-000000000000")  # a typo'd session is an error
     job = store.create_job(s.id, "render", "render", {"p": 1})
     store.update_job(job.id, status=JobStatus.RUNNING, result={"ok": True})
     assert store.get_job(job.id).result == {"ok": True}

@@ -74,6 +74,7 @@ class Settings(BaseSettings):
     import_roots: list[Path] = Field(default_factory=list, description="Server folders asset_import may read")
     max_upload_mb: int = Field(default=4096, ge=1)
     inline_upload_mb: int = Field(default=3, ge=1, le=3, description="Base64 imports; MCP caps bodies at 4 MiB")
+    max_document_mb: int = Field(default=32, ge=1, description="Largest editor document (Canvas/Color/Corpus state)")
     local_save_max_mb: int = Field(
         default=0,
         ge=0,

@@ -207,6 +207,8 @@ async def test_document_tools(svc: Service) -> None:
         assert await call(c, "document_get", session_id=sid, name="canvas") == {"items": [1, 2]}
         deleted = await call(c, "document_delete", session_id=sid, name="canvas")
         assert deleted == {"name": "canvas", "deleted": True}
+        again = await call(c, "document_delete", session_id=sid, name="canvas")
+        assert again["deleted"] is False  # a mistyped name is not reported as success
         assert (await call(c, "document_list", session_id=sid))["result"] == []
 
 

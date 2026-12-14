@@ -245,6 +245,15 @@ async def test_shot_sequence_apply_creates_timeline(svc: Service) -> None:
     assert slotted["shots"] == 4
 
 
+async def test_save_document_caps_size_and_lists_real_sessions(svc: Service, monkeypatch: pytest.MonkeyPatch) -> None:
+    session = svc.create_session("docs")
+    svc.save_document(session.id, "small", {"k": 1})
+    assert svc.list_documents(session.id) == ["small"]
+    monkeypatch.setattr(svc.settings, "max_document_mb", 1)
+    with pytest.raises(ValueError, match="too large"):
+        svc.save_document(session.id, "big", {"k": "x" * (1024 * 1024 + 1)})
+
+
 async def test_scene_apply_creates_timeline(svc: Service) -> None:
     sid = svc.create_session("scene").id
     out = svc.scene_apply(

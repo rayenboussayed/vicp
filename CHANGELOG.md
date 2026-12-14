@@ -9,6 +9,10 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Fixed
 
+- Editor documents: `list_documents` rejects an unknown session instead of
+  returning `[]`, `delete_document` reports whether anything was deleted, and
+  `save_document` enforces a size cap (`max_document_mb`, default 32 MB).
+
 - Stroke-only shapes (ring, arc, grid, cross, polyline, elbow, polygram,
   double arrow, line) honour `outline` in solid rendering, matching dashed mode.
 

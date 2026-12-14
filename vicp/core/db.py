@@ -379,12 +379,15 @@ class Store:
         return cast("dict[str, JsonValue]", _load(row["body"]))
 
     def list_documents(self, session_id: str) -> list[str]:
+        self.get_session(session_id)  # a typo'd session is an error, not an empty list
         rows = self._all("SELECT name FROM documents WHERE session_id=? ORDER BY name", session_id)
         return [row["name"] for row in rows]
 
-    def delete_document(self, session_id: str, name: str) -> None:
-        self._run("DELETE FROM documents WHERE session_id=? AND name=?", session_id, name)
+    def delete_document(self, session_id: str, name: str) -> bool:
+        """Delete one document; False when there was nothing with that name."""
+        removed = self._run("DELETE FROM documents WHERE session_id=? AND name=?", session_id, name) > 0
         self.touch_session(session_id)
+        return removed
 
     # jobs -----------------------------------------------------------------------------------------
     def create_job(self, session_id: str | None, pool: str, kind: str, params: dict[str, JsonValue]) -> Job:

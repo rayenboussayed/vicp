@@ -462,8 +462,12 @@ class Service:
     # Generic editor state (canvas board, color grade, ...): named JSON objects per session.
     def save_document(self, session_id: str, name: str, body: dict[str, Any]) -> dict[str, Any]:
         check_name(name)
+        size = len(json.dumps(body, separators=(",", ":")))
+        limit = self.settings.max_document_mb * 1024 * 1024
+        if size > limit:
+            raise ValueError(f"document is too large ({size} bytes; max {self.settings.max_document_mb} MB)")
         self.store.save_document(session_id, name, body)
-        return {"name": name, "bytes": len(json.dumps(body, separators=(",", ":")))}
+        return {"name": name, "bytes": size}
 
     def get_document(self, session_id: str, name: str) -> dict[str, Any]:
         return self.store.get_document(session_id, name)
@@ -473,8 +477,7 @@ class Service:
 
     def delete_document(self, session_id: str, name: str) -> dict[str, Any]:
         check_name(name)
-        self.store.delete_document(session_id, name)
-        return {"name": name, "deleted": True}
+        return {"name": name, "deleted": self.store.delete_document(session_id, name)}
 
     # ------------------------------------------------------------------------------------------ timelines
     def save_timeline(self, session_id: str, name: str, tl: Timeline) -> dict[str, Any]:
