@@ -18,7 +18,12 @@ def test_render_graph_ring_with_edges_and_self_loop() -> None:
     spec = GraphSource(nodes=["a", "b", "c"], edges=[("a", "b"), ("b", "c"), ("a", "a")])
     img = render_graph(spec, 320, 180)
     assert img.size == (320, 180) and img.mode == "RGBA"
-    assert _ink(img) > 0
+    # A self-loop is drawn (it used to be silently dropped).
+    plain = GraphSource(nodes=["a", "b", "c"], edges=[("a", "b"), ("b", "c")])
+    assert _ink(img) > _ink(render_graph(plain, 320, 180))
+    directed = GraphSource(nodes=["a"], edges=[("a", "a")], directed=True)
+    undirected = GraphSource(nodes=["a"], edges=[("a", "a")])
+    assert _ink(render_graph(directed, 200, 100)) > _ink(render_graph(undirected, 200, 100))
 
 
 def test_render_graph_grid_directed_differs_from_ring() -> None:

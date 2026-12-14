@@ -322,15 +322,17 @@ def test_finish_reframe_probes_missing_meta(
     sync_svc.store.link_asset(sid, "clip.mp4", asset.sha256, {"source": "path", "width": 160})
     assert sync_svc.finish_reframe(sid, "clip.mp4", 90, 160, "half.mp4")["ok"] is True
     sync_svc.store.link_asset(sid, "clip.mp4", asset.sha256, {"source": "path", "width": 160, "height": 90})
-    assert sync_svc.finish_reframe(sid, "clip.mp4", 90, 160, "meta.mp4")["ok"] is True
 
     # sha256: refs have no store row either; probing makes them work too.
     by_sha = sync_svc.finish_reframe(sid, f"sha256:{asset.sha256}", 90, 160, "by_sha.mp4")
     assert by_sha["ok"] is True
 
+    # Complete meta skips the probe entirely: even a broken probe cannot matter.
+    monkeypatch.setattr(service_mod.ffmpeg, "probe", _probe_raises)
+    assert sync_svc.finish_reframe(sid, "clip.mp4", 90, 160, "meta.mp4")["ok"] is True
+
     # An unreadable probe keeps the conservative 1080p default, whose crop the 160x90 clip rejects.
     # The sha256: ref has no store row, so the probe branch is the one that runs.
-    monkeypatch.setattr(service_mod.ffmpeg, "probe", _probe_raises)
     bad = sync_svc.finish_reframe(sid, f"sha256:{asset.sha256}", 90, 160, "bad.mp4")
     assert bad["ok"] is False and bad["returncode"] != 0
     assert not (settings.data_dir / "outputs" / "bad.mp4").exists()  # partial output cleaned up

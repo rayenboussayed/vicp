@@ -721,11 +721,13 @@ class Compositor:
         if spec.dash is not None:
             # Dashed stroke mode: every shape has an outline path, so the fill
             # is skipped and the outline is stroked in dashes instead.
+            # The dashed stroke keeps the solid shape's own default weight.
+            default = {"ring": 0.12, "arc": 0.06}.get(spec.shape, 0.02)
             dashed_paths(
                 d,
                 shape_paths(spec, w * ss, h * ss),
                 outline or fill,
-                max(1, lw or round(0.02 * min(w, h) * ss)),
+                max(1, lw or round(default * min(w, h) * ss)),
                 spec.dash * min(w, h) * ss,
             )
             return img.resize((w, h), Image.Resampling.LANCZOS)

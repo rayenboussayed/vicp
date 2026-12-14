@@ -64,6 +64,15 @@ def test_render_path_fits_box_and_fills() -> None:
     assert not np.asarray(render_path(PathSource(d="M 5 5"), 100, 100))[..., 3].any()
 
 
+def test_fit_degenerate_shapes() -> None:
+    # A horizontal line spans the width and is centered vertically.
+    line = _fit([[(0.0, 5.0), (10.0, 5.0)]], 100.0, 100.0)[0]
+    assert line[0] == pytest.approx((0.0, 50.0)) and line[1] == pytest.approx((100.0, 50.0))
+    # Negative coordinates are shifted into the box, preserving aspect.
+    negative = _fit([[(-10.0, -10.0), (0.0, 0.0)]], 100.0, 100.0)[0]
+    assert negative[0] == pytest.approx((0.0, 0.0)) and negative[1] == pytest.approx((100.0, 100.0))
+
+
 def test_parse_rejects_unfittable_coordinates() -> None:
     with pytest.raises(ValueError, match="out of range"):
         parse_path("M 0 0 L " + "9" * 400 + " 5")

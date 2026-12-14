@@ -19,9 +19,10 @@ from vicp.core.shot_sequence import (
 def test_allocate_frames_splits_total() -> None:
     assert allocate_frames([0.5, 0.5], 300) == [150, 150]
     assert sum(allocate_frames([0.1, 0.13, 0.6, 0.17], 901)) == 901
-    # The remainder lands on the last slot.
-    parts = allocate_frames([1, 1, 1], 100)
-    assert sum(parts) == 100 and parts[-1] == 100 - parts[0] - parts[1]
+    # Largest remainder: ties keep slot order, so the extra goes to the first slot.
+    assert allocate_frames([1, 1, 1], 100) == [34, 33, 33]
+    # The minimum floor distorts small shares on purpose (12 frames each, rest proportional).
+    assert allocate_frames([10, 1], 100) == [81, 19]
 
 
 def test_allocate_frames_validates() -> None:

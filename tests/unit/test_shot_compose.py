@@ -37,7 +37,10 @@ def test_parse_duration_frames(duration: str, expected: int) -> None:
 
 def test_is_high_energy() -> None:
     assert _is_high_energy("高") is True
+    assert _is_high_energy("峰值\uff08全片最高点\uff09") is True  # the peak label is high energy too
     assert _is_high_energy("中") is False
+    # The parenthetical explanation does not count: a calm card can mention 高.
+    assert _is_high_energy("中\uff08偶有高能动作\uff09") is False
 
 
 def test_compose_shot_stages_layers() -> None:

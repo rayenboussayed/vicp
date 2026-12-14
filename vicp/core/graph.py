@@ -67,6 +67,22 @@ def _arrowhead(
     draw.polygon([tip, (base[0] + perp[0], base[1] + perp[1]), (base[0] - perp[0], base[1] - perp[1])], fill=fill)
 
 
+def _self_loop(
+    draw: ImageDraw.ImageDraw,
+    center: tuple[float, float],
+    radius: float,
+    fill: tuple[int, int, int, int],
+    stroke: int,
+    directed: bool,
+) -> None:
+    """A small loop above the node for a self-edge; directed loops get an arrowhead."""
+    x, y = center
+    loop_r = max(2.0, radius * 0.8)
+    draw.ellipse((x - loop_r, y - radius - 2 * loop_r, x + loop_r, y - radius), outline=fill, width=stroke)
+    if directed:
+        _arrowhead(draw, (x, y - radius), (0.0, 1.0), max(3.0, radius * 0.6), fill)
+
+
 def render_graph(spec: GraphSource, width: int, height: int) -> Image.Image:
     """Render ``spec`` to an RGBA image of ``width`` x ``height``."""
     positions, spacing = _positions(spec, width, height)
@@ -81,10 +97,11 @@ def render_graph(spec: GraphSource, width: int, height: int) -> Image.Image:
     stroke = max(1, round(radius * 0.15))
     for tail, head in spec.edges:
         (x0, y0), (x1, y1) = positions[tail], positions[head]
+        if tail == head:
+            _self_loop(draw, (x0, y0), radius, edge_color, stroke, spec.directed)
+            continue
         dx, dy = x1 - x0, y1 - y0
         distance = math.hypot(dx, dy)
-        if distance == 0:
-            continue  # self-loop: nothing meaningful to draw in this model
         ux, uy = dx / distance, dy / distance
         start = (x0 + ux * radius, y0 + uy * radius)
         end = (x1 - ux * radius, y1 - uy * radius)

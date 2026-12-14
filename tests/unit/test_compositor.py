@@ -654,6 +654,21 @@ def test_polyline_renders() -> None:
         assert frame.shape == (180, 320, 3) and frame.any()
 
 
+def test_dashed_ring_keeps_its_weight() -> None:
+    # Dashed mode keeps each shape's own default stroke weight (a ring is thick).
+    def frame(shape: str) -> object:
+        layer = {
+            "id": "d",
+            "start_f": 0,
+            "end_f": 10,
+            "source": {"kind": "shape", "shape": shape, "width": 0.4, "height": 0.3, "dash": 0.05},
+        }
+        return Compositor(tl([layer]), no_assets).frame(0)
+
+    ring, ellipse = frame("ring"), frame("ellipse")
+    assert int(ring.sum()) > int(ellipse.sum())
+
+
 def test_dash_validation() -> None:
     from pydantic import ValidationError
 
