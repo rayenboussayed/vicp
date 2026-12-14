@@ -9,6 +9,10 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Decision log over MCP: `decision_record` and `decision_list` persist a session's
+  creative/technical choices (stage, alternatives, confidence, reasoning) in
+  `data/decisions/<session>.json`.
+
 - NLE export writes scene sections as markers on the top stack and keeps them in
   the timeline metadata.
 

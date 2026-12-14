@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import dataclasses
 import importlib.util
 import io
 import json
@@ -57,6 +58,7 @@ from .cache import stats as cache_stats
 from .catalog import asset_refs, check_timeline, font_refs
 from .config import PoolName, RuntimeConfig, Settings
 from .db import Function, Job, JobStatus, JsonValue, NotFoundError, Session, SessionAsset, Store
+from .decision_log import Decision, DecisionLog
 from .engines import blender, blender_socket, speech
 from .engines.models import Engine, ModelInfo, ModelManager
 from .film.convert import film_to_timeline
@@ -487,6 +489,32 @@ class Service:
     def delete_document(self, session_id: str, name: str) -> dict[str, Any]:
         check_name(name)
         return {"name": name, "deleted": self.store.delete_document(session_id, name)}
+
+    # ------------------------------------------------------------------------------------------ decisions
+    def _decision_log(self, session_id: str) -> DecisionLog:
+        self.store.get_session(session_id)
+        return DecisionLog(self.settings.data_dir / "decisions" / f"{session_id}.json")
+
+    def decision_record(
+        self,
+        session_id: str,
+        stage: str,
+        choice: str,
+        confidence: float = 1.0,
+        alternatives: list[str] | None = None,
+        reasoning: str = "",
+    ) -> dict[str, Any]:
+        """Append one production decision (stage, choice, alternatives, confidence, reasoning)."""
+        decision = Decision(
+            stage=stage, choice=choice, alternatives=alternatives or [], confidence=confidence, reasoning=reasoning
+        )
+        self._decision_log(session_id).append(decision)
+        return dataclasses.asdict(decision)
+
+    def decision_list(self, session_id: str, stage: str | None = None) -> list[dict[str, Any]]:
+        """Decisions recorded for a session, optionally only one stage."""
+        log = self._decision_log(session_id)
+        return log.for_stage(stage) if stage else log.read()
 
     # ------------------------------------------------------------------------------------------ timelines
     def save_timeline(self, session_id: str, name: str, tl: Timeline) -> dict[str, Any]:

@@ -93,5 +93,5 @@ idle machine.
 - Status: accepted.
 - Decision: one `Service` method per operation; `vicp/server/mcp_server.py` registers typed wrappers
   and `vicp/server/web/` routes call the same methods. No business logic in either layer.
-- Consequences: 130 MCP tools and the dashboard stay in lockstep; a feature without a surface is an
+- Consequences: every MCP tool and dashboard page stays in lockstep with the Service; a feature without a surface is an
   audit finding, not a second implementation.

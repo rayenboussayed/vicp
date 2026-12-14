@@ -9,7 +9,8 @@ agent ──MCP──▶ tools ──▶ Service ──▶ job queues (render, t
                               │            └─▶ engines: compositor, ffmpeg, pyo, Blender, coqui-tts, faster-whisper, sandbox
                               └─▶ SQLite (sessions, action log, timelines, jobs, functions, settings)
                                   + content-addressed blobs (SHA-256)
-operator ──browser──▶ dashboard (health, queues, models, MCP on/off, settings, sessions)
+operator ──browser──▶ dashboard (health, queues, models, MCP on/off, settings, sessions, editors:
+                      screening, edit, canvas, color, backlot, shot, finish, corpus, pipeline, render, scene)
 ```
 
 ## Quick start

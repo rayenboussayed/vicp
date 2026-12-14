@@ -24,7 +24,7 @@ Line numbers are indicative; module paths are the stable reference.
 
 | Upstream feature | vicp implementation | Status | Evidence |
 | --- | --- | --- | --- |
-| Document/decision/cost/event persistence | `core/db.py` generic documents + `audit/` | cloned | Session-scoped Canvas/Color/Finish/Corpus editors (all four with dashboard pages) |
+| Document/decision/cost/event persistence | `core/db.py` generic documents + `audit/` + `core/decision_log.py` | cloned | Session-scoped Canvas/Color/Finish/Corpus editors (all four with dashboard pages); decisions recorded/listed via MCP `decision_record`/`decision_list` |
 | Backlot living storyboard | `server/web/backlot.py` + SSE + replay scrubber | cloned | `board_endpoint`, `stream_endpoint`, `replay_endpoint` |
 | Motion-graphics templates | `core/graphics.py` 9 builders | cloned | `template_layers`, MCP `graphics_template`, `shot_recipe_apply` |
 | Shot recipe cards | `core/shot_recipes.py` 124 recipes + `core/shot_compose.py` staged compositions + `core/shot_sequence.py` full-film arcs | partial | `shot_recipe_apply` builds a staged timeline with per-category props and a title animation matched to each recipe's prose idiom; `shot_sequence_apply` arranges shots along a named energy arc (promo/launch/explainer/social), with a per-slot recipe override and a configurable per-seam transition. The TS/Remotion demo compositions themselves are not ported. |

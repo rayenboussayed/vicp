@@ -174,6 +174,26 @@ def build_server(svc: Service) -> MCPServer:
         (duplicates, missing requirements, cycles). Manifests are validated, never executed."""
         return await asyncio.to_thread(svc.plugins)
 
+    # ---------------------------------------------------------------------------------------------- decisions
+    @tool
+    async def decision_record(
+        session_id: SessionId,
+        stage: str,
+        choice: str,
+        confidence: Annotated[float, Field(ge=0, le=1)] = 1.0,
+        alternatives: list[str] | None = None,
+        reasoning: str = "",
+    ) -> dict[str, Any]:
+        """Record a creative/technical decision (stage, choice, alternatives, confidence, reasoning)."""
+        return await asyncio.to_thread(
+            svc.decision_record, session_id, stage, choice, confidence, alternatives, reasoning
+        )
+
+    @tool
+    async def decision_list(session_id: SessionId, stage: str | None = None) -> list[dict[str, Any]]:
+        """List recorded decisions for a session, optionally filtered to one stage."""
+        return await asyncio.to_thread(svc.decision_list, session_id, stage)
+
     # ---------------------------------------------------------------------------------------------- timelines
     @tool
     async def timeline_save(session_id: SessionId, name: str, timeline: Timeline) -> dict[str, Any]:

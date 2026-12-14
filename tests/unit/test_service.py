@@ -254,6 +254,22 @@ async def test_save_document_caps_size_and_lists_real_sessions(svc: Service, mon
         svc.save_document(session.id, "big", {"k": "x" * (1024 * 1024 + 1)})
 
 
+async def test_decision_log_round_trip(svc: Service) -> None:
+    session = svc.create_session("decisions")
+    assert svc.decision_list(session.id) == []
+    first = svc.decision_record(
+        session.id, "script", "hook", confidence=0.8, alternatives=["calm"], reasoning="shorter"
+    )
+    assert first["stage"] == "script" and first["reasoning"] == "shorter" and first["alternatives"] == ["calm"]
+    svc.decision_record(session.id, "render", "x264")
+    assert len(svc.decision_list(session.id)) == 2
+    assert [d["stage"] for d in svc.decision_list(session.id, stage="script")] == ["script"]
+    # Decisions are per session.
+    assert svc.decision_list(svc.create_session("other").id) == []
+    with pytest.raises(NotFoundError):
+        svc.decision_list("00000000-0000-0000-0000-000000000000")
+
+
 async def test_scene_apply_creates_timeline(svc: Service) -> None:
     sid = svc.create_session("scene").id
     out = svc.scene_apply(
