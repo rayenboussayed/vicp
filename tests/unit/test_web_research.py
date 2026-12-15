@@ -48,6 +48,19 @@ def test_web_research_shapes_hits(monkeypatch: pytest.MonkeyPatch) -> None:
     assert out["hits"][1] == {"title": "", "url": "", "snippet": "", "engine": ""}  # missing fields default
 
 
+def test_web_research_engines_param(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str] = []
+
+    def fake(url: str) -> Any:
+        seen.append(url)
+        return {"results": []}
+
+    monkeypatch.setattr(wr, "_fetch_json", fake)
+    out = wr.web_research("earth", base_url="https://s.example", engines=["bing", "duckduckgo"])
+    assert out["ok"] is True
+    assert seen == ["https://s.example/search?q=earth&format=json&pageno=1&engines=bing%2Cduckduckgo"]
+
+
 def test_web_research_limit_and_empty_results(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(wr, "_fetch_json", lambda _url: {"results": [{"title": "a"}, {"title": "b"}]})
     assert len(wr.web_research("q", base_url="https://s.example", limit=1)["hits"]) == 1

@@ -249,7 +249,7 @@ def test_research_web_hits_when_searxng_configured(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(
         handlers,
         "web_research",
-        lambda _q, base_url=None, limit=5: {
+        lambda _q, base_url=None, limit=5, engines=None: {
             "ok": True,
             "hits": [{"title": "T", "url": "https://example.com", "snippet": "s", "engine": "bing"}],
         },
@@ -266,12 +266,37 @@ def test_research_web_failure_noted_not_faked(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(
         handlers,
         "web_research",
-        lambda _q, base_url=None, limit=5: {"ok": False, "error": "web search failed: down", "hits": []},
+        lambda _q, base_url=None, limit=5, engines=None: {"ok": False, "error": "web search failed: down", "hits": []},
     )
     cp = _cp("research", topic="earth", searxng_url="https://search.example")
     res = research_handler(cp)
     assert res.ok and cp.data["research"]["web_hits"] == []
     assert any("web_research failed" in e for e in cp.data["research"]["errors"])
+
+
+def test_research_web_engines_filtered_and_passed(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+
+    def fake(_q: str, base_url: str | None = None, limit: int = 5, engines: Any = None) -> dict[str, Any]:
+        seen.update(base_url=base_url, engines=engines)
+        return {"ok": True, "hits": []}
+
+    monkeypatch.setattr(handlers, "nasa_search", lambda _q, limit=5: [])
+    monkeypatch.setattr(handlers, "wikimedia_search", lambda _q, limit=5: [])
+    monkeypatch.setattr(handlers, "archive_org_search", lambda _q, limit=5: [])
+    monkeypatch.setattr(handlers, "openverse_search", lambda _q, limit=5: [])
+    monkeypatch.setattr(handlers, "pexels_search", lambda _q, limit=5: [])
+    monkeypatch.setattr(handlers, "pixabay_search", lambda _q, limit=5: [])
+    monkeypatch.setattr(handlers, "unsplash_search", lambda _q, limit=5: [])
+    monkeypatch.setattr(handlers, "web_research", fake)
+    cp = _cp(
+        "research",
+        topic="earth",
+        searxng_url="https://search.example",
+        web_engines=[" bing ", "", 5, "duckduckgo"],
+    )
+    assert research_handler(cp).ok
+    assert seen == {"base_url": "https://search.example", "engines": ["bing", "duckduckgo"]}
 
 
 def test_proposal_scaffold_labeled_and_provided_concepts_used() -> None:

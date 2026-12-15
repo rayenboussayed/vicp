@@ -634,7 +634,18 @@ def research_handler(cp: Checkpoint) -> StageResult:
     web_hits: list[dict[str, Any]] = []
     searxng_url = _str_or_none(cp.data.get("searxng_url"))
     if searxng_url:
-        outcome = web_research(topic, base_url=searxng_url, limit=_int_or_default(cp.data.get("search_limit"), 5))
+        raw_engines = cp.data.get("web_engines")
+        engines = (
+            [engine.strip() for engine in raw_engines if isinstance(engine, str) and engine.strip()]
+            if isinstance(raw_engines, list)
+            else []
+        )
+        outcome = web_research(
+            topic,
+            base_url=searxng_url,
+            limit=_int_or_default(cp.data.get("search_limit"), 5),
+            engines=engines or None,
+        )
         if outcome["ok"]:
             web_hits = outcome["hits"]
         else:
