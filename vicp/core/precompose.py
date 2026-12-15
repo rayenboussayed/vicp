@@ -180,6 +180,11 @@ def _expand(
                 "z": layer.z + child.z,
                 "enabled": layer.enabled and child.enabled,
             }
+            # The compound layer's effects apply to the group: append them after
+            # each child's own chain (a parent perspective therefore tilts every
+            # child plane, about the frame VP when frame_vp is set).
+            if layer.effects:
+                updates["effects"] = [*child.effects, *layer.effects]
             # Bake the compound layer's static transform into the child (position
             # rotated/scaled about the parent anchor, scale/rotation/opacity
             # composed, keyframe values transformed consistently). An identity
