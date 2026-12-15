@@ -644,7 +644,7 @@ class MobjectAnimation(Strict):
     group: list[MobjectAnimation] = Field(
         default_factory=list,
         max_length=16,
-        description="Grouped animations (AnimationGroup); kind must be left at its default when group is set",
+        description="Grouped animations (AnimationGroup); kind must stay at the default (fade_in) when group is set",
     )
     group_mode: Literal["parallel", "succession"] = Field(
         "parallel", description="parallel/lagged (AnimationGroup, LaggedStart) or sequential (Succession)"
@@ -656,7 +656,9 @@ class MobjectAnimation(Strict):
     @model_validator(mode="after")
     def _check(self) -> MobjectAnimation:
         if self.group:
-            if "kind" in self.model_fields_set:
+            if self.kind != "fade_in":
+                # Not fields_set: dumps always emit kind, so a stored group must
+                # round-trip; only a non-default kind would be silently ignored.
                 raise ValueError("kind is ignored for grouped animations; remove it or drop the group")
             if any(child.group for child in self.group):
                 raise ValueError("group children must not be groups themselves")

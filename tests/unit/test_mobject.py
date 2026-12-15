@@ -198,6 +198,11 @@ def test_group_rejects_nesting() -> None:
 def test_group_rejects_explicit_kind() -> None:
     with pytest.raises(ValueError, match="kind is ignored"):
         MobjectAnimation(kind="write", group=[MobjectAnimation(kind="fade_in")])
+    # The default kind round-trips: dumps always emit kind, so a stored group
+    # must validate again (shot rescaling depends on this).
+    grouped = MobjectAnimation(group=[MobjectAnimation(kind="fade_in")])
+    assert MobjectAnimation.model_validate(grouped.model_dump()).group == grouped.group
+    assert MobjectAnimation(kind="fade_in", group=[MobjectAnimation(kind="write")]).kind == "fade_in"
 
 
 def test_move_along_path_validates() -> None:
