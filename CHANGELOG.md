@@ -54,7 +54,17 @@ lives in the git log and the release wheels under `dist/`.
 
 - `perspective` layer effect: tilts a layer plane in 3D (`rotate_x`, `rotate_y`, focal)
   through a Pillow perspective homography, fitted to the layer box (fframes 3D idea).
-  `swing` animates the yaw with the layer progress.
+  `swing` animates the yaw with the layer progress; `swing_x` does the same for the
+  pitch, and `vanish_x`/`vanish_y` move the vanishing point (the projection centre),
+  shifting the foreshortening instead of cancelling out in the fit.
+
+- Tracker-driven plot redraws (Manim `always_redraw` for one function): `PlotSource`
+  gains `t_start`/`t_end`/`t_ease`; the expression may use `t`, bound per frame by
+  the compositor like `NumberSource` (the tangent shares the same tracker value).
+
+- Scene perpetual motion (bounded `add_updater` subset): `Scene.add(..., idle=...)`
+  and the script `idle` field stamp the existing per-layer idle motion on every
+  layer of a track while it is on screen.
 
 ### Fixed
 
