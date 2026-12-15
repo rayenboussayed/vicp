@@ -273,6 +273,40 @@ def test_scene_tracker_shared_across_tracks() -> None:
     assert layers["b"].keyframes[-1].x == pytest.approx(0.5 + 0.9)
 
 
+def test_value_tracker_stamps_step_and_order() -> None:
+    from vicp.core.scene import ValueTracker
+
+    tracker = ValueTracker(0.0, 100.0, start_f=0, end_f=30)
+    tracker.set_value(10.0, frame=5)
+    tracker.set_value(20.0, frame=15)
+    assert tracker.value_at(0) == pytest.approx(0.0)  # before the first stamp: the start value
+    assert tracker.value_at(5) == pytest.approx(10.0)
+    assert tracker.value_at(14) == pytest.approx(10.0)  # step: holds until the next stamp
+    assert tracker.value_at(99) == pytest.approx(20.0)
+    with pytest.raises(ValueError, match="frame order"):
+        tracker.set_value(30.0, frame=3)
+
+
+def test_scene_set_tracker_stamps_at_cursor() -> None:
+    from vicp.core.mobject import MobjectFrame
+
+    scene = Scene(fps=30, width=320, height=180)
+    scene.add("title", TextSource(text="Hi"))
+    tracker = scene.tracker("grow", 0.0, 1.0, start_f=0, end_f=20)
+    with pytest.raises(ValueError, match="unknown tracker"):
+        scene.set_tracker("nope", 1.0)
+    scene.add_updater("title", lambda f, _base: MobjectFrame(dy=tracker.value_at(f)))
+    scene.play(("title", MobjectAnimation(kind="fade_in"), 10))
+    scene.set_tracker("grow", 5.0)  # stamped at frame 10: frames >= 10 hold 5.0 instead of the ramp
+    scene.wait(5)
+    scene.play(("title", MobjectAnimation(kind="fade_out"), 5))
+    layers = scene.build().layers
+    keys = {k.f: k for k in layers[0].keyframes}
+    assert keys[9].y == pytest.approx(0.5)  # before the first stamp the tracker holds its start value
+    assert keys[10].y == pytest.approx(0.5 + 5.0)  # stamped value from frame 10 on
+    assert keys[14].y == pytest.approx(0.5 + 5.0)
+
+
 def test_failed_play_does_not_poison_the_scene() -> None:
     scene = _scene().add("sub", TextSource(text="sub"))
     scene.play(("title", MobjectAnimation(kind="fade_in"), 5))

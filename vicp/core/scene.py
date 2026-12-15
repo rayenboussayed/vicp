@@ -42,13 +42,15 @@ Updater = Callable[[int, Transform], MobjectFrame]
 
 @dataclass(frozen=True)
 class ValueTracker:
-    """A named Manim ValueTracker as a pure function of the absolute frame.
+    """A named Manim ValueTracker as a function of the absolute frame.
 
-    ``value_at(frame)`` interpolates ``start`` to ``end`` over
-    ``[start_f, end_f]`` with ``ease``, clamped outside the window. There is no
-    mutable state, so sharing one tracker across tracks/updaters is safe and
-    ``build()`` stays deterministic (Manim's mutable ``set_value`` mid-play is
-    expressed here by choosing the window up front).
+    Without stamps, ``value_at(frame)`` interpolates ``start`` to ``end`` over
+    ``[start_f, end_f]`` with ``ease``, clamped outside the window.
+    :meth:`set_value` records imperative stamps (Manim's mutable
+    ``tracker.set_value(v)``): once any stamp exists, the value is the last
+    stamp at or before the frame (``start`` before the first stamp) - a step
+    function, exactly like Manim's instant set. Stamps are recorded in frame
+    order during scene building, so ``build()`` stays deterministic.
     """
 
     start: float
@@ -56,12 +58,26 @@ class ValueTracker:
     start_f: int = 0
     end_f: int = 30
     ease: EaseSpec = "linear"
+    _stamps: list[tuple[int, float]] = field(default_factory=list, repr=False)
 
     def __post_init__(self) -> None:
         if self.end_f <= self.start_f:
             raise ValueError("tracker end_f must be greater than start_f")
 
+    def set_value(self, value: float, frame: int) -> None:
+        """Stamp ``value`` at ``frame`` (Manim's ``set_value``); stamps must be in frame order."""
+        if self._stamps and frame < self._stamps[-1][0]:
+            raise ValueError("tracker stamps must be recorded in frame order")
+        self._stamps.append((frame, value))
+
     def value_at(self, frame: int) -> float:
+        if self._stamps:
+            value = self.start
+            for stamp_f, stamp_value in self._stamps:
+                if stamp_f > frame:
+                    break
+                value = stamp_value
+            return value
         span = max(1, self.end_f - self.start_f)
         u = min(1.0, max(0.0, (frame - self.start_f) / span))
         return self.start + (self.end - self.start) * ease(self.ease, u)
@@ -172,6 +188,14 @@ class Scene:
         tracker = ValueTracker(start, end, start_f, end_f, ease_name)
         self._trackers[name] = tracker
         return tracker
+
+    def set_tracker(self, name: str, value: float) -> Scene:
+        """Stamp a registered tracker's value at the current cursor (Manim ``set_value``)."""
+        tracker = self._trackers.get(name)
+        if tracker is None:
+            raise ValueError(f"unknown tracker {name!r}: register it with tracker() first")
+        tracker.set_value(value, self._cursor)
+        return self
 
     def add_updater(self, track: str, updater: Updater) -> Scene:
         """Attach a per-frame pose delta to a track from the cursor onwards.
