@@ -432,6 +432,29 @@ def test_plot_source_tracker_redraws() -> None:
     assert c.source(t.layers[0], 10).tobytes() == render_plot(spec, c.w, c.h, 2.0).tobytes()  # last frame: t_end
 
 
+def test_perspective_depth_reorders_painting() -> None:
+    red = {
+        "id": "red",
+        "start_f": 0,
+        "end_f": 30,
+        "source": {"kind": "color", "color": "#ff0000"},
+        "effects": [{"name": "perspective", "params": {"depth": -1, "depth_swing": 2}}],
+    }
+    blue = {
+        "id": "blue",
+        "start_f": 0,
+        "end_f": 30,
+        "source": {"kind": "color", "color": "#0000ff"},
+        "effects": [{"name": "perspective", "params": {"depth": 0}}],
+    }
+    c = Compositor(tl([red, blue]), no_assets)
+    first = c.frame(0)
+    last = c.frame(29)
+    # u=0: red depth -1 < blue 0, so blue paints on top; u=1: red reaches +1 and crosses over.
+    assert first[H // 2, W // 2][2] > 200 and first[H // 2, W // 2][0] == 0
+    assert last[H // 2, W // 2][0] > 200 and last[H // 2, W // 2][2] == 0
+
+
 def test_time_varying_cache_is_bounded_and_reused() -> None:
     layer = {"id": "fx", "start_f": 0, "end_f": 60, "source": {"kind": "pixel_fx", "effect": "fire", "seed": 1}}
     c = Compositor(tl([layer], duration_f=60), no_assets)
