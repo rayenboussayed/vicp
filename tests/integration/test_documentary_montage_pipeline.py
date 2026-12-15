@@ -28,6 +28,8 @@ def test_documentary_montage_pipeline_runs(
         ],
     )
     monkeypatch.setattr(pipeline_handlers, "wikimedia_search", lambda _q, **_kwargs: [])
+    monkeypatch.setattr(pipeline_handlers, "archive_org_search", lambda _q, **_kwargs: [])
+    monkeypatch.setattr(pipeline_handlers, "openverse_search", lambda _q, **_kwargs: [])
 
     corpus_dir = tmp_path / "corpus"
     corpus_dir.mkdir()

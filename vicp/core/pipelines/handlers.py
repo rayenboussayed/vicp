@@ -26,7 +26,14 @@ from vicp.core.qc import SlideshowRisk, inspect_media, slideshow_risk_score
 from vicp.core.scene_detect import detect_scenes
 from vicp.core.schemas import Captions, ImageSource, Layer, Timeline, Transform, VideoSource, Word
 from vicp.core.silence_cutter import cut_plan, detect_silence
-from vicp.core.stock_fetch import StockHit, download, nasa_search, wikimedia_search
+from vicp.core.stock_fetch import (
+    StockHit,
+    archive_org_search,
+    download,
+    nasa_search,
+    openverse_search,
+    wikimedia_search,
+)
 
 _IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".svg"}
 _VIDEO_SUFFIXES = {".mp4", ".mov", ".webm", ".mkv"}
@@ -124,10 +131,16 @@ def _hit_to_dict(hit: object) -> dict[str, Any] | None:
 
 
 def _search_stock(topic: str, limit: int) -> tuple[list[dict[str, Any]], list[str]]:
-    """Run both keyless stock searches; failures are noted, never faked into hits."""
+    """Run every keyless stock search; failures are noted, never faked into hits."""
     hits: list[dict[str, Any]] = []
     errors: list[str] = []
-    for name, search in (("nasa", nasa_search), ("wikimedia", wikimedia_search)):
+    searches = (
+        ("nasa", nasa_search),
+        ("wikimedia", wikimedia_search),
+        ("archive_org", archive_org_search),
+        ("openverse", openverse_search),
+    )
+    for name, search in searches:
         try:
             results = search(topic, limit=limit)
         except Exception as exc:  # patched/real backends may raise; record, don't invent hits

@@ -38,6 +38,8 @@ def _patch_stock(monkeypatch: pytest.MonkeyPatch) -> None:
         ],
     )
     monkeypatch.setattr(pipeline_handlers, "wikimedia_search", lambda _q, **_kwargs: [])
+    monkeypatch.setattr(pipeline_handlers, "archive_org_search", lambda _q, **_kwargs: [])
+    monkeypatch.setattr(pipeline_handlers, "openverse_search", lambda _q, **_kwargs: [])
 
     def fake_download(_url: str, dest: Any) -> dict[str, Any]:
         target = Path(dest)
