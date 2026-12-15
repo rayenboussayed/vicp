@@ -79,6 +79,19 @@ lives in the git log and the release wheels under `dist/`.
   Minimalist Diagram YAMLs bundled in the wheel with `load_bundled()` /
   `bundled_playbooks()` library APIs.
 
+- Offline Piper TTS: `piper:` model names (e.g. `piper:en_US-lessac-medium`)
+  route `Service.tts` to the Piper engine (optional `piper` extra, ONNX voices
+  downloaded keyless, per-sentence timings reused); fixed voices only — voice
+  cloning still needs coqui.
+
+- Localization machine translation: the translate stage runs Argos Translate
+  (optional `translate` extra, language pair downloaded on first use) when no
+  caller translations are supplied, and blocks honestly when unavailable.
+
+- Key-gated stock fetchers: Pexels, Pixabay and Unsplash search when their API
+  keys are set in the environment (`PEXELS_API_KEY`, `PIXABAY_API_KEY`,
+  `UNSPLASH_ACCESS_KEY`); without a key they make no call and return no hits.
+
 ### Fixed
 
 - Scene scripts validate their shape up front: an empty `play` is rejected, odd
