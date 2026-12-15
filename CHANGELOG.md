@@ -26,6 +26,10 @@ lives in the git log and the release wheels under `dist/`.
   overlapping `frame_vp` planes against a compositor depth buffer (inverse
   depth is affine in screen space for a plane) instead of paint order.
 
+- Vector-direct 3D paths: PathSource layers under `frame_vp` project their
+  vector points directly (fill/stroke stay sharp at any tilt), with raster
+  fallback for reveal/blend/other-effect/depth-tested cases.
+
 - LLM reference concepts: `propose_concepts` accepts an optional LLM callable
   (`env_llm()` from `OPENAI_API_KEY`/`VICP_LLM_BASE_URL`/`VICP_LLM_MODEL`)
   generating concepts from the measured facts with strict JSON validation and
