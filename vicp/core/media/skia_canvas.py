@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import math
+import re
 import struct
 from typing import Any, ClassVar
 
@@ -263,6 +264,21 @@ class SkiaCanvas:
         "kInt": 1, "kInt2": 2, "kInt3": 3, "kInt4": 4,
     }  # fmt: skip
 
+    @staticmethod
+    def _array_counts(sksl: str) -> dict[str, int]:
+        """Array lengths by uniform name, parsed from the declarations.
+
+        Skia's uniform binding reports an array's element type without its
+        length, so ``uniform float4 arr[2]`` looks like one float4; the packed
+        block must repeat the element slots per entry. Comments are stripped
+        first so a commented-out declaration cannot miscount the block.
+        """
+        source = re.sub(r"//[^\n]*|/\*.*?\*/", "", sksl, flags=re.S)
+        counts: dict[str, int] = {}
+        for match in re.finditer(r"\buniform\s+(?:const\s+)?\w+\s+(\w+)\s*(?:\[\s*(\d+)\s*\])?", source):
+            counts[match.group(1)] = int(match.group(2)) if match.group(2) else 1
+        return counts
+
     def draw_shader(self, sksl: str, uniforms: list[float]) -> None:
         """Draw a full-frame generative SkSL shader (no child shaders).
 
@@ -287,10 +303,12 @@ class SkiaCanvas:
         # Build one struct format from the declared uniforms: kInt* take 4-byte
         # integers, everything else floats. Unknown types are an error, not 0.
         codes = ""
+        counts = self._array_counts(sksl)
         for uniform in effect.uniforms():
             slots = self._UNIFORM_SLOTS.get(uniform.type.name)
             if slots is None:
                 raise ValueError(f"unsupported shader uniform type: {uniform.type.name}")
+            slots *= counts.get(uniform.name, 1)
             codes += ("i" if uniform.type.name.startswith("kInt") else "f") * slots
         if len(codes) != len(uniforms):
             raise ValueError(f"shader expects {len(codes)} uniform values, got {len(uniforms)}")
