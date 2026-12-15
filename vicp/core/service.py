@@ -59,7 +59,7 @@ from .catalog import asset_refs, check_timeline, font_refs
 from .config import PoolName, RuntimeConfig, Settings
 from .db import Function, Job, JobStatus, JsonValue, NotFoundError, Session, SessionAsset, Store
 from .decision_log import Decision, DecisionLog
-from .engines import blender, blender_socket, speech
+from .engines import blender, blender_socket, piper, speech
 from .engines.models import Engine, ModelInfo, ModelManager
 from .film.convert import film_to_timeline
 from .film.parser import parse_film
@@ -202,6 +202,7 @@ def engine_availability(settings: Settings) -> dict[str, object]:
     return {
         "faster_whisper": importlib.util.find_spec("faster_whisper") is not None,
         "coqui_tts": importlib.util.find_spec("TTS") is not None,
+        "piper_tts": importlib.util.find_spec("piper_tts") is not None,
         "torch": importlib.util.find_spec("torch") is not None,
         "pyo": importlib.util.find_spec("pyo") is not None,
         "blender": settings.blender or ("bpy" if importlib.util.find_spec("bpy") else None),
@@ -910,9 +911,26 @@ class Service:
         runtime = self.runtime
         model = model or runtime.tts_model
         speaker_wav = self._resolve_voice_wav(session_id, speaker_asset, voice_id)
+        if model.startswith("piper:") and speaker_wav is not None:
+            raise ValueError("Piper voices are fixed single-speaker voices; voice cloning needs a coqui model")
 
         def make(ctx: JobContext, out: Path) -> dict[str, JsonValue]:
             ctx.progress(0.05, "loading model")
+            if model.startswith("piper:"):
+                info = piper.synthesize_piper(
+                    self.models,
+                    self.cache,
+                    model=model,
+                    text=text,
+                    out=out,
+                    limit=runtime.concurrency[PoolName.TTS],
+                    auto_install=runtime.auto_install_models,
+                    sentences=(text_segment.segment_sentences(text, language or "en") if sentence_timings else None),
+                    pause_s=sentence_pause_s,
+                    ffmpeg_bin=self.settings.ffmpeg,
+                    ffprobe_bin=self.settings.ffprobe,
+                )
+                return {**info, "duration_s": float(ffmpeg.probe(self.settings.ffprobe, out)["format"]["duration"])}
             info = speech.synthesize(
                 self.models,
                 self.cache,
