@@ -390,6 +390,15 @@ def test_analyze_reference_measures_scenes_keyframes_and_speech(tmp_path: Path) 
     assert concepts[0]["palette"] == analysis.facts["palette"]
 
 
+def test_analyze_reference_bad_duration_facts(media: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    from vicp.core.reference import analysis as ref_mod
+
+    monkeypatch.setattr(ref_mod, "inspect_media", lambda _p: {"format": {"duration": "abc"}, "streams": []})
+    analysis = analyze_reference(media["clip"])
+    assert analysis.facts["scenes"]["avg_shot_s"] is None  # unparseable duration reads as 0
+    assert analysis.facts["keyframes"] == [] and analysis.facts["palette"] == []
+
+
 def test_analyze_reference_empty_words_and_missing_tools(
     media: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:

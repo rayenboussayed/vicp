@@ -575,11 +575,12 @@ def test_heygen_avatar_payload_shapes() -> None:
     }
     audio = heygen_avatar_payload("av-1", audio_url="https://example.com/a.wav")
     assert audio == {"type": "avatar", "avatar_id": "av-1", "audio_url": "https://example.com/a.wav"}
-    image = heygen_image_payload("https://example.com/face.png", script="Hi")
+    image = heygen_image_payload("https://example.com/face.png", script="Hi", title="Face")
     assert image == {
         "type": "image",
         "image": {"type": "url", "url": "https://example.com/face.png"},
         "script": "Hi",
+        "title": "Face",
     }
 
 
