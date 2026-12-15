@@ -262,6 +262,14 @@ def test_script_steps_validate() -> None:
         SceneScript.model_validate(script([{"remove": "nope"}]))
     with pytest.raises(ValidationError):
         SceneScript.model_validate(script([{"section": ""}]))
+    with pytest.raises(ValidationError, match="at least one animation"):
+        SceneScript.model_validate(script([{"play": []}]))
+    with pytest.raises(ValidationError, match="even"):
+        SceneScript.model_validate({**script([{"wait": 5}]), "width": 321})
+    with pytest.raises(ValidationError, match="62 characters"):
+        SceneScript.model_validate(
+            {"tracks": {"x" * 63: {"source": {"kind": "text", "text": "Hi"}}}, "steps": [{"wait": 5}]}
+        )
     with pytest.raises(ValueError, match="already added"):
         compile_scene(SceneScript.model_validate(script([{"add": "t"}])))
 

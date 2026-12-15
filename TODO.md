@@ -4,6 +4,9 @@ Active work plan. Shipped history lives in `CHANGELOG.md`, `LESSON.md` and the g
 
 ## Open gaps
 
+- [ ] 3D layer projection (fframes 3D scenes): a PIL `QUAD` perspective transform on a layer
+  (`rotate_x`/`rotate_y`) is feasible; design the corner math and a test before touching `place()`.
+
 - [ ] Repo-wide 100% branch coverage for optional-dependency paths (skia/torch/clip/lottie) in CI.
   - [ ] Local runs already reach 100% when skia/bpy are importable; CI needs the same system libraries and fonts.
 

@@ -9,6 +9,10 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Fixed
 
+- Scene scripts validate their shape up front: an empty `play` is rejected, odd
+  frame sizes are refused, and track ids leave room for the layer-id suffix.
+
+
 - Plot tangents use a step independent of the curve sampling and fall back to a
   one-sided difference at a domain boundary.
 

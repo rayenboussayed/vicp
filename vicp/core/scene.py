@@ -241,6 +241,8 @@ class SceneStep(Strict):
         ]
         if sum(actions) != 1:
             raise ValueError("every step needs exactly one of play/wait/section/remove/add")
+        if self.play is not None and not self.play:
+            raise ValueError("a play step needs at least one animation")
         if self.run_time is not None and self.play is None:
             raise ValueError("run_time only applies to play")
         return self
@@ -265,6 +267,12 @@ class SceneScript(Strict):
 
     @model_validator(mode="after")
     def _known_tracks(self) -> SceneScript:
+        if self.width % 2 or self.height % 2:
+            raise ValueError("width and height must be even (yuv420p)")
+        # Layer ids are "<track>-<play>", so the track must leave room for the suffix.
+        too_long = sorted(name for name in self.tracks if len(name) > 62)
+        if too_long:
+            raise ValueError(f"track ids must be at most 62 characters: {too_long}")
         referenced = {step.remove for step in self.steps} | {step.add for step in self.steps}
         unknown = sorted(name for name in referenced if name is not None and name not in self.tracks)
         if unknown:
