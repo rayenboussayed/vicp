@@ -19,6 +19,7 @@ from urllib.parse import urlparse
 
 from vicp.core.audio_analysis import analyze_audio
 from vicp.core.catalog import asset_refs
+from vicp.core.engines.translate import translate_segments
 from vicp.core.pipelines.checkpoint import Checkpoint
 from vicp.core.pipelines.runner import StageResult
 from vicp.core.profiles import get_profile
@@ -1153,15 +1154,30 @@ def localization_transcribe_handler(cp: Checkpoint) -> StageResult:
     return _transcript_result(cp, "transcribe")
 
 
+def _segment_texts(segments: list[Any]) -> list[str]:
+    """Spoken text of each usable transcript segment, in order."""
+    return [str(seg["text"]) for seg in segments if isinstance(seg, dict) and seg.get("text")]
+
+
 def localization_translate_handler(cp: Checkpoint) -> StageResult:
     translations = cp.data.get("translations")
-    if translations is None:
-        return _blocked(
-            "translate", cp, "no translations in cp.data['translations']; translation is not run by this handler"
-        )
     segments = _transcript_segments(cp) or []
+    target = _str_or_none(cp.data.get("target_language")) or "es"
+    if translations is None:
+        texts = _segment_texts(segments)
+        translated = (
+            translate_segments(texts, _str_or_none(cp.data.get("source_language")) or "en", target) if texts else None
+        )
+        if translated is None:
+            return _blocked(
+                "translate",
+                cp,
+                "no translations in cp.data['translations'] and no MT engine/language pair available; "
+                "supply translations or install the 'translate' extra with the language pair",
+            )
+        translations = translated
     cp.data["translate"] = {
-        "target": _str_or_none(cp.data.get("target_language")) or "es",
+        "target": target,
         "segments": len(segments),
         "translations": translations,
     }

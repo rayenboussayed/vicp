@@ -1055,6 +1055,34 @@ def test_localization_transcript_translate_tts_lipsync(media: dict[str, Path]) -
     assert lips.data["lipsync"]["video"] == str(media["clip"])
 
 
+def test_localization_mt_runs_when_engine_available(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+
+    def fake_translate(texts: list[str], source: str, target: str) -> list[str]:
+        seen.update(texts=texts, source=source, target=target)
+        return [f"[{target}] {text}" for text in texts]
+
+    monkeypatch.setattr(handlers, "translate_segments", fake_translate)
+    cp = _cp(
+        "translate",
+        transcript={"segments": [{"text": "hola"}, {"text": "mundo"}, "junk", {"start": 1}]},
+        source_language="es",
+        target_language="en",
+    )
+    res = localization_translate_handler(cp)
+    assert res.ok and seen == {"texts": ["hola", "mundo"], "source": "es", "target": "en"}
+    assert cp.data["translate"]["translations"] == ["[en] hola", "[en] mundo"]
+    assert cp.data["translate"]["segments"] == 4  # segment count is the transcript's, not the texts'
+
+
+def test_localization_mt_unavailable_blocks_honestly(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(handlers, "translate_segments", lambda texts, source, target: None)
+    cp = _cp("translate", transcript=[{"text": "hola"}], target_language="en")
+    res = localization_translate_handler(cp)
+    assert not res.ok and "no MT engine/language pair available" in res.message
+    assert "translate" not in cp.data
+
+
 def test_talking_head_selects_and_captions(media: dict[str, Path]) -> None:
     cp = _cp(
         "transcribe",

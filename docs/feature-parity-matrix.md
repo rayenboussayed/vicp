@@ -40,7 +40,7 @@ Line numbers are indicative; module paths are the stable reference.
 | Podcast Repurpose pipeline | `handlers.py` `podcast_*` stages | cloned | transcribe/highlights/selects/audiogram/compose (`podcast.yaml`) |
 | Screen Demo pipeline | `handlers.py` `screen_demo_*` stages | cloned | capture/cut/zoom/captions/compose (`screen_demo.yaml`) |
 | Character animation (Python half) | `core/character.py` + `handlers.py` `character_animation_*` | partial | SVG rig/pose/action artifacts in Python; the GSAP/HyperFrames rendering half is Node and excluded |
-| Localization & Dub pipeline | `handlers.py` `localization_*` stages | partial | transcribe/TTS/lipsync/compose run; machine translation is not run internally — caller-supplied translations or an honest block |
+| Localization & Dub pipeline | `handlers.py` `localization_*` stages + `engines/translate.py` | partial | transcribe/TTS/lipsync/compose run; translation uses caller-supplied translations or the optional Argos MT engine (`translate` extra, pair downloaded on first use), else an honest block |
 | Avatar Spokesperson pipeline | `core/avatar.py` artifact bundles | partial | plans/bundles only; no SadTalker/MuseTalk/Wav2Lip engine is wired |
 | Reference-driven creation | `core/reference/analysis.py` | partial | scaffold: probes media and returns deterministic concepts; transcript/pacing/scene/keyframe analysis not wired |
 | Live web research stage | `handlers.py` `research_handler` + `core/web_research.py` | partial | stock search + source probe, plus live web hits when a SearXNG base URL is configured (`cp.data['searxng_url']`, SSRF-validated fetch); no built-in per-source (YouTube/Reddit/HN) passes |
