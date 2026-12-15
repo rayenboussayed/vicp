@@ -46,8 +46,7 @@ Active work plan. Shipped history lives in `CHANGELOG.md`, `LESSON.md` and the g
   `docs/feature-parity-matrix.md`. (Done since: SearXNG web research, Argos MT,
   Piper TTS, shipped style playbooks.)
 - [ ] Deferred design items: RTL emphasis/highlight/run painting (needs mirrored
-  painting, currently a clear `ValueError`); Skia shader uniform arrays (`float4 a[2]`
-  binding mismatch falls back to flat colour).
+  painting, currently a clear `ValueError` documented in the schema descriptions).
 
 ## Notes
 

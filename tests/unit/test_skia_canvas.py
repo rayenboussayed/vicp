@@ -144,7 +144,18 @@ def test_draw_shader_uniform_type_errors() -> None:
     # float overflow
     with pytest.raises(ValueError, match="invalid shader uniform"):
         canvas.draw_shader("uniform float f; half4 main(float2 c) { return half4(f); }", [1e40])
-    # uniform arrays are undercounted by the binding: makeShader returns None
-    with pytest.raises(ValueError, match="rejected the uniform data"):
+    # Uniform arrays pack one slot block per element: 2 x float4 = 8 values.
+    canvas.draw_shader("uniform float4 arr[2]; half4 main(float2 c) { return arr[0] + arr[1]; }", [0.0] * 8)
+    with pytest.raises(ValueError, match="shader expects 8 uniform values, got 4"):
         canvas.draw_shader("uniform float4 arr[2]; half4 main(float2 c) { return arr[0]; }", [0.0, 0.0, 0.0, 0.0])
     canvas.close()
+
+
+def test_uniform_array_counts_parse_declarations() -> None:
+    from vicp.core.media.skia_canvas import SkiaCanvas
+
+    src = (
+        "uniform float4 arr[2]; // uniform float hidden[9];\n"
+        "uniform float plain; /* uniform int ghost[3]; */ uniform int ids[3];"
+    )
+    assert SkiaCanvas._array_counts(src) == {"arr": 2, "plain": 1, "ids": 3}

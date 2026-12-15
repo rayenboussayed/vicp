@@ -245,11 +245,14 @@ class TextSource(Strict):
     underline: bool = Field(False, description="Draw a line under each text line (Manim Underline)")
     strike: bool = Field(False, description="Draw a line through each text line (Manim Cross)")
     emphasis: list[str] = Field(
-        default_factory=list, max_length=64, description="Words drawn in emphasis_color (Manim t2c)"
+        default_factory=list,
+        max_length=64,
+        description="Words drawn in emphasis_color (Manim t2c); not supported for right-to-left text",
     )
     emphasis_color: Color = "#ffcc00"
     highlight: dict[str, Color] = Field(
-        default_factory=dict, description="Word -> colour map applied like emphasis (Manim t2c)"
+        default_factory=dict,
+        description="Word -> colour map applied like emphasis (Manim t2c); not supported for right-to-left text",
     )
     bullets: bool = Field(
         False, description="Prefix each line with a bullet and hang wrapped lines (Manim BulletedList)"
@@ -258,7 +261,8 @@ class TextSource(Strict):
         default_factory=list,
         max_length=32,
         description="Inline coloured runs repainted at their position; a run spanning wrapped or "
-        "newline-split lines paints each piece (CRLF, CR and LF breaks all match the joining space)",
+        "newline-split lines paints each piece (CRLF, CR and LF breaks all match the joining space); "
+        "not supported for right-to-left text",
     )
 
 
