@@ -41,7 +41,7 @@ Active work plan. Shipped history lives in `CHANGELOG.md`, `LESSON.md` and the g
   `Layer.idle` on play/re-add layers (bounded `add_updater` subset, data-only).
 - [x] 3D layer-local vanishing-point offset: `perspective` gains `vanish_x`/`vanish_y`
   (VP-anchored fit) and optional animated pitch `swing_x`.
-- [ ] OpenMontage gaps: key-gated fetchers for Pexels/Pixabay/Unsplash; avatar
+- [ ] OpenMontage gaps: avatar
   engines (SadTalker/MuseTalk/Wav2Lip); reference
   analysis wiring (transcript/pacing/scenes/keyframes). See the OpenMontage rows in
   `docs/feature-parity-matrix.md`. (Done since: SearXNG web research, Argos MT,

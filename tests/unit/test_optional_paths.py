@@ -39,7 +39,16 @@ from vicp.core.pipelines.checkpoint import Checkpoint, CheckpointStore
 from vicp.core.providers.selector import ProviderSpec, _norm_cost, _norm_latency, select_provider
 from vicp.core.sandbox_worker import _ModuleProxy
 from vicp.core.schemas import Timeline
-from vicp.core.stock_fetch import archive_org_search, download, nasa_search, openverse_search, wikimedia_search
+from vicp.core.stock_fetch import (
+    archive_org_search,
+    download,
+    nasa_search,
+    openverse_search,
+    pexels_search,
+    pixabay_search,
+    unsplash_search,
+    wikimedia_search,
+)
 from vicp.core.uploads import UploadStore
 
 
@@ -1570,14 +1579,77 @@ def test_stock_search_success_and_error_paths(monkeypatch: pytest.MonkeyPatch) -
     assert ohits[0].url == "https://img.example/cat.jpg" and ohits[0].thumb.endswith("cat-thumb.jpg")
     assert ohits[0].license == "cc0" and ohits[1].title == "" and ohits[1].thumb is None
 
+    # Keyed sources: no key in the environment means no call and no hits.
+    for var in ("PEXELS_API_KEY", "PIXABAY_API_KEY", "UNSPLASH_ACCESS_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    assert pexels_search("ocean") == [] and pixabay_search("ocean") == [] and unsplash_search("ocean") == []
+
+    monkeypatch.setenv("PEXELS_API_KEY", "pex-key")
+    monkeypatch.setenv("PIXABAY_API_KEY", "pix-key")
+    monkeypatch.setenv("UNSPLASH_ACCESS_KEY", "uns-key")
+    seen_headers: list[Any] = []
+
+    def pexels_get(url: str, **kw: Any) -> Any:
+        seen_headers.append(kw.get("headers"))
+        return {
+            "videos": [
+                {
+                    "user": {"name": "Ann"},
+                    "image": "https://img.example/p.jpg",
+                    "video_files": [
+                        {"link": "https://v.example/a.mov", "file_type": "video/quicktime"},
+                        {"link": "https://v.example/a.mp4", "file_type": "video/mp4"},
+                    ],
+                },
+                {"video_files": [{"link": "https://v.example/b.mov", "file_type": "video/quicktime"}]},
+                {"user": {}, "video_files": []},
+            ]
+        }
+
+    monkeypatch.setattr(stock_fetch, "_get_json", pexels_get)
+    phits = pexels_search("ocean")
+    assert phits[0].url == "https://v.example/a.mp4" and phits[0].title == "Ann"  # MP4 rendition preferred
+    assert phits[1].url == "https://v.example/b.mov" and phits[2].url == ""
+    assert seen_headers == [{"Authorization": "pex-key"}]
+
+    pixabay_payload = {
+        "hits": [
+            {"tags": "ocean waves", "videos": {"large": {"url": "https://v.example/large.mp4"}}},
+            {"tags": "sun", "videos": {"small": {"url": "https://v.example/small.mp4"}, "tiny": {"url": "t"}}},
+            {"videos": {}},
+        ]
+    }
+    monkeypatch.setattr(stock_fetch, "_get_json", lambda _url, **_k: pixabay_payload)
+    xhits = pixabay_search("ocean")
+    assert [h.url for h in xhits] == ["https://v.example/large.mp4", "https://v.example/small.mp4", ""]
+    assert xhits[0].title == "ocean waves" and xhits[0].license == "Pixabay License"
+
+    unsplash_payload = {
+        "results": [
+            {
+                "alt_description": "Cat",
+                "urls": {"raw": "https://img.example/raw.jpg", "small": "https://img.example/s.jpg"},
+            },
+            {"description": "Dog desc", "urls": {"regular": "https://img.example/reg.jpg"}},
+            {},
+        ]
+    }
+    monkeypatch.setattr(stock_fetch, "_get_json", lambda _url, **_k: unsplash_payload)
+    uhits = unsplash_search("animals")
+    assert [h.title for h in uhits] == ["Cat", "Dog desc", ""]
+    assert uhits[0].url == "https://img.example/raw.jpg" and uhits[0].thumb == "https://img.example/s.jpg"
+    assert uhits[1].url == "https://img.example/reg.jpg" and uhits[1].thumb is None
+
     monkeypatch.setattr(stock_fetch, "_get_json", raise_value)
     assert wikimedia_search("cat") == []
     assert archive_org_search("film") == []
     assert openverse_search("cat") == []
+    assert pexels_search("ocean") == [] and pixabay_search("ocean") == [] and unsplash_search("animals") == []
     monkeypatch.setattr(stock_fetch, "_get_json", raise_oserror)
     assert wikimedia_search("cat") == []
     assert archive_org_search("film") == []
     assert openverse_search("cat") == []
+    assert pexels_search("ocean") == [] and pixabay_search("ocean") == [] and unsplash_search("animals") == []
 
 
 def test_stock_download_tempfile_failure_branch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,4 +1,5 @@
-"""Keyless stock fetching (OpenMontage #47/#49): NASA, Wikimedia Commons, Archive.org, OpenVerse.
+"""Stock fetching (OpenMontage #47/#49): keyless NASA/Wikimedia/Archive.org/OpenVerse,
+plus Pexels/Pixabay/Unsplash when their API keys are configured in the environment.
 
 Uses only the standard library (urllib) so it works offline-first: the search
 functions call public APIs and return canonical URLs; ``download`` streams a
@@ -239,9 +240,10 @@ class StockHit:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
-def _get_json(url: str, max_bytes: int = _MAX_JSON_BYTES) -> Any:
+def _get_json(url: str, max_bytes: int = _MAX_JSON_BYTES, headers: dict[str, str] | None = None) -> Any:
     validated = _validate_public_url(url)
-    req = urllib.request.Request(validated, headers={"User-Agent": _UA})  # noqa: S310 - scheme/host validated
+    request_headers = {"User-Agent": _UA, **(headers or {})}
+    req = urllib.request.Request(validated, headers=request_headers)  # noqa: S310 - scheme/host validated
     opener = _build_opener()
     with opener.open(req, timeout=_TIMEOUT) as resp:
         raw = resp.read(max_bytes + 1)
@@ -391,6 +393,99 @@ def openverse_search(query: str, limit: int = 10) -> list[StockHit]:
                 url=str(result.get("url") or ""),
                 thumb=str(result.get("thumbnail") or "") or None,
                 license=str(result.get("license") or ""),
+            )
+        )
+    return hits
+
+
+def _pexels_file_link(files: list[dict[str, Any]]) -> str:
+    """First MP4 file link, else the first usable link (Pexels lists several renditions)."""
+    first = ""
+    for entry in files:
+        link = str(entry.get("link") or "")
+        if not first and link:
+            first = link
+        if entry.get("file_type") == "video/mp4" and link:
+            return link
+    return first
+
+
+def pexels_search(query: str, limit: int = 10, *, api_key: str | None = None) -> list[StockHit]:
+    """Search Pexels videos. Needs ``PEXELS_API_KEY`` (env or ``api_key``); no key, no call."""
+    key = api_key or os.environ.get("PEXELS_API_KEY")
+    if not key:
+        return []
+    url = "https://api.pexels.com/videos/search?" + urllib.parse.urlencode({"query": query, "per_page": str(limit)})
+    try:
+        data = _get_json(url, headers={"Authorization": key})
+    except (OSError, ValueError):
+        return []
+    hits: list[StockHit] = []
+    for video in (data.get("videos") or [])[:limit]:
+        hits.append(
+            StockHit(
+                source="pexels",
+                title=str((video.get("user") or {}).get("name") or ""),
+                url=_pexels_file_link(video.get("video_files") or []),
+                thumb=str(video.get("image") or "") or None,
+                license="Pexels License",
+            )
+        )
+    return hits
+
+
+def _pixabay_file_url(videos: dict[str, Any]) -> str:
+    """Largest available Pixabay rendition URL (large > medium > small > tiny)."""
+    for quality in ("large", "medium", "small", "tiny"):
+        url = (videos.get(quality) or {}).get("url")
+        if url:
+            return str(url)
+    return ""
+
+
+def pixabay_search(query: str, limit: int = 10, *, api_key: str | None = None) -> list[StockHit]:
+    """Search Pixabay videos. Needs ``PIXABAY_API_KEY`` (env or ``api_key``); no key, no call."""
+    key = api_key or os.environ.get("PIXABAY_API_KEY")
+    if not key:
+        return []
+    url = "https://pixabay.com/api/videos/?" + urllib.parse.urlencode({"key": key, "q": query, "per_page": str(limit)})
+    try:
+        data = _get_json(url)
+    except (OSError, ValueError):
+        return []
+    hits: list[StockHit] = []
+    for hit in (data.get("hits") or [])[:limit]:
+        hits.append(
+            StockHit(
+                source="pixabay",
+                title=str(hit.get("tags") or ""),
+                url=_pixabay_file_url(hit.get("videos") or {}),
+                license="Pixabay License",
+            )
+        )
+    return hits
+
+
+def unsplash_search(query: str, limit: int = 10, *, api_key: str | None = None) -> list[StockHit]:
+    """Search Unsplash photos. Needs ``UNSPLASH_ACCESS_KEY`` (env or ``api_key``); no key, no call."""
+    key = api_key or os.environ.get("UNSPLASH_ACCESS_KEY")
+    if not key:
+        return []
+    url = "https://api.unsplash.com/search/photos?" + urllib.parse.urlencode({"query": query, "per_page": str(limit)})
+    try:
+        data = _get_json(url, headers={"Authorization": f"Client-ID {key}"})
+    except (OSError, ValueError):
+        return []
+    hits: list[StockHit] = []
+    for result in (data.get("results") or [])[:limit]:
+        urls = result.get("urls") or {}
+        hits.append(
+            StockHit(
+                source="unsplash",
+                title=str(result.get("alt_description") or result.get("description") or ""),
+                url=str(urls.get("raw") or urls.get("regular") or ""),
+                thumb=str(urls.get("small") or "") or None,
+                license="Unsplash License",
             )
         )
     return hits
