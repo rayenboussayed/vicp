@@ -102,6 +102,11 @@ def test_perspective_effect_projects_a_layer() -> None:
     assert int(pitched[..., 3].sum()) < int(card[..., 3].sum())
     # Past the viewer the frame is left unchanged.
     assert np.array_equal(entry.fn(card, entry.params(rotate_y=80.0, focal=0.3), FT), card)
+    # ``swing`` animates the tilt with the layer progress.
+    swinging = entry.params(swing=60.0)
+    start = entry.fn(card, swinging, FxTime(f=0, t=0.0, u=0.0))
+    end = entry.fn(card, swinging, FxTime(f=30, t=1.0, u=1.0))
+    assert np.array_equal(start, flat) and not np.array_equal(start, end)
 
 
 def test_effect_semantics() -> None:

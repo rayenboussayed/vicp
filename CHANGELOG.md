@@ -7,10 +7,16 @@ lives in the git log and the release wheels under `dist/`.
 
 ## [Unreleased]
 
+### Changed
+
+- `scipy.signal` is imported on first use in the audio DSP, cutting ~40% off
+  server startup (464 ms vs 763 ms to import `vicp.server.web.app`).
+
 ### Added
 
 - `perspective` layer effect: tilts a layer plane in 3D (`rotate_x`, `rotate_y`, focal)
   through a Pillow perspective homography, fitted to the layer box (fframes 3D idea).
+  `swing` animates the yaw with the layer progress.
 
 ### Fixed
 

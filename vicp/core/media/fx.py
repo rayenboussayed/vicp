@@ -449,6 +449,7 @@ def wave(img: Arr, p: Wave, ft: FxTime) -> Arr:
 class Perspective(Strict):
     rotate_x: float = Field(0.0, ge=-80, le=80, description="Pitch towards/away from the viewer, degrees")
     rotate_y: float = Field(0.0, ge=-80, le=80, description="Turn left/right, degrees")
+    swing: float = Field(0.0, ge=-160, le=160, description="Extra yaw over the layer, degrees (animated tilt)")
     focal: float = Field(2.0, gt=0.2, le=10, description="Focal length as a multiple of the shorter side")
 
 
@@ -493,7 +494,9 @@ def _homography(source: tuple[tuple[float, float], ...], target: tuple[tuple[flo
 def perspective(img: Arr, p: Perspective, ft: FxTime) -> Arr:
     """Tilt the layer plane in 3D like a card turning in space (fframes SVG-in-3D idea)."""
     h, w = img.shape[:2]
-    corners = _project(w, h, p.rotate_x, p.rotate_y, p.focal)
+    # The extra yaw follows the layer progress, so a card can turn during the shot.
+    yaw = max(-80.0, min(80.0, p.rotate_y + p.swing * ft.u))
+    corners = _project(w, h, p.rotate_x, yaw, p.focal)
     if corners is None:
         return img.copy()
     coeffs = _homography(corners, ((0.0, 0.0), (0.0, float(h)), (float(w), float(h)), (float(w), 0.0)))

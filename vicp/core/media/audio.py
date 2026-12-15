@@ -19,12 +19,19 @@ from typing import Any, Literal
 import numpy as np
 from numpy.typing import NDArray
 from pydantic import BaseModel, Field
-from scipy import signal
 
 from ..schemas import AudioTrack, Effect, Layer, Strict, Timeline, VideoSource
 from . import ffmpeg
 from .fx import NoParams
 from .registry import Registry
+
+
+def _scipy_signal() -> Any:
+    """scipy.signal on first use: importing it costs ~0.3 s of server startup."""
+    from scipy import signal
+
+    return signal
+
 
 F32 = NDArray[np.float32]
 SR = ffmpeg.SR
@@ -101,18 +108,21 @@ class Cutoff(Strict):
 
 
 def _sos(x: F32, sos: NDArray[np.float64]) -> F32:
+    signal = _scipy_signal()
     return f32(signal.sosfilt(sos, x, axis=0))
 
 
 @AUDIO_FX.register()
 def lowpass(x: F32, p: Cutoff) -> F32:
     """Butterworth low-pass (muffled, 'behind the wall')."""
+    signal = _scipy_signal()
     return _sos(x, signal.butter(p.order, p.hz, "lowpass", fs=SR, output="sos"))
 
 
 @AUDIO_FX.register()
 def highpass(x: F32, p: Cutoff) -> F32:
     """Butterworth high-pass (thin, 'telephone' when paired with a low-pass)."""
+    signal = _scipy_signal()
     return _sos(x, signal.butter(p.order, p.hz, "highpass", fs=SR, output="sos"))
 
 
@@ -125,6 +135,7 @@ class Band(Strict):
 @AUDIO_FX.register()
 def bandpass(x: F32, p: Band) -> F32:
     """Keep one band (300-3400 Hz is a phone call)."""
+    signal = _scipy_signal()
     return _sos(x, signal.butter(p.order, [p.low_hz, p.high_hz], "bandpass", fs=SR, output="sos"))
 
 
@@ -137,6 +148,7 @@ class Peaking(Strict):
 @AUDIO_FX.register()
 def eq(x: F32, p: Peaking) -> F32:
     """Peaking equaliser band (RBJ biquad)."""
+    signal = _scipy_signal()
     a = 10 ** (p.gain_db / 40)
     w = 2 * np.pi * p.hz / SR
     alpha = np.sin(w) / (2 * p.q)
@@ -213,6 +225,7 @@ class Speed(Strict):
 @AUDIO_FX.register()
 def speed(x: F32, p: Speed) -> F32:
     """Tape-style speed change (pitch follows). Use pitch_shift to keep the length."""
+    signal = _scipy_signal()
     ratio = Fraction(p.factor).limit_denominator(100)
     return f32(signal.resample_poly(x, ratio.denominator, ratio.numerator, axis=0))
 
@@ -337,7 +350,7 @@ def align_audio(
     ``confidence`` is the peak's share of total correlation energy (0..1);
     below ~0.3 the two recordings probably share no common sound.
     """
-    from scipy import signal as _signal
+    _signal = _scipy_signal()
 
     ref = np.asarray(reference, np.float64)
     oth = np.asarray(other, np.float64)
@@ -542,6 +555,7 @@ def _sweep(freqs: NDArray[np.float64]) -> NDArray[np.float64]:
 
 
 def _filtered(noise: NDArray[np.float64], lo: float, hi: float) -> NDArray[np.float64]:
+    signal = _scipy_signal()
     out: NDArray[np.float64] = signal.sosfilt(signal.butter(2, [lo, hi], "bandpass", fs=SR, output="sos"), noise)
     return out
 
@@ -691,6 +705,7 @@ def snare(p: Sfx) -> F32:
 @SFX.register()
 def hihat(p: Sfx) -> F32:
     """Closed hi-hat tick."""
+    signal = _scipy_signal()
     t = _t(min(p.duration_s, 0.15))
     noise: NDArray[np.float64] = signal.sosfilt(
         signal.butter(4, 7000, "highpass", fs=SR, output="sos"), _noise(len(t), p.seed)
