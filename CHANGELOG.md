@@ -7,6 +7,12 @@ lives in the git log and the release wheels under `dist/`.
 
 ## [Unreleased]
 
+### Added
+
+- Right-to-left emphasis/highlight/colour-run painting: repaint positions
+  mirror within the line and fragments draw with the line direction, instead
+  of raising (forced-rtl Latin text paints mirrored rather than failing).
+
 ### Fixed
 
 - Plot axis labels stay inside the frame: the x label moves above the axis when
