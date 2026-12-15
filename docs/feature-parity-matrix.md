@@ -48,7 +48,7 @@ Line numbers are indicative; module paths are the stable reference.
 | Slideshow risk scoring | `core/qc/slideshow.py` | cloned | six-dimension analysis wired into scene planning |
 | Post-render self-review gate | `core/self_review.py` | cloned | ffprobe/frame/audio/subtitle/delivery-promise checks after render |
 | Style playbooks | `core/style_playbooks.py` + `core/playbooks/*.yaml` | cloned | loader plus the three shipped playbooks (Clean Professional / Flat Motion Graphics / Minimalist Diagram), bundled in the wheel; library-level API (`load_bundled`/`bundled_playbooks`) |
-| Stock/archive live fetchers | `core/stock_fetch.py` | partial | NASA, Wikimedia, Archive.org and OpenVerse fetch live (keyless); Pexels/Pixabay/Unsplash remain catalog entries without fetchers (their APIs need keys) |
+| Stock/archive live fetchers | `core/stock_fetch.py` | cloned | NASA, Wikimedia, Archive.org, OpenVerse (keyless) and Pexels/Pixabay/Unsplash (API key from env, no call without one) all fetch live through the SSRF-validated opener |
 | Piper local TTS | `core/engines/piper.py` + `piper:` voices in `ModelManager` | cloned | optional `piper` extra (piper-tts, ONNX voices downloaded keyless from rhasspy/piper-voices); `Service.tts` routes `piper:` models there, per-sentence timings reuse the coqui joiner; fixed voices (no cloning) |
 
 ## fframes (github.com/dmtrKovalenko/fframes)

@@ -119,6 +119,9 @@ def _patch_searches(monkeypatch: pytest.MonkeyPatch, nasa: list[Any], wikimedia:
     monkeypatch.setattr(handlers, "wikimedia_search", lambda _q, limit=5: wikimedia)
     monkeypatch.setattr(handlers, "archive_org_search", lambda _q, limit=5: [])
     monkeypatch.setattr(handlers, "openverse_search", lambda _q, limit=5: [])
+    monkeypatch.setattr(handlers, "pexels_search", lambda _q, limit=5: [])
+    monkeypatch.setattr(handlers, "pixabay_search", lambda _q, limit=5: [])
+    monkeypatch.setattr(handlers, "unsplash_search", lambda _q, limit=5: [])
 
 
 def _two_color_clip(path: Path) -> Path:
@@ -228,6 +231,9 @@ def test_research_search_errors_noted_never_faked(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(handlers, "wikimedia_search", lambda _q, limit=5: [object()])
     monkeypatch.setattr(handlers, "archive_org_search", lambda _q, limit=5: [])
     monkeypatch.setattr(handlers, "openverse_search", lambda _q, limit=5: [])
+    monkeypatch.setattr(handlers, "pexels_search", lambda _q, limit=5: [])
+    monkeypatch.setattr(handlers, "pixabay_search", lambda _q, limit=5: [])
+    monkeypatch.setattr(handlers, "unsplash_search", lambda _q, limit=5: [])
     cp = _cp("research", topic="earth", search_limit="many", source="/nonexistent/source.mp4")
     res = research_handler(cp)
     assert res.ok  # research ran; downstream assets will block on zero hits

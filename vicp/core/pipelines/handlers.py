@@ -33,6 +33,9 @@ from vicp.core.stock_fetch import (
     download,
     nasa_search,
     openverse_search,
+    pexels_search,
+    pixabay_search,
+    unsplash_search,
     wikimedia_search,
 )
 from vicp.core.web_research import web_research
@@ -141,6 +144,9 @@ def _search_stock(topic: str, limit: int) -> tuple[list[dict[str, Any]], list[st
         ("wikimedia", wikimedia_search),
         ("archive_org", archive_org_search),
         ("openverse", openverse_search),
+        ("pexels", pexels_search),
+        ("pixabay", pixabay_search),
+        ("unsplash", unsplash_search),
     )
     for name, search in searches:
         try:

@@ -15,12 +15,12 @@ class StockSource:
 
 
 STOCK_SOURCES: list[StockSource] = [
-    StockSource("pexels", "https://www.pexels.com", "Pexels License", False, ("video", "image")),
-    StockSource("pixabay", "https://pixabay.com", "Pixabay License", False, ("video", "image", "audio")),
+    StockSource("pexels", "https://www.pexels.com", "Pexels License", True, ("video", "image")),
+    StockSource("pixabay", "https://pixabay.com", "Pixabay License", True, ("video", "image", "audio")),
     StockSource("archive_org", "https://archive.org", "Various (PD/CC)", False, ("video", "audio", "image")),
     StockSource("nasa", "https://images.nasa.gov", "Public Domain", False, ("video", "image")),
     StockSource("wikimedia", "https://commons.wikimedia.org", "Various (CC/PD)", False, ("video", "image", "audio")),
-    StockSource("unsplash", "https://unsplash.com", "Unsplash License", False, ("image",)),
+    StockSource("unsplash", "https://unsplash.com", "Unsplash License", True, ("image",)),
     StockSource("noaa", "https://www.noaa.gov", "Public Domain", False, ("video", "image")),
     StockSource("jaxa", "https://www.jaxa.jp", "JAXA terms", False, ("video", "image")),
     StockSource("esa", "https://www.esa.int", "ESA terms", False, ("video", "image")),
