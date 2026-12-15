@@ -1,0 +1,61 @@
+"""3D box primitive: flat front face, shaded sides under rotation, viewer crossing."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+from pydantic import ValidationError
+
+from vicp.core.media.box3d import render_box3d
+from vicp.core.media.compositor import Compositor
+from vicp.core.schemas import Box3dSource, Timeline
+
+
+def test_box3d_flat_front_face_and_transparent_corner() -> None:
+    img = np.asarray(render_box3d(Box3dSource(color="#7aa2ff"), 320, 180))
+    assert tuple(img[90, 160]) == (122, 162, 255, 255)  # front face at full shade
+    assert img[0, 0, 3] == 0  # outside the box stays transparent
+
+
+def test_box3d_yaw_shows_multiple_shades() -> None:
+    turned = np.asarray(render_box3d(Box3dSource(color="#7aa2ff", rotate_y=45), 320, 180))
+    colors = {tuple(int(c) for c in px) for row in turned[::7, ::7] for px in row if px[3] > 0}
+    assert len(colors) >= 2  # front + side face shades (plus edges)
+
+
+def test_box3d_custom_edge_color_changes_edges_only() -> None:
+    plain = np.asarray(render_box3d(Box3dSource(color="#7aa2ff"), 320, 180))
+    edged = np.asarray(render_box3d(Box3dSource(color="#7aa2ff", edge_color="#000000"), 320, 180))
+    assert tuple(plain[90, 160]) == tuple(edged[90, 160])  # face fill unchanged
+    assert not np.array_equal(plain, edged)  # edges differ
+
+
+def test_box3d_past_viewer_raises() -> None:
+    with pytest.raises(ValueError, match="crosses the viewer"):
+        render_box3d(Box3dSource(depth=2.0, rotate_y=80, focal=0.3), 320, 180)
+
+
+def test_box3d_schema_validation() -> None:
+    with pytest.raises(ValidationError):
+        Box3dSource(width=0)
+    assert Box3dSource().focal == 6.0
+
+
+def test_box3d_layer_paints_in_compositor() -> None:
+    timeline = Timeline.model_validate(
+        {
+            "width": 320,
+            "height": 180,
+            "duration_f": 30,
+            "layers": [
+                {
+                    "id": "box",
+                    "start_f": 0,
+                    "end_f": 30,
+                    "source": {"kind": "box3d", "color": "#ff0000", "rotate_y": 30},
+                }
+            ],
+        }
+    )
+    frame = Compositor(timeline, lambda ref: (_ for _ in ()).throw(KeyError(ref))).frame(0)
+    assert frame[90, 160][0] > 200 and frame[90, 160][1] < 80

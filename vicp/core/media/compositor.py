@@ -31,6 +31,7 @@ from ..code_block import render_code
 from ..config import skia_available
 from ..graph import render_graph
 from ..math_text import render_math
+from ..media.box3d import render_box3d
 from ..mobject import frame_for
 from ..number_line import render_number_line
 from ..path_shape import _fit, parse_path, render_path
@@ -38,6 +39,7 @@ from ..pixel_fx import render_effect
 from ..plot import render_plot
 from ..schemas import (
     AngleSource,
+    Box3dSource,
     ChartSource,
     CodeSource,
     ColorSource,
@@ -540,6 +542,8 @@ class Compositor:
                 return self._svg_frame(layer, src)
             case PathSource():
                 return self._cached(src.model_dump_json(), lambda: render_path(src, self.w, self.h))
+            case Box3dSource():
+                return self._cached(src.model_dump_json(), lambda: render_box3d(src, self.w, self.h))
             case ChartSource():
                 return self._chart_frame(layer, src, rel)
             case GraphSource():
