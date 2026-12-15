@@ -53,6 +53,12 @@ def _positions(spec: GraphSource, width: int, height: int) -> tuple[dict[str, tu
     return positions, spacing
 
 
+def label_color(node: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+    """Dark label on a light node, light label on a dark one (perceived luminance)."""
+    luma = 0.299 * node[0] + 0.587 * node[1] + 0.114 * node[2]
+    return (20, 20, 28, 255) if luma > 140 else (245, 245, 250, 255)
+
+
 def fit_label(label: str, font: FontType, max_width: float) -> str:
     """Shortest prefix of ``label`` that fits ``max_width`` with an ellipsis.
 
@@ -126,5 +132,5 @@ def render_graph(spec: GraphSource, width: int, height: int) -> Image.Image:
         draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=node_color)
         label = fit_label(name, font, 2 * radius - 2)
         if label:
-            draw.text((x, y), label, font=font, fill=(20, 20, 28, 255), anchor="mm")
+            draw.text((x, y), label, font=font, fill=label_color(node_color), anchor="mm")
     return img

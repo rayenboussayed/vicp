@@ -50,6 +50,13 @@ def test_dense_grid_keeps_edges_visible() -> None:
     assert _ink(render_graph(with_edge, 320, 180)) > _ink(render_graph(without, 320, 180))
 
 
+def test_label_color_contrasts_with_the_node() -> None:
+    from vicp.core.graph import label_color
+
+    assert label_color((255, 255, 255, 255)) == (20, 20, 28, 255)  # dark text on a light node
+    assert label_color((0, 0, 0, 255)) == (245, 245, 250, 255)  # light text on a dark node
+
+
 def test_fit_label_truncates_to_the_node() -> None:
     from vicp.core.graph import fit_label
     from vicp.core.media.text import find_font, load_font

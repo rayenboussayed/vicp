@@ -7,6 +7,11 @@ lives in the git log and the release wheels under `dist/`.
 
 ## [Unreleased]
 
+### Fixed
+
+- Graph node labels pick a contrasting colour, so they stay readable on dark
+  node palettes.
+
 ### Changed
 
 - `scipy.signal` is imported on first use in the audio DSP, cutting ~40% off
