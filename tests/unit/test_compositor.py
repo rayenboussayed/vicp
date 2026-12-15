@@ -597,6 +597,26 @@ def test_vector_path_shared_vp_and_fallbacks() -> None:
     assert stroked[45, W // 2][0] > 200  # unfilled open path: stroke only, along the top edge
 
 
+def test_shared_frame_vp_group_rigid_rotation() -> None:
+    def card(layer_id: str, color: str, x: float) -> dict[str, Any]:
+        return {
+            "id": layer_id,
+            "start_f": 0,
+            "end_f": 30,
+            "source": {"kind": "color", "color": color},
+            "transform": {"x": x, "y": 0.5, "width": 0.3, "height": 0.5},
+            "group_center": [0.5, 0.5],
+            "effects": [{"name": "perspective", "params": {"rotate_y": 60, "frame_vp": True}}],
+        }
+
+    frame = Compositor(tl([card("l", "#ff0000", 0.35), card("r", "#0000ff", 0.65)]), no_assets).frame(0)
+    # Parent yaw 60 about the group centre swings each card's centre toward it:
+    # left card centre lands near x=140 (not its flat 112), right near x=180.
+    assert frame[H // 2, 140][0] > 200 and frame[H // 2, 140][2] < 60
+    assert frame[H // 2, 180][2] > 200 and frame[H // 2, 180][0] < 60
+    assert frame[H // 2, 112][0] < 60  # the unrotated centre is vacated
+
+
 def test_time_varying_cache_is_bounded_and_reused() -> None:
     layer = {"id": "fx", "start_f": 0, "end_f": 60, "source": {"kind": "pixel_fx", "effect": "fire", "seed": 1}}
     c = Compositor(tl([layer], duration_f=60), no_assets)

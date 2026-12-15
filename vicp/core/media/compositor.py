@@ -70,7 +70,7 @@ from . import ffmpeg, transitions
 from .captions import CaptionTrack, load_words
 from .colors import rgba
 from .easing import ease
-from .fx import EFFECTS, FxTime, Perspective, _homography, _project_world, _rotated_world, effective_depth
+from .fx import EFFECTS, FxTime, Perspective, _group_world, _homography, _project_world, _rotated_world, effective_depth
 from .shapes import annulus_hole, brace_points, dashed_paths, shape_paths
 from .skia_canvas import render_svg
 from .text import find_font, load_font, render_text, text_direction
@@ -1230,23 +1230,44 @@ class Compositor:
         centre = (np.array([img.width / 2, img.height / 2]) - anchor_px) @ matrix.T + pos
         offsets = [(float(x), float(y)) for x, y in mapped - centre]
         half = min(self.w, self.h) / 2  # focal normalization is frame-based (see _project_quad)
-        yaw = max(-80.0, min(80.0, params.rotate_y + params.swing * ft.u))
-        pitch = max(-80.0, min(80.0, params.rotate_x + params.swing_x * ft.u))
-        vp = (params.vanish_x * self.w, params.vanish_y * self.h)
-        world = _rotated_world(
-            (float(centre[0]), float(centre[1])),
-            offsets,
-            half,
-            pitch,
-            yaw,
-            params.focal,
-            vp,
-            effective_depth(params, ft),
-        )
+        centre_xy = (float(centre[0]), float(centre[1]))
+
+        def angles(p: Perspective) -> tuple[float, float]:
+            return (
+                max(-80.0, min(80.0, p.rotate_x + p.swing_x * ft.u)),
+                max(-80.0, min(80.0, p.rotate_y + p.swing * ft.u)),
+            )
+
+        if layer.group_center is not None:
+            # Rigid group tilt: the last frame_vp perspective in the chain is the
+            # parent's (propagated by precompose); an earlier one is the child's own.
+            persps = [p for _e, p in self.fx[layer.id] if isinstance(p, Perspective)]
+            parent_p = next((p for p in reversed(persps) if p.frame_vp), params)
+            child_p = next((p for p in persps if p is not parent_p), None)
+            pitch, yaw = angles(child_p) if child_p is not None else (0.0, 0.0)
+            parent_pitch, parent_yaw = angles(parent_p)
+            vp = (parent_p.vanish_x * self.w, parent_p.vanish_y * self.h)
+            focal = parent_p.focal
+            world = _group_world(
+                centre_xy,
+                offsets,
+                half,
+                (parent_pitch, parent_yaw),
+                (pitch, yaw),
+                focal,
+                vp,
+                effective_depth(child_p or parent_p, ft),
+                (layer.group_center[0] * self.w, layer.group_center[1] * self.h),
+            )
+        else:
+            pitch, yaw = angles(params)
+            vp = (params.vanish_x * self.w, params.vanish_y * self.h)
+            focal = params.focal
+            world = _rotated_world(centre_xy, offsets, half, pitch, yaw, focal, vp, effective_depth(params, ft))
         if world is None:
             self.place(canvas, img, layer, state, (base_x, base_y), (anchor_px[0], anchor_px[1]))
             return
-        projected = _project_world(world, params.focal, vp, half)
+        projected = _project_world(world, focal, vp, half)
         x0 = max(0, math.floor(min(x for x, _ in projected)))
         y0 = max(0, math.floor(min(y for _, y in projected)))
         x1 = min(self.w, math.ceil(max(x for x, _ in projected)))
@@ -1260,7 +1281,7 @@ class Compositor:
         )
         styled = apply_layer_style(warped.convert("RGBA"), state)
         if params.depth_test:
-            self._composite_depth_tested(canvas, styled, (x0, y0, x1, y1), projected, world, params.focal)
+            self._composite_depth_tested(canvas, styled, (x0, y0, x1, y1), projected, world, focal)
             return
         blend_layer_onto(canvas, styled, (x0, y0, x1, y1), layer.blend)
 
@@ -1312,6 +1333,7 @@ class Compositor:
         if shared_vp is not None:
             if (
                 not shared_vp.depth_test
+                and layer.group_center is None
                 and isinstance(layer.source, PathSource)
                 and all(isinstance(params, Perspective) for _entry, params in self.fx[layer.id])
                 and self._draw_path_vector(canvas, layer, f, shared_vp)

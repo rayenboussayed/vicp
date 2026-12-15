@@ -116,6 +116,24 @@ def test_project_quad_shared_vanishing_point() -> None:
     assert ix == pytest.approx(320.0 - 2.0 * 90.0, abs=1.0) and iy == pytest.approx(90.0, abs=1.0)
 
 
+def test_project_group_quad_rigid_parent() -> None:
+    from vicp.core.media.fx import _project_group_quad, _project_quad
+
+    offsets = [(-50.0, -25.0), (50.0, -25.0), (50.0, 25.0), (-50.0, 25.0)]
+    vp = (320.0, 90.0)
+    # Identity parent == the plain shared-VP projection of the child alone.
+    grouped_flat = _project_group_quad(
+        (120.0, 90.0), offsets, 90.0, (0.0, 0.0), (0.0, 45.0), 2.0, vp, 0.0, (320.0, 90.0)
+    )
+    plain = _project_quad((120.0, 90.0), offsets, 90.0, 0.0, 45.0, 2.0, vp, 0.0)
+    assert grouped_flat == plain
+    # Parent yaw 90 about the group centre (the VP itself): the child plane goes
+    # edge-on - every corner lands on the group's vertical line x = group x.
+    edge_on = _project_group_quad((320.0, 140.0), offsets, 90.0, (0.0, 90.0), (0.0, 0.0), 2.0, vp, 0.0, (320.0, 90.0))
+    assert edge_on is not None and all(x == pytest.approx(320.0, abs=1.0) for x, _ in edge_on)
+    assert _project_group_quad((120.0, 90.0), offsets, 0.0, (0.0, 45.0), (0.0, 0.0), 2.0, vp, 0.0, vp) is None
+
+
 def test_perspective_effect_projects_a_layer() -> None:
     card = np.zeros((90, 160, 4), np.uint8)
     card[20:70, 20:140] = (255, 255, 255, 255)

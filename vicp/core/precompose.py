@@ -186,6 +186,11 @@ def _expand(
             # child plane, about the frame VP when frame_vp is set).
             if layer.effects:
                 updates["effects"] = [*child.effects, *layer.effects]
+            # A frame_vp parent plane carries its children rigidly: stamp the
+            # group centre (the parent anchor point) for the compositor to
+            # rotate child centres about.
+            if any(e.name == "perspective" and e.params.get("frame_vp") for e in layer.effects):
+                updates["group_center"] = (layer.transform.x, layer.transform.y)
             # Bake the compound layer's static transform into the child (position
             # rotated/scaled about the parent anchor, scale/rotation/opacity
             # composed, keyframe values transformed consistently). An identity

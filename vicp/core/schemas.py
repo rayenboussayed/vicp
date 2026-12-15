@@ -700,6 +700,10 @@ class Layer(Strict):
         None, ge=1, description="Repeat keyframes/animation every N frames (fframes animate_loop)"
     )
     effects: list[Effect] = Field(default_factory=list)
+    group_center: tuple[float, float] | None = Field(
+        None,
+        description="Parent group centre (frame fractions) for rigid frame_vp group tilt; set by compound expansion",
+    )
     blend: Literal["normal", "add", "screen", "multiply"] = "normal"
     enabled: bool = True
 
