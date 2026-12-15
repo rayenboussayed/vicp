@@ -686,6 +686,36 @@ def test_expand_compound_parent_animation_skips_keyframed_children() -> None:
     assert [k.f for k in faded_child.keyframes] == [5]
 
 
+def test_expand_compound_frame_vp_parent_stamps_group_center() -> None:
+    inner = _timeline(100, 100, [_text("a", 0, 60), _text("b", 0, 60)], duration=60)
+    outer = _timeline(
+        100,
+        100,
+        [
+            _compound(
+                "c",
+                "inner",
+                0,
+                60,
+                transform={"x": 0.4, "y": 0.6},
+                effects=[{"name": "perspective", "params": {"rotate_y": 30, "frame_vp": True}}],
+            )
+        ],
+        duration=60,
+    )
+    children = expand_compound(outer, lambda name: inner).layers
+    assert children and all(child.group_center == (0.4, 0.6) for child in children)
+
+    local_outer = _timeline(
+        100,
+        100,
+        [_compound("c", "inner", 0, 60, effects=[{"name": "perspective", "params": {"rotate_y": 30}}])],
+        duration=60,
+    )
+    local_children = expand_compound(local_outer, lambda name: inner).layers
+    assert local_children and all(child.group_center is None for child in local_children)
+
+
 def test_expand_compound_clips_to_window_and_timeline_end() -> None:
     inner = _timeline(320, 180, [_text("long", 0, 200)], duration=200)
     # Child overflows the compound layer's window: clipped to it.

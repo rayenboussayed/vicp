@@ -542,6 +542,72 @@ def _project_quad(
     return _project_world(world, focal, vp, half)
 
 
+def _rotation_matrix(rotate_x: float, rotate_y: float) -> NDArray[np.float64]:
+    """Pitch-then-yaw rotation matrix (the axis order :func:`_rotated_world` uses)."""
+    pitch, yaw = math.radians(rotate_x), math.radians(rotate_y)
+    cp, sp = math.cos(pitch), math.sin(pitch)
+    cy, sy = math.cos(yaw), math.sin(yaw)
+    rx = np.array([[1.0, 0.0, 0.0], [0.0, cp, -sp], [0.0, sp, cp]])
+    ry = np.array([[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]])
+    combined: NDArray[np.float64] = ry @ rx
+    return combined
+
+
+def _group_world(
+    center: tuple[float, float],
+    offsets: list[tuple[float, float]],
+    half: float,
+    parent_rotate: tuple[float, float],
+    child_rotate: tuple[float, float],
+    focal: float,
+    vp: tuple[float, float],
+    tz: float,
+    group_center: tuple[float, float],
+) -> list[tuple[float, float, float]] | None:
+    """World corners for a child quad rigidly attached to a tilted parent plane.
+
+    The child's centre offset from the group centre is rotated by the parent
+    pitch/yaw, and each corner additionally by the child's own tilt:
+    ``world = group + Rp @ (centre-offset) + Rp @ Rc @ corner-offset`` (all
+    normalized by ``half``, VP origin). Returns None past the viewer.
+    """
+    if half <= 0:
+        return None
+    rp = _rotation_matrix(*parent_rotate)
+    rc = _rotation_matrix(*child_rotate)
+    group_rel = np.array([(group_center[0] - vp[0]) / half, (group_center[1] - vp[1]) / half, 0.0])
+    centre_offset = np.array(
+        [(center[0] - group_center[0]) / half, (center[1] - group_center[1]) / half, tz], dtype=float
+    )
+    centre_world = group_rel + rp @ centre_offset
+    world: list[tuple[float, float, float]] = []
+    for ox, oy in offsets:
+        corner = rp @ rc @ np.array([ox / half, oy / half, 0.0])
+        point = centre_world + corner
+        if focal + point[2] <= 0.05:
+            return None
+        world.append((float(point[0]), float(point[1]), float(point[2])))
+    return world
+
+
+def _project_group_quad(
+    center: tuple[float, float],
+    offsets: list[tuple[float, float]],
+    half: float,
+    parent_rotate: tuple[float, float],
+    child_rotate: tuple[float, float],
+    focal: float,
+    vp: tuple[float, float],
+    tz: float,
+    group_center: tuple[float, float],
+) -> tuple[tuple[float, float], ...] | None:
+    """Screen positions for a group-attached quad (see :func:`_group_world`)."""
+    world = _group_world(center, offsets, half, parent_rotate, child_rotate, focal, vp, tz, group_center)
+    if world is None:
+        return None
+    return _project_world(world, focal, vp, half)
+
+
 def _project_world(
     world: list[tuple[float, float, float]], focal: float, vp: tuple[float, float], half: float
 ) -> tuple[tuple[float, float], ...]:
