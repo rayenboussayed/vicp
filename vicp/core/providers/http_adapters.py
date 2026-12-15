@@ -396,3 +396,96 @@ def elevenlabs_tts_payload(
             "use_speaker_boost": use_speaker_boost,
         },
     }
+
+
+def heygen_adapter(
+    env: Mapping[str, str] | None = None,
+    *,
+    base_url: str = "https://api.heygen.com",
+    budget: Budget | None = None,
+    cost_usd: float = 0.0,
+    timeout_s: float = 30,
+) -> HttpProviderAdapter:
+    """HeyGen adapter: HEYGEN_API_KEY, sent as ``x-api-key`` (v3 API)."""
+    return HttpProviderAdapter(
+        "heygen",
+        base_url,
+        "HEYGEN_API_KEY",
+        timeout_s=timeout_s,
+        budget=budget,
+        cost_usd=cost_usd,
+        env=env,
+        api_key_header="x-api-key",
+    )
+
+
+def heygen_videos_path() -> str:
+    """Video creation endpoint path (HeyGen v3)."""
+    return "v3/videos"
+
+
+def heygen_video_status_path(video_id: str) -> str:
+    """Video retrieve endpoint path for ``video_id``."""
+    if not video_id or not video_id.strip():
+        raise ValueError("video_id must be non-empty")
+    return f"v3/videos/{video_id.strip()}"
+
+
+def _heygen_voice_fields(body: dict[str, Any], script: str | None, audio_url: str | None, voice_id: str | None) -> None:
+    """Fill script/audio fields: exactly one source of speech, per the v3 schema."""
+    if script and audio_url:
+        raise ValueError("pass either script or audio_url, not both")
+    if script:
+        body["script"] = script
+        if voice_id:
+            body["voice_id"] = voice_id
+    elif audio_url:
+        body["audio_url"] = audio_url
+    else:
+        raise ValueError("pass script or audio_url")
+
+
+def heygen_avatar_payload(
+    avatar_id: str,
+    *,
+    script: str | None = None,
+    audio_url: str | None = None,
+    voice_id: str | None = None,
+    title: str | None = None,
+) -> dict[str, Any]:
+    """Build a HeyGen v3 body speaking ``script`` (or lip-syncing ``audio_url``) as an existing avatar."""
+    if not avatar_id or not avatar_id.strip():
+        raise ValueError("avatar_id must be non-empty")
+    body: dict[str, Any] = {"type": "avatar", "avatar_id": avatar_id.strip()}
+    _heygen_voice_fields(body, script, audio_url, voice_id)
+    if title:
+        body["title"] = title
+    return body
+
+
+def heygen_image_payload(
+    image_url: str,
+    *,
+    script: str | None = None,
+    audio_url: str | None = None,
+    voice_id: str | None = None,
+    title: str | None = None,
+) -> dict[str, Any]:
+    """Build a HeyGen v3 body animating a public image URL into a talking video."""
+    if not image_url or not image_url.strip():
+        raise ValueError("image_url must be non-empty")
+    body: dict[str, Any] = {"type": "image", "image": {"type": "url", "url": image_url.strip()}}
+    _heygen_voice_fields(body, script, audio_url, voice_id)
+    if title:
+        body["title"] = title
+    return body
+
+
+def heygen_submit(adapter: HttpProviderAdapter, payload: dict[str, Any]) -> dict[str, Any]:
+    """Submit a HeyGen v3 video creation request and return the parsed response."""
+    return adapter.request_json("POST", heygen_videos_path(), payload)
+
+
+def heygen_video_status(adapter: HttpProviderAdapter, video_id: str) -> dict[str, Any]:
+    """Fetch a HeyGen v3 video's status/result by id."""
+    return adapter.request_json("GET", heygen_video_status_path(video_id))

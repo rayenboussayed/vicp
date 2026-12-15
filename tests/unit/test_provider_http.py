@@ -30,6 +30,13 @@ from vicp.core.providers import (
     fal_submit_payload,
     find_fallback,
     get_available,
+    heygen_adapter,
+    heygen_avatar_payload,
+    heygen_image_payload,
+    heygen_submit,
+    heygen_video_status,
+    heygen_video_status_path,
+    heygen_videos_path,
     normalize_context,
     openai_adapter,
     openai_tts_path,
@@ -555,6 +562,49 @@ def test_fal_submit_flow_uses_adapter(local_server: tuple[str, dict[str, Any]]) 
     # poll + result
     assert fal_poll(adapter, "req-1") == {"ok": True}
     assert fal_result(adapter, "req-1") == {"ok": True}
+
+
+def test_heygen_avatar_payload_shapes() -> None:
+    body = heygen_avatar_payload("av-1", script="Hello there", voice_id="v-1", title="Intro")
+    assert body == {
+        "type": "avatar",
+        "avatar_id": "av-1",
+        "script": "Hello there",
+        "voice_id": "v-1",
+        "title": "Intro",
+    }
+    audio = heygen_avatar_payload("av-1", audio_url="https://example.com/a.wav")
+    assert audio == {"type": "avatar", "avatar_id": "av-1", "audio_url": "https://example.com/a.wav"}
+    image = heygen_image_payload("https://example.com/face.png", script="Hi")
+    assert image == {
+        "type": "image",
+        "image": {"type": "url", "url": "https://example.com/face.png"},
+        "script": "Hi",
+    }
+
+
+def test_heygen_payloads_validate() -> None:
+    with pytest.raises(ValueError, match="avatar_id must be non-empty"):
+        heygen_avatar_payload("  ", script="Hi")
+    with pytest.raises(ValueError, match="image_url must be non-empty"):
+        heygen_image_payload("", script="Hi")
+    with pytest.raises(ValueError, match="either script or audio_url"):
+        heygen_avatar_payload("av-1", script="Hi", audio_url="https://example.com/a.wav")
+    with pytest.raises(ValueError, match="pass script or audio_url"):
+        heygen_image_payload("https://example.com/f.png")
+    assert heygen_videos_path() == "v3/videos"
+    assert heygen_video_status_path(" vid-1 ") == "v3/videos/vid-1"
+    with pytest.raises(ValueError, match="non-empty"):
+        heygen_video_status_path("")
+
+
+def test_heygen_submit_flow_uses_adapter(local_server: tuple[str, dict[str, Any]]) -> None:
+    base_url, state = local_server
+    adapter = heygen_adapter(env={"HEYGEN_API_KEY": FAKE_KEY}, base_url=base_url)
+    resp = heygen_submit(adapter, heygen_avatar_payload("av-1", script="Hello"))
+    assert resp == {"ok": True}
+    assert state["body"][0] and "av-1" in state["body"][0]
+    assert heygen_video_status(adapter, "vid-1") == {"ok": True}
 
 
 def test_elevenlabs_tts_path_and_payload() -> None:
