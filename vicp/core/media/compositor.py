@@ -33,7 +33,7 @@ from ..graph import render_graph
 from ..math_text import render_math
 from ..mobject import frame_for
 from ..number_line import render_number_line
-from ..path_shape import render_path
+from ..path_shape import _fit, parse_path, render_path
 from ..pixel_fx import render_effect
 from ..plot import render_plot
 from ..schemas import (
@@ -1140,6 +1140,68 @@ class Compositor:
         blend_layer_onto(canvas, out, (x0, y0, x1, y1), layer.blend)
         return x0, y0, x1, y1
 
+    def _draw_path_vector(self, canvas: Image.Image, layer: Layer, f: int, params: Perspective) -> bool:
+        """Draw a PathSource layer by projecting its points (stays sharp at any tilt).
+
+        Only when the raster-only features are unused: normal blending, no
+        reveal/flash/blur animation state (those need the raster pipeline),
+        and a quad that does not cross the viewer. Returns False to fall back
+        to the raster shared-VP path.
+        """
+        src = layer.source
+        assert isinstance(src, PathSource)  # caller checks the source kind
+        if layer.blend != "normal":
+            return False
+        state = self.state(layer, f)
+        if state.opacity <= 0 or state.reveal < 1 or state.reveal_start > 0 or state.flash > 0 or state.blur > 0.5:
+            return False
+        rel = f - layer.start_f
+        ft = FxTime(f, rel / self.tl.fps, rel / max(1, layer.end_f - layer.start_f - 1))
+        base_x, base_y = self.base_scale(layer, self.w, self.h)
+        sx, sy = base_x * state.scale, base_y * state.scale
+        if sx * self.w < 0.5 or sy * self.h < 0.5:
+            return False
+        area_w, area_h = src.width * self.w, src.height * self.h
+        left, top = (self.w - area_w) / 2, (self.h - area_h) / 2
+        subpaths = [[(x + left, y + top) for x, y in path] for path in _fit(parse_path(src.d), area_w, area_h)]
+        anchor_x, anchor_y = layer.transform.anchor
+        anchor_px = np.array([anchor_x * self.w, anchor_y * self.h])
+        pos = np.array([state.x, state.y])
+        th = math.radians(state.rotation)
+        matrix = np.array([[math.cos(th) * sx, math.sin(th) * sy], [-math.sin(th) * sx, math.cos(th) * sy]])
+        centre = (np.array([self.w / 2, self.h / 2]) - anchor_px) @ matrix.T + pos
+        flat = [point for path in subpaths for point in path]
+        mapped = (np.array(flat, dtype=float) - anchor_px) @ matrix.T + pos
+        offsets = [(float(x), float(y)) for x, y in mapped - centre]
+        half = min(self.w, self.h) / 2
+        yaw = max(-80.0, min(80.0, params.rotate_y + params.swing * ft.u))
+        pitch = max(-80.0, min(80.0, params.rotate_x + params.swing_x * ft.u))
+        vp = (params.vanish_x * self.w, params.vanish_y * self.h)
+        world = _rotated_world(
+            (float(centre[0]), float(centre[1])),
+            offsets,
+            half,
+            pitch,
+            yaw,
+            params.focal,
+            vp,
+            effective_depth(params, ft),
+        )
+        if world is None:
+            return False
+        screen = _project_world(world, params.focal, vp, half)
+        r, g, b, a = rgba(src.color)
+        color = (r, g, b, round(a * state.opacity))
+        draw = ImageDraw.Draw(canvas)
+        index = 0
+        for path in subpaths:
+            points = list(screen[index : index + len(path)])
+            index += len(path)
+            if src.fill and path[0] == path[-1]:
+                draw.polygon(points, fill=color)
+            draw.line(points, fill=color, width=max(1, round(src.line_width * sx)), joint="curve")
+        return True
+
     def _draw_layer_shared_vp(
         self, canvas: Image.Image, layer: Layer, img: Image.Image, f: int, params: Perspective
     ) -> None:
@@ -1248,6 +1310,13 @@ class Compositor:
             None,
         )
         if shared_vp is not None:
+            if (
+                not shared_vp.depth_test
+                and isinstance(layer.source, PathSource)
+                and all(isinstance(params, Perspective) for _entry, params in self.fx[layer.id])
+                and self._draw_path_vector(canvas, layer, f, shared_vp)
+            ):
+                return
             rel = f - layer.start_f
             ft = FxTime(f, rel / self.tl.fps, rel / max(1, layer.end_f - layer.start_f - 1))
             arr = np.asarray(img)
