@@ -405,7 +405,16 @@ def test_propose_concepts_with_llm_and_fallbacks() -> None:
     assert "Cats" in seen["prompt"] and "#112233" in seen["prompt"]  # grounded in measured facts
 
     scaffold_ids = [c["id"] for c in propose(analysis, "Cats")]
-    for bad in ("not json", None, "{}", "[]", "[1]", '[{"id": "a"}]'):
+    for bad in (
+        "not json",
+        None,
+        "{}",
+        "[]",
+        "[1]",
+        '[{"id": "a"}]',
+        '[{"title": "X"}]',
+        '[{"id": " ", "title": "X"}]',
+    ):
         assert [c["id"] for c in propose(analysis, "Cats", llm=lambda _p, bad=bad: bad)] == scaffold_ids
 
     def boom(_prompt: str) -> str:

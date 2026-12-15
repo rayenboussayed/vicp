@@ -488,6 +488,34 @@ def test_shared_frame_vp_flat_and_past_viewer_fallback() -> None:
     assert past[H // 2, W // 2][0] > 200  # past the viewer: flat fallback placement
 
 
+def test_shared_frame_vp_early_outs_and_other_effects() -> None:
+    def card(extra: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": "c",
+            "start_f": 0,
+            "end_f": 30,
+            "source": {"kind": "color", "color": "#ff0000"},
+            "effects": [{"name": "perspective", "params": {"frame_vp": True}}],
+            **extra,
+        }
+
+    invisible = Compositor(tl([card({"transform": {"opacity": 0}})]), no_assets).frame(0)
+    assert not (invisible[..., 0] > 200).any()  # opacity 0: shared path returns before painting
+    tiny = Compositor(tl([card({"transform": {"scale": 0}})]), no_assets).frame(0)
+    assert not (tiny[..., 0] > 200).any()  # sub-pixel scale: nothing to paint
+    offscreen = Compositor(tl([card({"transform": {"x": -2.0, "y": 0.5}})]), no_assets).frame(0)
+    assert not (offscreen[..., 0] > 200).any()  # quad entirely off-canvas
+
+    mixed = card({})
+    mixed["effects"] = [
+        {"name": "perspective", "params": {"frame_vp": True}},
+        {"name": "invert", "params": {}},
+    ]
+    inverted = Compositor(tl([mixed]), no_assets).frame(0)
+    # The non-perspective effect still runs on the raster before the shared warp.
+    assert inverted[H // 2, W // 2][1] > 200 and inverted[H // 2, W // 2][0] < 60
+
+
 def test_time_varying_cache_is_bounded_and_reused() -> None:
     layer = {"id": "fx", "start_f": 0, "end_f": 60, "source": {"kind": "pixel_fx", "effect": "fire", "seed": 1}}
     c = Compositor(tl([layer], duration_f=60), no_assets)
