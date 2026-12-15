@@ -50,6 +50,11 @@ Active work plan. Shipped history lives in `CHANGELOG.md`, `LESSON.md` and the g
 - [x] Per-pixel plane intersection for `frame_vp` layers: numpy depth buffer in
   the compositor (inverse-depth affine fit per quad vs the buffer);
   centre-depth ordering already covers non-intersecting planes.
+- [x] Compound parent transform composition in `precompose._expand`: compose the
+  compound layer's static transform (position rotated/scaled about its anchor,
+  scale/rotation/opacity) into inlined children, transforming keyframed
+  x/y/scale/rotation/opacity values consistently; parent animation/effects are
+  not propagated (documented). Identity parent transforms stay no-ops.
 
 ## Notes
 
