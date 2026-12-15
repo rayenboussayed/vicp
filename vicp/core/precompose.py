@@ -7,12 +7,13 @@ slideshow risk is critical, or the renderer family is missing.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from vicp.core.delivery_promise import DeliveryPromise, validate_promise
 from vicp.core.qc import slideshow_risk_score
-from vicp.core.schemas import AudioTrack, CompoundSource, Keyframe, Layer, Timeline
+from vicp.core.schemas import AudioTrack, CompoundSource, Keyframe, Layer, Timeline, Transform
 
 
 @dataclass
@@ -86,6 +87,59 @@ def expand_compound(tl: Timeline, lookup: Callable[[str], Timeline], *, max_dept
     return expanded.model_copy(update={"duration_f": max(tl.duration_f, expanded.duration_f)})
 
 
+def _parent_is_identity(parent: Transform) -> bool:
+    """A parent transform that maps every point to itself (position alone is a no-op)."""
+    return parent.scale == 1.0 and parent.rotation == 0.0 and parent.opacity == 1.0
+
+
+def _map_parent_point(parent: Transform, x_frac: float, y_frac: float, width: int, height: int) -> tuple[float, float]:
+    """Map a fraction-space point through the parent transform (compositor rotation convention)."""
+    th = math.radians(parent.rotation)
+    dx = (x_frac * width - parent.x * width) * parent.scale
+    dy = (y_frac * height - parent.y * height) * parent.scale
+    rx = math.cos(th) * dx + math.sin(th) * dy
+    ry = -math.sin(th) * dx + math.cos(th) * dy
+    return ((parent.x * width + rx) / width, (parent.y * height + ry) / height)
+
+
+def _compose_child_transform(parent: Transform, child: Transform, width: int, height: int) -> Transform:
+    """Bake the compound parent's static transform into a child's base transform."""
+    nx, ny = _map_parent_point(parent, child.x, child.y, width, height)
+    return Transform(
+        x=nx,
+        y=ny,
+        width=child.width,
+        height=child.height,
+        fit=child.fit,
+        anchor=child.anchor,
+        scale=child.scale * parent.scale,
+        rotation=child.rotation + parent.rotation,
+        opacity=child.opacity * parent.opacity,
+    )
+
+
+def _compose_child_keyframe(
+    parent: Transform, child: Transform, keyframe: Keyframe, width: int, height: int
+) -> Keyframe:
+    """Transform one keyframe's set fields through the parent (missing x/y use the child base)."""
+    mx, my = _map_parent_point(
+        parent,
+        keyframe.x if keyframe.x is not None else child.x,
+        keyframe.y if keyframe.y is not None else child.y,
+        width,
+        height,
+    )
+    return Keyframe(
+        f=keyframe.f,
+        x=mx,
+        y=my,
+        scale=keyframe.scale * parent.scale if keyframe.scale is not None else None,
+        rotation=keyframe.rotation + parent.rotation if keyframe.rotation is not None else None,
+        opacity=keyframe.opacity * parent.opacity if keyframe.opacity is not None else None,
+        ease=keyframe.ease,
+    )
+
+
 def _expand(
     tl: Timeline, lookup: Callable[[str], Timeline], *, depth: int, max_depth: int, chain: tuple[str, ...]
 ) -> Timeline:
@@ -126,6 +180,20 @@ def _expand(
                 "z": layer.z + child.z,
                 "enabled": layer.enabled and child.enabled,
             }
+            # Bake the compound layer's static transform into the child (position
+            # rotated/scaled about the parent anchor, scale/rotation/opacity
+            # composed, keyframe values transformed consistently). An identity
+            # parent transform is a no-op, preserving existing timelines.
+            composed = child.transform
+            composed_keyframes = child.keyframes
+            if not _parent_is_identity(layer.transform):
+                composed = _compose_child_transform(layer.transform, child.transform, tl.width, tl.height)
+                composed_keyframes = [
+                    _compose_child_keyframe(layer.transform, child.transform, k, tl.width, tl.height)
+                    for k in child.keyframes
+                ]
+                updates["transform"] = composed
+                updates["keyframes"] = composed_keyframes
             if lead and not any(k.opacity is not None for k in child.keyframes) and not child.loop_f:
                 # Cross-fade in over the overlap: opacity 0 at the shifted start,
                 # back to the child's own opacity where it originally began. The
@@ -134,12 +202,12 @@ def _expand(
                 # flash to transparent at every loop boundary).
                 fade = max(1, layer.start_f + child.start_f - start)
                 if end - start <= 1:
-                    updates["transform"] = child.transform  # a single frame: no fade possible
+                    updates["transform"] = composed  # a single frame: no fade possible
                 else:
                     fade = min(fade, end - start - 1)
-                    keyframes = [k for k in child.keyframes if k.f != fade]
-                    keyframes.append(Keyframe(f=fade, opacity=child.transform.opacity))
-                    updates["transform"] = child.transform.model_copy(update={"opacity": 0.0})
+                    keyframes = [k for k in composed_keyframes if k.f != fade]
+                    keyframes.append(Keyframe(f=fade, opacity=composed.opacity))
+                    updates["transform"] = composed.model_copy(update={"opacity": 0.0})
                     updates["keyframes"] = sorted(keyframes, key=lambda k: k.f)
             layers.append(child.model_copy(update=updates))
         # Nested audio travels with the compound clip: shift each track by the
