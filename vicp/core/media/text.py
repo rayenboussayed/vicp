@@ -157,8 +157,14 @@ def run_spans(lines: list[str], needle: str) -> list[tuple[int, int, int]]:
     """(line index, start column, end column) for every occurrence of ``needle``.
 
     Matching happens on the lines joined by single spaces, so a run that the
-    wrapper split across two lines still paints its pieces on both.
+    wrapper split across two lines still paints its pieces on both. A needle
+    copied from the source text may carry the explicit line break itself, so
+    CRLF/CR/LF breaks map onto the joining space one-to-one (in that order,
+    mirroring the source-text normalization in :func:`render_text`).
     """
+    if not needle:
+        return []
+    needle = needle.replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ")
     virtual = " ".join(lines)
     spans: list[tuple[int, int, int]] = []
     at = virtual.find(needle)
@@ -171,7 +177,7 @@ def run_spans(lines: list[str], needle: str) -> list[tuple[int, int, int]]:
             if overlap_start < overlap_end:
                 spans.append((index, overlap_start - line_start, overlap_end - line_start))
             cursor = line_end + 1  # the joining space
-        at = virtual.find(needle, end)
+        at = virtual.find(needle, at + 1)  # overlapping occurrences paint too
     return spans
 
 

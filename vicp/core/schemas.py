@@ -255,7 +255,10 @@ class TextSource(Strict):
         False, description="Prefix each line with a bullet and hang wrapped lines (Manim BulletedList)"
     )
     runs: list[TextRun] = Field(
-        default_factory=list, max_length=32, description="Inline coloured runs repainted at their position"
+        default_factory=list,
+        max_length=32,
+        description="Inline coloured runs repainted at their position; a run spanning wrapped or "
+        "newline-split lines paints each piece (CRLF, CR and LF breaks all match the joining space)",
     )
 
 
