@@ -101,6 +101,16 @@ lives in the git log and the release wheels under `dist/`.
   HTTP adapter. Local talking-head engines are not pip-installable research
   stacks, so generation stays provider-side (Wav2Lip is non-commercial).
 
+- Skia shader uniform arrays pack correctly: declarations like
+  `uniform float4 arr[2]` now count per-element slots instead of
+  undercounting and failing inside Skia.
+
+- Callable Scene updaters (bounded Manim `add_updater`): pure per-frame pose
+  deltas attached with `Scene.add_updater` are baked into linear keyframes at
+  build time; clearing snaps back to the base pose, and reveal/flash deltas
+  fail the build instead of being silently dropped. Library-only (scripts
+  carry data, not callables).
+
 ### Fixed
 
 - Scene scripts validate their shape up front: an empty `play` is rejected, odd
