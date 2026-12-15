@@ -45,8 +45,8 @@ Active work plan. Shipped history lives in `CHANGELOG.md`, `LESSON.md` and the g
   engines (SadTalker/MuseTalk/Wav2Lip). See the OpenMontage rows in
   `docs/feature-parity-matrix.md`. (Done since: SearXNG web research, Argos MT,
   Piper TTS, shipped style playbooks.)
-- [ ] Deferred design items: RTL emphasis/highlight/run painting (needs mirrored
-  painting, currently a clear `ValueError` documented in the schema descriptions).
+- [x] RTL emphasis/highlight/run painting: repaint positions mirror within the
+  line and fragments draw with the line direction (schema descriptions updated).
 
 ## Notes
 
