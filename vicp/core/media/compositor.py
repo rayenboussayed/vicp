@@ -544,7 +544,7 @@ class Compositor:
             case GraphSource():
                 return self._cached(src.model_dump_json(), lambda: render_graph(src, self.w, self.h))
             case PlotSource():
-                return self._cached(src.model_dump_json(), lambda: render_plot(src, self.w, self.h))
+                return self._plot_frame(layer, src, rel)
             case CompoundSource():
                 # Compound layers are inlined by expand_compound before render;
                 # reaching the compositor means a caller bypassed that step.
@@ -571,6 +571,16 @@ class Compositor:
         spec = src.model_copy(update={"values": interpolate_values(src, progress), "from_values": []})
         # Key the cache on the interpolated spec: many frames share a rounded value set.
         return self._cached(spec.model_dump_json(), lambda: render_chart(spec, self.w, self.h))
+
+    def _plot_frame(self, layer: Layer, src: PlotSource, rel: int) -> Image.Image:
+        """Static plot, or a tracker-driven redraw (Manim always_redraw for one function)."""
+        if src.t_start is None:
+            return self._cached(src.model_dump_json(), lambda: render_plot(src, self.w, self.h))
+        span = max(1, layer.end_f - layer.start_f - 1)
+        t = src.t_start + (src.t_end - src.t_start) * ease(src.t_ease, min(1.0, rel / span))
+        # Bounded cache keyed by the tracker value: redraws are expensive and
+        # sequential renders miss every frame by construction.
+        return self._cached_bounded((src.model_dump_json(), round(t, 6)), lambda: render_plot(src, self.w, self.h, t))
 
     def _math_frame(self, src: MathSource) -> Image.Image:
         return self._cached(

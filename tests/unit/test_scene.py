@@ -154,6 +154,30 @@ def test_readd_shows_immediately() -> None:
     assert holds and holds[0].start_f == 10 and holds[0].end_f == 15  # covers the gap until the play
 
 
+def test_idle_stamps_every_layer_of_the_track() -> None:
+    from vicp.core.schemas import Idle
+
+    idle = Idle(type="float", amount=1.5)
+    scene = (
+        Scene(fps=30, width=320, height=180)
+        .add("title", TextSource(text="Hi"), idle=idle)
+        .play(("title", MobjectAnimation(kind="fade_in"), 10))
+        .wait(5)
+    )
+    timeline = scene.build()
+    assert timeline.layers[0].idle == idle and timeline.layers[0].end_f == 15  # held through the wait
+    scene.remove("title").wait(5)
+    scene.add("title", TextSource(text="Back"))  # re-add without idle keeps the stored one
+    scene.play(("title", MobjectAnimation(kind="fade_out"), 10))
+    timeline = scene.build()
+    assert all(layer.idle == idle for layer in timeline.layers)
+    scene.remove("title")
+    scene.add("title", TextSource(text="Again"), idle=Idle(type="pulse"))  # explicit idle replaces it
+    scene.play(("title", MobjectAnimation(kind="fade_in"), 5))
+    timeline = scene.build()
+    assert timeline.layers[-1].idle == Idle(type="pulse")
+
+
 def test_failed_play_does_not_poison_the_scene() -> None:
     scene = _scene().add("sub", TextSource(text="sub"))
     scene.play(("title", MobjectAnimation(kind="fade_in"), 5))
@@ -246,6 +270,20 @@ def test_script_remove_and_readd() -> None:
     timeline, _ = compile_scene(script)
     # Off screen between the removal and the re-add, never bridged.
     assert [(layer.start_f, layer.end_f) for layer in timeline.layers] == [(0, 10), (15, 25)]
+
+
+def test_script_track_idle_compiles() -> None:
+    from vicp.core.scene import SceneScript, compile_scene
+    from vicp.core.schemas import Idle
+
+    script = SceneScript.model_validate(
+        {
+            "tracks": {"t": {"source": {"kind": "text", "text": "Hi"}, "idle": {"type": "float", "amount": 2.0}}},
+            "steps": [{"play": [{"track": "t", "animation": {"kind": "fade_in"}, "frames": 10}]}],
+        }
+    )
+    timeline, _ = compile_scene(script)
+    assert timeline.layers[0].idle == Idle(type="float", amount=2.0)
 
 
 def test_script_steps_validate() -> None:

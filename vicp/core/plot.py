@@ -73,7 +73,7 @@ def _validate(expression: str) -> ast.Expression:
     for node in ast.walk(tree):
         if not isinstance(node, _ALLOWED_NODES):
             raise ValueError(f"disallowed expression element: {type(node).__name__}")
-        if isinstance(node, ast.Name) and node.id not in ("x", *_FUNCTIONS, *_CONSTANTS):
+        if isinstance(node, ast.Name) and node.id not in ("x", "t", *_FUNCTIONS, *_CONSTANTS):
             raise ValueError(f"unknown name: {node.id}")
         if isinstance(node, ast.Call) and not (isinstance(node.func, ast.Name) and node.func.id in _FUNCTIONS):
             raise ValueError("only the whitelisted math functions may be called")
@@ -119,26 +119,26 @@ def _compiled(expression: str) -> CodeType:
     return compile(tree, "<plot>", "eval")
 
 
-def _evaluate_code(code: CodeType, x: float) -> float:
-    namespace = {"x": x, "_pow": _pow, **_FUNCTIONS, **_CONSTANTS}
+def _evaluate_code(code: CodeType, x: float, t: float = 0.0) -> float:
+    namespace = {"x": x, "t": t, "_pow": _pow, **_FUNCTIONS, **_CONSTANTS}
     try:
         return float(eval(code, {"__builtins__": {}}, namespace))  # noqa: S307
     except (ValueError, TypeError, ZeroDivisionError, OverflowError):
         return math.nan
 
 
-def evaluate(expression: str, x: float) -> float:
-    """Value of ``expression`` at ``x`` (may be NaN/inf for a math domain error)."""
-    return _evaluate_code(_compiled(expression), x)
+def evaluate(expression: str, x: float, t: float = 0.0) -> float:
+    """Value of ``expression`` at ``x`` (may be NaN/inf for a math domain error); ``t`` is the tracker value."""
+    return _evaluate_code(_compiled(expression), x, t)
 
 
-def _sample(expression: str, x_range: tuple[float, float], samples: int) -> list[tuple[float, float]]:
+def _sample(expression: str, x_range: tuple[float, float], samples: int, t: float = 0.0) -> list[tuple[float, float]]:
     lo, hi = x_range
     if hi <= lo:
         raise ValueError("x_range must be increasing")
     code = _compiled(expression)
     step = (hi - lo) / max(1, samples - 1)
-    return [(lo + step * index, _evaluate_code(code, lo + step * index)) for index in range(samples)]
+    return [(lo + step * index, _evaluate_code(code, lo + step * index, t)) for index in range(samples)]
 
 
 def _label_image(text: str, font: Any, fill: tuple[int, int, int, int]) -> Image.Image:
@@ -156,6 +156,7 @@ def _draw_tangent(
     px: Callable[[float], float],
     py: Callable[[float], float],
     y_range: tuple[float, float],
+    t: float = 0.0,
 ) -> None:
     """Draw the tangent line at ``tangent_at``, clipped to the plot rectangle.
 
@@ -166,8 +167,8 @@ def _draw_tangent(
     x_lo, x_hi = spec.x_range
     # A step for a numeric derivative, independent of the curve sampling.
     step = max(1e-6, math.sqrt(math.ulp(1.0)) * max(1.0, abs(x0)))
-    y0 = evaluate(spec.expression, x0)
-    ahead, behind = evaluate(spec.expression, x0 + step), evaluate(spec.expression, x0 - step)
+    y0 = evaluate(spec.expression, x0, t)
+    ahead, behind = evaluate(spec.expression, x0 + step, t), evaluate(spec.expression, x0 - step, t)
     if math.isfinite(ahead) and math.isfinite(behind):
         slope = (ahead - behind) / (2 * step)
     elif math.isfinite(ahead) and math.isfinite(y0):
@@ -250,9 +251,9 @@ def rotated_label_placement(
     return round(x), round(y)
 
 
-def render_plot(spec: PlotSource, width: int, height: int) -> Image.Image:
-    """Render a function plot to an RGBA image of ``width`` x ``height``."""
-    points = _sample(spec.expression, spec.x_range, spec.samples)
+def render_plot(spec: PlotSource, width: int, height: int, t: float = 0.0) -> Image.Image:
+    """Render a function plot to an RGBA image of ``width`` x ``height`` at tracker value ``t``."""
+    points = _sample(spec.expression, spec.x_range, spec.samples, t)
     finite = [y for _x, y in points if math.isfinite(y)]
     if not finite:
         raise ValueError(f"expression {spec.expression!r} produced no finite values")
@@ -353,7 +354,7 @@ def render_plot(spec: PlotSource, width: int, height: int) -> Image.Image:
         )
     if spec.tangent_at is not None:
         # On top of the curve so a horizontal tangent at a flat point stays visible.
-        _draw_tangent(content_draw, spec, spec.tangent_at, px, py, (y_lo, y_hi))
+        _draw_tangent(content_draw, spec, spec.tangent_at, px, py, (y_lo, y_hi), t)
     plot_box = (round(left), round(top), round(left + area_w), round(top + area_h))
     img.alpha_composite(content.crop(plot_box), (plot_box[0], plot_box[1]))
     return img

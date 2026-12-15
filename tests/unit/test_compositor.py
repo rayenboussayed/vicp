@@ -414,6 +414,24 @@ def test_number_source_eases_the_value() -> None:
     assert img.tobytes() == expected.tobytes()
 
 
+def test_plot_source_tracker_redraws() -> None:
+    from vicp.core.plot import render_plot
+    from vicp.core.schemas import PlotSource
+
+    layer = {
+        "id": "p",
+        "start_f": 0,
+        "end_f": 11,
+        "source": {"kind": "plot", "expression": "sin(x) * t", "y_range": [-2, 2], "t_start": 0, "t_end": 2},
+    }
+    t = tl([layer])
+    c = Compositor(t, no_assets)
+    spec = PlotSource(expression="sin(x) * t", y_range=(-2.0, 2.0), t_start=0.0, t_end=2.0)
+    assert c.source(t.layers[0], 0).tobytes() == render_plot(spec, c.w, c.h, 0.0).tobytes()
+    assert c.source(t.layers[0], 5).tobytes() == render_plot(spec, c.w, c.h, 1.0).tobytes()  # midway: t = 1
+    assert c.source(t.layers[0], 10).tobytes() == render_plot(spec, c.w, c.h, 2.0).tobytes()  # last frame: t_end
+
+
 def test_time_varying_cache_is_bounded_and_reused() -> None:
     layer = {"id": "fx", "start_f": 0, "end_f": 60, "source": {"kind": "pixel_fx", "effect": "fire", "seed": 1}}
     c = Compositor(tl([layer], duration_f=60), no_assets)
