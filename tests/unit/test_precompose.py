@@ -342,6 +342,84 @@ def test_propose_concepts_scaffold() -> None:
     assert json.loads(json.dumps(concepts)) == concepts
 
 
+def _two_shot_clip(tmp_path: Path) -> Path:
+    """Red-then-blue 2 s clip: one hard cut the detector must find."""
+    path = tmp_path / "ref.mp4"
+    ffmpeg = shutil.which("ffmpeg")
+    assert ffmpeg is not None
+    subprocess.run(
+        [
+            ffmpeg,
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=red:s=160x90:r=30:d=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=160x90:r=30:d=1",
+            "-filter_complex",
+            "[0:v][1:v]concat=n=2:v=1:a=0[v]",
+            "-map",
+            "[v]",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(path),
+        ],
+        check=True,
+    )
+    return path
+
+
+def test_analyze_reference_measures_scenes_keyframes_and_speech(tmp_path: Path) -> None:
+    words = [{"start": 0.0, "end": 0.5}, {"start": 0.5, "end": 1.0}, "junk", {"start": 2.0}]
+    analysis = analyze_reference(_two_shot_clip(tmp_path), words=words)
+    scenes = analysis.facts["scenes"]
+    assert scenes["count"] >= 1 and scenes["avg_shot_s"] is not None and scenes["cuts_s"]
+    assert analysis.facts["transcript"] == {"words": 2, "wpm": 120.0, "span_s": 1.0}
+    keyframes = analysis.facts["keyframes"]
+    assert len(keyframes) == 3 and all(kf["palette"] and "mean_luma" in kf for kf in keyframes)
+    assert analysis.facts["palette"] and all(c.startswith("#") for c in analysis.facts["palette"])
+    concepts = propose_concepts(analysis, "Cats")
+    assert concepts[0]["avg_shot_s"] == scenes["avg_shot_s"]
+    assert concepts[0]["palette"] == analysis.facts["palette"]
+
+
+def test_analyze_reference_empty_words_and_missing_tools(
+    media: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    analysis = analyze_reference(media["clip"], words=[])
+    assert analysis.facts["transcript"] == {"words": 0, "wpm": None, "span_s": None}
+
+    real_which = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda name: None if name == "ffmpeg" else real_which(name))
+    no_frames = analyze_reference(media["clip"])
+    assert no_frames.facts["keyframes"] == [] and no_frames.facts["palette"] == []
+
+
+def test_analyze_reference_frame_extraction_failure_is_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_run = subprocess.run
+    ffmpeg_path = shutil.which("ffmpeg")
+
+    def fake_run(cmd: Any, *args: Any, **kwargs: Any) -> Any:
+        if ffmpeg_path is not None and cmd[0] == ffmpeg_path:
+            return subprocess.CompletedProcess(cmd, 1, "", "boom")
+        return real_run(cmd, *args, **kwargs)
+
+    clip = _two_shot_clip(tmp_path)  # build before patching subprocess.run
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    analysis = analyze_reference(clip)
+    assert analysis.facts["keyframes"] == [] and analysis.facts["palette"] == []
+    assert analysis.facts["scenes"]["count"] >= 1  # probing/scene detection still used the real tools
+
+
 # ---------------------------------------------------------------------- expand_compound (compound clips)
 
 
