@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import types
 import wave
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,20 @@ def _piper_manager(tmp_path: Path) -> ModelManager:
 def test_piper_unavailable_without_extra() -> None:
     # The test venv does not install the ``piper`` extra.
     assert piper_mod.piper_available() is False
+
+
+def test_load_voice_delegates_to_piper_tts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str] = []
+
+    class FakePiperVoice:
+        @staticmethod
+        def load(path: str) -> str:
+            seen.append(path)
+            return "voice"
+
+    monkeypatch.setattr(piper_mod, "optional", lambda mod, extra: types.SimpleNamespace(PiperVoice=FakePiperVoice))
+    assert piper_mod._load_voice(tmp_path / "en_US-lessac-medium.onnx") == "voice"
+    assert seen == [str(tmp_path / "en_US-lessac-medium.onnx")]
 
 
 def test_synthesize_piper_single_and_sentences(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
