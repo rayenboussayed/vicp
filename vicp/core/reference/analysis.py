@@ -16,7 +16,7 @@ import tempfile
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from PIL import Image
 
@@ -44,10 +44,12 @@ def _frame_stats(image_path: Path) -> tuple[list[str], Counter[str], float]:
     with Image.open(image_path) as img:
         small = img.convert("RGB").resize((16, 16))
         counts: Counter[str] = Counter()
-        for r, g, b in small.get_flattened_data():
+        # Typeshed types get_flattened_data() as flat floats; Pillow returns
+        # per-pixel tuples for RGB (the cast precedent is in enhance/tools.py).
+        for r, g, b in cast(list[tuple[int, int, int]], small.get_flattened_data()):
             counts[f"#{r:02x}{g:02x}{b:02x}"] += 1
         luma_img = img.convert("L").resize((16, 16))
-        pixels = list(luma_img.get_flattened_data())
+        pixels = cast(list[int], luma_img.get_flattened_data())
         luma = sum(pixels) / len(pixels) if pixels else 0.0
     return [color for color, _ in counts.most_common(3)], counts, round(luma, 3)
 
