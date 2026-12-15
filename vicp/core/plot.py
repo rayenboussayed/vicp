@@ -24,7 +24,7 @@ from typing import Any
 from PIL import Image, ImageDraw
 
 from .media.colors import rgba
-from .media.text import find_font, load_font
+from .media.text import FontType, find_font, load_font
 from .schemas import PlotSource
 
 _FUNCTIONS: dict[str, Any] = {
@@ -219,6 +219,27 @@ def tick_label(value: float, imaginary: bool = False) -> str:
     return f"{'-' if value < 0 else ''}{body}i"
 
 
+def label_placement(axis_y: float, font: FontType, height: int) -> tuple[float, str]:
+    """Y and anchor of the x-axis label: under the axis when it fits, else above it."""
+    ascent, descent = font.getmetrics()
+    if axis_y + 6 + ascent + descent <= height:
+        return axis_y + 6, "ra"
+    return axis_y - 6, "rd"
+
+
+def rotated_label_placement(
+    axis_x: float, top: float, area_h: float, size: tuple[int, int], width: int, height: int
+) -> tuple[int, int]:
+    """Top-left corner of the rotated y-axis label, centered on the axis and kept inside the frame."""
+    label_w, label_h = size
+    x = axis_x - label_w - 4
+    if x < 0:  # the axis sits on the left edge: put the label inside
+        x = axis_x + 4
+    x = min(max(x, 0.0), width - label_w)
+    y = min(max(0.0, top + (area_h - label_h) / 2), height - label_h)
+    return round(x), round(y)
+
+
 def render_plot(spec: PlotSource, width: int, height: int) -> Image.Image:
     """Render a function plot to an RGBA image of ``width`` x ``height``."""
     points = _sample(spec.expression, spec.x_range, spec.samples)
@@ -286,10 +307,11 @@ def render_plot(spec: PlotSource, width: int, height: int) -> Image.Image:
             label_font = load_font(find_font(f"{x_label}{y_label}xy"), max(8, round(height * 0.03)))
             label_color = (255, 255, 255, 200)
             if x_label:
-                draw.text((left + area_w, axis_y + 6), x_label, font=label_font, fill=label_color, anchor="ra")
+                label_y, anchor = label_placement(axis_y, label_font, height)
+                draw.text((left + area_w, label_y), x_label, font=label_font, fill=label_color, anchor=anchor)
             if y_label:
                 rotated = _label_image(y_label, label_font, label_color).rotate(90, expand=True)
-                img.alpha_composite(rotated, (max(0, round(axis_x - rotated.width - 4)), max(0, round(top))))
+                img.alpha_composite(rotated, rotated_label_placement(axis_x, top, area_h, rotated.size, width, height))
 
     # Curve, markers and tangent share a clipped overlay: values outside the plot
     # range (or overflowing the pixel mapping) must never bleed into the margins.

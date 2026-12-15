@@ -481,6 +481,7 @@ class Service:
         return {"name": name, "bytes": size}
 
     def get_document(self, session_id: str, name: str) -> dict[str, Any]:
+        check_name(name)
         return self.store.get_document(session_id, name)
 
     def list_documents(self, session_id: str) -> list[str]:
@@ -2263,7 +2264,14 @@ class Service:
         from .media.ffmpeg_tools import multicam_cut as cut_multicam
 
         paths = [self.resolve(session_id, camera) for camera in cameras]
-        switches = [(float(row[0]), float(row[1]), int(row[2])) for row in switch_list]
+        switches: list[tuple[float, float, int]] = []
+        for row in switch_list:
+            if len(row) != 3:
+                raise ValueError(f"switch row needs [start_s, end_s, camera], got {row!r}")
+            camera = float(row[2])
+            if not camera.is_integer():
+                raise ValueError(f"camera index must be an integer, got {row[2]!r}")
+            switches.append((float(row[0]), float(row[1]), int(camera)))
         return self._ffmpeg_tool(
             session_id,
             output,

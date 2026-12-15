@@ -142,6 +142,20 @@ def test_ticks_skip_the_origin_label(monkeypatch: pytest.MonkeyPatch) -> None:
     assert any(abs(value) < 1e-12 for value in x_calls)  # the origin reaches tick_label as exactly 0
 
 
+def test_axis_label_placement() -> None:
+    from vicp.core.media.text import find_font, load_font
+    from vicp.core.plot import label_placement, rotated_label_placement
+
+    font = load_font(find_font("xy"), 12)
+    assert label_placement(50.0, font, 120) == (56.0, "ra")  # room below: under the axis
+    assert label_placement(115.0, font, 120)[1] == "rd"  # no room: above it
+    # The rotated label is centered on the axis and kept inside the frame.
+    assert rotated_label_placement(100.0, 10.0, 100.0, (20, 60), 320, 100) == (76, 30)
+    assert rotated_label_placement(0.0, 10.0, 100.0, (20, 60), 320, 100)[0] == 4  # left-edge axis: inside
+    assert rotated_label_placement(100.0, 0.0, 1.0, (20, 60), 320, 100)[1] == 0  # clamped to the top
+    assert rotated_label_placement(100.0, 95.0, 5.0, (20, 60), 320, 100)[1] == 40  # clamped to the bottom
+
+
 def test_tick_label_complex() -> None:
     from vicp.core.plot import tick_label
 

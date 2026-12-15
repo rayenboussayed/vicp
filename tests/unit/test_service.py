@@ -254,6 +254,17 @@ async def test_save_document_caps_size_and_lists_real_sessions(svc: Service, mon
         svc.save_document(session.id, "big", {"k": "x" * (1024 * 1024 + 1)})
 
 
+async def test_multicam_inputs_are_validated(svc: Service, media: dict[str, Path]) -> None:
+    session = svc.create_session("multicam")
+    svc.import_asset(session.id, "clip.mp4", data_base64=b64(media["clip"]))
+    with pytest.raises(ValueError, match="switch row"):
+        svc.multicam_cut(session.id, ["clip.mp4"], [0.0], [[0.0, 1.0]], "x.mp4")
+    with pytest.raises(ValueError, match="integer"):
+        svc.multicam_cut(session.id, ["clip.mp4"], [0.0], [[0.0, 1.0, 0.5]], "x.mp4")
+    with pytest.raises(ValueError, match="invalid asset name"):
+        svc.get_document(session.id, "../bad")
+
+
 async def test_decision_log_round_trip(svc: Service) -> None:
     session = svc.create_session("decisions")
     assert svc.decision_list(session.id) == []

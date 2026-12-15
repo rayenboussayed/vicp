@@ -9,6 +9,14 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Fixed
 
+- Plot axis labels stay inside the frame: the x label moves above the axis when
+  there is no room below, and the rotated y label is centered on the axis and
+  clamped to the image.
+
+- Input validation: `get_document` checks the document name, and multicam
+  switch rows must be `[start_s, end_s, camera]` with an integral camera index
+  (clear errors instead of `IndexError`/silent truncation).
+
 - Graph node labels pick a contrasting colour, so they stay readable on dark
   node palettes.
 
