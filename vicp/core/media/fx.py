@@ -460,6 +460,10 @@ class Perspective(Strict):
         False,
         description="Project about a frame-level vanishing point (compositor path; vanish fractions are of the frame)",
     )
+    depth_test: bool = Field(
+        False,
+        description="With frame_vp: intersect other frame_vp planes per-pixel via a depth buffer (normal blending)",
+    )
 
 
 def _project(
@@ -532,21 +536,49 @@ def _project_quad(
     no tilt and ``tz = 0`` the quad maps to itself; parallel edges of different
     quads converge toward ``vp``. Returns None when a corner crosses the viewer.
     """
+    world = _rotated_world(center, offsets, half, rotate_x, rotate_y, focal, vp, tz)
+    if world is None:
+        return None
+    return _project_world(world, focal, vp, half)
+
+
+def _project_world(
+    world: list[tuple[float, float, float]], focal: float, vp: tuple[float, float], half: float
+) -> tuple[tuple[float, float], ...]:
+    """Screen positions for world corners (normalized units, VP origin)."""
+    return tuple(
+        (vp[0] + wx * half * (focal / (focal + wz)), vp[1] + wy * half * (focal / (focal + wz))) for wx, wy, wz in world
+    )
+
+
+def _rotated_world(
+    center: tuple[float, float],
+    offsets: list[tuple[float, float]],
+    half: float,
+    rotate_x: float,
+    rotate_y: float,
+    focal: float,
+    vp: tuple[float, float],
+    tz: float,
+) -> list[tuple[float, float, float]] | None:
+    """World-space corners (normalized units, VP origin) for a canvas quad, or None past the viewer.
+
+    Shared by :func:`_project_quad` (screen positions) and the compositor's
+    per-pixel depth test (world ``z`` per corner drives the depth interpolation).
+    """
     if half <= 0:
         return None
     pitch, yaw = math.radians(rotate_x), math.radians(rotate_y)
     cnx, cny = (center[0] - vp[0]) / half, (center[1] - vp[1]) / half
-    corners: list[tuple[float, float]] = []
+    world: list[tuple[float, float, float]] = []
     for ox, oy in offsets:
         x, y, z = ox / half, oy / half, 0.0
         y, z = y * math.cos(pitch) - z * math.sin(pitch), y * math.sin(pitch) + z * math.cos(pitch)
         x, z = x * math.cos(yaw) + z * math.sin(yaw), -x * math.sin(yaw) + z * math.cos(yaw)
-        depth = focal + z + tz
-        if depth <= 0.05:
+        if focal + z + tz <= 0.05:
             return None  # the plane crosses the viewer
-        scale = focal / depth
-        corners.append((vp[0] + (cnx + x) * half * scale, vp[1] + (cny + y) * half * scale))
-    return tuple(corners)
+        world.append((cnx + x, cny + y, z + tz))
+    return world
 
 
 def effective_depth(p: Perspective, ft: FxTime) -> float:
