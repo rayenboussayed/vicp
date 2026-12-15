@@ -261,6 +261,18 @@ async def test_multicam_inputs_are_validated(svc: Service, media: dict[str, Path
         svc.multicam_cut(session.id, ["clip.mp4"], [0.0], [[0.0, 1.0]], "x.mp4")
     with pytest.raises(ValueError, match="integer"):
         svc.multicam_cut(session.id, ["clip.mp4"], [0.0], [[0.0, 1.0, 0.5]], "x.mp4")
+    with pytest.raises(ValueError, match="switch row"):
+        svc.multicam_cut(session.id, ["clip.mp4"], [0.0], ["123"], "x.mp4")  # a string is not a row
+    with pytest.raises(ValueError, match="numbers"):
+        svc.multicam_cut(session.id, ["clip.mp4"], [0.0], [[0.0, 1.0, True]], "x.mp4")
+    with pytest.raises(ValueError, match="numbers"):
+        svc.multicam_cut(session.id, ["clip.mp4"], [0.0], [[0.0, 1.0, "0"]], "x.mp4")
+    with pytest.raises(ValueError, match="finite"):
+        svc.multicam_cut(session.id, ["clip.mp4"], [0.0], [[0.0, float("nan"), 0]], "x.mp4")
+    with pytest.raises(ValueError, match="finite"):
+        svc.multicam_cut(session.id, ["clip.mp4"], [0.0], [[float("inf"), 1.0, 0]], "x.mp4")
+    with pytest.raises(ValueError, match="non-negative"):
+        svc.multicam_cut(session.id, ["clip.mp4"], [0.0], [[0.0, 1.0, -1]], "x.mp4")
     with pytest.raises(ValueError, match="invalid asset name"):
         svc.get_document(session.id, "../bad")
 

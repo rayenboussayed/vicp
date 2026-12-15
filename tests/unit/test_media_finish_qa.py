@@ -543,6 +543,8 @@ def test_load_cube_skips_comments_keywords_and_malformed_lines(tmp_path: Path) -
         "title lowercase keywords are recognised too",
         "DOMAIN_MIN 0.0 0.0 0.0",
         "domain_max 1.0 1.0 1.0",
+        "DOMAIN_MIN 0 0",
+        "DOMAIN_MAX a b c",
         "lut_3d_size    2   ",
         "junk line",
         "only two",
@@ -555,6 +557,7 @@ def test_load_cube_skips_comments_keywords_and_malformed_lines(tmp_path: Path) -
     lut = load_cube(path)
     assert lut is not None and lut["size"] == 2
     assert lut["table"].shape == (2, 2, 2, 3)
+    assert lut["domain_min"] == (0.0, 0.0, 0.0) and lut["domain_max"] == (1.0, 1.0, 1.0)
 
 
 def test_load_cube_oserror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -593,6 +596,28 @@ def test_apply_cube_inverts_and_size_one(tmp_path: Path) -> None:
     flat = apply_cube(Image.new("RGB", (3, 2), (10, 20, 30)), lut1)
     assert flat.getpixel((0, 0)) == (51, 102, 153)
     assert flat.getpixel((2, 1)) == (51, 102, 153)
+
+
+def test_load_cube_domain_remap_and_zero_span(tmp_path: Path) -> None:
+    lines = ["LUT_3D_SIZE 2", "DOMAIN_MIN 0.0 0.0 0.0", "DOMAIN_MAX 0.5 0.5 0.5"]
+    for r in range(2):
+        for g in range(2):
+            for b in range(2):
+                lines.append(f"{r} {g} {b}")  # identity lattice
+    path = tmp_path / "domain.cube"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    lut = load_cube(path)
+    assert lut is not None and lut["domain_max"] == (0.5, 0.5, 0.5)
+    img = Image.new("RGB", (2, 1))
+    img.putpixel((0, 0), (64, 64, 64))  # 64/255 of the way to 1.0 == halfway through the domain
+    img.putpixel((1, 0), (255, 255, 255))  # above DOMAIN_MAX: clips to the top of the LUT range
+    out = apply_cube(img, lut)
+    assert out.getpixel((0, 0)) == pytest.approx((128, 128, 128), abs=2)
+    assert out.getpixel((1, 0)) == (255, 255, 255)
+
+    flat = tmp_path / "flat.cube"
+    flat.write_text("LUT_3D_SIZE 1\nDOMAIN_MIN 0.5 0.0 0.0\nDOMAIN_MAX 0.5 1.0 1.0\n0.0 0.0 0.0\n", encoding="utf-8")
+    assert load_cube(flat) is None  # zero-span domain on the red channel
 
 
 # -------------------------------------------------------------------------------------- media/ffmpeg.py probe

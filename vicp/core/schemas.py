@@ -642,7 +642,9 @@ class MobjectAnimation(Strict):
         description="Offsets (fractions of frame) for move_along_path; grow_from_point uses path[0]",
     )
     group: list[MobjectAnimation] = Field(
-        default_factory=list, max_length=16, description="Grouped animations (AnimationGroup); kind is ignored"
+        default_factory=list,
+        max_length=16,
+        description="Grouped animations (AnimationGroup); kind must be left at its default when group is set",
     )
     group_mode: Literal["parallel", "succession"] = Field(
         "parallel", description="parallel/lagged (AnimationGroup, LaggedStart) or sequential (Succession)"
@@ -654,6 +656,8 @@ class MobjectAnimation(Strict):
     @model_validator(mode="after")
     def _check(self) -> MobjectAnimation:
         if self.group:
+            if "kind" in self.model_fields_set:
+                raise ValueError("kind is ignored for grouped animations; remove it or drop the group")
             if any(child.group for child in self.group):
                 raise ValueError("group children must not be groups themselves")
             return self

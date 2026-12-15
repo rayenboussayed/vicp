@@ -10,15 +10,40 @@ lives in the git log and the release wheels under `dist/`.
 ### Fixed
 
 - Plot axis labels stay inside the frame: the x label moves above the axis when
-  there is no room below, and the rotated y label is centered on the axis and
-  clamped to the image.
+  there is no room below (and is clamped into the frame when neither side fits),
+  and the rotated y label is centered on the axis and clamped to the image,
+  including labels larger than the frame.
 
 - Input validation: `get_document` checks the document name, and multicam
-  switch rows must be `[start_s, end_s, camera]` with an integral camera index
-  (clear errors instead of `IndexError`/silent truncation).
+  switch rows must be `[start_s, end_s, camera]` with finite numeric times and
+  a non-negative integral camera index (clear errors instead of `IndexError`,
+  silent truncation, or NaN reaching ffmpeg).
 
 - Graph node labels pick a contrasting colour, so they stay readable on dark
   node palettes.
+
+- Text colour runs paint across explicit line breaks: a run copied verbatim
+  from the source text matches with LF, CRLF or CR breaks, overlapping
+  occurrences paint too, and an empty run matches nothing.
+
+- Honest-drop fixes: film export marks skipped layers with a
+  `<!-- vicp: skipped ... -->` comment, `.cube` `DOMAIN_MIN`/`DOMAIN_MAX` are
+  honoured (zero-span domains rejected), non-`.cube` LUTs are refused by
+  name, and an animation group with an explicit `kind` is rejected instead
+  of silently ignoring it.
+
+### Security
+
+- Output names are validated before any path is built: `color_grade` and
+  `audio_enhance` now reject traversal names up front, LUT paths and
+  `media_probe` paths are confined to `VICP_IMPORT_ROOTS`, and
+  `enhance_image` takes an asset name (written under the confined outputs dir
+  and ingested as a session asset) instead of a caller-chosen filesystem path.
+- Confinement hardening: image-sequence patterns cannot escape their frames
+  directory, `voice_delete` only unlinks samples inside `uploads/voices`,
+  decision-log session ids are validated, blob paths cannot escape the asset
+  store, and `get_timeline`/`font_install`/`save_output` plus batch output
+  naming parts check names like the other entry points.
 
 ### Changed
 

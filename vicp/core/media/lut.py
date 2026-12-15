@@ -19,6 +19,8 @@ def load_cube(path: str | Path) -> dict[str, Any] | None:
     if not p.is_file():
         return None
     size = 0
+    domain_min = (0.0, 0.0, 0.0)
+    domain_max = (1.0, 1.0, 1.0)
     table: list[list[float]] = []
     try:
         for raw_line in p.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -29,7 +31,19 @@ def load_cube(path: str | Path) -> dict[str, Any] | None:
             if low.startswith("lut_3d_size"):
                 size = int(line.split()[-1])
                 continue
-            if low.startswith("title") or low.startswith("domain_"):
+            if low.startswith("title"):
+                continue
+            if low.startswith("domain_min") or low.startswith("domain_max"):
+                parts = line.split()
+                if len(parts) == 4:
+                    try:
+                        parsed: tuple[float, float, float] = (float(parts[1]), float(parts[2]), float(parts[3]))
+                    except ValueError:
+                        continue
+                    if low.startswith("domain_min"):
+                        domain_min = parsed
+                    else:
+                        domain_max = parsed
                 continue
             parts = line.split()
             if len(parts) == 3:
@@ -41,8 +55,10 @@ def load_cube(path: str | Path) -> dict[str, Any] | None:
         return None
     if size <= 0 or len(table) != size * size * size:
         return None
+    if any(hi <= lo for lo, hi in zip(domain_min, domain_max, strict=True)):
+        return None  # a zero/negative-span domain cannot be remapped
     arr = np.asarray(table, dtype=np.float32).reshape(size, size, size, 3)
-    return {"size": size, "table": arr}
+    return {"size": size, "table": arr, "domain_min": domain_min, "domain_max": domain_max}
 
 
 def apply_cube(img: Image.Image, lut: dict[str, Any]) -> Image.Image:
@@ -50,6 +66,11 @@ def apply_cube(img: Image.Image, lut: dict[str, Any]) -> Image.Image:
     size = int(lut["size"])
     table = lut["table"]
     arr = np.asarray(img.convert("RGB"), dtype=np.float32) / 255.0
+    # Remap the LUT's input domain onto [0, 1] first (identity unless the file
+    # declares DOMAIN_MIN/DOMAIN_MAX); values outside the domain clip.
+    domain_min = np.asarray(lut.get("domain_min", (0.0, 0.0, 0.0)), dtype=np.float32)
+    domain_max = np.asarray(lut.get("domain_max", (1.0, 1.0, 1.0)), dtype=np.float32)
+    arr = np.clip((arr - domain_min) / (domain_max - domain_min), 0.0, 1.0)
     # scale to [0, size-1]
     scaled = arr * (size - 1)
     lo = np.floor(scaled).astype(np.int64)

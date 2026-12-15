@@ -97,6 +97,11 @@ def test_color_grade_missing_lut() -> None:
     assert r["ok"] is False
 
 
+def test_color_grade_rejects_non_cube_lut() -> None:
+    r = apply_lut("/a.mp4", "/nope.clf", "/out.mp4")
+    assert r["ok"] is False and "only .cube" in r["error"]
+
+
 def test_silence_cut_plan() -> None:
     iv = [{"start": 1.0, "end": 2.0}]
     kept = cut_plan(iv, 5.0)

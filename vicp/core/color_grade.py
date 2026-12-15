@@ -1,4 +1,4 @@
-"""Color grading via LUT (.cube/.ctf/.clf) (OpenFilm/OpenMontage)."""
+"""Color grading via a .cube LUT through ffmpeg's lut3d filter (OpenFilm/OpenMontage)."""
 
 from __future__ import annotations
 
@@ -13,6 +13,8 @@ def apply_lut(input_path: str | Path, lut_path: str | Path, output_path: str | P
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         return {"ok": False, "error": "ffmpeg not found"}
+    if Path(lut_path).suffix.lower() != ".cube":
+        return {"ok": False, "error": "only .cube LUTs are supported (.ctf/.clf are not parsed)"}
     if not Path(lut_path).exists():
         return {"ok": False, "error": f"lut not found: {lut_path}"}
     try:

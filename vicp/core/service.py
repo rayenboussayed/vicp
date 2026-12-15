@@ -2298,12 +2298,21 @@ class Service:
         paths = [self.resolve(session_id, camera) for camera in cameras]
         switches: list[tuple[float, float, int]] = []
         for row in switch_list:
-            if len(row) != 3:
+            if not isinstance(row, (list, tuple)) or len(row) != 3:
                 raise ValueError(f"switch row needs [start_s, end_s, camera], got {row!r}")
-            camera = float(row[2])
-            if not camera.is_integer():
+            values: list[float] = []
+            for value in row:
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    raise ValueError(f"switch values must be numbers, got {row!r}")
+                values.append(float(value))
+            start_s, end_s, camera_f = values
+            if not (math.isfinite(start_s) and math.isfinite(end_s)):
+                raise ValueError(f"switch times must be finite, got {row!r}")
+            if not camera_f.is_integer():
                 raise ValueError(f"camera index must be an integer, got {row[2]!r}")
-            switches.append((float(row[0]), float(row[1]), int(camera)))
+            if camera_f < 0:
+                raise ValueError(f"camera index must be non-negative, got {row[2]!r}")
+            switches.append((start_s, end_s, int(camera_f)))
         return self._ffmpeg_tool(
             session_id,
             output,

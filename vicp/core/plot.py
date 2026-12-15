@@ -220,23 +220,33 @@ def tick_label(value: float, imaginary: bool = False) -> str:
 
 
 def label_placement(axis_y: float, font: FontType, height: int) -> tuple[float, str]:
-    """Y and anchor of the x-axis label: under the axis when it fits, else above it."""
+    """Y and anchor of the x-axis label: under the axis when it fits, else above it.
+
+    When neither side fits, the label is clamped into the frame (below the axis
+    when the label is no taller than the frame, top-aligned otherwise) so it
+    stays at least partially visible instead of being drawn off-frame.
+    """
     ascent, descent = font.getmetrics()
-    if axis_y + 6 + ascent + descent <= height:
+    total = ascent + descent
+    if axis_y + 6 + total <= height:
         return axis_y + 6, "ra"
-    return axis_y - 6, "rd"
+    if axis_y - 6 - total >= 0:
+        return axis_y - 6, "rd"
+    if total <= height:
+        return min(axis_y + 6, height - total), "ra"
+    return 0.0, "ra"
 
 
 def rotated_label_placement(
     axis_x: float, top: float, area_h: float, size: tuple[int, int], width: int, height: int
 ) -> tuple[int, int]:
     """Top-left corner of the rotated y-axis label, centered on the axis and kept inside the frame."""
-    label_w, label_h = size
+    label_w, label_h = max(0, size[0]), max(0, size[1])
     x = axis_x - label_w - 4
     if x < 0:  # the axis sits on the left edge: put the label inside
         x = axis_x + 4
-    x = min(max(x, 0.0), width - label_w)
-    y = min(max(0.0, top + (area_h - label_h) / 2), height - label_h)
+    x = min(max(x, 0.0), max(0.0, width - label_w))
+    y = min(max(0.0, top + (area_h - label_h) / 2), max(0.0, height - label_h))
     return round(x), round(y)
 
 

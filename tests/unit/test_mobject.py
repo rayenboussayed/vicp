@@ -195,6 +195,11 @@ def test_group_rejects_nesting() -> None:
         MobjectAnimation(group=[child])
 
 
+def test_group_rejects_explicit_kind() -> None:
+    with pytest.raises(ValueError, match="kind is ignored"):
+        MobjectAnimation(kind="write", group=[MobjectAnimation(kind="fade_in")])
+
+
 def test_move_along_path_validates() -> None:
     with pytest.raises(ValueError, match="at least two"):
         MobjectAnimation(kind="move_along_path", path=[(0.0, 0.0)])

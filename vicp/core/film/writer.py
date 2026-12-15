@@ -11,7 +11,8 @@ layer duration in seconds - so durations the fragment cannot express
 survive a film round trip. Placement is emitted as unitless pixel values
 in the inline style (the parser reads plain numbers there).
 Colour/gradient/shape/particle/lottie layers and audio-track roles have
-no film representation and are skipped; ``z`` collapses into the single
+no film representation and are skipped (each skipped layer leaves a
+``<!-- vicp: skipped ... -->`` comment); ``z`` collapses into the single
 track on the way back, and a muted video's ``volume_db`` is dropped
 (the film format has only the muted flag for it).
 """
@@ -145,7 +146,11 @@ def timeline_to_film(tl: Timeline) -> str:
             lines.append("  " + _image_tag(layer, src, tl))
         elif isinstance(src, TextSource):
             lines.append("  " + _text_tag(layer, src, tl))
-        # Other sources have no film representation and are skipped.
+        else:
+            # No film representation: leave a trace so the drop is visible in the
+            # file (the parser ignores comments, so round trips are unaffected).
+            safe_id = layer.id.replace("--", "-")
+            lines.append(f"  <!-- vicp: skipped {src.kind} layer {safe_id} -->")
     for index, track in enumerate(sorted(tl.audio, key=lambda item: (item.start_f, item.asset))):
         lines.append("  " + _audio_tag(track, index, tl))
     lines.extend(["</section>", "</body></html>"])

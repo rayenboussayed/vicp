@@ -154,6 +154,15 @@ def test_axis_label_placement() -> None:
     assert rotated_label_placement(0.0, 10.0, 100.0, (20, 60), 320, 100)[0] == 4  # left-edge axis: inside
     assert rotated_label_placement(100.0, 0.0, 1.0, (20, 60), 320, 100)[1] == 0  # clamped to the top
     assert rotated_label_placement(100.0, 95.0, 5.0, (20, 60), 320, 100)[1] == 40  # clamped to the bottom
+    # A label larger than the frame clamps to the origin instead of going negative.
+    assert rotated_label_placement(100.0, 10.0, 100.0, (400, 60), 320, 100)[0] == 0
+    assert rotated_label_placement(100.0, 10.0, 100.0, (20, 200), 320, 100)[1] == 0
+    assert rotated_label_placement(100.0, 10.0, 100.0, (-400, -60), 320, 100) == (96, 60)  # nonsense size: 0
+    # Neither side fits: clamp into the frame rather than drawing off-frame.
+    ascent, descent = font.getmetrics()
+    total = ascent + descent
+    assert label_placement(8.0, font, total + 4) == (4.0, "ra")  # label fits the frame, axis does not
+    assert label_placement(6.0, font, total - 1) == (0.0, "ra")  # label taller than the frame: top-aligned
 
 
 def test_tick_label_complex() -> None:

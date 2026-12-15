@@ -318,7 +318,8 @@ def test_timeline_film_round_trip() -> None:
     tl = _roundtrip_timeline()
     html = timeline_to_film(tl)
     assert html == timeline_to_film(tl)  # deterministic
-    assert "colr" not in html  # colour layers have no film representation
+    # Colour layers have no film representation: skipped, but the drop leaves a trace.
+    assert "<!-- vicp: skipped color layer colr -->" in html
     assert 'id="off"' in html and "disabled" in html
     back = film_to_timeline(parse_film(html))
     by_id = {layer.id: layer for layer in back.layers}
