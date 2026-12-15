@@ -36,7 +36,9 @@ lives in the git log and the release wheels under `dist/`.
   layer's static transform (position rotated/scaled about its anchor,
   scale/rotation/opacity, including keyframed values) now applies to nested
   content instead of being ignored; identity parents remain no-ops. Parent
-  effects likewise append after each child's own effect chain.
+  effects likewise append after each child's own effect chain, and a parent
+  animation bakes per-frame keyframes into children that carry none of their
+  own (reveal/flash parent animations fail loudly instead of vanishing).
 
 - LLM reference concepts: `propose_concepts` accepts an optional LLM callable
   (`env_llm()` from `OPENAI_API_KEY`/`VICP_LLM_BASE_URL`/`VICP_LLM_MODEL`)
