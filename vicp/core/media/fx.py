@@ -450,13 +450,28 @@ class Perspective(Strict):
     rotate_x: float = Field(0.0, ge=-80, le=80, description="Pitch towards/away from the viewer, degrees")
     rotate_y: float = Field(0.0, ge=-80, le=80, description="Turn left/right, degrees")
     swing: float = Field(0.0, ge=-160, le=160, description="Extra yaw over the layer, degrees (animated tilt)")
+    swing_x: float = Field(0.0, ge=-160, le=160, description="Extra pitch over the layer, degrees (animated tilt)")
     focal: float = Field(2.0, gt=0.2, le=10, description="Focal length as a multiple of the shorter side")
+    vanish_x: float = Field(0.5, ge=0, le=1, description="Vanishing point x, fraction of the layer box (0.5 = centre)")
+    vanish_y: float = Field(0.5, ge=0, le=1, description="Vanishing point y, fraction of the layer box (0.5 = centre)")
 
 
 def _project(
-    width: int, height: int, rotate_x: float, rotate_y: float, focal: float
+    width: int,
+    height: int,
+    rotate_x: float,
+    rotate_y: float,
+    focal: float,
+    vanish_x: float = 0.5,
+    vanish_y: float = 0.5,
 ) -> tuple[tuple[float, float], ...] | None:
-    """Projected corners (UL, LL, LR, UR) of the plane in pixel space, or None past the viewer."""
+    """Projected corners (UL, LL, LR, UR) of the plane in pixel space, or None past the viewer.
+
+    Projection is about the vanishing point (the principal point); the fit that
+    keeps the card in its box is anchored there too, so an off-centre vanishing
+    point visibly shifts the foreshortening instead of cancelling out. Corners
+    may leave the box with an extreme vanishing point and clip at the transform.
+    """
     half = min(width, height) / 2
     pitch, yaw = math.radians(rotate_x), math.radians(rotate_y)
     corners: list[tuple[float, float]] = []
@@ -469,13 +484,14 @@ def _project(
         if depth <= 0.05:
             return None  # the plane crosses the viewer: nothing sensible to draw
         scale = focal / depth
-        corners.append((width / 2 + x * half * scale, height / 2 + y * half * scale))
-    # Keep the tilted card inside its box: fit the projected quad back in.
+        corners.append((vanish_x * width + x * half * scale, vanish_y * height + y * half * scale))
+    # Keep the tilted card inside its box: fit the projected quad back in,
+    # scaling about the vanishing point so its offset survives the fit.
     xs, ys = [x for x, _ in corners], [y for _, y in corners]
     span_x, span_y = max(xs) - min(xs), max(ys) - min(ys)
     fit = min(1.0, width / span_x if span_x else 1.0, height / span_y if span_y else 1.0)
-    center_x, center_y = (max(xs) + min(xs)) / 2, (max(ys) + min(ys)) / 2
-    return tuple((width / 2 + (x - center_x) * fit, height / 2 + (y - center_y) * fit) for x, y in corners)
+    center_x, center_y = vanish_x * width, vanish_y * height
+    return tuple((center_x + (x - center_x) * fit, center_y + (y - center_y) * fit) for x, y in corners)
 
 
 def _homography(source: tuple[tuple[float, float], ...], target: tuple[tuple[float, float], ...]) -> tuple[float, ...]:
@@ -494,9 +510,10 @@ def _homography(source: tuple[tuple[float, float], ...], target: tuple[tuple[flo
 def perspective(img: Arr, p: Perspective, ft: FxTime) -> Arr:
     """Tilt the layer plane in 3D like a card turning in space (fframes SVG-in-3D idea)."""
     h, w = img.shape[:2]
-    # The extra yaw follows the layer progress, so a card can turn during the shot.
+    # The extra yaw/pitch follow the layer progress, so a card can turn during the shot.
     yaw = max(-80.0, min(80.0, p.rotate_y + p.swing * ft.u))
-    corners = _project(w, h, p.rotate_x, yaw, p.focal)
+    pitch = max(-80.0, min(80.0, p.rotate_x + p.swing_x * ft.u))
+    corners = _project(w, h, pitch, yaw, p.focal, p.vanish_x, p.vanish_y)
     if corners is None:
         return img.copy()
     coeffs = _homography(corners, ((0.0, 0.0), (0.0, float(h)), (float(w), float(h)), (float(w), 0.0)))
