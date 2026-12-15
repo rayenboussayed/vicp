@@ -25,8 +25,9 @@ from dataclasses import dataclass, field
 
 from pydantic import Field, model_validator
 
+from .media.easing import ease
 from .mobject import MobjectFrame, frame_at
-from .schemas import Idle, Keyframe, Layer, MobjectAnimation, Section, Source, Strict, Timeline, Transform
+from .schemas import EaseSpec, Idle, Keyframe, Layer, MobjectAnimation, Section, Source, Strict, Timeline, Transform
 
 # One step of a play: (track id, animation, frames).
 Step = tuple[str, MobjectAnimation, int]
@@ -37,6 +38,33 @@ Step = tuple[str, MobjectAnimation, int]
 # so the compiled timeline stays plain data; clearing an updater snaps the
 # pose back to the base (unlike Manim, where the mutated pose persists).
 Updater = Callable[[int, Transform], MobjectFrame]
+
+
+@dataclass(frozen=True)
+class ValueTracker:
+    """A named Manim ValueTracker as a pure function of the absolute frame.
+
+    ``value_at(frame)`` interpolates ``start`` to ``end`` over
+    ``[start_f, end_f]`` with ``ease``, clamped outside the window. There is no
+    mutable state, so sharing one tracker across tracks/updaters is safe and
+    ``build()`` stays deterministic (Manim's mutable ``set_value`` mid-play is
+    expressed here by choosing the window up front).
+    """
+
+    start: float
+    end: float
+    start_f: int = 0
+    end_f: int = 30
+    ease: EaseSpec = "linear"
+
+    def __post_init__(self) -> None:
+        if self.end_f <= self.start_f:
+            raise ValueError("tracker end_f must be greater than start_f")
+
+    def value_at(self, frame: int) -> float:
+        span = max(1, self.end_f - self.start_f)
+        u = min(1.0, max(0.0, (frame - self.start_f) / span))
+        return self.start + (self.end - self.start) * ease(self.ease, u)
 
 
 @dataclass
@@ -71,6 +99,7 @@ class Scene:
         self.width = width
         self.height = height
         self.sections: list[tuple[str, int]] = []
+        self._trackers: dict[str, ValueTracker] = {}
         self._tracks: dict[str, _Track] = {}
         self._cursor = 0
         self._play_index = 0
@@ -133,6 +162,16 @@ class Scene:
             raise ValueError(f"track {track!r} is already removed")
         self._take_off_screen(state)
         return self
+
+    def tracker(
+        self, name: str, start: float, end: float, *, start_f: int, end_f: int, ease_name: EaseSpec = "linear"
+    ) -> ValueTracker:
+        """Register a named shared :class:`ValueTracker` over an explicit frame window."""
+        if name in self._trackers:
+            raise ValueError(f"tracker {name!r} already exists")
+        tracker = ValueTracker(start, end, start_f, end_f, ease_name)
+        self._trackers[name] = tracker
+        return tracker
 
     def add_updater(self, track: str, updater: Updater) -> Scene:
         """Attach a per-frame pose delta to a track from the cursor onwards.

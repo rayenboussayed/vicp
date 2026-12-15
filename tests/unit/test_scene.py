@@ -241,6 +241,38 @@ def test_updater_validation_and_unbaked_deltas() -> None:
         scene.build()
 
 
+def test_value_tracker_is_pure_and_clamped() -> None:
+    from vicp.core.scene import ValueTracker
+
+    tracker = ValueTracker(0.0, 100.0, start_f=10, end_f=30)
+    assert tracker.value_at(0) == pytest.approx(0.0)  # before the window: clamped to start
+    assert tracker.value_at(20) == pytest.approx(50.0)
+    assert tracker.value_at(99) == pytest.approx(100.0)  # after the window: clamped to end
+    eased = ValueTracker(0.0, 100.0, start_f=0, end_f=10, ease="inQuad")
+    assert eased.value_at(5) == pytest.approx(25.0)
+    with pytest.raises(ValueError, match="end_f must be greater"):
+        ValueTracker(0.0, 1.0, start_f=5, end_f=5)
+
+
+def test_scene_tracker_shared_across_tracks() -> None:
+    from vicp.core.mobject import MobjectFrame
+
+    scene = Scene(fps=30, width=320, height=180)
+    scene.add("a", TextSource(text="A")).add("b", TextSource(text="B"))
+    tracker = scene.tracker("grow", 0.0, 1.0, start_f=0, end_f=10)
+    with pytest.raises(ValueError, match="already exists"):
+        scene.tracker("grow", 0.0, 2.0, start_f=0, end_f=10)
+    scene.add_updater("a", lambda f, _base: MobjectFrame(dy=tracker.value_at(f)))
+    scene.add_updater("b", lambda f, _base: MobjectFrame(dx=tracker.value_at(f)))
+    scene.play(
+        ("a", MobjectAnimation(kind="fade_in"), 10),
+        ("b", MobjectAnimation(kind="fade_in"), 10),
+    )
+    layers = {layer.id.split("-")[0]: layer for layer in scene.build().layers}
+    assert layers["a"].keyframes[-1].y == pytest.approx(0.5 + 0.9)  # frame 9 of the 0..10 window
+    assert layers["b"].keyframes[-1].x == pytest.approx(0.5 + 0.9)
+
+
 def test_failed_play_does_not_poison_the_scene() -> None:
     scene = _scene().add("sub", TextSource(text="sub"))
     scene.play(("title", MobjectAnimation(kind="fade_in"), 5))
