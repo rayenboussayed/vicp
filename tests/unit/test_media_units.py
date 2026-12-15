@@ -132,6 +132,8 @@ def test_project_group_quad_rigid_parent() -> None:
     edge_on = _project_group_quad((320.0, 140.0), offsets, 90.0, (0.0, 90.0), (0.0, 0.0), 2.0, vp, 0.0, (320.0, 90.0))
     assert edge_on is not None and all(x == pytest.approx(320.0, abs=1.0) for x, _ in edge_on)
     assert _project_group_quad((120.0, 90.0), offsets, 0.0, (0.0, 45.0), (0.0, 0.0), 2.0, vp, 0.0, vp) is None
+    # A group swung past the viewer (centre far right of the VP, parent yaw 80, tiny focal) crosses it.
+    assert _project_group_quad((520.0, 90.0), offsets, 90.0, (0.0, 80.0), (0.0, 0.0), 0.3, vp, 0.0, vp) is None
 
 
 def test_perspective_effect_projects_a_layer() -> None:
