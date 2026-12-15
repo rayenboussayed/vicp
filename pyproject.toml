@@ -91,6 +91,7 @@ vicp = "vicp.server.__main__:main"
 [tool.hatch.build]
 artifacts = [
     "vicp/core/pipeline_defs/*.yaml",
+    "vicp/core/playbooks/*.yaml",
     "vicp/server/web/templates/**/*.html",
 ]
 

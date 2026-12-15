@@ -1,0 +1,20 @@
+name: Minimalist Diagram
+typography:
+  font: DejaVu Sans
+  title_size: 0.07
+  body_size: 0.045
+  weight: normal
+colors:
+  background: "#ffffff"
+  foreground: "#222222"
+  accent: "#2a7fff"
+  muted: "#8a8a8a"
+motion:
+  ease: linear
+  duration_frames: 30
+audio:
+  music_gain_db: -24.0
+  voice_gain_db: 0.0
+quality:
+  min_contrast_ratio: 7.0
+  max_text_density: 0.35
