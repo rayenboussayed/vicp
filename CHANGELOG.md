@@ -111,6 +111,13 @@ lives in the git log and the release wheels under `dist/`.
   fail the build instead of being silently dropped. Library-only (scripts
   carry data, not callables).
 
+- Perspective depth ordering: `depth`/`depth_swing` give a tilted plane a
+  centre depth (also feeding its projection), and the compositor reorders
+  overlapping planes per frame so a swinging card can cross a static one.
+
+- Web research engine selection: `cp.data['web_engines']` restricts the
+  SearXNG engines queried for a research stage.
+
 ### Fixed
 
 - Scene scripts validate their shape up front: an empty `play` is rejected, odd
