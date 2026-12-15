@@ -554,6 +554,41 @@ def test_shared_frame_vp_depth_test_without_frame_buffer() -> None:
     assert np.asarray(canvas)[H // 2, W // 2][0] > 200
 
 
+def test_vector_path_shared_vp_and_fallbacks() -> None:
+    def path_layer(params: dict[str, Any], **extra: Any) -> dict[str, Any]:
+        return {
+            "id": "tri",
+            "start_f": 0,
+            "end_f": 30,
+            "source": {"kind": "path", "d": "M0 0L100 0L50 100Z", "color": "#ff0000", "fill": True},
+            "effects": [{"name": "perspective", "params": params}],
+            **extra,
+        }
+
+    tilted = Compositor(tl([path_layer({"rotate_y": 45, "frame_vp": True})]), no_assets).frame(0)
+    assert tilted[80, W // 2][0] > 200 and tilted[80, W // 2][1] < 60  # filled triangle interior, projected
+    assert tilted[5, 5][0] < 60  # outside the quad stays background
+
+    past = Compositor(tl([path_layer({"rotate_y": 80, "focal": 0.3, "frame_vp": True})]), no_assets).frame(0)
+    assert past[80, W // 2][0] > 200  # past the viewer: raster fallback still paints
+
+    revealing = path_layer({"rotate_y": 45, "frame_vp": True})
+    revealing["animation"] = {"kind": "write"}
+    drawn = Compositor(tl([revealing]), no_assets).frame(0)
+    assert drawn[80, W // 2][0] < 100  # reveal in progress: vector path refuses, raster reveals ~nothing yet
+
+    screened = Compositor(tl([path_layer({"rotate_y": 45, "frame_vp": True}, blend="screen")]), no_assets).frame(0)
+    assert screened[80, W // 2][0] > 200  # non-normal blend: raster fallback paints
+
+    inverted_layer = path_layer({"rotate_y": 45, "frame_vp": True})
+    inverted_layer["effects"] = [
+        {"name": "perspective", "params": {"rotate_y": 45, "frame_vp": True}},
+        {"name": "invert", "params": {}},
+    ]
+    inverted = Compositor(tl([inverted_layer]), no_assets).frame(0)
+    assert inverted[80, W // 2][1] > 200 and inverted[80, W // 2][0] < 60  # other effects force raster
+
+
 def test_time_varying_cache_is_bounded_and_reused() -> None:
     layer = {"id": "fx", "start_f": 0, "end_f": 60, "source": {"kind": "pixel_fx", "effect": "fire", "seed": 1}}
     c = Compositor(tl([layer], duration_f=60), no_assets)
