@@ -47,6 +47,9 @@ Active work plan. Shipped history lives in `CHANGELOG.md`, `LESSON.md` and the g
   Piper TTS, shipped style playbooks.)
 - [x] RTL emphasis/highlight/run painting: repaint positions mirror within the
   line and fragments draw with the line direction (schema descriptions updated).
+- [x] Per-pixel plane intersection for `frame_vp` layers: numpy depth buffer in
+  the compositor (inverse-depth affine fit per quad vs the buffer);
+  centre-depth ordering already covers non-intersecting planes.
 
 ## Notes
 

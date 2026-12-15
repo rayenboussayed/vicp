@@ -22,6 +22,10 @@ lives in the git log and the release wheels under `dist/`.
   deterministic frame-indexed value (eased/clamped) that multiple tracks'
   updaters can share without mutable state.
 
+- Per-pixel plane intersection: `perspective` gains `depth_test`, resolving
+  overlapping `frame_vp` planes against a compositor depth buffer (inverse
+  depth is affine in screen space for a plane) instead of paint order.
+
 - LLM reference concepts: `propose_concepts` accepts an optional LLM callable
   (`env_llm()` from `OPENAI_API_KEY`/`VICP_LLM_BASE_URL`/`VICP_LLM_MODEL`)
   generating concepts from the measured facts with strict JSON validation and
