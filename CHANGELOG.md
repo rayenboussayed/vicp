@@ -92,6 +92,15 @@ lives in the git log and the release wheels under `dist/`.
   keys are set in the environment (`PEXELS_API_KEY`, `PIXABAY_API_KEY`,
   `UNSPLASH_ACCESS_KEY`); without a key they make no call and return no hits.
 
+- Reference analysis measures the real thing: scene pacing from the existing
+  detector, keyframe palettes/luma via ffmpeg, and speech pace from supplied
+  STT words; concepts carry the measured average shot length and palette.
+
+- HeyGen avatar provider helpers: `heygen_adapter`, avatar/image v3 payload
+  builders (script XOR audio), submit and status calls through the generic
+  HTTP adapter. Local talking-head engines are not pip-installable research
+  stacks, so generation stays provider-side (Wav2Lip is non-commercial).
+
 ### Fixed
 
 - Scene scripts validate their shape up front: an empty `play` is rejected, odd
