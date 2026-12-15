@@ -402,9 +402,7 @@ def test_analyze_reference_empty_words_and_missing_tools(
     assert no_frames.facts["keyframes"] == [] and no_frames.facts["palette"] == []
 
 
-def test_analyze_reference_frame_extraction_failure_is_skipped(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_analyze_reference_frame_extraction_failure_is_skipped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     real_run = subprocess.run
     ffmpeg_path = shutil.which("ffmpeg")
 
