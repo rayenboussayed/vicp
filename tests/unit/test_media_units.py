@@ -75,6 +75,14 @@ def test_perspective_projection_math() -> None:
     assert flat is not None
     assert flat[0] == pytest.approx((0.0, 0.0)) and flat[2] == pytest.approx((100.0, 100.0))
     assert _project(100, 100, 0.0, 80.0, 0.3) is None  # the plane crosses the viewer
+    # An off-centre vanishing point is the projection centre: a flat plane shifts with it.
+    shifted = _project(100, 100, 0.0, 0.0, 2.0, vanish_x=0.0)
+    assert shifted is not None and shifted[0] == pytest.approx((-50.0, 0.0))
+    # ...and it moves a tilted plane monotonically (it does not cancel in the fit).
+    left = _project(100, 100, 0.0, 45.0, 2.0, vanish_x=0.0)
+    right = _project(100, 100, 0.0, 45.0, 2.0, vanish_x=1.0)
+    assert left is not None and right is not None
+    assert sum(x for x, _ in left) / 4 < sum(x for x, _ in right) / 4
     square = ((0.0, 0.0), (0.0, 10.0), (10.0, 10.0), (10.0, 0.0))
     assert _homography(square, square) == pytest.approx((1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0))
 
@@ -107,6 +115,21 @@ def test_perspective_effect_projects_a_layer() -> None:
     start = entry.fn(card, swinging, FxTime(f=0, t=0.0, u=0.0))
     end = entry.fn(card, swinging, FxTime(f=30, t=1.0, u=1.0))
     assert np.array_equal(start, flat) and not np.array_equal(start, end)
+    # ``swing_x`` is the same ramp on the pitch axis.
+    pitch_swing = entry.params(swing_x=45.0)
+    pitch_start = entry.fn(card, pitch_swing, FxTime(f=0, t=0.0, u=0.0))
+    pitch_end = entry.fn(card, pitch_swing, FxTime(f=30, t=1.0, u=1.0))
+    assert np.array_equal(pitch_start, flat) and not np.array_equal(pitch_start, pitch_end)
+    assert int(pitch_end[..., 3].sum()) < int(card[..., 3].sum())
+
+    # An off-centre vanishing point moves the painted card that way.
+    def centroid_x(image: np.ndarray) -> float:
+        alpha = image[..., 3].astype(float)
+        return float((alpha * np.arange(image.shape[1])[None, :]).sum() / alpha.sum())
+
+    low_vp = entry.fn(card, entry.params(rotate_y=30.0, vanish_x=0.2), FT)
+    high_vp = entry.fn(card, entry.params(rotate_y=30.0, vanish_x=0.8), FT)
+    assert centroid_x(low_vp) < centroid_x(high_vp)
 
 
 def test_effect_semantics() -> None:
