@@ -13,6 +13,17 @@ lives in the git log and the release wheels under `dist/`.
   mirror within the line and fragments draw with the line direction, instead
   of raising (forced-rtl Latin text paints mirrored rather than failing).
 
+- Shared frame vanishing point: `perspective` gains `frame_vp`, projecting
+  quads about a frame-level vanishing point at composite time so parallel
+  edges of separate cards converge; past-viewer quads fall back to flat
+  placement.
+
+- LLM reference concepts: `propose_concepts` accepts an optional LLM callable
+  (`env_llm()` from `OPENAI_API_KEY`/`VICP_LLM_BASE_URL`/`VICP_LLM_MODEL`)
+  generating concepts from the measured facts with strict JSON validation and
+  deterministic-scaffold fallback; wired into paste-video and the MCP
+  reference tool.
+
 ### Fixed
 
 - Plot axis labels stay inside the frame: the x label moves above the axis when
