@@ -517,6 +517,80 @@ def test_expand_compound_inlines_with_offset_and_z() -> None:
     assert expanded.duration_f == 300
 
 
+def test_expand_compound_parent_transform_composes() -> None:
+    inner = _timeline(
+        100,
+        100,
+        [
+            _text(
+                "a",
+                0,
+                60,
+                transform={"x": 0.75, "y": 0.5, "scale": 1.0, "opacity": 0.8},
+                keyframes=[{"f": 5, "x": 0.75, "scale": 2.0}, {"f": 10, "opacity": 0.4}],
+            )
+        ],
+        duration=60,
+    )
+    outer = _timeline(
+        100,
+        100,
+        [_compound("c", "inner", 0, 60, transform={"x": 0.5, "y": 0.5, "scale": 2.0, "opacity": 0.5})],
+        duration=60,
+    )
+    child = expand_compound(outer, lambda name: inner).layers[0]
+    assert child.transform.x == pytest.approx(1.0)  # (75-50)*2 + 50, in fractions
+    assert child.transform.y == pytest.approx(0.5)
+    assert child.transform.scale == pytest.approx(2.0) and child.transform.opacity == pytest.approx(0.4)
+    by_frame = {k.f: k for k in child.keyframes}
+    assert by_frame[5].x == pytest.approx(1.0) and by_frame[5].y == pytest.approx(0.5)  # missing y uses base
+    assert by_frame[5].scale == pytest.approx(4.0)
+    assert by_frame[10].opacity == pytest.approx(0.2) and by_frame[10].x == pytest.approx(1.0)
+
+    # Rotation composes in pixel space (compositor convention): +90deg moves +x to -y.
+    outer_rot = _timeline(
+        100,
+        100,
+        [_compound("c", "inner", 0, 60, transform={"x": 0.5, "y": 0.5, "rotation": 90})],
+        duration=60,
+    )
+    rotated = expand_compound(outer_rot, lambda name: inner).layers[0]
+    assert rotated.transform.x == pytest.approx(0.5) and rotated.transform.y == pytest.approx(0.25)
+    assert rotated.transform.rotation == pytest.approx(90.0)
+
+    # A position-only parent transform is the identity: children pass through unchanged.
+    outer_pos = _timeline(
+        100,
+        100,
+        [_compound("c", "inner", 0, 60, transform={"x": 0.9, "y": 0.9})],
+        duration=60,
+    )
+    plain = expand_compound(outer_pos, lambda name: inner).layers[0]
+    assert plain.transform.x == pytest.approx(0.75) and plain.keyframes[0].x == pytest.approx(0.75)
+
+
+def test_expand_compound_parent_transform_with_overlap_fade() -> None:
+    inner = _timeline(100, 100, [_text("a", 0, 60)], duration=60)
+    outer = _timeline(
+        100,
+        100,
+        [
+            {
+                "id": "c",
+                "start_f": 30,
+                "end_f": 90,
+                "source": {"kind": "compound", "timeline": "inner", "overlap_f": 5},
+                "transform": {"scale": 2.0, "opacity": 0.5},
+            }
+        ],
+        duration=120,
+    )
+    child = expand_compound(outer, lambda name: inner).layers[0]
+    assert child.transform.scale == pytest.approx(2.0) and child.transform.opacity == pytest.approx(0.0)
+    fade = [k for k in child.keyframes if k.opacity is not None]
+    assert fade and fade[0].opacity == pytest.approx(0.5)  # composed opacity is the fade target
+
+
 def test_expand_compound_clips_to_window_and_timeline_end() -> None:
     inner = _timeline(320, 180, [_text("long", 0, 200)], duration=200)
     # Child overflows the compound layer's window: clipped to it.

@@ -11,7 +11,7 @@ Line numbers are indicative; module paths are the stable reference.
 | --- | --- | --- | --- |
 | Film document format | `vicp/core/film/` (parser, writer, convert) | cloned | `film_to_timeline`, `timeline_to_film` in `service.py` |
 | Film ↔ timeline conversion with overrides | `film/convert.py` + `service.film_*` tools | cloned | MCP `film_import`, `film_export` |
-| Compound / nested clips | `core/precompose.py` + `Service._render_timeline` inlining | cloned | `expand_compound`; compositor rejects unexpanded compounds |
+| Compound / nested clips | `core/precompose.py` + `Service._render_timeline` inlining | cloned | `expand_compound` with static parent-transform composition into children (position/scale/rotation/opacity incl. keyframes); compositor rejects unexpanded compounds |
 | Disabled clips as gaps | `export_nle.py`, compositor layer enable check | cloned | `_gap()` in `export_nle.py` |
 | Reverse / range clips | `ffmpeg_tools.py` + schema sources | cloned | ffmpeg video/audio reverse tools |
 | Approval gates | `core/pipelines/` handlers + `delivery_promise.py` | cloned | MCP `approve_*` tools |
