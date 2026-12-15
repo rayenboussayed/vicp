@@ -588,6 +588,14 @@ def test_vector_path_shared_vp_and_fallbacks() -> None:
     inverted = Compositor(tl([inverted_layer]), no_assets).frame(0)
     assert inverted[80, W // 2][1] > 200 and inverted[80, W // 2][0] < 60  # other effects force raster
 
+    tiny = path_layer({"rotate_y": 45, "frame_vp": True}, transform={"scale": 0})
+    assert not (Compositor(tl([tiny]), no_assets).frame(0)[..., 0] > 200).any()  # sub-pixel: vector path declines
+
+    open_layer = path_layer({"frame_vp": True})
+    open_layer["source"] = {"kind": "path", "d": "M0 0L100 0L50 100", "color": "#ff0000"}
+    stroked = Compositor(tl([open_layer]), no_assets).frame(0)
+    assert stroked[45, W // 2][0] > 200  # unfilled open path: stroke only, along the top edge
+
 
 def test_time_varying_cache_is_bounded_and_reused() -> None:
     layer = {"id": "fx", "start_f": 0, "end_f": 60, "source": {"kind": "pixel_fx", "effect": "fire", "seed": 1}}
