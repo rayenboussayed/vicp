@@ -591,6 +591,39 @@ def test_expand_compound_parent_transform_with_overlap_fade() -> None:
     assert fade and fade[0].opacity == pytest.approx(0.5)  # composed opacity is the fade target
 
 
+def test_expand_compound_parent_effects_propagate() -> None:
+    inner = _timeline(
+        100,
+        100,
+        [_text("a", 0, 60, effects=[{"name": "brightness", "params": {"amount": 1.2}}])],
+        duration=60,
+    )
+    outer = _timeline(
+        100,
+        100,
+        [
+            _compound(
+                "c",
+                "inner",
+                0,
+                60,
+                effects=[
+                    {"name": "perspective", "params": {"rotate_y": 45, "frame_vp": True}},
+                    {"name": "grayscale", "params": {}},
+                ],
+            )
+        ],
+        duration=60,
+    )
+    child = expand_compound(outer, lambda name: inner).layers[0]
+    assert [e.name for e in child.effects] == ["brightness", "perspective", "grayscale"]
+    assert child.effects[1].params["frame_vp"] is True
+
+    plain_outer = _timeline(100, 100, [_compound("c", "inner", 0, 60)], duration=60)
+    plain = expand_compound(plain_outer, lambda name: inner).layers[0]
+    assert [e.name for e in plain.effects] == ["brightness"]  # no parent effects: child chain unchanged
+
+
 def test_expand_compound_clips_to_window_and_timeline_end() -> None:
     inner = _timeline(320, 180, [_text("long", 0, 200)], duration=200)
     # Child overflows the compound layer's window: clipped to it.
