@@ -516,6 +516,44 @@ def test_shared_frame_vp_early_outs_and_other_effects() -> None:
     assert inverted[H // 2, W // 2][1] > 200 and inverted[H // 2, W // 2][0] < 60
 
 
+def test_shared_frame_vp_depth_test_intersecting_planes() -> None:
+    def card(layer_id: str, color: str, yaw: float, z: int) -> dict[str, Any]:
+        return {
+            "id": layer_id,
+            "z": z,
+            "start_f": 0,
+            "end_f": 30,
+            "source": {"kind": "color", "color": color},
+            "transform": {"x": 0.5, "y": 0.5, "width": 0.6, "height": 0.6},
+            "effects": [{"name": "perspective", "params": {"rotate_y": yaw, "frame_vp": True, "depth_test": True}}],
+        }
+
+    # Red (yaw +45) is nearer on the right half, blue (yaw -45, painted later)
+    # is nearer on the left: per-pixel depth, not paint order, decides each side.
+    frame = Compositor(tl([card("red", "#ff0000", 45, 0), card("blue", "#0000ff", -45, 1)]), no_assets).frame(0)
+    left = frame[H // 2, int(0.35 * W)]
+    right = frame[H // 2, int(0.65 * W)]
+    assert left[2] > 200 and left[0] < 60, left
+    assert right[0] > 200 and right[2] < 60, right
+
+
+def test_shared_frame_vp_depth_test_without_frame_buffer() -> None:
+    layer = {
+        "id": "c",
+        "start_f": 0,
+        "end_f": 30,
+        "source": {"kind": "color", "color": "#ff0000"},
+        "effects": [{"name": "perspective", "params": {"frame_vp": True, "depth_test": True}}],
+    }
+    from PIL import Image
+
+    timeline = tl([layer])
+    compositor = Compositor(timeline, no_assets)
+    canvas = Image.new("RGBA", (W, H), (0, 0, 0, 255))
+    compositor.draw_layer(canvas, timeline.layers[0], 0)  # no frame(): buffer is None
+    assert np.asarray(canvas)[H // 2, W // 2][0] > 200
+
+
 def test_time_varying_cache_is_bounded_and_reused() -> None:
     layer = {"id": "fx", "start_f": 0, "end_f": 60, "source": {"kind": "pixel_fx", "effect": "fire", "seed": 1}}
     c = Compositor(tl([layer], duration_f=60), no_assets)

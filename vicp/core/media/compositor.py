@@ -70,7 +70,7 @@ from . import ffmpeg, transitions
 from .captions import CaptionTrack, load_words
 from .colors import rgba
 from .easing import ease
-from .fx import EFFECTS, FxTime, Perspective, _homography, _project_quad, effective_depth
+from .fx import EFFECTS, FxTime, Perspective, _homography, _project_world, _rotated_world, effective_depth
 from .shapes import annulus_hole, brace_points, dashed_paths, shape_paths
 from .skia_canvas import render_svg
 from .text import find_font, load_font, render_text, text_direction
@@ -435,6 +435,7 @@ class Compositor:
         # bounded LRU below instead; do not add time-varying keys here without
         # an eviction policy.
         self._cache: dict[Any, Image.Image] = {}
+        self._depth_buffer: NDArray[np.float32] | None = None  # per-frame view depths (shared-VP depth tests)
         # Bounded LRU for time-varying images (pixel effects): one entry per
         # frame would otherwise pin the whole render in memory.
         self._time_cache: OrderedDict[Any, Image.Image] = OrderedDict()
@@ -1169,19 +1170,21 @@ class Compositor:
         half = min(self.w, self.h) / 2  # focal normalization is frame-based (see _project_quad)
         yaw = max(-80.0, min(80.0, params.rotate_y + params.swing * ft.u))
         pitch = max(-80.0, min(80.0, params.rotate_x + params.swing_x * ft.u))
-        projected = _project_quad(
+        vp = (params.vanish_x * self.w, params.vanish_y * self.h)
+        world = _rotated_world(
             (float(centre[0]), float(centre[1])),
             offsets,
             half,
             pitch,
             yaw,
             params.focal,
-            (params.vanish_x * self.w, params.vanish_y * self.h),
+            vp,
             effective_depth(params, ft),
         )
-        if projected is None:
+        if world is None:
             self.place(canvas, img, layer, state, (base_x, base_y), (anchor_px[0], anchor_px[1]))
             return
+        projected = _project_world(world, params.focal, vp, half)
         x0 = max(0, math.floor(min(x for x, _ in projected)))
         y0 = max(0, math.floor(min(y for _, y in projected)))
         x1 = min(self.w, math.ceil(max(x for x, _ in projected)))
@@ -1194,7 +1197,48 @@ class Compositor:
             (x1 - x0, y1 - y0), Image.Transform.PERSPECTIVE, coeffs, resample=Image.Resampling.BICUBIC
         )
         styled = apply_layer_style(warped.convert("RGBA"), state)
+        if params.depth_test:
+            self._composite_depth_tested(canvas, styled, (x0, y0, x1, y1), projected, world, params.focal)
+            return
         blend_layer_onto(canvas, styled, (x0, y0, x1, y1), layer.blend)
+
+    def _composite_depth_tested(
+        self,
+        canvas: Image.Image,
+        styled: Image.Image,
+        box: tuple[int, int, int, int],
+        projected: tuple[tuple[float, float], ...],
+        world: list[tuple[float, float, float]],
+        focal: float,
+    ) -> None:
+        """Composite ``styled`` honouring per-pixel view depth against the frame buffer.
+
+        For a planar quad under perspective projection, inverse view-depth is
+        affine in screen space; fitting it from three corners gives every
+        pixel's depth. Pixels nearer than the buffered depth (and opaque in
+        the source) win and update the buffer. Only layers that opt into
+        ``depth_test`` consult the buffer - a later non-tested layer still
+        paints over, exactly like the painter's algorithm everywhere else.
+        """
+        buffer = self._depth_buffer
+        if buffer is None:  # draw_layer called outside frame(): no buffer, paint plainly
+            blend_layer_onto(canvas, styled, box, "normal")
+            return
+        x0, y0, x1, y1 = box
+        corners = np.array(projected[:3], dtype=np.float64)
+        inv_corner = np.array([1.0 / (focal + wz) for _wx, _wy, wz in world[:3]])
+        design = np.column_stack([corners, np.ones(3)])
+        coeffs, *_ = np.linalg.lstsq(design, inv_corner, rcond=None)
+        xs = np.arange(x0, x1, dtype=np.float64)[None, :]
+        ys = np.arange(y0, y1, dtype=np.float64)[:, None]
+        inv_depth = coeffs[0] * xs + coeffs[1] * ys + coeffs[2]
+        depth = np.where(inv_depth > 0, 1.0 / np.maximum(inv_depth, 1e-9), np.inf)
+        region = buffer[y0:y1, x0:x1]
+        arr = np.array(styled)
+        visible = (depth < region) & (arr[..., 3] > 0)
+        arr[..., 3] = np.where(visible, arr[..., 3], 0).astype(np.uint8)
+        canvas.alpha_composite(Image.fromarray(arr), (x0, y0))
+        region[visible] = depth[visible].astype(np.float32)
 
     def draw_layer(self, canvas: Image.Image, layer: Layer, f: int) -> None:
         img = self.source(layer, f)
@@ -1279,6 +1323,7 @@ class Compositor:
         return (float(layer.z), layer.z)
 
     def frame(self, f: int) -> NDArray[np.uint8]:
+        self._depth_buffer = np.full((self.h, self.w), np.inf, dtype=np.float32)
         canvas = Image.new("RGBA", (self.w, self.h), rgba(self.tl.background))
         visible = [layer for layer in self.layers if layer.enabled and layer.start_f <= f < layer.end_f]
         for layer in sorted(visible, key=lambda item: self._paint_key(item, f)):
