@@ -49,6 +49,9 @@ lives in the git log and the release wheels under `dist/`.
   painter-sorted, back-face culled, configurable default focal so near faces
   do not explode at default orientations).
 
+- 3D sphere/cylinder primitives: `Sphere3dSource` (lat/long shaded quads) and
+  `Cylinder3dSource` (side quads + caps), sharing the box projection.
+
 - LLM reference concepts: `propose_concepts` accepts an optional LLM callable
   (`env_llm()` from `OPENAI_API_KEY`/`VICP_LLM_BASE_URL`/`VICP_LLM_MODEL`)
   generating concepts from the measured facts with strict JSON validation and
