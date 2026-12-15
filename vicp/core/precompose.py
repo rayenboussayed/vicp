@@ -190,7 +190,10 @@ def _expand(
             # group centre (the parent anchor point) for the compositor to
             # rotate child centres about.
             if any(e.name == "perspective" and e.params.get("frame_vp") for e in layer.effects):
-                updates["group_center"] = (layer.transform.x, layer.transform.y)
+                updates["group_center"] = (
+                    child.group_stack[0] if child.group_stack else (layer.transform.x, layer.transform.y)
+                )
+                updates["group_stack"] = [*child.group_stack, (layer.transform.x, layer.transform.y)]
             # Bake the compound layer's static transform into the child (position
             # rotated/scaled about the parent anchor, scale/rotation/opacity
             # composed, keyframe values transformed consistently). An identity

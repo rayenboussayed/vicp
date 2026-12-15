@@ -1238,26 +1238,35 @@ class Compositor:
                 max(-80.0, min(80.0, p.rotate_y + p.swing * ft.u)),
             )
 
-        if layer.group_center is not None:
-            # Rigid group tilt: the last frame_vp perspective in the chain is the
-            # parent's (propagated by precompose); an earlier one is the child's own.
+        group_stack = layer.group_stack or ([layer.group_center] if layer.group_center is not None else [])
+        if group_stack:
+            # Rigid group tilt, innermost parent first: the frame_vp perspectives
+            # in the chain (propagated by precompose) are the group levels; an
+            # earlier non-frame_vp perspective is the child's own tilt.
             persps = [p for _e, p in self.fx[layer.id] if isinstance(p, Perspective)]
-            parent_p = next((p for p in reversed(persps) if p.frame_vp), params)
-            child_p = next((p for p in persps if p is not parent_p), None)
+            # Chain order is [child own..., inner parent..., outer parent...]: the
+            # child's own perspective leads iff there are more perspectives than
+            # group levels; the rest (frame_vp) are the parent levels, innermost first.
+            child_p = persps[0] if len(persps) > len(group_stack) else None
+            level_ps = [p for p in persps[1 if child_p is not None else 0 :] if p.frame_vp]
+            parent_p = level_ps[-1] if level_ps else params
             pitch, yaw = angles(child_p) if child_p is not None else (0.0, 0.0)
-            parent_pitch, parent_yaw = angles(parent_p)
             vp = (parent_p.vanish_x * self.w, parent_p.vanish_y * self.h)
             focal = parent_p.focal
+            groups = [
+                ((gc[0] * self.w, gc[1] * self.h), angles(level_ps[i]))
+                for i, gc in enumerate(group_stack)
+                if i < len(level_ps)
+            ]
             world = _group_world(
                 centre_xy,
                 offsets,
                 half,
-                (parent_pitch, parent_yaw),
+                groups,
                 (pitch, yaw),
                 focal,
                 vp,
                 effective_depth(child_p or parent_p, ft),
-                (layer.group_center[0] * self.w, layer.group_center[1] * self.h),
             )
         else:
             pitch, yaw = angles(params)
@@ -1334,6 +1343,7 @@ class Compositor:
             if (
                 not shared_vp.depth_test
                 and layer.group_center is None
+                and not layer.group_stack
                 and isinstance(layer.source, PathSource)
                 and all(isinstance(params, Perspective) for _entry, params in self.fx[layer.id])
                 and self._draw_path_vector(canvas, layer, f, shared_vp)

@@ -136,6 +136,25 @@ def test_project_group_quad_rigid_parent() -> None:
     assert _project_group_quad((520.0, 90.0), offsets, 90.0, (0.0, 80.0), (0.0, 0.0), 0.3, vp, 0.0, vp) is None
 
 
+def test_group_world_two_levels_rotate_sequentially() -> None:
+    from vicp.core.media.fx import _group_world
+
+    # Centre at the VP, corner offset (half, 0): inner yaw 90 sends +x to -z,
+    # then outer pitch 90 sends -z to +y. Two levels compose in order.
+    world = _group_world(
+        (320.0, 90.0),
+        [(90.0, 0.0)],
+        90.0,
+        [((320.0, 90.0), (0.0, 90.0)), ((320.0, 90.0), (90.0, 0.0))],
+        (0.0, 0.0),
+        2.0,
+        (320.0, 90.0),
+        0.0,
+    )
+    assert world is not None
+    assert world[0] == pytest.approx((0.0, 1.0, 0.0), abs=1e-9)
+
+
 def test_perspective_effect_projects_a_layer() -> None:
     card = np.zeros((90, 160, 4), np.uint8)
     card[20:70, 20:140] = (255, 255, 255, 255)

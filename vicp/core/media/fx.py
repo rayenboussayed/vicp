@@ -557,33 +557,31 @@ def _group_world(
     center: tuple[float, float],
     offsets: list[tuple[float, float]],
     half: float,
-    parent_rotate: tuple[float, float],
+    groups: list[tuple[tuple[float, float], tuple[float, float]]],
     child_rotate: tuple[float, float],
     focal: float,
     vp: tuple[float, float],
     tz: float,
-    group_center: tuple[float, float],
 ) -> list[tuple[float, float, float]] | None:
-    """World corners for a child quad rigidly attached to a tilted parent plane.
+    """World corners for a child quad rigidly attached to nested tilted parent planes.
 
-    The child's centre offset from the group centre is rotated by the parent
-    pitch/yaw, and each corner additionally by the child's own tilt:
-    ``world = group + Rp @ (centre-offset) + Rp @ Rc @ corner-offset`` (all
-    normalized by ``half``, VP origin). Returns None past the viewer.
+    ``groups`` lists ``(group_center_px, (pitch, yaw))`` innermost-first. Each
+    corner starts as ``centre + Rc @ offset`` (VP origin, normalized by
+    ``half``), then every group level rotates it about that level's centre:
+    ``p = G + R @ (p - G)``. Returns None past the viewer.
     """
     if half <= 0:
         return None
-    rp = _rotation_matrix(*parent_rotate)
     rc = _rotation_matrix(*child_rotate)
-    group_rel = np.array([(group_center[0] - vp[0]) / half, (group_center[1] - vp[1]) / half, 0.0])
-    centre_offset = np.array(
-        [(center[0] - group_center[0]) / half, (center[1] - group_center[1]) / half, tz], dtype=float
-    )
-    centre_world = group_rel + rp @ centre_offset
+    centre_rel = np.array([(center[0] - vp[0]) / half, (center[1] - vp[1]) / half, tz], dtype=float)
+    levels = [
+        (np.array([(gc[0] - vp[0]) / half, (gc[1] - vp[1]) / half, 0.0]), _rotation_matrix(*rot)) for gc, rot in groups
+    ]
     world: list[tuple[float, float, float]] = []
     for ox, oy in offsets:
-        corner = rp @ rc @ np.array([ox / half, oy / half, 0.0])
-        point = centre_world + corner
+        point = centre_rel + rc @ np.array([ox / half, oy / half, 0.0])
+        for group_rel, rotation in levels:
+            point = group_rel + rotation @ (point - group_rel)
         if focal + point[2] <= 0.05:
             return None
         world.append((float(point[0]), float(point[1]), float(point[2])))
@@ -602,7 +600,7 @@ def _project_group_quad(
     group_center: tuple[float, float],
 ) -> tuple[tuple[float, float], ...] | None:
     """Screen positions for a group-attached quad (see :func:`_group_world`)."""
-    world = _group_world(center, offsets, half, parent_rotate, child_rotate, focal, vp, tz, group_center)
+    world = _group_world(center, offsets, half, [(group_center, parent_rotate)], child_rotate, focal, vp, tz)
     if world is None:
         return None
     return _project_world(world, focal, vp, half)

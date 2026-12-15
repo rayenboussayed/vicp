@@ -716,6 +716,45 @@ def test_expand_compound_frame_vp_parent_stamps_group_center() -> None:
     assert local_children and all(child.group_center is None for child in local_children)
 
 
+def test_expand_compound_nested_group_stack() -> None:
+    leaf = _timeline(100, 100, [_text("leaf", 0, 30)], duration=30)
+    middle = _timeline(
+        100,
+        100,
+        [
+            _compound(
+                "m",
+                "leaf",
+                0,
+                30,
+                transform={"x": 0.4, "y": 0.6},
+                effects=[{"name": "perspective", "params": {"frame_vp": True, "rotate_x": 20}}],
+            )
+        ],
+        duration=30,
+    )
+    outer = _timeline(
+        100,
+        100,
+        [
+            _compound(
+                "o",
+                "middle",
+                0,
+                30,
+                transform={"x": 0.3, "y": 0.3},
+                effects=[{"name": "perspective", "params": {"frame_vp": True, "rotate_y": 30}}],
+            )
+        ],
+        duration=30,
+    )
+    catalogs = {"leaf": leaf, "middle": middle}
+    expanded = expand_compound(outer, lambda name: catalogs[name])
+    child = expanded.layers[0]
+    assert child.group_stack == [(0.4, 0.6), (0.3, 0.3)]  # innermost first
+    assert child.group_center == (0.4, 0.6)
+
+
 def test_expand_compound_clips_to_window_and_timeline_end() -> None:
     inner = _timeline(320, 180, [_text("long", 0, 200)], duration=200)
     # Child overflows the compound layer's window: clipped to it.

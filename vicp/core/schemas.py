@@ -704,6 +704,10 @@ class Layer(Strict):
         None,
         description="Parent group centre (frame fractions) for rigid frame_vp group tilt; set by compound expansion",
     )
+    group_stack: list[tuple[float, float]] = Field(
+        default_factory=list,
+        description="All ancestor group centres (frame fractions), innermost first; set by compound expansion",
+    )
     blend: Literal["normal", "add", "screen", "multiply"] = "normal"
     enabled: bool = True
 
