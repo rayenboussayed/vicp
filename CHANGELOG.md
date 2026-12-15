@@ -40,6 +40,10 @@ lives in the git log and the release wheels under `dist/`.
   animation bakes per-frame keyframes into children that carry none of their
   own (reveal/flash parent animations fail loudly instead of vanishing).
 
+- Rigid 3D groups: a compound parent with a `frame_vp` perspective now tilts
+  its children as one rigid group (centres and corners rotated about the
+  parent centre at composite time, composed with each child's own tilt).
+
 - LLM reference concepts: `propose_concepts` accepts an optional LLM callable
   (`env_llm()` from `OPENAI_API_KEY`/`VICP_LLM_BASE_URL`/`VICP_LLM_MODEL`)
   generating concepts from the measured facts with strict JSON validation and
