@@ -12,6 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from vicp.core.delivery_promise import DeliveryPromise, validate_promise
+from vicp.core.mobject import frame_for
 from vicp.core.qc import slideshow_risk_score
 from vicp.core.schemas import AudioTrack, CompoundSource, Keyframe, Layer, Timeline, Transform
 
@@ -214,6 +215,30 @@ def _expand(
                     keyframes.append(Keyframe(f=fade, opacity=composed.opacity))
                     updates["transform"] = composed.model_copy(update={"opacity": 0.0})
                     updates["keyframes"] = sorted(keyframes, key=lambda k: k.f)
+            # Bake the compound layer's own animation into children that carry no
+            # keyframes of their own (and outside any overlap fade): per-frame
+            # deltas compose onto the already-composed static transform, exactly
+            # as the compositor composes animation over keyframed state.
+            # Reveal/flash deltas have no keyframe equivalent and fail loudly.
+            if layer.animation is not None and not lead and not child.keyframes:
+                baked: list[Keyframe] = []
+                for rel_child in range(child.start_f, child.end_f):
+                    delta = frame_for(layer.animation, rel_child, span)
+                    if delta.reveal != 1.0 or delta.flash:
+                        raise ValueError("compound parent reveal/flash animations cannot be baked into children")
+                    baked.append(
+                        Keyframe(
+                            f=rel_child,
+                            x=composed.x + delta.dx,
+                            y=composed.y + delta.dy,
+                            scale=composed.scale * delta.scale,
+                            rotation=composed.rotation + delta.rotation,
+                            opacity=min(1.0, max(0.0, composed.opacity * delta.opacity)),
+                            ease="linear",
+                        )
+                    )
+                updates["transform"] = composed
+                updates["keyframes"] = baked
             layers.append(child.model_copy(update=updates))
         # Nested audio travels with the compound clip: shift each track by the
         # same offset as the picture (including the scene overlap) and clamp at

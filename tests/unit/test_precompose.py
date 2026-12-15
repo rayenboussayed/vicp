@@ -624,6 +624,68 @@ def test_expand_compound_parent_effects_propagate() -> None:
     assert [e.name for e in plain.effects] == ["brightness"]  # no parent effects: child chain unchanged
 
 
+def test_expand_compound_parent_animation_bakes_into_children() -> None:
+    inner = _timeline(100, 100, [_text("a", 0, 30)], duration=30)
+    faded = _timeline(
+        100,
+        100,
+        [_compound("c", "inner", 10, 40, animation={"kind": "fade_in"})],
+        duration=60,
+    )
+    child = expand_compound(faded, lambda name: inner).layers[0]
+    assert child.keyframes[0].opacity == pytest.approx(0.0)
+    assert child.keyframes[-1].opacity == pytest.approx(1.0)
+
+    shifted = _timeline(
+        100,
+        100,
+        [_compound("c", "inner", 10, 40, animation={"kind": "shift", "path": [[0, 0], [0.2, 0]]})],
+        duration=60,
+    )
+    moved = expand_compound(shifted, lambda name: inner).layers[0]
+    assert moved.keyframes[-1].x == pytest.approx(0.5 + 0.2)  # base x plus the baked dx
+
+    revealing = _timeline(
+        100,
+        100,
+        [_compound("c", "inner", 10, 40, animation={"kind": "write"})],
+        duration=60,
+    )
+    with pytest.raises(ValueError, match="reveal/flash"):
+        expand_compound(revealing, lambda name: inner)
+
+
+def test_expand_compound_parent_animation_skips_keyframed_children() -> None:
+    inner = _timeline(100, 100, [_text("a", 0, 30, keyframes=[{"f": 0, "x": 0.6}])], duration=30)
+    outer = _timeline(
+        100,
+        100,
+        [_compound("c", "inner", 10, 40, animation={"kind": "fade_in"})],
+        duration=60,
+    )
+    child = expand_compound(outer, lambda name: inner).layers[0]
+    assert len(child.keyframes) == 1 and child.keyframes[0].x == pytest.approx(0.6)  # untouched, no bake
+
+    overlapped = _timeline(
+        100,
+        100,
+        [
+            {
+                "id": "c",
+                "start_f": 30,
+                "end_f": 90,
+                "source": {"kind": "compound", "timeline": "inner", "overlap_f": 5},
+                "animation": {"kind": "fade_in"},
+            }
+        ],
+        duration=120,
+    )
+    plain_inner = _timeline(100, 100, [_text("a", 0, 60)], duration=60)
+    faded_child = expand_compound(overlapped, lambda name: plain_inner).layers[0]
+    # Overlap fade owns the keyframes; the parent animation is not baked on top.
+    assert [k.f for k in faded_child.keyframes] == [5]
+
+
 def test_expand_compound_clips_to_window_and_timeline_end() -> None:
     inner = _timeline(320, 180, [_text("long", 0, 200)], duration=200)
     # Child overflows the compound layer's window: clipped to it.
