@@ -45,6 +45,10 @@ lives in the git log and the release wheels under `dist/`.
   parent centre at composite time, composed with each child's own tilt),
   composing over arbitrarily nested compound levels.
 
+- 3D box primitive: `Box3dSource` renders a flat-shaded box (projected faces,
+  painter-sorted, back-face culled, configurable default focal so near faces
+  do not explode at default orientations).
+
 - LLM reference concepts: `propose_concepts` accepts an optional LLM callable
   (`env_llm()` from `OPENAI_API_KEY`/`VICP_LLM_BASE_URL`/`VICP_LLM_MODEL`)
   generating concepts from the measured facts with strict JSON validation and
