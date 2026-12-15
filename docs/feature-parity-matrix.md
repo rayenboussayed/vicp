@@ -48,7 +48,7 @@ Line numbers are indicative; module paths are the stable reference.
 | Slideshow risk scoring | `core/qc/slideshow.py` | cloned | six-dimension analysis wired into scene planning |
 | Post-render self-review gate | `core/self_review.py` | cloned | ffprobe/frame/audio/subtitle/delivery-promise checks after render |
 | Style playbooks | `core/style_playbooks.py` loader | partial | YAML loader exists; no shipped playbook YAMLs (Clean Professional / Flat Motion Graphics / Minimalist Diagram) |
-| Stock/archive live fetchers | `core/stock_fetch.py` | partial | NASA + Wikimedia fetch live; Archive.org/Pexels/Pixabay/Unsplash are catalog entries without fetchers |
+| Stock/archive live fetchers | `core/stock_fetch.py` | partial | NASA, Wikimedia, Archive.org and OpenVerse fetch live (keyless); Pexels/Pixabay/Unsplash remain catalog entries without fetchers (their APIs need keys) |
 | Piper local TTS | provider contracts only | partial | contract/adapter entries exist; the shipped speech engine is coqui-tts, no Piper engine |
 
 ## fframes (github.com/dmtrKovalenko/fframes)
