@@ -33,6 +33,23 @@ Active work plan. Shipped history lives in `CHANGELOG.md`, `LESSON.md` and the g
   (`run_spans`); a run carrying an explicit `\n` now maps onto the joining space and paints
   too, and the schema description says so.
 
+## Next feasible slices (scoped by subagent review rounds)
+
+- [ ] Manim tracker-driven plot redraw: `PlotSource.t_start`/`t_end`/`t_ease` binding `t`
+  per frame in the compositor (mirrors `NumberSource`), whitelist admits `t`.
+- [ ] Scene perpetual-motion subset: `Scene.add(..., idle=...)` stamping the existing
+  `Layer.idle` on play/re-add layers (bounded `add_updater` subset, data-only).
+- [ ] 3D layer-local vanishing-point offset: `perspective` gains `vanish_x`/`vanish_y`
+  (VP-anchored fit) and optional animated pitch `swing_x`.
+- [ ] OpenMontage gaps: first-class web-research stage; internal MT for localization;
+  live fetchers for Archive.org/Pexels/Pixabay/Unsplash; Piper TTS engine; avatar
+  engines (SadTalker/MuseTalk/Wav2Lip); shipped style-playbook YAMLs; reference
+  analysis wiring (transcript/pacing/scenes/keyframes). See the OpenMontage rows in
+  `docs/feature-parity-matrix.md`.
+- [ ] Deferred design items: RTL emphasis/highlight/run painting (needs mirrored
+  painting, currently a clear `ValueError`); Skia shader uniform arrays (`float4 a[2]`
+  binding mismatch falls back to flat colour).
+
 ## Notes
 
 - Known limitation: `multicam_cut` trims video on the frame grid but audio sample-exactly,
