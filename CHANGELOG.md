@@ -35,7 +35,8 @@ lives in the git log and the release wheels under `dist/`.
 - Compound parent transforms compose into inlined children: a compound
   layer's static transform (position rotated/scaled about its anchor,
   scale/rotation/opacity, including keyframed values) now applies to nested
-  content instead of being ignored; identity parents remain no-ops.
+  content instead of being ignored; identity parents remain no-ops. Parent
+  effects likewise append after each child's own effect chain.
 
 - LLM reference concepts: `propose_concepts` accepts an optional LLM callable
   (`env_llm()` from `OPENAI_API_KEY`/`VICP_LLM_BASE_URL`/`VICP_LLM_MODEL`)
