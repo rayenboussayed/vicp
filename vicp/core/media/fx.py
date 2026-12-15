@@ -456,6 +456,10 @@ class Perspective(Strict):
     vanish_y: float = Field(0.5, ge=0, le=1, description="Vanishing point y, fraction of the layer box (0.5 = centre)")
     depth: float = Field(0.0, description="Centre depth along the view axis, z units (larger = nearer, paints on top)")
     depth_swing: float = Field(0.0, description="Extra centre depth over the layer (animated ordering)")
+    frame_vp: bool = Field(
+        False,
+        description="Project about a frame-level vanishing point (compositor path; vanish fractions are of the frame)",
+    )
 
 
 def _project(
@@ -507,6 +511,42 @@ def _homography(source: tuple[tuple[float, float], ...], target: tuple[tuple[flo
         rows.append([0.0, 0.0, 0.0, x, y, 1.0, -v * x, -v * y])
         rhs.append(v)
     return tuple(float(value) for value in np.linalg.solve(np.array(rows, np.float64), np.array(rhs, np.float64)))
+
+
+def _project_quad(
+    center: tuple[float, float],
+    offsets: list[tuple[float, float]],
+    half: float,
+    rotate_x: float,
+    rotate_y: float,
+    focal: float,
+    vp: tuple[float, float],
+    tz: float,
+) -> tuple[tuple[float, float], ...] | None:
+    """Project a canvas-space quad about a shared vanishing point (pinhole model).
+
+    ``offsets`` are the pre-tilt corner offsets from ``center`` in canvas pixels
+    (2D rotation and scale already applied by the caller); ``half`` is half the
+    FRAME's shorter side, the focal normalization for the shared projection
+    (unlike :func:`_project`, which normalizes by the plane's own size). With
+    no tilt and ``tz = 0`` the quad maps to itself; parallel edges of different
+    quads converge toward ``vp``. Returns None when a corner crosses the viewer.
+    """
+    if half <= 0:
+        return None
+    pitch, yaw = math.radians(rotate_x), math.radians(rotate_y)
+    cnx, cny = (center[0] - vp[0]) / half, (center[1] - vp[1]) / half
+    corners: list[tuple[float, float]] = []
+    for ox, oy in offsets:
+        x, y, z = ox / half, oy / half, 0.0
+        y, z = y * math.cos(pitch) - z * math.sin(pitch), y * math.sin(pitch) + z * math.cos(pitch)
+        x, z = x * math.cos(yaw) + z * math.sin(yaw), -x * math.sin(yaw) + z * math.cos(yaw)
+        depth = focal + z + tz
+        if depth <= 0.05:
+            return None  # the plane crosses the viewer
+        scale = focal / depth
+        corners.append((vp[0] + (cnx + x) * half * scale, vp[1] + (cny + y) * half * scale))
+    return tuple(corners)
 
 
 def effective_depth(p: Perspective, ft: FxTime) -> float:

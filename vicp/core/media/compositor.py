@@ -70,7 +70,7 @@ from . import ffmpeg, transitions
 from .captions import CaptionTrack, load_words
 from .colors import rgba
 from .easing import ease
-from .fx import EFFECTS, FxTime, Perspective, effective_depth
+from .fx import EFFECTS, FxTime, Perspective, _homography, _project_quad, effective_depth
 from .shapes import annulus_hole, brace_points, dashed_paths, shape_paths
 from .skia_canvas import render_svg
 from .text import find_font, load_font, render_text, text_direction
@@ -1139,9 +1139,79 @@ class Compositor:
         blend_layer_onto(canvas, out, (x0, y0, x1, y1), layer.blend)
         return x0, y0, x1, y1
 
+    def _draw_layer_shared_vp(
+        self, canvas: Image.Image, layer: Layer, img: Image.Image, f: int, params: Perspective
+    ) -> None:
+        """Warp ``img`` by projecting its on-canvas quad about the frame vanishing point.
+
+        Other effects have already run on the raster; every perspective entry is
+        skipped here (the first ``frame_vp`` one drives the warp). A quad that
+        crosses the viewer falls back to the ordinary flat placement.
+        """
+        rel = f - layer.start_f
+        ft = FxTime(f, rel / self.tl.fps, rel / max(1, layer.end_f - layer.start_f - 1))
+        state = self.state(layer, f)
+        if state.opacity <= 0:
+            return
+        base_x, base_y = self.base_scale(layer, img.width, img.height)
+        sx, sy = base_x * state.scale, base_y * state.scale
+        if sx * img.width < 0.5 or sy * img.height < 0.5:
+            return
+        anchor_x, anchor_y = layer.transform.anchor
+        anchor_px = np.array([anchor_x * img.width, anchor_y * img.height])
+        pos = np.array([state.x, state.y])
+        th = math.radians(state.rotation)
+        matrix = np.array([[math.cos(th) * sx, math.sin(th) * sy], [-math.sin(th) * sx, math.cos(th) * sy]])
+        corners_px = np.array([[0, 0], [img.width, 0], [img.width, img.height], [0, img.height]], dtype=float)
+        mapped = (corners_px - anchor_px) @ matrix.T + pos
+        centre = (np.array([img.width / 2, img.height / 2]) - anchor_px) @ matrix.T + pos
+        offsets = [(float(x), float(y)) for x, y in mapped - centre]
+        half = min(self.w, self.h) / 2  # focal normalization is frame-based (see _project_quad)
+        yaw = max(-80.0, min(80.0, params.rotate_y + params.swing * ft.u))
+        pitch = max(-80.0, min(80.0, params.rotate_x + params.swing_x * ft.u))
+        projected = _project_quad(
+            (float(centre[0]), float(centre[1])),
+            offsets,
+            half,
+            pitch,
+            yaw,
+            params.focal,
+            (params.vanish_x * self.w, params.vanish_y * self.h),
+            effective_depth(params, ft),
+        )
+        if projected is None:
+            self.place(canvas, img, layer, state, (base_x, base_y), (anchor_px[0], anchor_px[1]))
+            return
+        x0 = max(0, math.floor(min(x for x, _ in projected)))
+        y0 = max(0, math.floor(min(y for _, y in projected)))
+        x1 = min(self.w, math.ceil(max(x for x, _ in projected)))
+        y1 = min(self.h, math.ceil(max(y for _, y in projected)))
+        if x1 <= x0 or y1 <= y0:
+            return
+        local = [(x - x0, y - y0) for x, y in projected]
+        coeffs = _homography(tuple(local), ((0.0, 0.0), (img.width, 0.0), (img.width, img.height), (0.0, img.height)))
+        warped = img.convert("RGBa").transform(
+            (x1 - x0, y1 - y0), Image.Transform.PERSPECTIVE, coeffs, resample=Image.Resampling.BICUBIC
+        )
+        styled = apply_layer_style(warped.convert("RGBA"), state)
+        blend_layer_onto(canvas, styled, (x0, y0, x1, y1), layer.blend)
+
     def draw_layer(self, canvas: Image.Image, layer: Layer, f: int) -> None:
         img = self.source(layer, f)
         w0, h0 = img.size
+        shared_vp = next(
+            (params for _entry, params in self.fx[layer.id] if isinstance(params, Perspective) and params.frame_vp),
+            None,
+        )
+        if shared_vp is not None:
+            rel = f - layer.start_f
+            ft = FxTime(f, rel / self.tl.fps, rel / max(1, layer.end_f - layer.start_f - 1))
+            arr = np.asarray(img)
+            for entry, params in self.fx[layer.id]:
+                if not isinstance(params, Perspective):
+                    arr = entry.fn(arr, params, ft)
+            self._draw_layer_shared_vp(canvas, layer, Image.fromarray(np.ascontiguousarray(arr)), f, shared_vp)
+            return
         if self.fx[layer.id]:
             rel = f - layer.start_f
             ft = FxTime(f, rel / self.tl.fps, rel / max(1, layer.end_f - layer.start_f - 1))
