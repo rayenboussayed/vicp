@@ -42,7 +42,8 @@ lives in the git log and the release wheels under `dist/`.
 
 - Rigid 3D groups: a compound parent with a `frame_vp` perspective now tilts
   its children as one rigid group (centres and corners rotated about the
-  parent centre at composite time, composed with each child's own tilt).
+  parent centre at composite time, composed with each child's own tilt),
+  composing over arbitrarily nested compound levels.
 
 - LLM reference concepts: `propose_concepts` accepts an optional LLM callable
   (`env_llm()` from `OPENAI_API_KEY`/`VICP_LLM_BASE_URL`/`VICP_LLM_MODEL`)
