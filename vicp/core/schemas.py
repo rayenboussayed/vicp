@@ -576,6 +576,21 @@ class ParticlesSource(Strict):
     seed: int = 0
 
 
+class Box3dSource(Strict):
+    """A flat-shaded 3D box primitive (projected faces, painter-sorted, back-face culled)."""
+
+    kind: Literal["box3d"] = "box3d"
+    width: float = Field(0.4, gt=0, le=4, description="Box width, fraction of frame width")
+    height: float = Field(0.4, gt=0, le=4, description="Box height, fraction of frame height")
+    depth: float = Field(0.25, gt=0, le=4, description="Box depth, fraction of frame width")
+    color: Color = "#7aa2ff"
+    edge_color: Color | None = Field(None, description="Edge stroke colour; default: shaded face colour darkened")
+    line_width: int = Field(2, ge=1, le=20)
+    rotate_x: float = Field(0.0, ge=-80, le=80, description="Pitch towards/away from the viewer, degrees")
+    rotate_y: float = Field(0.0, ge=-80, le=80, description="Turn left/right, degrees")
+    focal: float = Field(6.0, gt=0.2, le=20, description="Focal length as a multiple of the shorter side")
+
+
 Source = Annotated[
     ImageSource
     | VideoSource
@@ -599,6 +614,7 @@ Source = Annotated[
     | NumberLineSource
     | ShaderSource
     | GraphSource
+    | Box3dSource
     | ParticlesSource,
     Field(discriminator="kind"),
 ]
