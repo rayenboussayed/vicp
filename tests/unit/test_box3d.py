@@ -41,6 +41,32 @@ def test_box3d_schema_validation() -> None:
     assert Box3dSource().focal == 6.0
 
 
+def test_sphere3d_centre_and_shading() -> None:
+    from vicp.core.media.box3d import render_sphere3d
+    from vicp.core.schemas import Sphere3dSource
+
+    img = np.asarray(render_sphere3d(Sphere3dSource(color="#7aa2ff"), 320, 180))
+    assert img[90, 160][3] == 255 and img[90, 160][2] > 200  # centre painted near full shade
+    assert img[0, 0, 3] == 0
+    turned = np.asarray(render_sphere3d(Sphere3dSource(color="#7aa2ff", rotate_y=40, rotate_x=20), 320, 180))
+    colors = {tuple(int(v) for v in px) for row in turned[::5, ::5] for px in row if px[3] > 0}
+    assert len(colors) >= 3  # band shading varies across the sphere
+    with pytest.raises(ValueError, match="crosses the viewer"):
+        render_sphere3d(Sphere3dSource(radius=2.0, focal=0.3), 320, 180)
+
+
+def test_cylinder3d_shading_and_caps() -> None:
+    from vicp.core.media.box3d import render_cylinder3d
+    from vicp.core.schemas import Cylinder3dSource
+
+    img = np.asarray(render_cylinder3d(Cylinder3dSource(color="#7aa2ff", rotate_y=30, rotate_x=25), 320, 180))
+    assert img[90, 160][3] == 255 and img[0, 0, 3] == 0
+    colors = {tuple(int(v) for v in px) for row in img[::5, ::5] for px in row if px[3] > 0}
+    assert len(colors) >= 3  # side facets + caps shade differently
+    with pytest.raises(ValueError, match="crosses the viewer"):
+        render_cylinder3d(Cylinder3dSource(radius=2.0, focal=0.3), 320, 180)
+
+
 def test_box3d_layer_paints_in_compositor() -> None:
     timeline = Timeline.model_validate(
         {
@@ -59,3 +85,21 @@ def test_box3d_layer_paints_in_compositor() -> None:
     )
     frame = Compositor(timeline, lambda ref: (_ for _ in ()).throw(KeyError(ref))).frame(0)
     assert frame[90, 160][0] > 200 and frame[90, 160][1] < 80
+
+    sphere_timeline = Timeline.model_validate(
+        {
+            "width": 320,
+            "height": 180,
+            "duration_f": 30,
+            "layers": [
+                {
+                    "id": "ball",
+                    "start_f": 0,
+                    "end_f": 30,
+                    "source": {"kind": "sphere3d", "color": "#00ff00"},
+                }
+            ],
+        }
+    )
+    sphere_frame = Compositor(sphere_timeline, lambda ref: (_ for _ in ()).throw(KeyError(ref))).frame(0)
+    assert sphere_frame[90, 160][1] > 200
