@@ -20,7 +20,9 @@ lives in the git log and the release wheels under `dist/`.
 
 - Pure shared `ValueTracker` for scenes: `Scene.tracker(name, ...)` registers a
   deterministic frame-indexed value (eased/clamped) that multiple tracks'
-  updaters can share without mutable state.
+  updaters can share without mutable state. `Scene.set_tracker` stamps
+  imperative values at the cursor (Manim `set_value` step semantics, recorded
+  in frame order so builds stay deterministic).
 
 - Per-pixel plane intersection: `perspective` gains `depth_test`, resolving
   overlapping `frame_vp` planes against a compositor depth buffer (inverse
