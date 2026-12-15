@@ -9,6 +9,11 @@ import pytest
 from vicp.core import web_research as wr
 
 
+def test_fetch_seam_delegates_to_stock_fetcher(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(wr, "_get_json", lambda url: {"results": [], "url": url})
+    assert wr._fetch_json("https://s.example/search")["url"] == "https://s.example/search"
+
+
 def test_web_research_needs_a_base_url() -> None:
     assert wr.web_research("earth", base_url=None) == {
         "ok": False,

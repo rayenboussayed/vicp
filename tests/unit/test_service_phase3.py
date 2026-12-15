@@ -280,7 +280,9 @@ def test_audio_enhance_succeeds_and_png_input_fails(sync_svc: Service, settings:
 
 
 # -------------------------------------------------------------------------------------- enhance_image
-def test_enhance_image_ops_and_unknown_op(sync_svc: Service, settings: Any, media: dict[str, Path]) -> None:
+def test_enhance_image_ops_and_unknown_op(
+    sync_svc: Service, settings: Any, media: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
     sid = _seed(sync_svc, media, "head.png")
     outputs = settings.data_dir / "outputs"
 
@@ -303,6 +305,17 @@ def test_enhance_image_ops_and_unknown_op(sync_svc: Service, settings: Any, medi
     assert (outputs / defaulted["asset"]).is_file()
 
     assert sync_svc.enhance_image(sid, "head.png", "sharpen") == {"ok": False, "error": "unknown op: sharpen"}
+
+    def failing_upscale(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {"ok": False, "error": "engine down"}
+
+    monkeypatch.setattr("vicp.core.enhance.upscale", failing_upscale)
+    assert sync_svc.enhance_image(sid, "head.png", "upscale", output="down.png") == {
+        "ok": False,
+        "error": "engine down",
+    }
+    with pytest.raises(NotFoundError):
+        sync_svc.store.get_asset(sid, "down.png")
 
 
 def test_output_names_cannot_escape_the_outputs_dir(
@@ -327,6 +340,13 @@ def test_output_names_cannot_escape_the_outputs_dir(
         sync_svc.font_install(sid, "../evil.ttf")
     with pytest.raises(ValueError, match="invalid session id"):
         sync_svc.decision_record("../bad", "stage", "choice")
+    # A LUT that resolves but fails inside ffmpeg returns the failure, ingesting nothing.
+    garbage = tmp_path / "garbage.cube"
+    garbage.write_text("this is not a lut\n", encoding="utf-8")
+    failed = sync_svc.color_grade(sid, "clip.mp4", str(garbage), "broken.mp4")
+    assert failed["ok"] is False
+    with pytest.raises(NotFoundError):
+        sync_svc.store.get_asset(sid, "broken.mp4")
     # A LUT outside the import roots is refused without touching ffmpeg.
     outside = sync_svc.color_grade(sid, "clip.mp4", str(tmp_path.parent / "outside.cube"), "graded.mp4")
     assert outside["ok"] is False and "outside the import roots" in outside["error"]
