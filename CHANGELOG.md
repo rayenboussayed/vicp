@@ -7,6 +7,11 @@ lives in the git log and the release wheels under `dist/`.
 
 ## [Unreleased]
 
+### Added
+
+- `perspective` layer effect: tilts a layer plane in 3D (`rotate_x`, `rotate_y`, focal)
+  through a Pillow perspective homography, fitted to the layer box (fframes 3D idea).
+
 ### Fixed
 
 - Scene scripts validate their shape up front: an empty `play` is rejected, odd

@@ -68,6 +68,42 @@ def test_wave_effect_shifts_rows() -> None:
     assert np.array_equal(same, stripes)
 
 
+def test_perspective_projection_math() -> None:
+    from vicp.core.media.fx import _homography, _project
+
+    flat = _project(100, 100, 0.0, 0.0, 2.0)
+    assert flat is not None
+    assert flat[0] == pytest.approx((0.0, 0.0)) and flat[2] == pytest.approx((100.0, 100.0))
+    assert _project(100, 100, 0.0, 80.0, 0.3) is None  # the plane crosses the viewer
+    square = ((0.0, 0.0), (0.0, 10.0), (10.0, 10.0), (10.0, 0.0))
+    assert _homography(square, square) == pytest.approx((1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0))
+
+
+def test_perspective_effect_projects_a_layer() -> None:
+    card = np.zeros((90, 160, 4), np.uint8)
+    card[20:70, 20:140] = (255, 255, 255, 255)
+    entry = EFFECTS.entries["perspective"]
+    flat = entry.fn(card, entry.params(), FT)
+    assert np.abs(flat.astype(int) - card.astype(int)).max() <= 2  # no tilt: unchanged
+
+    turned = entry.fn(card, entry.params(rotate_y=45.0), FT)
+    assert turned[..., 3].any()
+    assert int(turned[..., 3].sum()) < int(card[..., 3].sum())  # foreshortened
+    ys, xs = np.nonzero(turned[..., 3])
+    assert ys.size
+
+    def col_height(image: np.ndarray, col: int) -> int:
+        rows = np.nonzero(image[:, col, 3])[0]
+        return int(rows.max() - rows.min()) if rows.size else 0
+
+    # A trapezoid, not a rectangle: the receding edge is shorter.
+    assert col_height(turned, int(xs.min()) + 1) != col_height(turned, int(xs.max()) - 1)
+    pitched = entry.fn(card, entry.params(rotate_x=45.0), FT)
+    assert int(pitched[..., 3].sum()) < int(card[..., 3].sum())
+    # Past the viewer the frame is left unchanged.
+    assert np.array_equal(entry.fn(card, entry.params(rotate_y=80.0, focal=0.3), FT), card)
+
+
 def test_effect_semantics() -> None:
     img = rgba()
     run = lambda n, **p: EFFECTS.entries[n].fn(img, EFFECTS.entries[n].params(**p), FT)

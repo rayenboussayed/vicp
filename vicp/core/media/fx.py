@@ -6,6 +6,7 @@ the frame index, so a re-render produces identical frames.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -443,3 +444,58 @@ def wave(img: Arr, p: Wave, ft: FxTime) -> Arr:
     columns = (np.arange(w, dtype=np.int32)[None, :] - offsets) % w
     index = np.broadcast_to(columns[..., None], (h, w, 4))
     return np.take_along_axis(img, index, axis=1)
+
+
+class Perspective(Strict):
+    rotate_x: float = Field(0.0, ge=-80, le=80, description="Pitch towards/away from the viewer, degrees")
+    rotate_y: float = Field(0.0, ge=-80, le=80, description="Turn left/right, degrees")
+    focal: float = Field(2.0, gt=0.2, le=10, description="Focal length as a multiple of the shorter side")
+
+
+def _project(
+    width: int, height: int, rotate_x: float, rotate_y: float, focal: float
+) -> tuple[tuple[float, float], ...] | None:
+    """Projected corners (UL, LL, LR, UR) of the plane in pixel space, or None past the viewer."""
+    half = min(width, height) / 2
+    pitch, yaw = math.radians(rotate_x), math.radians(rotate_y)
+    corners: list[tuple[float, float]] = []
+    for sx, sy in ((-1.0, -1.0), (-1.0, 1.0), (1.0, 1.0), (1.0, -1.0)):  # image order, y down
+        x, y, z = sx * width / 2 / half, sy * height / 2 / half, 0.0
+        # Pitch around the x axis, then turn around the y axis.
+        y, z = y * math.cos(pitch) - z * math.sin(pitch), y * math.sin(pitch) + z * math.cos(pitch)
+        x, z = x * math.cos(yaw) + z * math.sin(yaw), -x * math.sin(yaw) + z * math.cos(yaw)
+        depth = focal + z
+        if depth <= 0.05:
+            return None  # the plane crosses the viewer: nothing sensible to draw
+        scale = focal / depth
+        corners.append((width / 2 + x * half * scale, height / 2 + y * half * scale))
+    # Keep the tilted card inside its box: fit the projected quad back in.
+    xs, ys = [x for x, _ in corners], [y for _, y in corners]
+    span_x, span_y = max(xs) - min(xs), max(ys) - min(ys)
+    fit = min(1.0, width / span_x if span_x else 1.0, height / span_y if span_y else 1.0)
+    center_x, center_y = (max(xs) + min(xs)) / 2, (max(ys) + min(ys)) / 2
+    return tuple((width / 2 + (x - center_x) * fit, height / 2 + (y - center_y) * fit) for x, y in corners)
+
+
+def _homography(source: tuple[tuple[float, float], ...], target: tuple[tuple[float, float], ...]) -> tuple[float, ...]:
+    """Pillow PERSPECTIVE coefficients mapping ``source`` points onto ``target`` points."""
+    rows: list[list[float]] = []
+    rhs: list[float] = []
+    for (x, y), (u, v) in zip(source, target, strict=True):
+        rows.append([x, y, 1.0, 0.0, 0.0, 0.0, -u * x, -u * y])
+        rhs.append(u)
+        rows.append([0.0, 0.0, 0.0, x, y, 1.0, -v * x, -v * y])
+        rhs.append(v)
+    return tuple(float(value) for value in np.linalg.solve(np.array(rows, np.float64), np.array(rhs, np.float64)))
+
+
+@fx
+def perspective(img: Arr, p: Perspective, ft: FxTime) -> Arr:
+    """Tilt the layer plane in 3D like a card turning in space (fframes SVG-in-3D idea)."""
+    h, w = img.shape[:2]
+    corners = _project(w, h, p.rotate_x, p.rotate_y, p.focal)
+    if corners is None:
+        return img.copy()
+    coeffs = _homography(corners, ((0.0, 0.0), (0.0, float(h)), (float(w), float(h)), (float(w), 0.0)))
+    out = Image.fromarray(img).transform((w, h), Image.Transform.PERSPECTIVE, coeffs, resample=Image.Resampling.BICUBIC)
+    return np.asarray(out)

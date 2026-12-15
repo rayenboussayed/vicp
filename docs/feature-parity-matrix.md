@@ -53,7 +53,7 @@ Line numbers are indicative; module paths are the stable reference.
 | Durations (`FromAudio`/`FromVideo`/`Auto`) | `Service.media_probe`, `Service.timeline_fit`, `Timeline.content_end_f` | cloned | MCP `media_probe`, `timeline_fit` |
 | GPU shaders (Skia backend) | `ShaderSource` + `SkiaCanvas.draw_shader` | cloned (generative) | SkSL full-frame shader with uniforms + time; flat-colour fallback without Skia |
 | Render/encode via ffmpeg | `core/media/render.py`, `ffmpeg.py` | cloned | parallel segment rendering |
-| 3D scenes (perspective, SVG in 3D) | none | out of scope (tracked) | The compositor is a 2D affine layer stack; fframes projects SVG into 3D. A PIL quad-perspective approximation is possible and listed in TODO.md, not implemented. |
+| 3D scenes (perspective, SVG in 3D) | `perspective` layer effect (`fx.py`) | partial | Flat-plane 3D tilts (`rotate_x`/`rotate_y`, focal) via a Pillow perspective homography, fitted to the layer box. Full 3D scene graphs (nested SVG in 3D, 3D objects) are not ported. |
 | Native preview window / web editor | MCP `preview_frame`, `inspect_frame`, `contact_sheet` | partial | A real-time painted preview window and the NodeJS editor are desktop/web UI; the MCP tools inspect frames and contact sheets instead. |
 | Rust/Skia GPU renderer | Python skia-python backend | partial | same visual result; different implementation language by design (Python-only objective) |
 
