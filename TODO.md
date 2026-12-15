@@ -42,8 +42,7 @@ Active work plan. Shipped history lives in `CHANGELOG.md`, `LESSON.md` and the g
 - [x] 3D layer-local vanishing-point offset: `perspective` gains `vanish_x`/`vanish_y`
   (VP-anchored fit) and optional animated pitch `swing_x`.
 - [ ] OpenMontage gaps: avatar
-  engines (SadTalker/MuseTalk/Wav2Lip); reference
-  analysis wiring (transcript/pacing/scenes/keyframes). See the OpenMontage rows in
+  engines (SadTalker/MuseTalk/Wav2Lip). See the OpenMontage rows in
   `docs/feature-parity-matrix.md`. (Done since: SearXNG web research, Argos MT,
   Piper TTS, shipped style playbooks.)
 - [ ] Deferred design items: RTL emphasis/highlight/run painting (needs mirrored
