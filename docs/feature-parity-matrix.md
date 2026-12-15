@@ -43,7 +43,7 @@ Line numbers are indicative; module paths are the stable reference.
 | Localization & Dub pipeline | `handlers.py` `localization_*` stages | partial | transcribe/TTS/lipsync/compose run; machine translation is not run internally — caller-supplied translations or an honest block |
 | Avatar Spokesperson pipeline | `core/avatar.py` artifact bundles | partial | plans/bundles only; no SadTalker/MuseTalk/Wav2Lip engine is wired |
 | Reference-driven creation | `core/reference/analysis.py` | partial | scaffold: probes media and returns deterministic concepts; transcript/pacing/scene/keyframe analysis not wired |
-| Live web research stage | `handlers.py` `research_handler` | partial | stock search + source probe brief only; no YouTube/Reddit/HN/news/academic web search |
+| Live web research stage | `handlers.py` `research_handler` + `core/web_research.py` | partial | stock search + source probe, plus live web hits when a SearXNG base URL is configured (`cp.data['searxng_url']`, SSRF-validated fetch); no built-in per-source (YouTube/Reddit/HN) passes |
 | Budget controls | `core/budget/governance.py` + `cost_tracker.py` | cloned | estimate/reserve/reconcile with observe/warn/cap modes and a $0.50 approval threshold |
 | Slideshow risk scoring | `core/qc/slideshow.py` | cloned | six-dimension analysis wired into scene planning |
 | Post-render self-review gate | `core/self_review.py` | cloned | ffprobe/frame/audio/subtitle/delivery-promise checks after render |
