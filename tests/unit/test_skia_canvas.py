@@ -151,6 +151,32 @@ def test_draw_shader_uniform_type_errors() -> None:
     canvas.close()
 
 
+def test_draw_shader_rejected_uniform_data(monkeypatch: pytest.MonkeyPatch) -> None:
+    import skia
+
+    from vicp.core.media.skia_canvas import SkiaCanvas
+
+    class _Uniform:
+        name = "f"
+        type = type("T", (), {"name": "kFloat"})()
+
+    class _Effect:
+        def children(self) -> list[object]:
+            return []
+
+        def uniforms(self) -> list[object]:
+            return [_Uniform()]
+
+        def makeShader(self, _data: object) -> None:
+            return None
+
+    monkeypatch.setattr(skia.RuntimeEffect, "MakeForShader", staticmethod(lambda _s: _Effect()))
+    canvas = SkiaCanvas(8, 8)
+    with pytest.raises(ValueError, match="rejected the uniform data"):
+        canvas.draw_shader("uniform float f; half4 main(float2 c) { return half4(f); }", [1.0])
+    canvas.close()
+
+
 def test_uniform_array_counts_parse_declarations() -> None:
     from vicp.core.media.skia_canvas import SkiaCanvas
 

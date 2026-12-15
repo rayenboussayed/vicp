@@ -185,6 +185,7 @@ def test_updater_bakes_keyframes_and_clear_stops_it() -> None:
     scene.add_updater("title", lambda f, _base: MobjectFrame(dy=0.01 * f))
     scene.play(("title", MobjectAnimation(kind="fade_in"), 10)).wait(5)
     scene.clear_updaters("title")
+    scene.clear_updaters("title")  # already cleared: intervals stay closed at the first cursor
     scene.play(("title", MobjectAnimation(kind="fade_out"), 10))
     timeline = scene.build()
     first, second = timeline.layers
