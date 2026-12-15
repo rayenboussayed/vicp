@@ -239,6 +239,21 @@ def test_playbook_missing_and_listing(tmp_path: Path) -> None:
     assert loaded.name == "Bee" and loaded.colors == {"primary": "red"}
 
 
+def test_bundled_playbooks_ship_and_load() -> None:
+    from vicp.core.style_playbooks import bundled_playbooks, load_bundled
+
+    names = bundled_playbooks()
+    assert names == ["clean_professional", "flat_motion_graphics", "minimalist_diagram"]
+    for stem in names:
+        playbook = load_bundled(stem)
+        assert playbook.typography and playbook.colors and playbook.motion
+        assert playbook.audio and playbook.quality
+    assert load_bundled("clean_professional").name == "Clean Professional"
+    assert load_bundled("ghost").name == "ghost"  # missing bundle entry: empty playbook, named by stem
+    with pytest.raises(ValueError, match="invalid playbook name"):
+        load_bundled("../pipeline_defs/polish")
+
+
 def test_version_history_missing_files_and_corrupt_index(tmp_path: Path) -> None:
     from vicp.core.version_history import VersionStore
 

@@ -1,0 +1,20 @@
+name: Clean Professional
+typography:
+  font: DejaVu Sans
+  title_size: 0.09
+  body_size: 0.055
+  weight: bold
+colors:
+  background: "#10141c"
+  foreground: "#f2f4f8"
+  accent: "#4f8cff"
+  muted: "#9aa4b2"
+motion:
+  ease: inOutCubic
+  duration_frames: 24
+audio:
+  music_gain_db: -18.0
+  voice_gain_db: 0.0
+quality:
+  min_contrast_ratio: 4.5
+  max_text_density: 0.6

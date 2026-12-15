@@ -1,0 +1,20 @@
+name: Flat Motion Graphics
+typography:
+  font: DejaVu Sans
+  title_size: 0.11
+  body_size: 0.06
+  weight: bold
+colors:
+  background: "#fafafa"
+  foreground: "#1a1a2e"
+  accent: "#ff6e6e"
+  muted: "#6c757d"
+motion:
+  ease: outBack
+  duration_frames: 18
+audio:
+  music_gain_db: -14.0
+  voice_gain_db: 0.0
+quality:
+  min_contrast_ratio: 4.5
+  max_text_density: 0.5

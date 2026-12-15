@@ -41,3 +41,18 @@ def list_playbooks(directory: str | Path) -> list[str]:
     if not d.exists():
         return []
     return sorted(p.stem for p in d.glob("*.yaml")) + sorted(p.stem for p in d.glob("*.yml"))
+
+
+PLAYBOOKS_DIR = Path(__file__).parent / "playbooks"
+
+
+def bundled_playbooks() -> list[str]:
+    """Sorted stems of the shipped playbooks (mirrors ``list_pipeline_names``)."""
+    return list_playbooks(PLAYBOOKS_DIR)
+
+
+def load_bundled(name: str) -> StylePlaybook:
+    """Load a shipped playbook by stem; separators are rejected (no escaping the bundle)."""
+    if not name or "/" in name or "\\" in name or name in {".", ".."}:
+        raise ValueError(f"invalid playbook name: {name!r}")
+    return load_playbook(PLAYBOOKS_DIR / f"{name}.yaml")
