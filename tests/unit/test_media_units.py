@@ -242,8 +242,40 @@ def test_render_text_emphasis() -> None:
     )
     green = (highlighted[..., 1] > 200) & (highlighted[..., 0] < 60) & (highlighted[..., 2] < 60)
     assert green.any()
-    with pytest.raises(ValueError, match="right-to-left"):
-        text.render_text(base.model_copy(update={"emphasis": ["world"], "direction": "rtl"}), 640, 360, font)
+    # Forcing rtl on Latin text still paints (mirrored), it does not raise.
+    forced = np.asarray(
+        text.render_text(
+            base.model_copy(update={"emphasis": ["world"], "emphasis_color": "#ff0000", "direction": "rtl"}),
+            640,
+            360,
+            font,
+        )
+    )
+    assert ((forced[..., 0] > 200) & (forced[..., 1] < 60)).any()
+
+
+def test_render_text_rtl_emphasis_and_runs_mirror() -> None:
+    font = text.find_font("مرحبا بالعالم")
+    base = TextSource(text="مرحبا بالعالم", size=0.15)
+    plain = np.asarray(text.render_text(base, 640, 360, font))
+    _ys, pxs = np.nonzero(plain[..., 3] > 0)
+    plain_cx = float(pxs.mean())
+
+    emphasized = np.asarray(
+        text.render_text(base.model_copy(update={"emphasis": ["مرحبا"], "emphasis_color": "#ff0000"}), 640, 360, font)
+    )
+    red = (emphasized[..., 0] > 200) & (emphasized[..., 1] < 60) & (emphasized[..., 2] < 60)
+    _rys, rxs = np.nonzero(red)
+    assert red.any() and float(rxs.mean()) > plain_cx  # first logical word sits at the right
+
+    run = np.asarray(
+        text.render_text(
+            TextSource(text="مرحبا بالعالم", size=0.15, runs=[{"text": "بالعالم", "color": "#00ff00"}]), 640, 360, font
+        )
+    )
+    green = (run[..., 1] > 200) & (run[..., 0] < 60) & (run[..., 2] < 60)
+    _gys, gxs = np.nonzero(green)
+    assert green.any() and float(gxs.mean()) < plain_cx  # second logical word sits at the left
 
 
 def test_layout_lines_bullets() -> None:

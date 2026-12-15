@@ -344,33 +344,46 @@ def render_text(spec: TextSource, frame_w: int, frame_h: int, font_path: str, ch
     if spec.emphasis or spec.highlight or spec.runs:
         # Manim's Text(t2c=...): repaint listed words in the accent colour at
         # their measured position; ``highlight`` is Manim's word -> colour map.
-        # Prefix widths rely on logical (LTR) order, so bidi text is rejected
-        # rather than mis-painted.
-        if direction == "rtl":
-            raise ValueError("emphasis is not supported for right-to-left text")
+        # Right-to-left lines mirror the logical order (first word at the right
+        # edge), so repaint positions mirror within the line's text width and
+        # each fragment is drawn with the line direction. Spaces break Arabic
+        # joining between words, so per-word shaping matches the full line.
+        rtl = direction == "rtl"
         d = ImageDraw.Draw(img)
         accent = rgba(spec.emphasis_color)
         wanted = {word_key(word) for word in spec.emphasis}
         highlights = {word_key(word): rgba(color) for word, color in spec.highlight.items()}
         for index, line in enumerate(lines):
-            x = line_x(spec.align, w, pad, widths[index], indents[index])
+            start_x = line_x(spec.align, w, pad, widths[index], indents[index])
+            text_w = widths[index] - indents[index]
             baseline = pad + index * line_h
+            cursor = start_x
             for word in line.split(" "):
                 key = word_key(word)
                 word_color = highlights.get(key)
+                if word_color is None and key in wanted:
+                    word_color = accent
                 if word_color is not None:
-                    d.text((x, baseline), word, font=font, fill=word_color)
-                elif key in wanted:
-                    d.text((x, baseline), word, font=font, fill=accent)
-                x += font.getlength(word + " ")
+                    word_w = font.getlength(word, direction=direction)
+                    paint_x = start_x + text_w - (cursor - start_x) - word_w if rtl else cursor
+                    d.text((paint_x, baseline), word, font=font, fill=word_color, direction=direction)
+                cursor += font.getlength(word + " ", direction=direction)
         for run in spec.runs:
             for index, start, end in run_spans(lines, run.text):
                 run_x = line_x(spec.align, w, pad, widths[index], indents[index])
+                if rtl:
+                    text_w = widths[index] - indents[index]
+                    prefix_w = font.getlength(lines[index][:start], direction=direction)
+                    run_w = font.getlength(lines[index][start:end], direction=direction)
+                    paint_x = run_x + text_w - prefix_w - run_w
+                else:
+                    paint_x = run_x + font.getlength(lines[index][:start], direction=direction)
                 d.text(
-                    (run_x + font.getlength(lines[index][:start]), pad + index * line_h),
+                    (paint_x, pad + index * line_h),
                     lines[index][start:end],
                     font=font,
                     fill=rgba(run.color),
+                    direction=direction,
                 )
     if spec.underline or spec.strike:
         # Annotation lines follow each rendered line's own width and alignment.
