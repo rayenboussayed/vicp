@@ -18,6 +18,10 @@ lives in the git log and the release wheels under `dist/`.
   edges of separate cards converge; past-viewer quads fall back to flat
   placement.
 
+- Pure shared `ValueTracker` for scenes: `Scene.tracker(name, ...)` registers a
+  deterministic frame-indexed value (eased/clamped) that multiple tracks'
+  updaters can share without mutable state.
+
 - LLM reference concepts: `propose_concepts` accepts an optional LLM callable
   (`env_llm()` from `OPENAI_API_KEY`/`VICP_LLM_BASE_URL`/`VICP_LLM_MODEL`)
   generating concepts from the measured facts with strict JSON validation and
