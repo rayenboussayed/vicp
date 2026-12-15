@@ -161,6 +161,17 @@ async def test_enroll_list_reenroll_and_delete(svc: Service, settings: Any) -> N
         svc.voice_delete("alice")
 
 
+async def test_voice_delete_never_unlinks_outside_the_voices_dir(svc: Service, settings: Any) -> None:
+    victim = settings.data_dir.parent / "victim.wav"
+    victim.write_bytes(b"keep me")
+    svc.store.save_voice(Voice(id="mallory", name="mallory", model="m", sample_path=str(victim), created_at=0.0))
+    svc.voice_delete("mallory")
+    assert victim.exists()  # the row is gone; the outside file is untouched
+    assert svc.voice_list() == []
+    with pytest.raises(ValueError, match="invalid asset name"):
+        svc.voice_delete("../mallory")
+
+
 async def test_tts_mutual_exclusion_and_missing_voice(svc: Service, media: dict[str, Path]) -> None:
     session = svc.create_session("v")
     svc.import_asset(session.id, "ref.wav", data_base64=b64(media["tone"]))

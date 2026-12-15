@@ -158,9 +158,11 @@ async def test_math_render_tool(svc: Service) -> None:
         assert r["name"] == "eq.png"
 
 
-async def test_duration_tools(svc: Service, media: dict[str, Path]) -> None:
+async def test_duration_tools(svc: Service, media: dict[str, Path], tmp_path: Path) -> None:
+    clip = tmp_path / "clip.mp4"  # probe paths must live under the import roots (tmp_path)
+    clip.write_bytes(media["clip"].read_bytes())
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
-        probed = await call(c, "media_probe", path=str(media["clip"]))
+        probed = await call(c, "media_probe", path=str(clip))
         assert probed["duration_f"] >= 1
         sid = (await call(c, "session_create", title="dur"))["id"]
         await call(c, "shot_recipe_apply", session_id=sid, recipe_id="crash-zoom-punch", name="shot")

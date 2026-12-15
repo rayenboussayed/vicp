@@ -391,6 +391,8 @@ class Service:
 
     def font_install(self, session_id: str, name: str) -> Path:
         """Install a session font asset into ``Settings.fonts_dir`` so future lookups prefer it."""
+        if not name.startswith("sha256:"):
+            check_name(name)
         ext = Path(name).suffix.lower().lstrip(".")
         if ext and ext not in {"ttf", "otf", "ttc"}:
             raise ValueError(f"font asset {name!r} needs one of .ttf/.otf/.ttc")
@@ -419,6 +421,7 @@ class Service:
         operator-set ``local_save_max_mb`` caps it; ingest streams and refuses
         an oversized file instead of filling the data volume.
         """
+        check_name(name)
         cap_mb = self.settings.local_save_max_mb
         max_bytes = cap_mb * 1024 * 1024 if cap_mb > 0 else LOCAL_SAVE_MAX_BYTES
         blob = self.assets.ingest_file(path, max_bytes, Path(name).suffix)
@@ -493,6 +496,8 @@ class Service:
 
     # ------------------------------------------------------------------------------------------ decisions
     def _decision_log(self, session_id: str) -> DecisionLog:
+        if not session_id or "/" in session_id or "\\" in session_id or session_id in {".", ".."}:
+            raise ValueError(f"invalid session id: {session_id!r}")
         self.store.get_session(session_id)
         return DecisionLog(self.settings.data_dir / "decisions" / f"{session_id}.json")
 
@@ -532,6 +537,7 @@ class Service:
         }
 
     def get_timeline(self, session_id: str, name: str) -> Timeline:
+        check_name(name)
         return Timeline.model_validate(self.store.get_timeline(session_id, name))
 
     def graphics_add(self, session_id: str, name: str, spec: graphics.GraphicsSpec) -> dict[str, Any]:
@@ -590,10 +596,12 @@ class Service:
         return {"recipe": recipe.id, "layers": len(timeline.layers), "end_f": timeline.duration_f, **saved}
 
     def media_probe(self, path: str, fps: int = 30) -> dict[str, Any]:
-        """Duration of a media file in seconds and frames (fframes Duration::FromAudio/FromVideo)."""
-        source = Path(path)
-        if not source.is_file():
-            raise NotFoundError(f"file not found: {path}")
+        """Duration of a media file in seconds and frames (fframes Duration::FromAudio/FromVideo).
+
+        The path is confined to ``VICP_IMPORT_ROOTS`` like every other server-side
+        path input; session assets are probed via their own tools instead.
+        """
+        source = resolve_import_path(path, self.settings.import_roots)
         info = ffmpeg.probe(self.settings.ffprobe, source)
         duration = float((info.get("format") or {}).get("duration", 0) or 0)
         if duration <= 0:
@@ -1019,8 +1027,11 @@ class Service:
 
     def voice_delete(self, name: str) -> None:
         """Delete an enrolled voice and its sample file."""
+        check_name(name)
         voice = self.store.get_voice(name)
-        Path(voice.sample_path).unlink(missing_ok=True)
+        sample = Path(voice.sample_path).resolve()
+        if sample.is_relative_to(self.settings.voices_dir.resolve()):
+            sample.unlink(missing_ok=True)
         self.store.delete_voice(name)
 
     def sfx(self, session_id: str, name: str, params: dict[str, JsonValue], output: str | None = None) -> Job:
@@ -1250,12 +1261,17 @@ class Service:
         from .color_grade import apply_lut
 
         src = self.resolve(session_id, asset)
-        dest = self.settings.data_dir / "outputs" / output
+        name = self.output_name(output, "mp4")  # validate before building the path
+        try:
+            lut = resolve_import_path(lut_path, self.settings.import_roots)
+        except (PermissionError, ValueError):
+            return {"ok": False, "error": f"lut not found or outside the import roots: {lut_path}"}
+        dest = self.settings.data_dir / "outputs" / name
         dest.parent.mkdir(parents=True, exist_ok=True)
-        result = apply_lut(src, lut_path, dest)
+        result = apply_lut(src, lut, dest)
         if not result.get("ok"):
             return result
-        saved = self.save_output(session_id, self.output_name(output, "mp4"), dest, {"source": "color_grade"})
+        saved = self.save_output(session_id, name, dest, {"source": "color_grade"})
         return {"ok": True, "asset": saved.name, "sha256": saved.sha256, **result}
 
     def silence_cut(self, session_id: str, asset: str) -> dict[str, Any]:
@@ -1332,12 +1348,13 @@ class Service:
         from .audio_enhance import enhance
 
         src = self.resolve(session_id, asset)
-        dest = self.settings.data_dir / "outputs" / output
+        name = self.output_name(output, "wav")  # validate before building the path
+        dest = self.settings.data_dir / "outputs" / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         result = enhance(src, dest, denoise=denoise, normalize_lufs=normalize_lufs)
         if not result.get("ok"):
             return result
-        saved = self.save_output(session_id, self.output_name(output, "wav"), dest, {"source": "audio_enhance"})
+        saved = self.save_output(session_id, name, dest, {"source": "audio_enhance"})
         return {"ok": True, "asset": saved.name, "sha256": saved.sha256, **result}
 
     def enhance_image(
@@ -1346,13 +1363,28 @@ class Service:
         from .enhance import remove_background, restore_face, upscale
 
         src = self.resolve(session_id, asset)
+        if op not in {"upscale", "remove_bg", "restore_face"}:
+            return {"ok": False, "error": f"unknown op: {op}"}
+        # ``output`` is an asset name, never a caller-chosen path: the tool writes
+        # into the confined outputs dir and the result is ingested as an asset.
+        defaults = {
+            "upscale": f"{src.stem}_x{int(kwargs.get('scale', 2))}.png",
+            "remove_bg": f"{src.stem}_nobg.png",
+            "restore_face": f"{src.stem}_restored.png",
+        }
+        name = self.output_name(output, "png") if output else check_name(defaults[op])
+        dest = self.settings.data_dir / "outputs" / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
         if op == "upscale":
-            return upscale(str(src), scale=int(kwargs.get("scale", 2)), output=output)
-        if op == "remove_bg":
-            return remove_background(str(src), output=output, threshold=int(kwargs.get("threshold", 230)))
-        if op == "restore_face":
-            return restore_face(str(src), output=output)
-        return {"ok": False, "error": f"unknown op: {op}"}
+            result = upscale(str(src), scale=int(kwargs.get("scale", 2)), output=str(dest))
+        elif op == "remove_bg":
+            result = remove_background(str(src), output=str(dest), threshold=int(kwargs.get("threshold", 230)))
+        else:
+            result = restore_face(str(src), output=str(dest))
+        if not result.get("ok"):
+            return result
+        saved = self.save_output(session_id, name, dest, {"source": "enhance_image", "op": op})
+        return {**result, "asset": saved.name, "sha256": saved.sha256}
 
     # --- post-render finishing: reframe / silence cut / audio mix ---
     def _finish_output(

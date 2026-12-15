@@ -280,26 +280,56 @@ def test_audio_enhance_succeeds_and_png_input_fails(sync_svc: Service, settings:
 
 
 # -------------------------------------------------------------------------------------- enhance_image
-def test_enhance_image_ops_and_unknown_op(sync_svc: Service, media: dict[str, Path], tmp_path: Path) -> None:
+def test_enhance_image_ops_and_unknown_op(sync_svc: Service, settings: Any, media: dict[str, Path]) -> None:
     sid = _seed(sync_svc, media, "head.png")
+    outputs = settings.data_dir / "outputs"
 
-    up_path = tmp_path / "up.png"
-    up = sync_svc.enhance_image(sid, "head.png", "upscale", output=str(up_path), scale=3)
-    assert up["ok"] is True and up["size"] == [192, 144]
-    with Image.open(up_path) as img:
+    up = sync_svc.enhance_image(sid, "head.png", "upscale", output="up.png", scale=3)
+    assert up["ok"] is True and up["size"] == [192, 144] and up["asset"] == "up.png" and up["sha256"]
+    assert sync_svc.store.get_asset(sid, "up.png").sha256 == up["sha256"]
+    with Image.open(outputs / "up.png") as img:
         assert img.size == (192, 144)
 
-    nobg_path = tmp_path / "nobg.png"
-    nobg = sync_svc.enhance_image(sid, "head.png", "remove_bg", output=str(nobg_path), threshold=230)
-    assert nobg["ok"] is True and nobg_path.is_file()
-    with Image.open(nobg_path) as img:
+    nobg = sync_svc.enhance_image(sid, "head.png", "remove_bg", output="nobg.png", threshold=230)
+    assert nobg["ok"] is True and nobg["asset"] == "nobg.png"
+    with Image.open(outputs / "nobg.png") as img:
         assert img.size == (64, 48) and img.mode == "RGBA"
 
-    face_path = tmp_path / "face.png"
-    face = sync_svc.enhance_image(sid, "head.png", "restore_face", output=str(face_path))
-    assert face["ok"] is True and face_path.is_file()
+    face = sync_svc.enhance_image(sid, "head.png", "restore_face", output="face.png")
+    assert face["ok"] is True and face["asset"] == "face.png" and (outputs / "face.png").is_file()
+
+    defaulted = sync_svc.enhance_image(sid, "head.png", "upscale", scale=2)
+    assert defaulted["ok"] is True and defaulted["asset"].endswith("_x2.png")
+    assert (outputs / defaulted["asset"]).is_file()
 
     assert sync_svc.enhance_image(sid, "head.png", "sharpen") == {"ok": False, "error": "unknown op: sharpen"}
+
+
+def test_output_names_cannot_escape_the_outputs_dir(
+    sync_svc: Service, settings: Any, media: dict[str, Path], tmp_path: Path
+) -> None:
+    sid = _seed(sync_svc, media, "clip.mp4", "tone.wav", "head.png")
+    with pytest.raises(ValueError, match="invalid asset name"):
+        sync_svc.color_grade(sid, "clip.mp4", str(tmp_path / "x.cube"), "../evil.mp4")
+    with pytest.raises(ValueError, match="invalid asset name"):
+        sync_svc.audio_enhance(sid, "tone.wav", "../evil.wav")
+    with pytest.raises(ValueError, match="invalid asset name"):
+        sync_svc.enhance_image(sid, "head.png", "upscale", output=str(tmp_path / "evil.png"))
+    assert not (settings.data_dir / "evil.mp4").exists()
+    assert not (settings.data_dir / "evil.wav").exists()
+    with pytest.raises(NotFoundError):
+        sync_svc.store.get_asset(sid, "evil.mp4")
+    with pytest.raises(ValueError, match="invalid asset name"):
+        sync_svc.save_output(sid, "../evil.png", media["clip"], {})
+    with pytest.raises(ValueError, match="invalid asset name"):
+        sync_svc.get_timeline(sid, "../evil")
+    with pytest.raises(ValueError, match="invalid asset name"):
+        sync_svc.font_install(sid, "../evil.ttf")
+    with pytest.raises(ValueError, match="invalid session id"):
+        sync_svc.decision_record("../bad", "stage", "choice")
+    # A LUT outside the import roots is refused without touching ffmpeg.
+    outside = sync_svc.color_grade(sid, "clip.mp4", str(tmp_path.parent / "outside.cube"), "graded.mp4")
+    assert outside["ok"] is False and "outside the import roots" in outside["error"]
 
 
 # -------------------------------------------------------------------------------------- finish_reframe

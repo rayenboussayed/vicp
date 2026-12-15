@@ -1273,6 +1273,8 @@ def sequence_to_video(
         raise ValueError("fps must be positive")
     if not pattern:
         raise ValueError("pattern must not be empty")
+    if "/" in pattern or "\\" in pattern or ".." in pattern:
+        raise ValueError("pattern matches file names inside the frames directory, not paths")
     ff = _default_ffmpeg(ffmpeg_bin)
     fp = _default_ffprobe(ffprobe_bin)
     directory, dest = Path(frames_dir), Path(output_path)
