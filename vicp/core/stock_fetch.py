@@ -1,4 +1,4 @@
-"""Keyless stock fetching (OpenMontage #47/#49): NASA and Wikimedia Commons.
+"""Keyless stock fetching (OpenMontage #47/#49): NASA, Wikimedia Commons, Archive.org, OpenVerse.
 
 Uses only the standard library (urllib) so it works offline-first: the search
 functions call public APIs and return canonical URLs; ``download`` streams a
@@ -299,6 +299,98 @@ def wikimedia_search(query: str, limit: int = 10) -> list[StockHit]:
                 url=info.get("url", ""),
                 thumb=info.get("thumburl"),
                 license=(meta.get("LicenseShortName", {}) or {}).get("value", ""),
+            )
+        )
+    return hits
+
+
+# Archive.org items bundle originals with derivatives; prefer playable media in
+# this order when picking the file a hit downloads.
+_ARCHIVE_MEDIA_GROUPS: tuple[tuple[str, ...], ...] = (
+    (".mp4", ".mov", ".webm", ".mkv"),
+    (".jpg", ".jpeg", ".png", ".webp"),
+    (".mp3", ".wav", ".ogg", ".flac"),
+)
+
+
+def _archive_title(value: Any) -> str:
+    """Archive titles arrive as a string, a list of strings, or not at all."""
+    if isinstance(value, list):
+        return str(value[0]) if value else ""
+    return str(value) if value is not None else ""
+
+
+def _pick_archive_file(files: list[dict[str, Any]]) -> str | None:
+    names = [str(entry.get("name") or "") for entry in files]
+    for group in _ARCHIVE_MEDIA_GROUPS:
+        for name in names:
+            if name.lower().endswith(group):
+                return name
+    return None
+
+
+def _archive_file_url(identifier: str) -> str | None:
+    """Resolve an item's first playable file to its download URL (second keyless call)."""
+    url = "https://archive.org/metadata/" + urllib.parse.quote(identifier, safe="")
+    try:
+        meta = _get_json(url)
+    except (OSError, ValueError):
+        return None
+    name = _pick_archive_file(meta.get("files") or [])
+    if name is None:
+        return None
+    return (
+        "https://archive.org/download/"
+        + urllib.parse.quote(identifier, safe="")
+        + "/"
+        + urllib.parse.quote(name, safe="/")
+    )
+
+
+def archive_org_search(query: str, limit: int = 10) -> list[StockHit]:
+    """Search Archive.org (no key); hits point at the item's first playable file."""
+    params = {"q": query, "fl[]": ["identifier", "title"], "rows": str(limit), "output": "json"}
+    url = "https://archive.org/advancedsearch.php?" + urllib.parse.urlencode(params, doseq=True)
+    try:
+        data = _get_json(url)
+    except (OSError, ValueError):
+        return []
+    hits: list[StockHit] = []
+    for doc in ((data.get("response") or {}).get("docs") or [])[:limit]:
+        identifier = str(doc.get("identifier") or "")
+        if not identifier:
+            continue
+        file_url = _archive_file_url(identifier)
+        if file_url is None:
+            continue
+        hits.append(
+            StockHit(
+                source="archive_org",
+                title=_archive_title(doc.get("title")),
+                url=file_url,
+                license="Various (PD/CC)",
+            )
+        )
+    return hits
+
+
+def openverse_search(query: str, limit: int = 10) -> list[StockHit]:
+    """Search OpenVerse images (no key required for anonymous rate limits)."""
+    params = {"q": query, "page_size": str(limit)}
+    url = "https://api.openverse.org/v1/images/?" + urllib.parse.urlencode(params)
+    try:
+        data = _get_json(url)
+    except (OSError, ValueError):
+        return []
+    hits: list[StockHit] = []
+    for result in (data.get("results") or [])[:limit]:
+        hits.append(
+            StockHit(
+                source="openverse",
+                title=str(result.get("title") or ""),
+                url=str(result.get("url") or ""),
+                thumb=str(result.get("thumbnail") or "") or None,
+                license=str(result.get("license") or ""),
             )
         )
     return hits

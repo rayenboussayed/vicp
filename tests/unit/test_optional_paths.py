@@ -39,7 +39,7 @@ from vicp.core.pipelines.checkpoint import Checkpoint, CheckpointStore
 from vicp.core.providers.selector import ProviderSpec, _norm_cost, _norm_latency, select_provider
 from vicp.core.sandbox_worker import _ModuleProxy
 from vicp.core.schemas import Timeline
-from vicp.core.stock_fetch import download, nasa_search, wikimedia_search
+from vicp.core.stock_fetch import archive_org_search, download, nasa_search, openverse_search, wikimedia_search
 from vicp.core.uploads import UploadStore
 
 
@@ -1516,10 +1516,68 @@ def test_stock_search_success_and_error_paths(monkeypatch: pytest.MonkeyPatch) -
     assert whits[0].thumb == "https://upload.example/cat-thumb.jpg"
     assert whits[0].license == "CC BY 4.0"
 
+    archive_payload = {
+        "response": {
+            "docs": [
+                {"identifier": "item1", "title": "Film One"},
+                {"identifier": "item2", "title": ["Second", "Title"]},
+                {"identifier": "item3", "title": "Metadata Gone"},
+                {"title": "No identifier"},
+                {"identifier": "item5", "title": []},
+                {"identifier": "item6", "title": "Text Only"},
+                {"identifier": "item7", "title": None},
+            ]
+        }
+    }
+
+    def archive_get(url: str, **_k: Any) -> Any:
+        if "advancedsearch" in url:
+            return archive_payload
+        if "metadata/item1" in url:
+            return {"files": [{"name": "item1.txt"}, {"name": "poster.jpg"}, {"name": "movie.mp4"}]}
+        if "metadata/item2" in url:
+            return {"files": [{}, {"name": "photo.png"}]}
+        if "metadata/item3" in url:
+            raise OSError("metadata down")
+        if "metadata/item5" in url:
+            return {"files": [{"name": "song.mp3"}]}
+        if "metadata/item6" in url:
+            return {"files": [{"name": "notes.txt"}]}
+        if "metadata/item7" in url:
+            return {"files": [{"name": "voice.wav"}]}
+        raise AssertionError(url)
+
+    monkeypatch.setattr(stock_fetch, "_get_json", archive_get)
+    ahits = archive_org_search("film")
+    assert [h.title for h in ahits] == ["Film One", "Second", "", ""]
+    assert ahits[0].url == "https://archive.org/download/item1/movie.mp4"  # video group beats the poster
+    assert ahits[1].url == "https://archive.org/download/item2/photo.png"
+    assert ahits[0].source == "archive_org" and ahits[0].license == "Various (PD/CC)"
+
+    openverse_payload = {
+        "results": [
+            {
+                "title": "Cat",
+                "url": "https://img.example/cat.jpg",
+                "thumbnail": "https://img.example/cat-thumb.jpg",
+                "license": "cc0",
+            },
+            {"title": None},
+        ]
+    }
+    monkeypatch.setattr(stock_fetch, "_get_json", lambda _url, **_k: openverse_payload)
+    ohits = openverse_search("cat")
+    assert ohits[0].url == "https://img.example/cat.jpg" and ohits[0].thumb.endswith("cat-thumb.jpg")
+    assert ohits[0].license == "cc0" and ohits[1].title == "" and ohits[1].thumb is None
+
     monkeypatch.setattr(stock_fetch, "_get_json", raise_value)
     assert wikimedia_search("cat") == []
+    assert archive_org_search("film") == []
+    assert openverse_search("cat") == []
     monkeypatch.setattr(stock_fetch, "_get_json", raise_oserror)
     assert wikimedia_search("cat") == []
+    assert archive_org_search("film") == []
+    assert openverse_search("cat") == []
 
 
 def test_stock_download_tempfile_failure_branch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
