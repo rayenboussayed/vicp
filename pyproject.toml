@@ -70,6 +70,7 @@ lottie = ["thorvg-python>=1.1.4,<1.2"]
 # NLE interchange via OpenTimelineIO + the bundled FCP7 (xmeml) adapter:
 # Premiere and DaVinci Resolve both import FCP7 XML. .drt (binary) is not supported.
 nle = ["OpenTimelineIO>=0.18.1,<0.19", "OpenTimelineIO-Plugins>=0.18.1,<0.19"]
+translate = ["argostranslate>=1.9,<2"]
 dev = [
     "pytest>=9.2",
     "pytest-cov>=7.1",
@@ -191,7 +192,7 @@ strict = true
 warn_unreachable = true
 plugins = ["pydantic.mypy"]
 [[tool.mypy.overrides]]
-module = ["skia", "skia.*", "pyo.*", "bpy.*", "bmesh.*", "mathutils.*", "TTS.*", "faster_whisper.*", "ctranslate2.*", "scipy.*", "fontTools.*", "psutil.*", "torch.*", "imageio_ffmpeg.*", "mcp.*", "starlette.*", "uvicorn.*", "opentimelineio.*", "otio_fcp_adapter", "otio_fcp_adapter.*", "pysbd.*", "pygments.*"]
+module = ["skia", "skia.*", "pyo.*", "bpy.*", "bmesh.*", "mathutils.*", "TTS.*", "faster_whisper.*", "ctranslate2.*", "scipy.*", "fontTools.*", "psutil.*", "torch.*", "imageio_ffmpeg.*", "mcp.*", "starlette.*", "uvicorn.*", "opentimelineio.*", "otio_fcp_adapter", "otio_fcp_adapter.*", "pysbd.*", "pygments.*", "argostranslate", "argostranslate.*"]
 ignore_missing_imports = true
 
 # Tests use monkeypatching, fakes and dynamic attributes; keep them typed
