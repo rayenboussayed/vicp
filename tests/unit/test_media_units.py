@@ -317,6 +317,12 @@ def test_run_spans_maps_across_wrapped_lines() -> None:
     from vicp.core.media.text import run_spans
 
     assert run_spans(["aaa", "bbb"], "aaa bbb") == [(0, 0, 3), (1, 0, 3)]
+    # A needle copied verbatim from the source text carries the line break itself.
+    assert run_spans(["aaa", "bbb"], "aaa\nbbb") == [(0, 0, 3), (1, 0, 3)]
+    assert run_spans(["aaa", "bbb"], "aaa\r\nbbb") == [(0, 0, 3), (1, 0, 3)]  # CRLF copy
+    assert run_spans(["aaa", "bbb"], "aaa\rbbb") == [(0, 0, 3), (1, 0, 3)]  # CR copy
+    assert run_spans(["aaa"], "") == []  # an empty needle matches nothing (and must not hang)
+    assert run_spans(["aaa"], "aa") == [(0, 0, 2), (0, 1, 3)]  # overlapping occurrences
     # Lines the run does not touch contribute nothing.
     assert run_spans(["aaa", "bbb", "ccc"], "bbb") == [(1, 0, 3)]
     assert run_spans(["foo foo"], "foo") == [(0, 0, 3), (0, 4, 7)]
@@ -338,6 +344,23 @@ def test_render_text_run_across_wrapped_lines() -> None:
     green = (painted[..., 1] > 200) & (painted[..., 0] < 60) & (painted[..., 2] < 60)
     rows = np.nonzero(green)[0]
     assert rows.size and rows.min() < plain.shape[0] / 2 < rows.max()  # both wrapped lines painted
+
+
+def test_render_text_run_across_newline_break() -> None:
+    font = text.find_font("aaa bbb")
+    base = TextSource(text="aaa\nbbb", size=0.15, max_width=0.9)
+    plain = np.asarray(text.render_text(base, 640, 360, font))
+    painted = np.asarray(
+        text.render_text(
+            TextSource(text="aaa\nbbb", size=0.15, max_width=0.9, runs=[{"text": "aaa\nbbb", "color": "#00ff00"}]),
+            640,
+            360,
+            font,
+        )
+    )
+    green = (painted[..., 1] > 200) & (painted[..., 0] < 60) & (painted[..., 2] < 60)
+    rows = np.nonzero(green)[0]
+    assert rows.size and rows.min() < plain.shape[0] / 2 < rows.max()  # both lines painted
 
 
 def test_text_wrap_keeps_long_words() -> None:

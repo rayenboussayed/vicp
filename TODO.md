@@ -29,8 +29,9 @@ Active work plan. Shipped history lives in `CHANGELOG.md`, `LESSON.md` and the g
 - [x] Shape outlines: stroke shapes honour `outline` in solid mode; dashed strokes keep their weight.
 - [x] `display_size`: quarter turns only, unreadable rotations ignored, display matrix wins.
 - [x] Text runs: every occurrence of a run is painted.
-- [ ] `TextSource.runs`: a run spanning a wrapped line is still not painted - document the
-  limitation in the schema description (needs a source edit, kept for the next batch).
+- [x] `TextSource.runs` across line breaks: wrapped-line runs already paint each piece
+  (`run_spans`); a run carrying an explicit `\n` now maps onto the joining space and paints
+  too, and the schema description says so.
 
 ## Notes
 
