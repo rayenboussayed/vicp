@@ -34,6 +34,7 @@ from vicp.core.stock_fetch import (
     openverse_search,
     wikimedia_search,
 )
+from vicp.core.web_research import web_research
 
 _IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".svg"}
 _VIDEO_SUFFIXES = {".mp4", ".mov", ".webm", ".mkv"}
@@ -623,10 +624,19 @@ def research_handler(cp: Checkpoint) -> StageResult:
     hits, errors = _search_stock(topic, _int_or_default(cp.data.get("search_limit"), 5))
     info, source_errors = _inspect_source(cp)
     errors.extend(source_errors)
+    web_hits: list[dict[str, Any]] = []
+    searxng_url = _str_or_none(cp.data.get("searxng_url"))
+    if searxng_url:
+        outcome = web_research(topic, base_url=searxng_url, limit=_int_or_default(cp.data.get("search_limit"), 5))
+        if outcome["ok"]:
+            web_hits = outcome["hits"]
+        else:
+            errors.append(f"web_research failed: {outcome['error']}")
     cp.data["research"] = {
         "topic": topic,
         "hits": hits,
         "sources": hits,
+        "web_hits": web_hits,
         "errors": errors,
         "brief": f"{len(hits)} stock hits for {topic}",
     }

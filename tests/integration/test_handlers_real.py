@@ -237,6 +237,37 @@ def test_research_search_errors_noted_never_faked(monkeypatch: pytest.MonkeyPatc
     assert any("source not found" in e for e in errors)
 
 
+def test_research_web_hits_when_searxng_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(handlers, "nasa_search", lambda _q, limit=5: [])
+    monkeypatch.setattr(handlers, "wikimedia_search", lambda _q, limit=5: [])
+    monkeypatch.setattr(
+        handlers,
+        "web_research",
+        lambda _q, base_url=None, limit=5: {
+            "ok": True,
+            "hits": [{"title": "T", "url": "https://example.com", "snippet": "s", "engine": "bing"}],
+        },
+    )
+    cp = _cp("research", topic="earth", searxng_url="https://search.example")
+    res = research_handler(cp)
+    assert res.ok and cp.data["research"]["web_hits"][0]["title"] == "T"
+    assert cp.data["research"]["errors"] == []
+
+
+def test_research_web_failure_noted_not_faked(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(handlers, "nasa_search", lambda _q, limit=5: [])
+    monkeypatch.setattr(handlers, "wikimedia_search", lambda _q, limit=5: [])
+    monkeypatch.setattr(
+        handlers,
+        "web_research",
+        lambda _q, base_url=None, limit=5: {"ok": False, "error": "web search failed: down", "hits": []},
+    )
+    cp = _cp("research", topic="earth", searxng_url="https://search.example")
+    res = research_handler(cp)
+    assert res.ok and cp.data["research"]["web_hits"] == []
+    assert any("web_research failed" in e for e in cp.data["research"]["errors"])
+
+
 def test_proposal_scaffold_labeled_and_provided_concepts_used() -> None:
     cp = _cp("proposal", topic="salt")
     assert proposal_handler(cp).ok
