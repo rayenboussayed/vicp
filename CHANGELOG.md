@@ -66,6 +66,19 @@ lives in the git log and the release wheels under `dist/`.
   and the script `idle` field stamp the existing per-layer idle motion on every
   layer of a track while it is on screen.
 
+- Keyless stock fetchers for Archive.org (advancedsearch + metadata file pick,
+  preferring video over image over audio) and OpenVerse images, wired into the
+  pipeline stock search alongside NASA and Wikimedia.
+
+- Live web research stage: when `cp.data['searxng_url']` configures a SearXNG
+  base URL, the research stage also returns structured web hits (title/url/
+  snippet/engine) through the SSRF-validated fetcher; failures are noted in the
+  research errors, never faked.
+
+- Shipped style playbooks: Clean Professional, Flat Motion Graphics and
+  Minimalist Diagram YAMLs bundled in the wheel with `load_bundled()` /
+  `bundled_playbooks()` library APIs.
+
 ### Fixed
 
 - Scene scripts validate their shape up front: an empty `play` is rejected, odd
