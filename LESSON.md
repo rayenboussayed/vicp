@@ -70,3 +70,28 @@ Durable, transferable lessons from working on vicp.
   main tree are safe because pytest collects test modules once at start.
 - **Prevention:** never edit measured source while a suite is running; use a worktree
   or wait for the summary.
+
+## 2026-12-15 - `model_fields_set` validators break dump round-trips
+
+- **When / trigger:** rejecting an explicit `kind` on grouped animations via
+  `"kind" in self.model_fields_set` passed the new unit test, then failed 11
+  shot-sequence tests in the full gate (coverage 99.84%).
+- **Why it matters:** `model_dump()` always emits every field, so any validator
+  keyed on "was this passed explicitly?" fires on reload of perfectly valid
+  stored timelines - the failure surfaces far from the change (rescaling,
+  timeline reads), not in the validator's own test.
+- **What to solve:** reject meaningless input without making stored data unloadable.
+- **Investigation:**
+  1. The gate log showed the new error inside `compose_sequence` -> `_rescale`,
+     which round-trips shots through dump/validate.
+  2. The dump of a group always contains `"kind": "fade_in"` (the default), so
+     fields-set logic cannot distinguish "caller meant it" from "serializer wrote it".
+- **Root cause:** explicitness is not preserved by serialization; only values are.
+- **Solution:** compare the value to the default (`kind != "fade_in"`) and raise
+  only then - non-default kinds are exactly the ones that would be silently ignored.
+- **Verification:** the 22 previously failing tests pass; added a dump/validate
+  round-trip assertion next to the rejection test.
+- **Prevention:** any "reject if set" validator on a serializable model must be
+  tested through `model_validate(model_dump())`, not only through constructors.
+- **Resources:** `vicp/core/schemas.py` `MobjectAnimation._check`; gate `covrun172`.
+- **Related / supersedes:** none.
