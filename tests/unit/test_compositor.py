@@ -455,6 +455,39 @@ def test_perspective_depth_reorders_painting() -> None:
     assert last[H // 2, W // 2][0] > 200 and last[H // 2, W // 2][2] == 0
 
 
+def test_shared_frame_vanishing_point_cards() -> None:
+    def card(layer_id: str, color: str, x: float) -> dict[str, Any]:
+        return {
+            "id": layer_id,
+            "start_f": 0,
+            "end_f": 30,
+            "source": {"kind": "color", "color": color},
+            "transform": {"x": x, "y": 0.5, "width": 0.3, "height": 0.5},
+            "effects": [{"name": "perspective", "params": {"rotate_y": 30, "frame_vp": True}}],
+        }
+
+    frame = Compositor(tl([card("l", "#ff0000", 0.35), card("r", "#0000ff", 0.65)]), no_assets).frame(0)
+    # Each card's centre projects to itself at tz=0, so both centres keep their colour.
+    assert frame[H // 2, int(0.35 * W)][0] > 200 and frame[H // 2, int(0.35 * W)][2] < 60
+    assert frame[H // 2, int(0.65 * W)][2] > 200 and frame[H // 2, int(0.65 * W)][0] < 60
+
+
+def test_shared_frame_vp_flat_and_past_viewer_fallback() -> None:
+    def card(params: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": "c",
+            "start_f": 0,
+            "end_f": 30,
+            "source": {"kind": "color", "color": "#ff0000"},
+            "effects": [{"name": "perspective", "params": params}],
+        }
+
+    flat = Compositor(tl([card({"frame_vp": True})]), no_assets).frame(0)
+    assert flat[H // 2, W // 2][0] > 200  # no tilt: identity warp, still painted
+    past = Compositor(tl([card({"rotate_y": 80, "focal": 0.3, "frame_vp": True})]), no_assets).frame(0)
+    assert past[H // 2, W // 2][0] > 200  # past the viewer: flat fallback placement
+
+
 def test_time_varying_cache_is_bounded_and_reused() -> None:
     layer = {"id": "fx", "start_f": 0, "end_f": 60, "source": {"kind": "pixel_fx", "effect": "fire", "seed": 1}}
     c = Compositor(tl([layer], duration_f=60), no_assets)

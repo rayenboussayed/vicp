@@ -94,6 +94,28 @@ def test_perspective_projection_math() -> None:
     assert _homography(square, square) == pytest.approx((1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0))
 
 
+def test_project_quad_shared_vanishing_point() -> None:
+    from vicp.core.media.fx import _project_quad
+
+    offsets = [(-50.0, -25.0), (50.0, -25.0), (50.0, 25.0), (-50.0, 25.0)]
+    vp = (320.0, 90.0)
+    flat = _project_quad((120.0, 90.0), offsets, 90.0, 0.0, 0.0, 2.0, vp, 0.0)
+    assert flat == ((70.0, 65.0), (170.0, 65.0), (170.0, 115.0), (70.0, 115.0))  # flat: identity
+    assert _project_quad((120.0, 90.0), offsets, 0.0, 0.0, 45.0, 2.0, vp, 0.0) is None
+    assert _project_quad((120.0, 90.0), offsets, 90.0, 0.0, 80.0, 0.3, vp, 0.0) is None  # past the viewer
+    left = _project_quad((120.0, 90.0), offsets, 90.0, 0.0, 45.0, 2.0, vp, 0.0)
+    right = _project_quad((220.0, 90.0), offsets, 90.0, 0.0, 45.0, 2.0, vp, 0.0)
+    assert left is not None and right is not None
+    # The two top edges are parallel in 3D, so they meet at their vanishing
+    # point: vp_x - focal*half (yaw 45 -> cot = 1), at the centre height.
+    (x1, y1), (x2, y2) = left[0], left[1]
+    (x3, y3), (x4, y4) = right[0], right[1]
+    matrix = np.array([[x2 - x1, -(x4 - x3)], [y2 - y1, -(y4 - y3)]], float)
+    t = np.linalg.solve(matrix, np.array([x3 - x1, y3 - y1], float))
+    ix, iy = x1 + t[0] * (x2 - x1), y1 + t[0] * (y2 - y1)
+    assert ix == pytest.approx(320.0 - 2.0 * 90.0, abs=1.0) and iy == pytest.approx(90.0, abs=1.0)
+
+
 def test_perspective_effect_projects_a_layer() -> None:
     card = np.zeros((90, 160, 4), np.uint8)
     card[20:70, 20:140] = (255, 255, 255, 255)
