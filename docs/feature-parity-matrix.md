@@ -35,6 +35,21 @@ Line numbers are indicative; module paths are the stable reference.
 | Provider HTTP payloads | `core/providers/http_adapters.py` | cloned | fal submit/status/result, ElevenLabs TTS body |
 | Live Blender socket bridge | `core/engines/blender_socket.py` | cloned | 4 MCP `blender_bridge_*` tools |
 | Image enhancement backends | `core/enhance/tools.py` + `enhance` extra | cloned | rembg / Real-ESRGAN / GFPGAN branches wired with lazy imports + declared extra; model weights downloaded at runtime (standard for these tools) |
+| Clip Factory pipeline | `core/pipelines/handlers.py` `clip_*` stages | cloned | ingest/rank/cut/caption/compose over one long source (`clip_factory.yaml`) |
+| Documentary Montage pipeline | `handlers.py` `documentary_montage_*` + corpus CLIP search | cloned | thematic montage from the indexed corpus (`documentary_montage.yaml`); live fetchers below are partial |
+| Podcast Repurpose pipeline | `handlers.py` `podcast_*` stages | cloned | transcribe/highlights/selects/audiogram/compose (`podcast.yaml`) |
+| Screen Demo pipeline | `handlers.py` `screen_demo_*` stages | cloned | capture/cut/zoom/captions/compose (`screen_demo.yaml`) |
+| Character animation (Python half) | `core/character.py` + `handlers.py` `character_animation_*` | partial | SVG rig/pose/action artifacts in Python; the GSAP/HyperFrames rendering half is Node and excluded |
+| Localization & Dub pipeline | `handlers.py` `localization_*` stages | partial | transcribe/TTS/lipsync/compose run; machine translation is not run internally — caller-supplied translations or an honest block |
+| Avatar Spokesperson pipeline | `core/avatar.py` artifact bundles | partial | plans/bundles only; no SadTalker/MuseTalk/Wav2Lip engine is wired |
+| Reference-driven creation | `core/reference/analysis.py` | partial | scaffold: probes media and returns deterministic concepts; transcript/pacing/scene/keyframe analysis not wired |
+| Live web research stage | `handlers.py` `research_handler` | partial | stock search + source probe brief only; no YouTube/Reddit/HN/news/academic web search |
+| Budget controls | `core/budget/governance.py` + `cost_tracker.py` | cloned | estimate/reserve/reconcile with observe/warn/cap modes and a $0.50 approval threshold |
+| Slideshow risk scoring | `core/qc/slideshow.py` | cloned | six-dimension analysis wired into scene planning |
+| Post-render self-review gate | `core/self_review.py` | cloned | ffprobe/frame/audio/subtitle/delivery-promise checks after render |
+| Style playbooks | `core/style_playbooks.py` loader | partial | YAML loader exists; no shipped playbook YAMLs (Clean Professional / Flat Motion Graphics / Minimalist Diagram) |
+| Stock/archive live fetchers | `core/stock_fetch.py` | partial | NASA + Wikimedia fetch live; Archive.org/Pexels/Pixabay/Unsplash are catalog entries without fetchers |
+| Piper local TTS | provider contracts only | partial | contract/adapter entries exist; the shipped speech engine is coqui-tts, no Piper engine |
 
 ## fframes (github.com/dmtrKovalenko/fframes)
 
@@ -53,7 +68,7 @@ Line numbers are indicative; module paths are the stable reference.
 | Durations (`FromAudio`/`FromVideo`/`Auto`) | `Service.media_probe`, `Service.timeline_fit`, `Timeline.content_end_f` | cloned | MCP `media_probe`, `timeline_fit` |
 | GPU shaders (Skia backend) | `ShaderSource` + `SkiaCanvas.draw_shader` | cloned (generative) | SkSL full-frame shader with uniforms + time; flat-colour fallback without Skia |
 | Render/encode via ffmpeg | `core/media/render.py`, `ffmpeg.py` | cloned | parallel segment rendering |
-| 3D scenes (perspective, SVG in 3D) | `perspective` layer effect (`fx.py`) | partial | Flat-plane 3D tilts (`rotate_x`/`rotate_y`, focal) via a Pillow perspective homography, fitted to the layer box. Full 3D scene graphs (nested SVG in 3D, 3D objects) are not ported. |
+| 3D scenes (perspective, SVG in 3D) | `perspective` layer effect (`fx.py`) | partial | Flat-plane 3D tilts (`rotate_x`/`rotate_y`, focal, animated `swing` yaw) via a Pillow perspective homography, fitted to the layer box. Full 3D scene graphs (nested SVG in 3D, 3D objects) are not ported. |
 | Native preview window / web editor | MCP `preview_frame`, `inspect_frame`, `contact_sheet` | partial | A real-time painted preview window and the NodeJS editor are desktop/web UI; the MCP tools inspect frames and contact sheets instead. |
 | Rust/Skia GPU renderer | Python skia-python backend | partial | same visual result; different implementation language by design (Python-only objective) |
 
