@@ -70,7 +70,7 @@ from . import ffmpeg, transitions
 from .captions import CaptionTrack, load_words
 from .colors import rgba
 from .easing import ease
-from .fx import EFFECTS, FxTime
+from .fx import EFFECTS, FxTime, Perspective, effective_depth
 from .shapes import annulus_hole, brace_points, dashed_paths, shape_paths
 from .skia_canvas import render_svg
 from .text import find_font, load_font, render_text, text_direction
@@ -1194,11 +1194,25 @@ class Compositor:
             cursor_x += widths[word_idx] + gap
         return img
 
+    def _paint_key(self, layer: Layer, f: int) -> tuple[float, int]:
+        """Paint-order key: perspective centre depth when set, else the layer's z.
+
+        Depth uses the same scale as ``z`` (larger paints later/on top), so a
+        ``depth_swing`` can cross a static layer mid-shot; ``z`` breaks ties and
+        keeps the plain-z order for layers without a perspective effect.
+        """
+        for _entry, params in self.fx[layer.id]:
+            if isinstance(params, Perspective):
+                rel = f - layer.start_f
+                ft = FxTime(f, rel / self.tl.fps, rel / max(1, layer.end_f - layer.start_f - 1))
+                return (effective_depth(params, ft), layer.z)
+        return (float(layer.z), layer.z)
+
     def frame(self, f: int) -> NDArray[np.uint8]:
         canvas = Image.new("RGBA", (self.w, self.h), rgba(self.tl.background))
-        for layer in self.layers:
-            if layer.enabled and layer.start_f <= f < layer.end_f:
-                self.draw_layer(canvas, layer, f)
+        visible = [layer for layer in self.layers if layer.enabled and layer.start_f <= f < layer.end_f]
+        for layer in sorted(visible, key=lambda item: self._paint_key(item, f)):
+            self.draw_layer(canvas, layer, f)
         if self.captions and self.tl.captions:
             active = self.captions.active(f / self.tl.fps)
             if active:

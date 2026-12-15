@@ -69,7 +69,7 @@ def test_wave_effect_shifts_rows() -> None:
 
 
 def test_perspective_projection_math() -> None:
-    from vicp.core.media.fx import _homography, _project
+    from vicp.core.media.fx import Perspective, _homography, _project, effective_depth
 
     flat = _project(100, 100, 0.0, 0.0, 2.0)
     assert flat is not None
@@ -83,6 +83,13 @@ def test_perspective_projection_math() -> None:
     right = _project(100, 100, 0.0, 45.0, 2.0, vanish_x=1.0)
     assert left is not None and right is not None
     assert sum(x for x, _ in left) / 4 < sum(x for x, _ in right) / 4
+    # Centre depth moves the projection (nearer/farther convergence), and the
+    # effective depth follows the layer progress.
+    near = _project(100, 100, 0.0, 45.0, 2.0, tz=1.0)
+    far = _project(100, 100, 0.0, 45.0, 2.0, tz=-1.0)
+    assert near is not None and far is not None and near != far
+    params = Perspective(depth=1.0, depth_swing=2.0)
+    assert effective_depth(params, FxTime(0, 0.0, 0.5)) == pytest.approx(2.0)
     square = ((0.0, 0.0), (0.0, 10.0), (10.0, 10.0), (10.0, 0.0))
     assert _homography(square, square) == pytest.approx((1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0))
 

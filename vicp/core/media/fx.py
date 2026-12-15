@@ -454,6 +454,8 @@ class Perspective(Strict):
     focal: float = Field(2.0, gt=0.2, le=10, description="Focal length as a multiple of the shorter side")
     vanish_x: float = Field(0.5, ge=0, le=1, description="Vanishing point x, fraction of the layer box (0.5 = centre)")
     vanish_y: float = Field(0.5, ge=0, le=1, description="Vanishing point y, fraction of the layer box (0.5 = centre)")
+    depth: float = Field(0.0, description="Centre depth along the view axis, z units (larger = nearer, paints on top)")
+    depth_swing: float = Field(0.0, description="Extra centre depth over the layer (animated ordering)")
 
 
 def _project(
@@ -464,6 +466,7 @@ def _project(
     focal: float,
     vanish_x: float = 0.5,
     vanish_y: float = 0.5,
+    tz: float = 0.0,
 ) -> tuple[tuple[float, float], ...] | None:
     """Projected corners (UL, LL, LR, UR) of the plane in pixel space, or None past the viewer.
 
@@ -480,7 +483,7 @@ def _project(
         # Pitch around the x axis, then turn around the y axis.
         y, z = y * math.cos(pitch) - z * math.sin(pitch), y * math.sin(pitch) + z * math.cos(pitch)
         x, z = x * math.cos(yaw) + z * math.sin(yaw), -x * math.sin(yaw) + z * math.cos(yaw)
-        depth = focal + z
+        depth = focal + z + tz  # tz displaces the whole plane along the view axis
         if depth <= 0.05:
             return None  # the plane crosses the viewer: nothing sensible to draw
         scale = focal / depth
@@ -506,6 +509,11 @@ def _homography(source: tuple[tuple[float, float], ...], target: tuple[tuple[flo
     return tuple(float(value) for value in np.linalg.solve(np.array(rows, np.float64), np.array(rhs, np.float64)))
 
 
+def effective_depth(p: Perspective, ft: FxTime) -> float:
+    """Centre depth of a perspective plane at ``ft`` (larger = nearer, paints on top)."""
+    return p.depth + p.depth_swing * ft.u
+
+
 @fx
 def perspective(img: Arr, p: Perspective, ft: FxTime) -> Arr:
     """Tilt the layer plane in 3D like a card turning in space (fframes SVG-in-3D idea)."""
@@ -513,7 +521,7 @@ def perspective(img: Arr, p: Perspective, ft: FxTime) -> Arr:
     # The extra yaw/pitch follow the layer progress, so a card can turn during the shot.
     yaw = max(-80.0, min(80.0, p.rotate_y + p.swing * ft.u))
     pitch = max(-80.0, min(80.0, p.rotate_x + p.swing_x * ft.u))
-    corners = _project(w, h, pitch, yaw, p.focal, p.vanish_x, p.vanish_y)
+    corners = _project(w, h, pitch, yaw, p.focal, p.vanish_x, p.vanish_y, effective_depth(p, ft))
     if corners is None:
         return img.copy()
     coeffs = _homography(corners, ((0.0, 0.0), (0.0, float(h)), (float(w), float(h)), (float(w), 0.0)))
