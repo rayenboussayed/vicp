@@ -591,6 +591,34 @@ class Box3dSource(Strict):
     focal: float = Field(6.0, gt=0.2, le=20, description="Focal length as a multiple of the shorter side")
 
 
+class Sphere3dSource(Strict):
+    """A flat-shaded 3D sphere primitive (projected lat/long quads, painter-sorted)."""
+
+    kind: Literal["sphere3d"] = "sphere3d"
+    radius: float = Field(0.3, gt=0, le=2, description="Sphere radius, fraction of frame height")
+    color: Color = "#7aa2ff"
+    segments: int = Field(24, ge=4, le=64, description="Longitude segments")
+    rings: int = Field(12, ge=2, le=32, description="Latitude bands")
+    rotate_x: float = Field(0.0, ge=-80, le=80, description="Pitch towards/away from the viewer, degrees")
+    rotate_y: float = Field(0.0, ge=-80, le=80, description="Turn left/right, degrees")
+    focal: float = Field(6.0, gt=0.2, le=20, description="Focal length as a multiple of the shorter frame side")
+
+
+class Cylinder3dSource(Strict):
+    """A flat-shaded 3D cylinder primitive (projected side quads and caps, painter-sorted)."""
+
+    kind: Literal["cylinder3d"] = "cylinder3d"
+    radius: float = Field(0.25, gt=0, le=2, description="Cylinder radius, fraction of frame height")
+    height: float = Field(0.4, gt=0, le=4, description="Cylinder height, fraction of frame height")
+    color: Color = "#7aa2ff"
+    edge_color: Color | None = Field(None, description="Edge stroke colour; default: shaded face colour darkened")
+    line_width: int = Field(2, ge=1, le=20)
+    segments: int = Field(24, ge=4, le=64, description="Around-side segments")
+    rotate_x: float = Field(0.0, ge=-80, le=80, description="Pitch towards/away from the viewer, degrees")
+    rotate_y: float = Field(0.0, ge=-80, le=80, description="Turn left/right, degrees")
+    focal: float = Field(6.0, gt=0.2, le=20, description="Focal length as a multiple of the shorter frame side")
+
+
 Source = Annotated[
     ImageSource
     | VideoSource
@@ -615,6 +643,8 @@ Source = Annotated[
     | ShaderSource
     | GraphSource
     | Box3dSource
+    | Sphere3dSource
+    | Cylinder3dSource
     | ParticlesSource,
     Field(discriminator="kind"),
 ]
