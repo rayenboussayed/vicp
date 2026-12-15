@@ -25,8 +25,14 @@ def _fetch_json(url: str) -> Any:
     return _get_json(url)
 
 
-def web_research(query: str, *, base_url: str | None, limit: int = 5) -> dict[str, Any]:
+def web_research(
+    query: str, *, base_url: str | None, limit: int = 5, engines: list[str] | None = None
+) -> dict[str, Any]:
     """Search the web for ``query`` via ``{base_url}/search?format=json``.
+
+    ``engines`` optionally restricts the SearXNG engines queried (e.g.
+    ``["bing", "duckduckgo"]`` for general web, or a news/video engine the
+    instance exposes by name); omitted, the instance's defaults apply.
 
     Returns ``{"ok": True, "query": ..., "hits": [{title, url, snippet, engine}]}``
     or ``{"ok": False, "error": ..., "hits": []}`` - never raises for transport
@@ -35,7 +41,10 @@ def web_research(query: str, *, base_url: str | None, limit: int = 5) -> dict[st
     base = (base_url or "").rstrip("/")
     if not base:
         return {"ok": False, "error": "web research needs a SearXNG base URL", "hits": []}
-    url = base + "/search?" + urllib.parse.urlencode({"q": query, "format": "json", "pageno": "1"})
+    params: dict[str, str] = {"q": query, "format": "json", "pageno": "1"}
+    if engines:
+        params["engines"] = ",".join(engines)
+    url = base + "/search?" + urllib.parse.urlencode(params)
     try:
         data = _fetch_json(url)
     except (OSError, ValueError) as exc:
