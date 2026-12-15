@@ -71,6 +71,7 @@ lottie = ["thorvg-python>=1.1.4,<1.2"]
 # Premiere and DaVinci Resolve both import FCP7 XML. .drt (binary) is not supported.
 nle = ["OpenTimelineIO>=0.18.1,<0.19", "OpenTimelineIO-Plugins>=0.18.1,<0.19"]
 translate = ["argostranslate>=1.9,<2"]
+piper = ["piper-tts>=1.9,<2"]
 dev = [
     "pytest>=9.2",
     "pytest-cov>=7.1",
@@ -224,7 +225,7 @@ ignore_decorators = [
 extend_exclude = ["tests/perf", "tests/e2e", ".agents"]
 # Optional extras and dev tools are imported lazily or only in specific
 # environments; bmesh/mathutils ship inside the bpy wheel.
-per_rule_ignores = { DEP001 = ["bmesh", "mathutils", "open_clip", "thorvg_python", "opentimelineio", "otio_fcp_adapter", "scenedetect", "spandrel", "librosa", "matplotlib"], DEP002 = ["httpx", "pytest", "pytest-cov", "coverage", "ruff", "mypy", "vulture", "deptry", "import-linter", "faster-whisper", "coqui-tts", "six", "jinja2", "python-multipart", "opentelemetry-api", "accelerate", "sentencepiece", "safetensors", "onnxruntime", "huggingface-hub", "open-clip-torch", "scenedetect-headless", "thorvg-python", "OpenTimelineIO", "OpenTimelineIO-Plugins", "spandrel", "pip-audit", "realesrgan", "rembg", "gfpgan", "codeformer"], DEP003 = ["imageio-ffmpeg", "starlette"] }
+per_rule_ignores = { DEP001 = ["bmesh", "mathutils", "open_clip", "thorvg_python", "opentimelineio", "otio_fcp_adapter", "scenedetect", "spandrel", "librosa", "matplotlib"], DEP002 = ["httpx", "pytest", "pytest-cov", "coverage", "ruff", "mypy", "vulture", "deptry", "import-linter", "faster-whisper", "coqui-tts", "six", "jinja2", "python-multipart", "opentelemetry-api", "accelerate", "sentencepiece", "safetensors", "onnxruntime", "huggingface-hub", "open-clip-torch", "scenedetect-headless", "thorvg-python", "OpenTimelineIO", "OpenTimelineIO-Plugins", "spandrel", "pip-audit", "realesrgan", "rembg", "gfpgan", "codeformer", "piper-tts"], DEP003 = ["imageio-ffmpeg", "starlette"] }
 
 [tool.deptry.package_module_name_map]
 Pillow = "PIL"

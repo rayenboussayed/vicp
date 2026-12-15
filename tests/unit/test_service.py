@@ -511,6 +511,23 @@ async def test_speech_jobs(svc: Service, media: dict[str, Path], monkeypatch: py
     assert json.loads(svc.resolve(s.id, "words.json").read_text())["model"] == "tiny" and stt.result["words"]
 
 
+async def test_tts_piper_routing_and_clone_rejection(
+    svc: Service, media: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = svc.create_session("piper")
+    svc.import_asset(s.id, "ref.wav", data_base64=b64(media["tone"]))
+
+    def synthesize_piper(*_a: Any, out: Path, **kw: Any) -> dict[str, Any]:
+        out.write_bytes(media["tone"].read_bytes())
+        return {"model": kw["model"], "engine": "piper"}
+
+    monkeypatch.setattr(service_mod.piper, "synthesize_piper", synthesize_piper)
+    job = await done(svc, svc.tts(s.id, "Hello", "piper-voice", model="piper:en_US-lessac-medium"))
+    assert job.result["engine"] == "piper" and job.result["duration_s"] == pytest.approx(1.0, abs=0.05)
+    with pytest.raises(ValueError, match="fixed single-speaker"):
+        svc.tts(s.id, "Hello", "x", model="piper:en_US-lessac-medium", speaker_asset="ref.wav")
+
+
 async def test_blender_jobs(svc: Service) -> None:
     import importlib.util
     import shutil
@@ -636,7 +653,7 @@ async def test_health_helpers_are_pure(svc: Service) -> None:
     assert service_mod.summarize_job_statuses(jobs) == {JobStatus.DONE: 2, JobStatus.FAILED: 1}
     assert service_mod.summarize_job_statuses([]) == {}
     engines = service_mod.engine_availability(svc.settings)
-    assert set(engines) == {"faster_whisper", "coqui_tts", "torch", "pyo", "blender", "raqm", "ffmpeg"}
+    assert set(engines) == {"faster_whisper", "coqui_tts", "piper_tts", "torch", "pyo", "blender", "raqm", "ffmpeg"}
 
 
 async def test_save_output_honours_local_save_cap(svc: Service, tmp_path: Path) -> None:
