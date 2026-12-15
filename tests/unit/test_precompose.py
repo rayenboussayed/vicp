@@ -435,7 +435,8 @@ def test_env_llm_builds_from_environment(monkeypatch: pytest.MonkeyPatch) -> Non
     assert seen["model"] == "test-model"
 
     monkeypatch.setattr(http_adapters, "openai_chat", lambda *_a, **_k: {"choices": []})
-    assert llm("hello") is None
+    empty_llm = env_llm()  # env_llm binds openai_chat at creation; rebuild after re-patching
+    assert empty_llm is not None and empty_llm("hello") is None
 
 
 def test_analyze_reference_bad_duration_facts(media: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
