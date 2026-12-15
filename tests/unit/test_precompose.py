@@ -390,6 +390,54 @@ def test_analyze_reference_measures_scenes_keyframes_and_speech(tmp_path: Path) 
     assert concepts[0]["palette"] == analysis.facts["palette"]
 
 
+def test_propose_concepts_with_llm_and_fallbacks() -> None:
+    from vicp.core.reference.analysis import propose_concepts as propose
+
+    analysis = ReferenceAnalysis(path="x.mp4", facts={"palette": ["#112233"], "scenes": {"avg_shot_s": 2.5}})
+    seen: dict[str, str] = {}
+
+    def good_llm(prompt: str) -> str:
+        seen["prompt"] = prompt
+        return '[{"id": "a", "title": "A", "changes": ["topic", 5], "keeps": ["pacing"]}]'
+
+    concepts = propose(analysis, "Cats", llm=good_llm)
+    assert concepts == [{"id": "a", "title": "A", "changes": ["topic"], "keeps": ["pacing"]}]
+    assert "Cats" in seen["prompt"] and "#112233" in seen["prompt"]  # grounded in measured facts
+
+    scaffold_ids = [c["id"] for c in propose(analysis, "Cats")]
+    for bad in ("not json", None, "{}", "[]", "[1]", '[{"id": "a"}]'):
+        assert [c["id"] for c in propose(analysis, "Cats", llm=lambda _p, bad=bad: bad)] == scaffold_ids
+
+    def boom(_prompt: str) -> str:
+        raise RuntimeError("endpoint down")
+
+    assert [c["id"] for c in propose(analysis, "Cats", llm=boom)] == scaffold_ids
+
+
+def test_env_llm_builds_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    from vicp.core.providers import http_adapters
+    from vicp.core.reference.analysis import env_llm
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    assert env_llm() is None
+
+    monkeypatch.setenv("OPENAI_API_KEY", "fake-key")
+    monkeypatch.setenv("VICP_LLM_MODEL", "test-model")
+    seen: dict[str, Any] = {}
+
+    def fake_chat(_adapter: Any, prompt: str, *, model: str) -> dict[str, Any]:
+        seen.update(prompt=prompt, model=model)
+        return {"choices": [{"message": {"content": '[{"id": "x", "title": "X"}]'}}]}
+
+    monkeypatch.setattr(http_adapters, "openai_chat", fake_chat)
+    llm = env_llm()
+    assert llm is not None and llm("hello") == '[{"id": "x", "title": "X"}]'
+    assert seen["model"] == "test-model"
+
+    monkeypatch.setattr(http_adapters, "openai_chat", lambda *_a, **_k: {"choices": []})
+    assert llm("hello") is None
+
+
 def test_analyze_reference_bad_duration_facts(media: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
     from vicp.core.reference import analysis as ref_mod
 

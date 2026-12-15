@@ -669,10 +669,10 @@ def build_server(svc: Service) -> MCPServer:
     @tool
     async def reference_analyze(path: str, topic: str = "") -> dict[str, Any]:
         """Analyze a reference media file and propose differentiated concepts."""
-        from ..core.reference import analyze_reference, propose_concepts
+        from ..core.reference import analyze_reference, env_llm, propose_concepts
 
         analysis = await asyncio.to_thread(analyze_reference, path)
-        concepts = propose_concepts(analysis, topic) if topic else []
+        concepts = await asyncio.to_thread(propose_concepts, analysis, topic, llm=env_llm()) if topic else []
         return _jsonable({"facts": analysis.facts, "concepts": concepts})  # type: ignore[no-any-return]
 
     @tool

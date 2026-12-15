@@ -1167,7 +1167,7 @@ def test_export_bundle_missing_source_and_no_manifest(tmp_path: Path) -> None:
 
 
 def test_paste_video_duplicate_changes_and_cost_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
-    def _concepts(_analysis: object, _topic: str) -> list[dict[str, object]]:
+    def _concepts(_analysis: object, _topic: str, *, llm: object = None) -> list[dict[str, object]]:
         return [
             {"keeps": ["pacing", "hook"], "changes": ["topic", "visuals"]},
             {"keeps": ["pacing", "tone"], "changes": ["topic", "angle"]},

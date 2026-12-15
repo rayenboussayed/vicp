@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from vicp.core.reference import ReferenceAnalysis, propose_concepts
+from vicp.core.reference import ReferenceAnalysis, env_llm, propose_concepts
 
 
 @dataclass
@@ -30,7 +30,7 @@ def plan_from_reference(ref_analysis: dict[str, Any], topic: str, target_duratio
         path=str(ref_analysis.get("path", "")),
         facts=dict(ref_analysis),
     )
-    concepts = propose_concepts(analysis, topic)
+    concepts = propose_concepts(analysis, topic, llm=env_llm())
 
     keeps: list[str] = []
     changes: list[str] = []

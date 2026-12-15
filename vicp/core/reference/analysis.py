@@ -5,15 +5,20 @@ keyframes across the runtime for palette/luma style facts, and - when the
 caller supplies STT words - measures speech pace. Missing/unreadable media
 yields empty facts (the previous scaffold behaviour); every measurement that
 cannot be made is absent rather than fabricated. ``propose_concepts`` then
-grounds its deterministic concepts in those measured facts when present.
+grounds its concepts in those measured facts: an optional LLM callable (see
+:func:`env_llm`) may generate them from the facts, and any failure falls back
+to the deterministic scaffold rather than returning invented structure.
 """
 
 from __future__ import annotations
 
+import json
+import os
 import shutil
 import subprocess
 import tempfile
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
@@ -117,13 +122,8 @@ def analyze_reference(path: str | Path, *, words: list[dict[str, Any]] | None = 
     return ReferenceAnalysis(path=str(path), facts=facts)
 
 
-def propose_concepts(analysis: ReferenceAnalysis, topic: str) -> list[dict[str, Any]]:
-    """Return 2-3 differentiated concepts. LLM-driven in production; here a deterministic scaffold.
-
-    Measured facts (average shot length, palette) are carried into the keep-pacing
-    concept when the analysis measured them, so downstream planning can match the
-    reference's rhythm and colours instead of guessing.
-    """
+def _scaffold_concepts(analysis: ReferenceAnalysis, topic: str) -> list[dict[str, Any]]:
+    """Deterministic concepts grounded in the measured facts (the no-LLM fallback)."""
     keep_pacing: dict[str, Any] = {
         "id": "keep_pacing",
         "title": f"{topic}: keep pacing, change topic",
@@ -151,3 +151,98 @@ def propose_concepts(analysis: ReferenceAnalysis, topic: str) -> list[dict[str, 
             "cost_usd": 0.0,
         },
     ]
+
+
+# An LLM concept maker: prompt in, raw completion text (or None) out.
+ConceptMaker = Callable[[str], str | None]
+
+
+def _str_list(value: Any) -> list[str]:
+    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+
+
+def _parse_concepts(raw: str | None) -> list[dict[str, Any]] | None:
+    """Validate an LLM's JSON concepts; any malformed item rejects the whole batch."""
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(data, list) or not data:
+        return None
+    concepts: list[dict[str, Any]] = []
+    for item in data:
+        if not isinstance(item, dict):
+            return None
+        concept_id, title = item.get("id"), item.get("title")
+        if not isinstance(concept_id, str) or not concept_id.strip():
+            return None
+        if not isinstance(title, str) or not title.strip():
+            return None
+        concepts.append(
+            {
+                "id": concept_id.strip(),
+                "title": title.strip(),
+                "changes": _str_list(item.get("changes")),
+                "keeps": _str_list(item.get("keeps")),
+            }
+        )
+    return concepts
+
+
+def _concept_prompt(analysis: ReferenceAnalysis, topic: str) -> str:
+    facts = json.dumps(analysis.facts, default=str)[:4000]
+    return (
+        f"Topic: {topic}\n"
+        f"Measured facts about a reference video (JSON): {facts}\n"
+        "Propose 2-3 differentiated video concepts that keep or deliberately change "
+        "the measured pacing, palette and structure. Return ONLY a JSON array of "
+        'objects with keys "id", "title", "changes" (list of strings) and '
+        '"keeps" (list of strings). No prose outside the JSON.'
+    )
+
+
+def propose_concepts(
+    analysis: ReferenceAnalysis, topic: str, *, llm: ConceptMaker | None = None
+) -> list[dict[str, Any]]:
+    """Return differentiated concepts for ``topic`` grounded in the measured facts.
+
+    With ``llm`` set, concepts are generated from a prompt carrying the measured
+    facts and validated item by item; any transport/parse failure falls back to
+    the deterministic scaffold (:func:`_scaffold_concepts`) so callers always
+    get usable concepts. Without ``llm`` the scaffold is returned directly.
+    """
+    if llm is None:
+        return _scaffold_concepts(analysis, topic)
+    try:
+        raw = llm(_concept_prompt(analysis, topic))
+    except Exception:  # a dead LLM endpoint must not kill concept generation
+        return _scaffold_concepts(analysis, topic)
+    parsed = _parse_concepts(raw)
+    return parsed if parsed is not None else _scaffold_concepts(analysis, topic)
+
+
+def env_llm() -> ConceptMaker | None:
+    """Build the environment-configured LLM callable, or None when unconfigured.
+
+    Reads ``OPENAI_API_KEY`` (required), ``VICP_LLM_BASE_URL`` (OpenAI-compatible
+    base, default ``https://api.openai.com``) and ``VICP_LLM_MODEL`` (default
+    ``gpt-4o-mini``) - the same operator-configured pattern as web research.
+    """
+    if not os.environ.get("OPENAI_API_KEY"):
+        return None
+    from vicp.core.providers.http_adapters import openai_adapter, openai_chat
+
+    adapter = openai_adapter(base_url=os.environ.get("VICP_LLM_BASE_URL") or "https://api.openai.com")
+    model = os.environ.get("VICP_LLM_MODEL") or "gpt-4o-mini"
+
+    def call(prompt: str) -> str | None:
+        response = openai_chat(adapter, prompt, model=model)
+        choices = response.get("choices") or []
+        if not choices:
+            return None
+        content = (choices[0].get("message") or {}).get("content")
+        return content if isinstance(content, str) else None
+
+    return call
