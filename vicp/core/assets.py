@@ -109,7 +109,10 @@ class AssetStore:
         self.tmp_dir.mkdir(parents=True, exist_ok=True)
 
     def path(self, sha256: str, ext: str) -> Path:
-        return self.root / sha256[:2] / f"{sha256}.{ext}"
+        dest = self.root / sha256[:2] / f"{sha256}.{ext}"
+        if not dest.resolve().is_relative_to(self.root.resolve()):
+            raise ValueError(f"blob path escapes the asset store: {sha256!r}")
+        return dest
 
     def blob_path(self, blob: Blob) -> Path:
         return self.path(blob.sha256, blob.ext)

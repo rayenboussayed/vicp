@@ -338,7 +338,7 @@ async def test_session_asset_finish_tools(svc: Service, media: dict[str, Path], 
             session_id=sid,
             asset="head.png",
             op="upscale",
-            output=str(tmp_path / "svc-up.png"),
+            output="svc-up.png",
             scale=2,
         )
         assert enhanced_image["ok"] is True

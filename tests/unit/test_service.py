@@ -324,14 +324,20 @@ async def test_blender_bridge_helpers(svc: Service, monkeypatch: pytest.MonkeyPa
     assert svc.blender_bridge_snapshot("/tmp/x.png") == {"path": "/tmp/x.png"}
 
 
-async def test_media_probe(svc: Service, media: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
-    info = svc.media_probe(str(media["clip"]))
+async def test_media_probe(
+    svc: Service, media: dict[str, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    clip = tmp_path / "clip.mp4"  # probe paths must live under the import roots (tmp_path)
+    clip.write_bytes(media["clip"].read_bytes())
+    info = svc.media_probe(str(clip))
     assert info["duration_s"] > 0 and info["duration_f"] >= 1 and info["fps"] == 30
-    with pytest.raises(NotFoundError):
-        svc.media_probe("/nope/missing.mp4")
+    with pytest.raises(PermissionError, match="outside the server's VICP_IMPORT_ROOTS"):
+        svc.media_probe("/nope/missing.mp4")  # outside the import roots: refused before probing
+    with pytest.raises(ValueError, match="no such file"):
+        svc.media_probe(str(tmp_path / "missing.mp4"))  # inside the roots but absent
     monkeypatch.setattr("vicp.core.service.ffmpeg.probe", lambda *_a: {"format": {}})
     with pytest.raises(ValueError, match="could not determine"):
-        svc.media_probe(str(media["clip"]))
+        svc.media_probe(str(clip))
 
 
 async def test_timeline_fit(svc: Service, tmp_path: Path) -> None:

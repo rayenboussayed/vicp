@@ -33,6 +33,10 @@ def test_step_validation() -> None:
 def test_recipe_validation_and_naming() -> None:
     with pytest.raises(ValidationError, match="not paths"):
         recipe(glob="../*.mp4")
+    with pytest.raises(ValidationError, match="not paths"):
+        recipe(suffix="/evil")
+    with pytest.raises(ValidationError, match="not paths"):
+        recipe(output_ext="../mp4")
     with pytest.raises(ValidationError):
         recipe(steps=[])
     custom = recipe(glob="*.mp4", suffix="_done", output_ext="mov")

@@ -870,6 +870,8 @@ def test_sequence_to_video_validation(tmp_path: Path) -> None:
         tools.sequence_to_video(frames, "*.png", tmp_path / "x.mp4", fps=0, ffmpeg_bin=FF, ffprobe_bin=FP)
     with pytest.raises(ValueError, match="pattern"):
         tools.sequence_to_video(frames, "", tmp_path / "x.mp4", ffmpeg_bin=FF, ffprobe_bin=FP)
+    with pytest.raises(ValueError, match="not paths"):
+        tools.sequence_to_video(frames, "../frame_%04d.png", tmp_path / "x.mp4", ffmpeg_bin=FF, ffprobe_bin=FP)
     with pytest.raises(FileNotFoundError, match="directory not found"):
         tools.sequence_to_video(tmp_path / "gone", "*.png", tmp_path / "x.mp4", ffmpeg_bin=FF, ffprobe_bin=FP)
     with pytest.raises(FileNotFoundError, match="first frame not found"):

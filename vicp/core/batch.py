@@ -92,6 +92,15 @@ class BatchRecipe(Strict):
             raise ValueError("glob matches asset names, not paths")
         return value
 
+    @field_validator("suffix", "output_ext")
+    @classmethod
+    def _name_part(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if "/" in value or "\\" in value or ".." in value:
+            raise ValueError("output naming parts match asset names, not paths")
+        return value
+
     def digest(self) -> str:
         """Canonical recipe hash (sorted keys, so arg order does not matter)."""
         canonical = json.dumps(self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))

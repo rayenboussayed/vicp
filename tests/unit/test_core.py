@@ -112,6 +112,8 @@ def test_assets_deduplicate_and_gc(tmp_path: Path) -> None:
         assets.ingest_file(src, 5)
     assert not list(assets.tmp_dir.iterdir())  # the aborted upload left nothing behind
     assert assets.gc() == 2 and not assets.blob_path(a).exists()
+    with pytest.raises(ValueError, match="escapes the asset store"):
+        assets.path("../../outside", "png")
     with pytest.raises(ValueError, match="unsupported"):
         kind_of("exe")
     with pytest.raises(ValueError, match="invalid asset name"):
