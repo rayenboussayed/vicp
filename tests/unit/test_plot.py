@@ -21,6 +21,32 @@ def test_evaluate_math_subset() -> None:
     assert math.isnan(evaluate("1 / x", 0))
 
 
+def test_evaluate_with_tracker_value() -> None:
+    assert evaluate("sin(x) * t", math.pi / 2, t=2.0) == pytest.approx(2.0)
+    assert evaluate("sin(x) * t", math.pi / 2) == pytest.approx(0.0)  # default t = 0
+    assert evaluate("x + t", 1.0, t=5.0) == pytest.approx(6.0)
+
+
+def test_plot_tracker_validation_and_render() -> None:
+    with pytest.raises(ValueError, match="t_start must be finite"):
+        PlotSource(expression="x", t_start=math.inf)
+    with pytest.raises(ValueError, match="t_end must be finite"):
+        PlotSource(expression="x", t_start=0.0, t_end=math.nan)
+    spec = PlotSource(expression="sin(x) * t", y_range=(-2.0, 2.0), width=0.5, height=0.5)
+    start = np.asarray(render_plot(spec, 200, 100, t=0.0))
+    end = np.asarray(render_plot(spec, 200, 100, t=2.0))
+    assert not np.array_equal(start, end)  # the tracker value changes the curve
+    tangent = np.asarray(
+        render_plot(
+            PlotSource(expression="x * x * t", x_range=(-2.0, 2.0), width=0.5, height=0.5, tangent_at=1.0),
+            200,
+            120,
+            t=2.0,
+        )
+    )
+    assert _has_color(tangent, (255, 204, 0))  # tangent uses the same tracker value
+
+
 @pytest.mark.parametrize(
     ("expression", "message"),
     [

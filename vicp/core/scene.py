@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pydantic import Field, model_validator
 
 from .mobject import frame_at
-from .schemas import Layer, MobjectAnimation, Section, Source, Strict, Timeline, Transform
+from .schemas import Idle, Layer, MobjectAnimation, Section, Source, Strict, Timeline, Transform
 
 # One step of a play: (track id, animation, frames).
 Step = tuple[str, MobjectAnimation, int]
@@ -42,6 +42,7 @@ class _Track:
     source: Source
     transform: Transform
     z: int
+    idle: Idle | None = None
     segments: list[list[Layer]] = field(default_factory=list)
     removed: bool = False
 
@@ -58,8 +59,15 @@ class Scene:
         self._cursor = 0
         self._play_index = 0
 
-    def add(self, track: str, source: Source, *, transform: Transform | None = None, z: int = 0) -> Scene:
-        """Register a persistent track (mobject), or put a removed one back on screen."""
+    def add(
+        self, track: str, source: Source, *, transform: Transform | None = None, z: int = 0, idle: Idle | None = None
+    ) -> Scene:
+        """Register a persistent track (mobject), or put a removed one back on screen.
+
+        ``idle`` stamps perpetual ambient motion (the compositor already applies
+        it per layer) on every layer this track emits while it is on screen - the
+        bounded, data-only subset of Manim's ``add_updater``.
+        """
         existing = self._tracks.get(track)
         if existing is not None:
             if not existing.removed:
@@ -71,6 +79,8 @@ class Scene:
             existing.removed = False
             existing.source = source
             existing.z = z
+            if idle is not None:
+                existing.idle = idle
             if transform is not None:
                 existing.transform = transform
             existing.segments.append(
@@ -82,12 +92,13 @@ class Scene:
                         z=z,
                         source=source,
                         transform=existing.transform,
+                        idle=existing.idle,
                     )
                 ]
             )
             self._play_index += 1
             return self
-        self._tracks[track] = _Track(source=source, transform=transform or Transform(), z=z)
+        self._tracks[track] = _Track(source=source, transform=transform or Transform(), z=z, idle=idle)
         return self
 
     def _take_off_screen(self, state: _Track) -> None:
@@ -158,6 +169,7 @@ class Scene:
                 source=state.source,
                 transform=state.transform,
                 animation=animation.model_copy(update={"start_f": 0, "end_f": span}),
+                idle=state.idle,
             )
             pending.append((state, layer, _carry(state.transform, animation)))
         # Commit only after every layer built: a failed play must not poison the scene.
@@ -254,6 +266,7 @@ class SceneTrack(Strict):
     source: Source
     transform: Transform = Field(default_factory=Transform)
     z: int = 0
+    idle: Idle | None = None
 
 
 class SceneScript(Strict):
@@ -284,7 +297,7 @@ def compile_scene(script: SceneScript) -> tuple[Timeline, list[tuple[str, int]]]
     """Compile a scene script into a timeline plus its section markers."""
     scene = Scene(script.fps, script.width, script.height)
     for track_id, track in script.tracks.items():
-        scene.add(track_id, track.source, transform=track.transform, z=track.z)
+        scene.add(track_id, track.source, transform=track.transform, z=track.z, idle=track.idle)
     for step in script.steps:
         if step.play is not None:
             scene.play(*[(p.track, p.animation, p.frames) for p in step.play], run_time=step.run_time)
@@ -297,7 +310,7 @@ def compile_scene(script: SceneScript) -> tuple[Timeline, list[tuple[str, int]]]
         else:
             assert step.add is not None
             track = script.tracks[step.add]
-            scene.add(step.add, track.source, transform=track.transform, z=track.z)
+            scene.add(step.add, track.source, transform=track.transform, z=track.z, idle=track.idle)
     return scene.build(), scene.sections
 
 

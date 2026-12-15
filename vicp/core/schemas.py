@@ -497,7 +497,9 @@ class PlotSource(Strict):
     """A plotted function curve (Manim Axes.plot): safe math expression in x."""
 
     kind: Literal["plot"] = "plot"
-    expression: str = Field(min_length=1, max_length=500, description="Math expression in x, e.g. sin(x)*x")
+    expression: str = Field(
+        min_length=1, max_length=500, description="Math expression in x (and t when t_start is set), e.g. sin(x)*x"
+    )
     x_range: tuple[float, float] = (-5.0, 5.0)
     y_range: tuple[float, float] | None = Field(None, description="Default: fitted to the sampled values")
     samples: int = Field(400, ge=10, le=4000)
@@ -519,6 +521,11 @@ class PlotSource(Strict):
     marker_size: int = Field(5, ge=1, le=40, description="Marker radius in pixels")
     x_label: str = Field("", max_length=32, description="Label at the end of the x axis (Manim Axes labels)")
     y_label: str = Field("", max_length=32, description="Rotated label along the y axis")
+    t_start: float | None = Field(
+        None, description="Tracker start value; None = static plot. When set, the expression may use t"
+    )
+    t_end: float = Field(1.0, description="Tracker end value, reached on the layer's last frame")
+    t_ease: EaseSpec = Field("linear", description="Ease of the tracker ramp across the layer")
 
     @model_validator(mode="after")
     def _ranges(self) -> PlotSource:
@@ -534,6 +541,10 @@ class PlotSource(Strict):
                 raise ValueError("y_range must not be decreasing")
         if self.tangent_at is not None and not (self.x_range[0] <= self.tangent_at <= self.x_range[1]):
             raise ValueError("tangent_at must lie inside x_range")
+        if self.t_start is not None and not math.isfinite(self.t_start):
+            raise ValueError("t_start must be finite")
+        if not math.isfinite(self.t_end):
+            raise ValueError("t_end must be finite")
         return self
 
 
