@@ -293,6 +293,40 @@ def openai_tts_payload(
     }
 
 
+def openai_chat_path() -> str:
+    """Chat-completions endpoint path (OpenAI-compatible ``/v1/chat/completions``)."""
+    return "v1/chat/completions"
+
+
+def openai_chat_payload(
+    prompt: str,
+    *,
+    model: str = "gpt-4o-mini",
+    system: str | None = None,
+) -> dict[str, Any]:
+    """Build the JSON body for an OpenAI-compatible chat completion."""
+    if not prompt or not prompt.strip():
+        raise ValueError("prompt must be non-empty")
+    if not model or not model.strip():
+        raise ValueError("model must be non-empty")
+    messages: list[dict[str, str]] = []
+    if system:
+        messages.append({"role": "system", "content": system})
+    messages.append({"role": "user", "content": prompt})
+    return {"model": model.strip(), "messages": messages}
+
+
+def openai_chat(
+    adapter: HttpProviderAdapter,
+    prompt: str,
+    *,
+    model: str = "gpt-4o-mini",
+    system: str | None = None,
+) -> dict[str, Any]:
+    """Run one chat completion and return the parsed response."""
+    return adapter.request_json("POST", openai_chat_path(), openai_chat_payload(prompt, model=model, system=system))
+
+
 def fal_submit_payload(
     prompt: str,
     *,

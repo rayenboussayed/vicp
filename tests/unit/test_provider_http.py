@@ -39,6 +39,9 @@ from vicp.core.providers import (
     heygen_videos_path,
     normalize_context,
     openai_adapter,
+    openai_chat,
+    openai_chat_path,
+    openai_chat_payload,
     openai_tts_path,
     openai_tts_payload,
     select_provider,
@@ -635,6 +638,30 @@ def test_openai_tts_path_and_payload() -> None:
         openai_tts_payload("hi", voice=" ")
     with pytest.raises(ValueError, match=r"\[0.25, 4\]"):
         openai_tts_payload("hi", speed=5.0)
+
+
+def test_openai_chat_payload_and_path() -> None:
+    assert openai_chat_path() == "v1/chat/completions"
+    assert openai_chat_payload("hello") == {
+        "model": "gpt-4o-mini",
+        "messages": [{"role": "user", "content": "hello"}],
+    }
+    with_system = openai_chat_payload("hello", model="m-1", system="Be terse")
+    assert with_system["messages"] == [
+        {"role": "system", "content": "Be terse"},
+        {"role": "user", "content": "hello"},
+    ]
+    with pytest.raises(ValueError, match="non-empty"):
+        openai_chat_payload("  ")
+    with pytest.raises(ValueError, match="non-empty"):
+        openai_chat_payload("hi", model=" ")
+
+
+def test_openai_chat_flow_uses_adapter(local_server: tuple[str, dict[str, Any]]) -> None:
+    base_url, state = local_server
+    adapter = openai_adapter(env={"OPENAI_API_KEY": FAKE_KEY}, base_url=base_url)
+    assert openai_chat(adapter, "hello", model="m-1") == {"ok": True}
+    assert state["body"][0] and "hello" in state["body"][0]
 
 
 def test_elevenlabs_tts_payload_validates() -> None:
