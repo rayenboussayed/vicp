@@ -178,6 +178,68 @@ def test_idle_stamps_every_layer_of_the_track() -> None:
     assert timeline.layers[-1].idle == Idle(type="pulse")
 
 
+def test_updater_bakes_keyframes_and_clear_stops_it() -> None:
+    from vicp.core.mobject import MobjectFrame
+
+    scene = _scene()
+    scene.add_updater("title", lambda f, _base: MobjectFrame(dy=0.01 * f))
+    scene.play(("title", MobjectAnimation(kind="fade_in"), 10)).wait(5)
+    scene.clear_updaters("title")
+    scene.play(("title", MobjectAnimation(kind="fade_out"), 10))
+    timeline = scene.build()
+    first, second = timeline.layers
+    assert [k.f for k in first.keyframes] == list(range(15))  # play + persisted wait, then cleared
+    assert first.keyframes[0].y == pytest.approx(0.5)
+    assert first.keyframes[-1].y == pytest.approx(0.5 + 0.14)
+    assert second.keyframes == []
+    assert scene.build().model_dump() == timeline.model_dump()  # baking is deterministic
+
+
+def test_updater_spans_readd_without_bridging_the_gap() -> None:
+    from vicp.core.mobject import MobjectFrame
+
+    scene = _scene()
+    scene.add_updater("title", lambda f, _base: MobjectFrame(dy=0.01 * f))
+    scene.play(("title", MobjectAnimation(kind="fade_in"), 10)).remove("title").wait(5)
+    scene.add("title", TextSource(text="Back"))
+    scene.play(("title", MobjectAnimation(kind="fade_out"), 10))
+    timeline = scene.build()
+    first, second = timeline.layers
+    assert [k.f for k in first.keyframes] == list(range(10))  # ends at removal; gap has no layer
+    assert second.start_f == 15
+    assert second.keyframes[0].f == 0 and second.keyframes[0].y == pytest.approx(0.5 + 0.15)  # absolute frame 15
+
+
+def test_updater_composes_multiple_deltas() -> None:
+    from vicp.core.mobject import MobjectFrame
+
+    scene = _scene()
+    scene.add_updater("title", lambda _f, _base: MobjectFrame(dy=0.1, scale=2.0))
+    scene.add_updater("title", lambda _f, _base: MobjectFrame(dy=0.2, scale=3.0, rotation=15.0))
+    scene.play(("title", MobjectAnimation(kind="fade_in"), 3))
+    key = scene.build().layers[0].keyframes[0]
+    assert key.y == pytest.approx(0.5 + 0.3) and key.scale == pytest.approx(6.0) and key.rotation == pytest.approx(15.0)
+
+
+def test_updater_validation_and_unbaked_deltas() -> None:
+    from vicp.core.mobject import MobjectFrame
+
+    scene = _scene()
+    with pytest.raises(ValueError, match="unknown track"):
+        scene.add_updater("nope", lambda _f, _b: MobjectFrame())
+    with pytest.raises(ValueError, match="unknown track"):
+        scene.clear_updaters("nope")
+    scene.clear_updaters("title")  # clearing with none attached is a no-op
+    scene.remove("title")
+    with pytest.raises(ValueError, match="was removed"):
+        scene.add_updater("title", lambda _f, _b: MobjectFrame())
+    scene.add("title", TextSource(text="Back"))
+    scene.add_updater("title", lambda _f, _b: MobjectFrame(reveal=0.5))
+    scene.play(("title", MobjectAnimation(kind="fade_in"), 5))
+    with pytest.raises(ValueError, match="reveal/flash"):
+        scene.build()
+
+
 def test_failed_play_does_not_poison_the_scene() -> None:
     scene = _scene().add("sub", TextSource(text="sub"))
     scene.play(("title", MobjectAnimation(kind="fade_in"), 5))

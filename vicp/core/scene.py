@@ -20,15 +20,30 @@ animation kinds or mobjects are introduced.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from pydantic import Field, model_validator
 
-from .mobject import frame_at
-from .schemas import Idle, Layer, MobjectAnimation, Section, Source, Strict, Timeline, Transform
+from .mobject import MobjectFrame, frame_at
+from .schemas import Idle, Keyframe, Layer, MobjectAnimation, Section, Source, Strict, Timeline, Transform
 
 # One step of a play: (track id, animation, frames).
 Step = tuple[str, MobjectAnimation, int]
+
+# A pure per-frame delta over a track's base pose (Manim's updater, bounded):
+# called with the absolute frame and the layer's base transform at build time,
+# it returns the pose delta for that frame. Deltas are baked into keyframes,
+# so the compiled timeline stays plain data; clearing an updater snaps the
+# pose back to the base (unlike Manim, where the mutated pose persists).
+Updater = Callable[[int, Transform], MobjectFrame]
+
+
+@dataclass
+class _UpdaterInterval:
+    attach_f: int
+    clear_f: int | None
+    fn: Updater
 
 
 @dataclass
@@ -43,6 +58,7 @@ class _Track:
     transform: Transform
     z: int
     idle: Idle | None = None
+    updaters: list[_UpdaterInterval] = field(default_factory=list)
     segments: list[list[Layer]] = field(default_factory=list)
     removed: bool = False
 
@@ -116,6 +132,31 @@ class Scene:
         if state.removed:
             raise ValueError(f"track {track!r} is already removed")
         self._take_off_screen(state)
+        return self
+
+    def add_updater(self, track: str, updater: Updater) -> Scene:
+        """Attach a per-frame pose delta to a track from the cursor onwards.
+
+        The updater is a pure function of (absolute frame, base pose); it is
+        baked into keyframes at :meth:`build` time (library-only: scene scripts
+        carry data, not callables, so this has no JSON/MCP form).
+        """
+        state = self._tracks.get(track)
+        if state is None:
+            raise ValueError(f"unknown track {track!r}: add it first")
+        if state.removed:
+            raise ValueError(f"track {track!r} was removed: add it again first")
+        state.updaters.append(_UpdaterInterval(attach_f=self._cursor, clear_f=None, fn=updater))
+        return self
+
+    def clear_updaters(self, track: str) -> Scene:
+        """Stop a track's updaters at the cursor; poses snap back to the base pose."""
+        state = self._tracks.get(track)
+        if state is None:
+            raise ValueError(f"unknown track {track!r}: add it first")
+        for interval in state.updaters:
+            if interval.clear_f is None:
+                interval.clear_f = self._cursor
         return self
 
     def clear(self) -> Scene:
@@ -197,6 +238,49 @@ class Scene:
         self.sections.append((name, self._cursor))
         return self
 
+    @staticmethod
+    def _bake_updaters(state: _Track, layer: Layer) -> Layer:
+        """Bake every updater overlapping ``layer`` into per-frame keyframes on it.
+
+        Deltas compose per frame (offsets add, scale/opacity multiply) over the
+        layer's base pose; only frames where an updater is active get keys, so
+        removed gaps and cleared ranges stay at the base pose. Reveal/flash
+        deltas have no keyframe equivalent and fail the build loudly.
+        """
+        if not state.updaters:
+            return layer
+        base = layer.transform
+        totals: dict[int, list[float]] = {}
+        for interval in state.updaters:
+            lo = max(interval.attach_f, layer.start_f)
+            hi = min(interval.clear_f if interval.clear_f is not None else layer.end_f, layer.end_f)
+            for frame in range(lo, hi):
+                delta = interval.fn(frame, base)
+                if delta.reveal != 1.0 or delta.flash:
+                    raise ValueError("updater deltas with reveal/flash cannot be baked to keyframes")
+                total = totals.setdefault(frame - layer.start_f, [0.0, 0.0, 1.0, 0.0, 1.0])
+                total[0] += delta.dx
+                total[1] += delta.dy
+                total[2] *= delta.scale
+                total[3] += delta.rotation
+                total[4] *= delta.opacity
+        if not totals:
+            return layer
+        baked = {
+            rel: Keyframe(
+                f=rel,
+                x=base.x + total[0],
+                y=base.y + total[1],
+                scale=base.scale * total[2],
+                rotation=base.rotation + total[3],
+                opacity=min(1.0, max(0.0, base.opacity * total[4])),
+                ease="linear",
+            )
+            for rel, total in totals.items()
+        }
+        merged = {keyframe.f: keyframe for keyframe in layer.keyframes} | baked
+        return layer.model_copy(update={"keyframes": [merged[rel] for rel in sorted(merged)]})
+
     def build(self) -> Timeline:
         """Resolve persistence and return the compiled timeline."""
         if self._cursor <= 0:
@@ -212,7 +296,8 @@ class Scene:
                         end = layer.end_f  # ended at the removal point
                     else:
                         end = self._cursor
-                    layers.append(layer.model_copy(update={"end_f": max(layer.end_f, end)}))
+                    resolved = layer.model_copy(update={"end_f": max(layer.end_f, end)})
+                    layers.append(self._bake_updaters(state, resolved))
         layers.sort(key=lambda layer: layer.start_f)
         return Timeline(
             fps=self.fps,
