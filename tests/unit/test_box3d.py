@@ -145,3 +145,21 @@ def test_box3d_layer_paints_in_compositor() -> None:
     )
     sphere_frame = Compositor(sphere_timeline, lambda ref: (_ for _ in ()).throw(KeyError(ref))).frame(0)
     assert sphere_frame[90, 160][1] > 200
+
+    cylinder_timeline = Timeline.model_validate(
+        {
+            "width": 320,
+            "height": 180,
+            "duration_f": 30,
+            "layers": [
+                {
+                    "id": "can",
+                    "start_f": 0,
+                    "end_f": 30,
+                    "source": {"kind": "cylinder3d", "color": "#0000ff", "rotate_y": 30},
+                }
+            ],
+        }
+    )
+    cylinder_frame = Compositor(cylinder_timeline, lambda ref: (_ for _ in ()).throw(KeyError(ref))).frame(0)
+    assert cylinder_frame[90, 160][2] > 100  # cylinder dispatch paints (shaded side)
