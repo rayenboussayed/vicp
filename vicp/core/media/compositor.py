@@ -31,7 +31,7 @@ from ..code_block import render_code
 from ..config import skia_available
 from ..graph import render_graph
 from ..math_text import render_math
-from ..media.box3d import render_box3d, render_cylinder3d, render_sphere3d
+from ..media.box3d import render_box3d, render_cylinder3d, render_scene3d, render_sphere3d
 from ..mobject import frame_for
 from ..number_line import render_number_line
 from ..path_shape import _fit, parse_path, render_path
@@ -59,6 +59,7 @@ from ..schemas import (
     PathSource,
     PixelFxSource,
     PlotSource,
+    Scene3dSource,
     ShaderSource,
     ShapeSource,
     Sphere3dSource,
@@ -561,6 +562,8 @@ class Compositor:
                 return self._cached(src.model_dump_json(), lambda: render_sphere3d(src, self.w, self.h))
             case Cylinder3dSource():
                 return self._cached(src.model_dump_json(), lambda: render_cylinder3d(src, self.w, self.h))
+            case Scene3dSource():
+                return self._cached(src.model_dump_json(), lambda: render_scene3d(src, self.w, self.h))
             case ChartSource():
                 return self._chart_frame(layer, src, rel)
             case GraphSource():

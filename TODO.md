@@ -5,7 +5,10 @@ Active work plan. Shipped history lives in `CHANGELOG.md`, `LESSON.md` and the g
 ## Open gaps
 
 - [x] 3D layer projection (fframes 3D scenes): `perspective` effect with a Pillow homography
-  (`rotate_x`/`rotate_y`/focal), fitted to the layer box. Full 3D scene graphs remain unported.
+  (`rotate_x`/`rotate_y`/focal), fitted to the layer box.
+
+- [x] 3D scene graph (`Scene3dSource`): multi-object scenes with per-node transforms, parent
+  inheritance and one global face-level depth sort under a shared camera.
 
 - [ ] Repo-wide 100% branch coverage for optional-dependency paths (skia/torch/clip/lottie) in CI.
   - [ ] Local runs already reach 100% when skia/bpy are importable; CI needs the same system libraries and fonts.

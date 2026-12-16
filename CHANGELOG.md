@@ -9,6 +9,13 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- 3D scene graph (`Scene3dSource`): several primitives in one scene, each node
+  with its own position/rotation/scale and an optional parent whose transform it
+  inherits, under a single perspective camera. Every face from every object is
+  depth-sorted together, so nearer objects occlude farther ones correctly
+  (objects crossing the viewer plane are culled). The box/sphere/cylinder
+  renderers now share the same local-geometry helpers as the scene.
+
 - Right-to-left emphasis/highlight/colour-run painting: repaint positions
   mirror within the line and fragments draw with the line direction, instead
   of raising (forced-rtl Latin text paints mirrored rather than failing).

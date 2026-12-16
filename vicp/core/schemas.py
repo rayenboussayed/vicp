@@ -619,6 +619,42 @@ class Cylinder3dSource(Strict):
     focal: float = Field(6.0, gt=0.2, le=20, description="Focal length as a multiple of the shorter frame side")
 
 
+class Scene3dNode(Strict):
+    """One object in a 3D scene graph: a primitive with a transform and an optional parent."""
+
+    shape: Annotated[Box3dSource | Sphere3dSource | Cylinder3dSource, Field(discriminator="kind")]
+    x: float = Field(0.0, ge=-8, le=8, description="Position x, scene units (1 = half the shorter frame side)")
+    y: float = Field(0.0, ge=-8, le=8, description="Position y, scene units")
+    z: float = Field(0.0, ge=-8, le=8, description="Depth along the view axis, scene units; positive = farther")
+    rotate_x: float = Field(0.0, ge=-180, le=180, description="Object pitch, degrees (applied first)")
+    rotate_y: float = Field(0.0, ge=-180, le=180, description="Object yaw, degrees (applied second)")
+    rotate_z: float = Field(0.0, ge=-180, le=180, description="Object roll, degrees (applied last)")
+    scale: float = Field(1.0, gt=0, le=20, description="Uniform object scale")
+    parent: int | None = Field(None, ge=0, description="Index of an earlier node whose transform this node inherits")
+
+
+class Scene3dSource(Strict):
+    """A 3D scene graph: several primitives under one perspective camera, faces sorted globally.
+
+    Each node's shape supplies its geometry, colours and local ``rotate_x``/``rotate_y``;
+    the scene camera owns ``focal`` (a shape's own focal is unused here). Nodes compose
+    parent-first, so a child follows its parent's rotation, scale and position.
+    """
+
+    kind: Literal["scene3d"] = "scene3d"
+    objects: list[Scene3dNode] = Field(min_length=1, max_length=64)
+    rotate_x: float = Field(0.0, ge=-80, le=80, description="Camera pitch, degrees")
+    rotate_y: float = Field(0.0, ge=-80, le=80, description="Camera orbit yaw, degrees")
+    focal: float = Field(6.0, gt=0.2, le=20, description="Focal length as a multiple of the shorter frame side")
+
+    @model_validator(mode="after")
+    def _parents_precede(self) -> Scene3dSource:
+        for index, node in enumerate(self.objects):
+            if node.parent is not None and node.parent >= index:
+                raise ValueError(f"object {index}: parent must be an earlier object index, got {node.parent}")
+        return self
+
+
 Source = Annotated[
     ImageSource
     | VideoSource
@@ -645,6 +681,7 @@ Source = Annotated[
     | Box3dSource
     | Sphere3dSource
     | Cylinder3dSource
+    | Scene3dSource
     | ParticlesSource,
     Field(discriminator="kind"),
 ]

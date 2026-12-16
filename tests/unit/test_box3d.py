@@ -163,3 +163,126 @@ def test_box3d_layer_paints_in_compositor() -> None:
     )
     cylinder_frame = Compositor(cylinder_timeline, lambda ref: (_ for _ in ()).throw(KeyError(ref))).frame(0)
     assert cylinder_frame[90, 160][2] > 100  # cylinder dispatch paints (shaded side)
+
+
+def _box_shape(color: str, **extra: object) -> dict[str, object]:
+    return {"kind": "box3d", "color": color, "width": 0.1, "height": 0.1, "depth": 0.1, **extra}
+
+
+def _alpha_centroid(frame: np.ndarray) -> tuple[float, float]:
+    alpha = frame[..., 3].astype(float)
+    ys, xs = np.nonzero(alpha)
+    return float(xs.mean()), float(ys.mean())
+
+
+def test_scene3d_schema_validation() -> None:
+    from pydantic import ValidationError
+
+    from vicp.core.schemas import Scene3dSource
+
+    with pytest.raises(ValidationError):
+        Scene3dSource(objects=[])
+    with pytest.raises(ValidationError, match="parent must be an earlier object index"):
+        Scene3dSource.model_validate({"objects": [{"shape": _box_shape("#ff0000"), "parent": 0}]})
+    with pytest.raises(ValidationError):
+        Scene3dSource.model_validate({"objects": [{"shape": _box_shape("#ff0000"), "parent": -1}]})
+    scene = Scene3dSource.model_validate(
+        {"objects": [{"shape": _box_shape("#ff0000")}, {"shape": _box_shape("#00ff00"), "parent": 0}]}
+    )
+    assert scene.objects[1].parent == 0 and scene.rotate_x == 0.0 and scene.focal == 6.0
+
+
+def test_scene3d_nearer_object_occludes_farther() -> None:
+    from vicp.core.media.box3d import render_scene3d
+    from vicp.core.schemas import Scene3dSource
+
+    def centre(red_z: float, blue_z: float) -> tuple[int, int, int, int]:
+        scene = Scene3dSource.model_validate(
+            {
+                "objects": [
+                    {"shape": _box_shape("#ff0000", edge_color="#000000"), "z": red_z},
+                    {"shape": _box_shape("#0000ff"), "z": blue_z},
+                ]
+            }
+        )
+        return tuple(int(v) for v in np.asarray(render_scene3d(scene, 320, 180))[90, 160])
+
+    assert centre(red_z=-1.0, blue_z=1.0)[:3] == (255, 0, 0)  # z is depth: negative is nearer
+    assert centre(red_z=1.0, blue_z=-1.0)[2] > 200  # swap: blue box now in front
+
+
+def test_scene3d_hierarchy_composes_parent_transform() -> None:
+    from vicp.core.media.box3d import render_scene3d
+    from vicp.core.schemas import Scene3dSource
+
+    parent = {"shape": _box_shape("#ff0000"), "rotate_z": 90, "scale": 2}
+    child = {"shape": _box_shape("#00ff00"), "x": 0.25, "parent": 0}
+    frame = np.asarray(render_scene3d(Scene3dSource.model_validate({"objects": [parent, child]}), 320, 180))
+    # Parent roll turns the child's +x offset into +y and the 2x scale doubles it:
+    # 0.25 * 2 = 0.5 scene units = 45 px below centre.
+    assert frame[135, 160][1] > 150  # child painted below the parent
+    assert frame[90, 205][1] < 60  # ...not at the unrotated +x offset
+    assert frame[90, 160][0] > 150  # the parent itself stays centred
+
+
+def test_scene3d_camera_orbit_moves_object_toward_centre() -> None:
+    from vicp.core.media.box3d import render_scene3d
+    from vicp.core.schemas import Scene3dSource
+
+    def centroid(**camera: object) -> tuple[float, float]:
+        scene = Scene3dSource.model_validate({"objects": [{"shape": _box_shape("#ff0000"), "x": 0.5}], **camera})
+        return _alpha_centroid(np.asarray(render_scene3d(scene, 320, 180)))
+
+    assert centroid()[0] > 190  # offset box sits right of centre
+    assert abs(centroid(rotate_y=70)[0] - 160) < 20  # camera yaw swings it back toward the axis
+    assert abs(centroid(rotate_x=70)[1] - 90) < 8  # pitch keeps the centred y
+
+
+def test_scene3d_culls_objects_past_the_viewer() -> None:
+    from vicp.core.media.box3d import render_scene3d
+    from vicp.core.schemas import Scene3dSource
+
+    behind = Scene3dSource.model_validate({"objects": [{"shape": _box_shape("#ff0000"), "z": -8}]})
+    assert not np.asarray(render_scene3d(behind, 320, 180))[..., 3].any()
+    mixed = Scene3dSource.model_validate(
+        {"objects": [{"shape": _box_shape("#ff0000"), "z": -8}, {"shape": _box_shape("#00ff00")}]}
+    )
+    frame = np.asarray(render_scene3d(mixed, 320, 180))
+    assert frame[90, 160][3] == 255 and frame[90, 160][1] > 100  # only the visible object paints
+
+
+def test_scene3d_renders_sphere_and_cylinder_shapes() -> None:
+    from vicp.core.media.box3d import render_scene3d
+    from vicp.core.schemas import Scene3dSource
+
+    scene = Scene3dSource.model_validate(
+        {
+            "objects": [
+                {"shape": {"kind": "sphere3d", "color": "#00ff00"}, "x": -0.5},
+                {"shape": {"kind": "cylinder3d", "color": "#0000ff"}, "x": 0.5},
+            ]
+        }
+    )
+    frame = np.asarray(render_scene3d(scene, 320, 180))
+    assert frame[90, 115][1] > 100  # sphere on the left
+    assert frame[90, 205][2] > 100  # cylinder on the right
+
+
+def test_scene3d_layer_paints_in_compositor() -> None:
+    timeline = Timeline.model_validate(
+        {
+            "width": 320,
+            "height": 180,
+            "duration_f": 30,
+            "layers": [
+                {
+                    "id": "scene",
+                    "start_f": 0,
+                    "end_f": 30,
+                    "source": {"kind": "scene3d", "objects": [{"shape": _box_shape("#ff0000")}]},
+                }
+            ],
+        }
+    )
+    frame = Compositor(timeline, lambda ref: (_ for _ in ()).throw(KeyError(ref))).frame(0)
+    assert frame[90, 160][0] > 150
