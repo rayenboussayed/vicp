@@ -77,10 +77,14 @@ jobs:
         with:
           python-version: "3.13"
       - name: Install system deps
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg libegl1 libsm6 libice6 fonts-noto-core
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends \
+            ffmpeg libegl1 libsm6 libice6 fonts-noto-core \
+            libgl1 libopengl0 libglx0 libx11-6 libxext6 libxfixes3 libxi6 libxrender1 \
+            libxkbcommon0 libxt6 libxxf86vm1
       - name: Install project + dev + all optional extras
         run: |
           python -m pip install -U pip
-          python -m pip install -e ".[dev,stt,graphics,analysis,lottie,nle,audio_analysis,math]" "imageio-ffmpeg>=0.4,<1"
+          python -m pip install -e ".[dev,stt,graphics,analysis,lottie,nle,audio_analysis,math,blender]" "imageio-ffmpeg>=0.4,<1"
       - name: pytest with optional deps (branch coverage)
         run: pytest -q --cov --cov-branch --cov-fail-under=100 -m "not models" -p no:cacheprovider
