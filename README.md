@@ -108,7 +108,8 @@ Each pool admits N jobs at a time (1 for every model-backed pool by default, so 
 the rest wait in order. Raise N from the dashboard while jobs are queued. Loaded models are kept and handed to the
 next job instead of being loaded again; at most N instances exist per model. A render also splits its frames
 across `render_workers` processes. Models are installed, sized and deleted from the dashboard; coqui models list
-their licenses (XTTS is non-commercial and needs the license switch in Settings).
+their licenses (XTTS is non-commercial and needs the license switch in Settings). Piper offline voices
+(`piper:` models, ONNX downloads) are catalogued alongside them.
 
 ## Custom functions and security
 
