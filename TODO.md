@@ -10,8 +10,9 @@ Active work plan. Shipped history lives in `CHANGELOG.md`, `LESSON.md` and the g
 - [x] 3D scene graph (`Scene3dSource`): multi-object scenes with per-node transforms, parent
   inheritance and one global face-level depth sort under a shared camera.
 
-- [ ] Repo-wide 100% branch coverage for optional-dependency paths (skia/torch/clip/lottie) in CI.
-  - [ ] Local runs already reach 100% when skia/bpy are importable; CI needs the same system libraries and fonts.
+- [x] Repo-wide 100% branch coverage for optional-dependency paths (skia/torch/clip/lottie) in CI.
+  - [x] The optional-deps CI job now installs the blender extra and bpy's system libraries; the
+    CI-mimicking venv measured 100% line+branch (only the load-sensitive perf budget flakes at load 20+).
 
 ## Blocked / out of scope (documented in docs/feature-parity-matrix.md)
 

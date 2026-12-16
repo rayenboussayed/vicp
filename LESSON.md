@@ -95,3 +95,26 @@ Durable, transferable lessons from working on vicp.
   tested through `model_validate(model_dump())`, not only through constructors.
 - **Resources:** `vicp/core/schemas.py` `MobjectAnimation._check`; gate `covrun172`.
 - **Related / supersedes:** none.
+
+## 2026-12-16 - A coverage job needs every optional extra installed
+
+- **When / trigger:** the optional-deps CI job enforced `--cov-fail-under=100` but installed only
+  part of the extras; a venv built with exactly the job's extras measured 98.29% (263 missed statements).
+- **Why it matters:** a coverage gate that can never pass trains everyone to ignore it, and the gap
+  is invisible locally where the full environment is installed.
+- **What to solve:** make the job's environment match the gate it enforces.
+- **Investigation:**
+  1. Created a venv with exactly the job's extra list and ran the same pytest command with coverage.
+  2. The per-file report pointed at `blender_worker.py`/`blender.py` (bpy) for ~200 of the misses;
+     the rest were ordinary lines (parallel coverage data loss under load) or perf flakes.
+  3. Added the `blender` extra plus bpy's system libraries (mirroring the Dockerfile) and reran.
+- **Root cause:** the job's extra list lagged behind the code's optional engines; skipped tests leave
+  guarded source lines unexecuted, so no amount of retrying can reach 100%.
+- **Solution:** install `blender` (and its system libraries) in the optional-deps job.
+- **Verification:** the mimic run reported `TOTAL 17926 0 4710 0 100%`; only
+  `test_store_and_hashing_throughput` failed at load 20+ (it passes at low load; the budget is 6 s and
+  the measured 9.19 s is host contention, not code).
+- **Prevention:** when a new optional engine lands, add its extra to the coverage job (or exclude its
+  guard with consent); never lower `--cov-fail-under`.
+- **Resources:** `.github/workflows/ci.yml`; the mimic log.
+- **Related / supersedes:** the 2026-12-13 `/tmp` volatility lesson (reruns were lost to restarts).
