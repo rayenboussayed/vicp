@@ -734,6 +734,76 @@ def test_box_prim_in_nested_tilted_group_rerenders() -> None:
     assert frame[H // 2, 112][0] < 100  # the unrotated centre is vacated by the rigid group turn
 
 
+def test_sphere_and_cylinder_prims_in_tilted_group_rerender() -> None:
+    from vicp.core.precompose import expand_compound
+
+    leaf = tl(
+        [
+            {
+                "id": "sphere",
+                "start_f": 0,
+                "end_f": 30,
+                "source": {"kind": "sphere3d", "color": "#00ff00"},
+                "transform": {"x": 0.3, "y": 0.5, "width": 0.3, "height": 0.4},
+                "effects": [{"name": "grayscale", "params": {}}],  # non-perspective fx re-applied to the re-render
+            },
+            {
+                "id": "cyl",
+                "start_f": 0,
+                "end_f": 30,
+                "source": {"kind": "cylinder3d", "color": "#0000ff"},
+                "transform": {"x": 0.7, "y": 0.5, "width": 0.3, "height": 0.4},
+            },
+        ]
+    )
+    outer = tl(
+        [
+            {
+                "id": "o",
+                "start_f": 0,
+                "end_f": 30,
+                "source": {"kind": "compound", "timeline": "leaf"},
+                "effects": [{"name": "perspective", "params": {"rotate_y": 50, "frame_vp": True}}],
+            }
+        ]
+    )
+    frame = np.asarray(Compositor(expand_compound(outer, lambda name: leaf), no_assets).frame(0))
+    grey = (frame[..., 0] == frame[..., 1]) & (frame[..., 1] == frame[..., 2]) & (frame[..., 0] > 60)
+    assert (grey & (np.arange(W) < W // 2)).any()  # sphere: grayscale made it neutral
+    assert ((frame[..., 2] > 100) & (frame[..., 0] < 100)).any()  # cylinder keeps its blue shades
+
+
+def test_prim_group_past_viewer_falls_back_to_flat_warp() -> None:
+    from vicp.core.precompose import expand_compound
+
+    leaf = tl(
+        [
+            {
+                "id": "box",
+                "start_f": 0,
+                "end_f": 30,
+                "source": {"kind": "box3d", "color": "#ff0000"},
+                "transform": {"x": 0.35, "y": 0.5, "width": 0.3, "height": 0.5},
+            }
+        ]
+    )
+    outer = tl(
+        [
+            {
+                "id": "o",
+                "start_f": 0,
+                "end_f": 30,
+                "source": {"kind": "compound", "timeline": "leaf"},
+                # A centre far behind the viewer: _group_world refuses it and the
+                # compositor must fall back to the ordinary raster warp, not drop the layer.
+                "effects": [{"name": "perspective", "params": {"rotate_y": 30, "depth": -5, "frame_vp": True}}],
+            }
+        ]
+    )
+    frame = np.asarray(Compositor(expand_compound(outer, lambda name: leaf), no_assets).frame(0))
+    assert (frame[..., 0] > 60).any()
+
+
 def test_time_varying_cache_is_bounded_and_reused() -> None:
     layer = {"id": "fx", "start_f": 0, "end_f": 60, "source": {"kind": "pixel_fx", "effect": "fire", "seed": 1}}
     c = Compositor(tl([layer], duration_f=60), no_assets)
