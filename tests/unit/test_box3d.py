@@ -41,6 +41,48 @@ def test_box3d_schema_validation() -> None:
     assert Box3dSource().focal == 6.0
 
 
+def test_box3d_degenerate_guards() -> None:
+    from vicp.core.media.box3d import render_box3d, render_cylinder3d, render_sphere3d
+    from vicp.core.schemas import Box3dSource, Cylinder3dSource, Sphere3dSource
+
+    with pytest.raises(ValueError, match="size must be positive"):
+        render_box3d(Box3dSource(), 0, 180)
+    with pytest.raises(ValueError, match="radius must be positive"):
+        render_sphere3d(Sphere3dSource(), 0, 180)
+    with pytest.raises(ValueError, match="radius/height must be positive"):
+        render_cylinder3d(Cylinder3dSource(), 0, 180)
+    # Zero-depth box (via model_construct, bypassing schema gt=0): side faces
+    # degenerate to zero normals and are skipped; the front face still draws.
+    flat = Box3dSource.model_construct(
+        kind="box3d",
+        width=0.4,
+        height=0.4,
+        depth=0.0,
+        color="#ff0000",
+        edge_color=None,
+        line_width=2,
+        rotate_x=0.0,
+        rotate_y=0.0,
+        focal=6.0,
+    )
+    assert render_box3d(flat, 320, 180).getpixel((160, 90))[0] > 200
+    # Single-segment cylinder (via model_construct): side quads degenerate to
+    # zero-area and are skipped; the caps still render without raising.
+    rod = Cylinder3dSource.model_construct(
+        kind="cylinder3d",
+        radius=0.25,
+        height=0.4,
+        color="#ff0000",
+        edge_color=None,
+        line_width=2,
+        segments=1,
+        rotate_x=0.0,
+        rotate_y=0.0,
+        focal=6.0,
+    )
+    assert render_cylinder3d(rod, 320, 180).size == (320, 180)
+
+
 def test_sphere3d_centre_and_shading() -> None:
     from vicp.core.media.box3d import render_sphere3d
     from vicp.core.schemas import Sphere3dSource
