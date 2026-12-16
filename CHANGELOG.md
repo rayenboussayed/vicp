@@ -51,6 +51,8 @@ lives in the git log and the release wheels under `dist/`.
 
 - 3D sphere/cylinder primitives: `Sphere3dSource` (lat/long shaded quads) and
   `Cylinder3dSource` (side quads + caps), sharing the box projection.
+  Primitives inside tilted compound groups now re-render at their composed
+  orientation instead of warping as flat planes.
 
 - LLM reference concepts: `propose_concepts` accepts an optional LLM callable
   (`env_llm()` from `OPENAI_API_KEY`/`VICP_LLM_BASE_URL`/`VICP_LLM_MODEL`)
