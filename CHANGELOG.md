@@ -20,6 +20,11 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- General imperative scene slices: `Scene.mutate`/`set_source` mutate a track's
+  pose/source immediately (hold layers, also JSON steps `mutate`/`source`), and
+  `Scene.always_redraw`/`stop_redraw` re-create a track's source every frame from
+  a factory, coalescing equal runs into plain-data layers at build time.
+
 - 3D scene graph (`Scene3dSource`): several primitives in one scene, each node
   with its own position/rotation/scale and an optional parent whose transform it
   inherits, under a single perspective camera. Every face from every object is

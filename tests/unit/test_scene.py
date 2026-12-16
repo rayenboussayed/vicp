@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from vicp.core.mobject import frame_at
+from vicp.core.mobject import MobjectFrame, frame_at
 from vicp.core.scene import Scene
 from vicp.core.schemas import MobjectAnimation, TextSource, Transform
 
@@ -458,3 +458,221 @@ def test_scene_script_validates() -> None:
         SceneScript.model_validate(
             _script([{"play": [{"track": "title", "animation": {"kind": "fade_in"}, "frames": 0}]}])
         )
+
+
+def test_mutate_shows_immediately_and_carries() -> None:
+    scene = _scene().play(("title", MobjectAnimation(kind="fade_in"), 10))
+    scene.mutate("title", dx=0.1, scale=2.0, opacity=0.5)
+    scene.wait(5)
+    scene.play(("title", MobjectAnimation(kind="fade_in"), 5))
+    timeline = scene.build()
+    hold = timeline.layers[1]
+    assert hold.animation is None and hold.start_f == 10 and hold.end_f == 15
+    assert hold.transform.x == pytest.approx(0.6) and hold.transform.scale == pytest.approx(2.0)
+    carried = timeline.layers[2]
+    assert carried.transform.x == pytest.approx(0.6)  # the next play starts from the mutated pose
+    # A play at the same frame supersedes a pending hold instead of doubling it.
+    quick = _scene().play(("title", MobjectAnimation(kind="fade_in"), 5)).mutate("title", dy=0.2)
+    quick.play(("title", MobjectAnimation(kind="fade_in"), 5))
+    layers = quick.build().layers
+    assert [layer.animation is None for layer in layers] == [False, False]  # the play superseded the hold
+    assert layers[1].transform.y == pytest.approx(0.7)  # ...and carries its mutation
+
+
+def test_set_source_swaps_from_the_cursor() -> None:
+    scene = _scene().play(("title", MobjectAnimation(kind="fade_in"), 5))
+    scene.set_source("title", TextSource(text="Swapped"))
+    scene.wait(5)
+    timeline = scene.build()
+    assert timeline.layers[-1].source == TextSource(text="Swapped")
+    assert timeline.layers[-1].start_f == 5 and timeline.layers[-1].end_f == 10
+
+
+def test_mutation_validation() -> None:
+    scene = _scene()
+    with pytest.raises(ValueError, match="unknown track"):
+        scene.mutate("nope", dx=1)
+    with pytest.raises(ValueError, match="unknown track"):
+        scene.set_source("nope", TextSource(text="x"))
+    with pytest.raises(ValueError, match="scale must be positive"):
+        scene.mutate("title", scale=0)
+    removed = _scene().remove("title")
+    with pytest.raises(ValueError, match="was removed"):
+        removed.mutate("title", dx=1)
+    with pytest.raises(ValueError, match="was removed"):
+        removed.set_source("title", TextSource(text="x"))
+
+
+def test_always_redraw_coalesces_runs() -> None:
+    scene = _scene().play(("title", MobjectAnimation(kind="fade_in"), 5))
+    scene.always_redraw("title", lambda frame: TextSource(text=f"v{frame // 3}"))
+    scene.wait(9)
+    scene.stop_redraw("title")
+    scene.wait(3)
+    timeline = scene.build()
+    redrawn = [layer for layer in timeline.layers if layer.animation is None]
+    # frame // 3 changes at 6, 9, 12: runs are coalesced, not one layer per frame
+    assert [(layer.start_f, layer.end_f) for layer in redrawn[:3]] == [(5, 6), (6, 9), (9, 12)]
+    assert [layer.source.text for layer in redrawn[:3]] == ["v1", "v2", "v3"]
+    assert redrawn[-1].source.text == "v4" and redrawn[-1].end_f == 17  # after stop_redraw the last source holds
+    assert [layer.id for layer in redrawn[:3]] == ["title-1", "title-1.1", "title-1.2"]
+
+
+def test_always_redraw_shows_an_unplayed_track() -> None:
+    scene = Scene(fps=30, width=320, height=180).add("title", TextSource(text="Hi"))
+    scene.always_redraw("title", lambda frame: TextSource(text=f"f{frame}"))
+    scene.wait(3)
+    timeline = scene.build()
+    assert [layer.source.text for layer in timeline.layers] == ["f0", "f1", "f2"]
+
+
+def test_redraw_validation_and_locks() -> None:
+    scene = _scene()
+    with pytest.raises(ValueError, match="unknown track"):
+        scene.always_redraw("nope", lambda frame: TextSource(text="x"))
+    with pytest.raises(ValueError, match="unknown track"):
+        scene.stop_redraw("nope")
+    with pytest.raises(ValueError, match="not redrawing"):
+        scene.stop_redraw("title")
+    removed = _scene().remove("title")
+    with pytest.raises(ValueError, match="was removed"):
+        removed.always_redraw("title", lambda frame: TextSource(text="x"))
+    scene = _scene().play(("title", MobjectAnimation(kind="fade_in"), 5))
+    scene.always_redraw("title", lambda frame: TextSource(text="x"))
+    with pytest.raises(ValueError, match="while it is redrawing"):
+        scene.always_redraw("title", lambda frame: TextSource(text="y"))
+    for action in (
+        lambda: scene.play(("title", MobjectAnimation(kind="fade_in"), 5)),
+        lambda: scene.mutate("title", dx=1),
+        lambda: scene.set_source("title", TextSource(text="z")),
+        lambda: scene.remove("title"),
+        lambda: scene.add_updater("title", lambda frame, pose: MobjectFrame()),
+        scene.clear,
+    ):
+        with pytest.raises(ValueError, match="while it is redrawing"):
+            action()
+    scene.stop_redraw("title")
+    scene.mutate("title", dx=0.1)  # unlocked again
+    with pytest.raises(ValueError, match="active updaters"):
+        _scene().add_updater("title", lambda frame, pose: __import__("vicp").core.mobject.MobjectFrame()).always_redraw(
+            "title", lambda frame: TextSource(text="x")
+        )
+
+
+def test_redraw_layer_id_limit() -> None:
+    long_name = "t" * 62
+    scene = Scene(fps=30, width=320, height=180).add(long_name, TextSource(text="Hi"))
+    scene.play((long_name, MobjectAnimation(kind="fade_in"), 5))
+    scene.always_redraw(long_name, lambda frame: TextSource(text=f"v{frame}"))
+    scene.wait(3)
+    with pytest.raises(ValueError, match="exceeds 64 characters"):
+        scene.build()
+
+
+def test_script_source_and_mutate_steps() -> None:
+    from vicp.core.scene import SceneScript, compile_scene
+
+    script = SceneScript.model_validate(
+        _script(
+            [
+                {"play": [{"track": "title", "animation": {"kind": "fade_in"}, "frames": 5}]},
+                {"source": {"track": "title", "source": {"kind": "text", "text": "Swapped"}}},
+                {"mutate": {"track": "title", "dx": 0.1, "rotation": 15}},
+                {"wait": 5},
+            ]
+        )
+    )
+    timeline, _sections = compile_scene(script)
+    swapped = [layer for layer in timeline.layers if layer.start_f >= 5]
+    assert swapped[0].source == TextSource(text="Swapped")
+    assert swapped[-1].transform.x == pytest.approx(0.6) and swapped[-1].transform.rotation == 15
+    with pytest.raises(ValueError, match="unknown tracks"):
+        SceneScript.model_validate(_script([{"source": {"track": "nope", "source": {"kind": "text", "text": "x"}}}]))
+    with pytest.raises(ValueError, match="unknown tracks"):
+        SceneScript.model_validate(_script([{"mutate": {"track": "nope", "dx": 1}}]))
+
+
+def test_mutate_before_any_play_waits_for_the_next_layer() -> None:
+    scene = _scene().mutate("title", dx=0.2)
+    assert scene.build  # no hold was emitted (nothing was on screen)
+    scene.play(("title", MobjectAnimation(kind="fade_in"), 5))
+    layers = scene.build().layers
+    assert len(layers) == 1 and layers[0].transform.x == pytest.approx(0.7)
+
+
+def test_redraw_split_keeps_exit_on_the_last_piece() -> None:
+    from vicp.core.scene import _RedrawInterval, _Track
+    from vicp.core.schemas import Keyframe, Layer, Motion
+
+    scene = Scene(fps=30, width=320, height=180)
+    state = _Track(source=TextSource(text="a"), transform=Transform(), z=0)
+    state.redraws.append(_RedrawInterval(attach_f=0, clear_f=5, factory=lambda frame: TextSource(text=f"v{frame}")))
+    layer = Layer(
+        id="t-0",
+        start_f=0,
+        end_f=10,
+        source=TextSource(text="a"),
+        exit=Motion(type="slide_left", frames=3),
+        keyframes=[Keyframe(f=7, x=0.8)],
+    )
+    pieces = scene._redraw_pieces(state, layer)
+    assert len(pieces) > 1
+    assert pieces[-1].exit == layer.exit
+    assert all(piece.exit is None for piece in pieces[:-1])
+    # Keyframes outside the factory's frames survive, re-based to their piece.
+    assert [(k.f, k.x) for k in pieces[-1].keyframes] == [(2, 0.8)]
+    assert all(not piece.keyframes for piece in pieces[:-1])
+
+
+def test_constant_redraw_is_one_piece() -> None:
+    scene = _scene().play(("title", MobjectAnimation(kind="fade_in"), 5))
+    scene.always_redraw("title", lambda frame: TextSource(text="same"))
+    scene.wait(4)
+    holds = [layer for layer in scene.build().layers if layer.animation is None]
+    assert len(holds) == 1 and (holds[0].start_f, holds[0].end_f) == (5, 9)
+
+
+def test_empty_redraw_interval_owns_nothing() -> None:
+    scene = _scene().play(("title", MobjectAnimation(kind="fade_in"), 5))
+    scene.always_redraw("title", lambda frame: TextSource(text=f"v{frame}"))
+    scene.stop_redraw("title")  # attaches and clears at the same frame
+    scene.wait(5)
+    layers = scene.build().layers
+    assert all(layer.source == TextSource(text="Hi") for layer in layers)  # no frame was redrawn
+
+
+def test_second_redraw_interval_and_source_between_them() -> None:
+    scene = _scene().play(("title", MobjectAnimation(kind="fade_in"), 5))
+    scene.always_redraw("title", lambda frame: TextSource(text=f"a{frame}"))
+    scene.wait(3)
+    scene.stop_redraw("title")
+    scene.wait(3)
+    scene.always_redraw("title", lambda frame: TextSource(text=f"b{frame}"))
+    scene.wait(3)
+    timeline = scene.build()
+    texts = [(layer.start_f, layer.end_f, layer.source.text) for layer in timeline.layers if layer.animation is None]
+    # [5,8) from the first factory, [8,11) keeps its last source, [11,14) from the second
+    assert texts[0][0] == 5 and texts[0][2] == "a5"
+    assert any(start == 8 and text == "a7" for start, _end, text in texts)
+    assert any(start == 11 and text.startswith("b") for start, _end, text in texts)
+
+
+def test_play_after_redraw_uses_the_track_source() -> None:
+    scene = _scene().play(("title", MobjectAnimation(kind="fade_in"), 5))
+    scene.always_redraw("title", lambda frame: TextSource(text=f"v{frame}"))
+    scene.wait(3)
+    scene.stop_redraw("title")
+    scene.play(("title", MobjectAnimation(kind="fade_out"), 5))
+    layers = scene.build().layers
+    assert layers[-1].animation is not None and layers[-1].source == TextSource(text="Hi")
+
+
+def test_empty_interval_never_overrides_the_source() -> None:
+    from vicp.core.scene import _RedrawInterval, _Track
+    from vicp.core.schemas import Layer
+
+    scene = Scene(fps=30, width=320, height=180)
+    state = _Track(source=TextSource(text="a"), transform=Transform(), z=0)
+    state.redraws.append(_RedrawInterval(attach_f=5, clear_f=5, factory=lambda frame: TextSource(text="x")))
+    layer = Layer(id="t-0", start_f=0, end_f=10, source=TextSource(text="a"))
+    assert scene._redraw_pieces(state, layer) == [layer]

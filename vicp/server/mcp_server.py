@@ -329,7 +329,7 @@ def build_server(svc: Service) -> MCPServer:
 
     @tool
     async def scene_apply(session_id: SessionId, name: str, script: dict[str, Any]) -> dict[str, Any]:
-        """Compile a Manim-style scene script (tracks + ordered play/wait/section steps) into a timeline."""
+        """Compile a Manim-style scene script (tracks + ordered play/wait/section/remove/add/source/mutate steps)."""
         return await asyncio.to_thread(svc.scene_apply, session_id, name, script)
 
     @tool

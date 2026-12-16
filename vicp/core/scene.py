@@ -39,6 +39,11 @@ Step = tuple[str, MobjectAnimation, int]
 # pose back to the base (unlike Manim, where the mutated pose persists).
 Updater = Callable[[int, Transform], MobjectFrame]
 
+# A per-frame source factory (Manim's always_redraw): called with the absolute
+# frame, it returns the source to show. Runs are coalesced into one-frame-free
+# layers at build time, so the compiled timeline stays plain data.
+RedrawFactory = Callable[[int], Source]
+
 
 @dataclass(frozen=True)
 class ValueTracker:
@@ -91,6 +96,15 @@ class _UpdaterInterval:
 
 
 @dataclass
+class _RedrawInterval:
+    """A per-frame source factory active over [attach_f, clear_f)."""
+
+    attach_f: int
+    clear_f: int | None
+    factory: RedrawFactory
+
+
+@dataclass
 class _Track:
     """A persistent mobject: its source plus the pose accumulated so far.
 
@@ -103,6 +117,7 @@ class _Track:
     z: int
     idle: Idle | None = None
     updaters: list[_UpdaterInterval] = field(default_factory=list)
+    redraws: list[_RedrawInterval] = field(default_factory=list)
     segments: list[list[Layer]] = field(default_factory=list)
     removed: bool = False
 
@@ -144,20 +159,8 @@ class Scene:
                 existing.idle = idle
             if transform is not None:
                 existing.transform = transform
-            existing.segments.append(
-                [
-                    Layer(
-                        id=f"{track}-{self._play_index}",
-                        start_f=self._cursor,
-                        end_f=self._cursor + 1,
-                        z=z,
-                        source=source,
-                        transform=existing.transform,
-                        idle=existing.idle,
-                    )
-                ]
-            )
-            self._play_index += 1
+            existing.segments.append([])  # a fresh segment: persistence never bridges the gap
+            self._hold(track, existing)
             return self
         self._tracks[track] = _Track(source=source, transform=transform or Transform(), z=z, idle=idle)
         return self
@@ -176,6 +179,7 @@ class Scene:
             raise ValueError(f"unknown track {track!r}")
         if state.removed:
             raise ValueError(f"track {track!r} is already removed")
+        self._check_not_redrawing(state, track, "remove")
         self._take_off_screen(state)
         return self
 
@@ -209,6 +213,7 @@ class Scene:
             raise ValueError(f"unknown track {track!r}: add it first")
         if state.removed:
             raise ValueError(f"track {track!r} was removed: add it again first")
+        self._check_not_redrawing(state, track, "update")
         state.updaters.append(_UpdaterInterval(attach_f=self._cursor, clear_f=None, fn=updater))
         return self
 
@@ -217,16 +222,137 @@ class Scene:
         state = self._tracks.get(track)
         if state is None:
             raise ValueError(f"unknown track {track!r}: add it first")
+        self._check_not_redrawing(state, track, "update")
         for interval in state.updaters:
             if interval.clear_f is None:
                 interval.clear_f = self._cursor
         return self
 
+    def _check_not_redrawing(self, state: _Track, track: str, action: str) -> None:
+        if any(interval.clear_f is None for interval in state.redraws):
+            raise ValueError(f"cannot {action} track {track!r} while it is redrawing: stop_redraw() first")
+
+    def _hold(self, track: str, state: _Track) -> None:
+        """Emit a one-frame hold at the cursor so a mutation shows immediately.
+
+        A later play at the same frame supersedes the hold (it is popped when
+        the play layer is appended); without one, build extends it to the next
+        layer, exactly like Manim's immediate mutation of the on-screen mobject.
+        """
+        if not state.segments:
+            return  # nothing on screen yet: the next play carries the new state
+        segment = state.segments[-1]
+        if segment and segment[-1].animation is None and segment[-1].start_f == self._cursor:
+            segment.pop()  # a new hold supersedes the pending one
+        if segment:
+            last = segment[-1]
+            segment[-1] = last.model_copy(update={"end_f": max(last.start_f + 1, self._cursor)})
+        segment.append(
+            Layer(
+                id=f"{track}-{self._play_index}",
+                start_f=self._cursor,
+                end_f=self._cursor + 1,
+                z=state.z,
+                source=state.source,
+                transform=state.transform,
+                idle=state.idle,
+            )
+        )
+        self._play_index += 1
+
+    def mutate(
+        self,
+        track: str,
+        *,
+        dx: float = 0.0,
+        dy: float = 0.0,
+        scale: float = 1.0,
+        rotation: float = 0.0,
+        opacity: float = 1.0,
+    ) -> Scene:
+        """Mutate a track's pose immediately (Manim's non-animated mobject methods).
+
+        Deltas follow the updater model: ``dx``/``dy``/``rotation`` add,
+        ``scale``/``opacity`` multiply. The change shows at the cursor via a
+        one-frame hold layer.
+        """
+        state = self._tracks.get(track)
+        if state is None:
+            raise ValueError(f"unknown track {track!r}: add it first")
+        if state.removed:
+            raise ValueError(f"track {track!r} was removed: add it again first")
+        self._check_not_redrawing(state, track, "mutate")
+        if scale <= 0:
+            raise ValueError("mutate scale must be positive")
+        pose = state.transform
+        state.transform = Transform(
+            x=pose.x + dx,
+            y=pose.y + dy,
+            width=pose.width,
+            height=pose.height,
+            fit=pose.fit,
+            anchor=pose.anchor,
+            scale=max(0.0, pose.scale * scale),
+            rotation=pose.rotation + rotation,
+            opacity=min(1.0, max(0.0, pose.opacity * opacity)),
+        )
+        self._hold(track, state)
+        return self
+
+    def set_source(self, track: str, source: Source) -> Scene:
+        """Replace a track's source from the cursor on (Manim's ``mob.become``/swap)."""
+        state = self._tracks.get(track)
+        if state is None:
+            raise ValueError(f"unknown track {track!r}: add it first")
+        if state.removed:
+            raise ValueError(f"track {track!r} was removed: add it again first")
+        self._check_not_redrawing(state, track, "set the source of")
+        state.source = source
+        self._hold(track, state)
+        return self
+
+    def always_redraw(self, track: str, factory: RedrawFactory) -> Scene:
+        """Re-create a track's source every frame from ``factory`` (Manim's always_redraw).
+
+        The factory gets the absolute frame; consecutive equal sources coalesce
+        into one layer, so a factory that changes rarely stays small. While an
+        interval is active the track cannot be played, mutated, removed or
+        updated - the factory owns its content; ``stop_redraw`` ends it and the
+        last redrawn source holds until the next play.
+        """
+        state = self._tracks.get(track)
+        if state is None:
+            raise ValueError(f"unknown track {track!r}: add it first")
+        if state.removed:
+            raise ValueError(f"track {track!r} was removed: add it again first")
+        self._check_not_redrawing(state, track, "redraw")
+        if any(interval.clear_f is None for interval in state.updaters):
+            raise ValueError(f"track {track!r} has active updaters: clear_updaters() before always_redraw")
+        state.redraws.append(_RedrawInterval(attach_f=self._cursor, clear_f=None, factory=factory))
+        if not state.segments:
+            state.segments.append([])
+        self._hold(track, state)  # the factory owns the content from here on: show it now
+        return self
+
+    def stop_redraw(self, track: str) -> Scene:
+        """End a track's always_redraw interval at the cursor."""
+        state = self._tracks.get(track)
+        if state is None:
+            raise ValueError(f"unknown track {track!r}: add it first")
+        active = [interval for interval in state.redraws if interval.clear_f is None]
+        if not active:
+            raise ValueError(f"track {track!r} is not redrawing")
+        for interval in active:
+            interval.clear_f = self._cursor
+        return self
+
     def clear(self) -> Scene:
         """Take every track off screen at the cursor (Manim's ``Scene.clear``)."""
-        for state in self._tracks.values():
-            if not state.removed:
-                self._take_off_screen(state)
+        on_screen = [(track, state) for track, state in self._tracks.items() if not state.removed]
+        for track, state in on_screen:
+            self._check_not_redrawing(state, track, "remove")
+        for _track, state in on_screen:
+            self._take_off_screen(state)
         return self
 
     def play(self, *steps: Step, run_time: int | None = None) -> Scene:
@@ -243,6 +369,7 @@ class Scene:
                 raise ValueError(f"unknown track {track!r}: add it first")
             if state.removed:
                 raise ValueError(f"track {track!r} was removed: add it again first")
+            self._check_not_redrawing(state, track, "play")
             if span <= 0:
                 raise ValueError("every step needs positive frames")
         # Several animations on one track compose like Manim's parallel
@@ -344,6 +471,73 @@ class Scene:
         merged = {keyframe.f: keyframe for keyframe in layer.keyframes} | baked
         return layer.model_copy(update={"keyframes": [merged[rel] for rel in sorted(merged)]})
 
+    def _redraw_pieces(self, state: _Track, layer: Layer) -> list[Layer]:
+        """Split a resolved layer at redraw intervals, coalescing factory runs.
+
+        Only the source is overridden: every piece keeps the layer's transform
+        and its keyframes re-based to the piece, so animations and baked
+        updaters outside the factory's frames survive the split.
+        """
+        active = [
+            interval
+            for interval in state.redraws
+            if interval.attach_f < layer.end_f and (interval.clear_f is None or interval.clear_f > layer.start_f)
+        ]
+        if not active:
+            return [layer]
+        pieces: list[Layer] = []
+        cursor = layer.start_f
+        override: Source | None = None
+
+        def add_piece(end: int, source: Source | None) -> None:
+            nonlocal cursor
+            if end <= cursor:
+                return
+            first = not pieces
+            piece_id = layer.id if first else f"{layer.id}.{len(pieces)}"
+            if len(piece_id) > 64:
+                raise ValueError(f"redraw layer id {piece_id!r} exceeds 64 characters: shorten the track id")
+            offset = cursor - layer.start_f
+            pieces.append(
+                layer.model_copy(
+                    update={
+                        "id": piece_id,
+                        "start_f": cursor,
+                        "end_f": end,
+                        "keyframes": [
+                            k.model_copy(update={"f": k.f - offset})
+                            for k in layer.keyframes
+                            if offset <= k.f < end - layer.start_f
+                        ],
+                        "enter": layer.enter if first else None,
+                        "exit": None,  # restored on the final piece below
+                        "loop_f": layer.loop_f if first else None,
+                        "source": source if source is not None else layer.source,
+                    }
+                )
+            )
+            cursor = end
+
+        for interval in active:
+            attach = max(interval.attach_f, layer.start_f)
+            end = min(interval.clear_f if interval.clear_f is not None else layer.end_f, layer.end_f)
+            if end <= attach:
+                continue  # started and stopped in the same frame: it owns nothing
+            add_piece(attach, override)
+            run_source = interval.factory(attach)
+            run_json = run_source.model_dump_json()
+            for frame in range(attach + 1, end):
+                source = interval.factory(frame)
+                source_json = source.model_dump_json()
+                if source_json != run_json:  # a new run: close the previous one
+                    add_piece(frame, run_source)
+                    run_source, run_json = source, source_json
+            add_piece(end, run_source)
+            override = run_source
+        add_piece(layer.end_f, override)
+        pieces[-1] = pieces[-1].model_copy(update={"exit": layer.exit})
+        return pieces
+
     def build(self) -> Timeline:
         """Resolve persistence and return the compiled timeline."""
         if self._cursor <= 0:
@@ -360,7 +554,7 @@ class Scene:
                     else:
                         end = self._cursor
                     resolved = layer.model_copy(update={"end_f": max(layer.end_f, end)})
-                    layers.append(self._bake_updaters(state, resolved))
+                    layers.extend(self._redraw_pieces(state, self._bake_updaters(state, resolved)))
         layers.sort(key=lambda layer: layer.start_f)
         return Timeline(
             fps=self.fps,
@@ -380,14 +574,34 @@ class ScenePlay(Strict):
     frames: int = Field(gt=0, le=100_000)
 
 
+class SceneSourceStep(Strict):
+    """Replace a track's source from this step on."""
+
+    track: str = Field(min_length=1, max_length=62)
+    source: Source
+
+
+class SceneMutateStep(Strict):
+    """Immediately mutate a track's pose (deltas: add for x/y/rotation, multiply for scale/opacity)."""
+
+    track: str = Field(min_length=1, max_length=62)
+    dx: float = 0.0
+    dy: float = 0.0
+    scale: float = Field(1.0, gt=0)
+    rotation: float = 0.0
+    opacity: float = Field(1.0, ge=0, le=1)
+
+
 class SceneStep(Strict):
-    """One entry of a scene script: a play, a wait, a section or a track toggle."""
+    """One entry of a scene script: a play, a wait, a section, a track toggle or a mutation."""
 
     play: list[ScenePlay] | None = None
     wait: int | None = Field(None, gt=0)
     section: str | None = Field(None, min_length=1, max_length=64)
     remove: str | None = Field(None, min_length=1, max_length=64, description="Take this track off screen")
     add: str | None = Field(None, min_length=1, max_length=64, description="Put a removed track back")
+    source: SceneSourceStep | None = Field(None, description="Swap a track's source from here on")
+    mutate: SceneMutateStep | None = Field(None, description="Immediately mutate a track's pose")
     run_time: int | None = Field(None, gt=0, description="Advance override for a play")
 
     @model_validator(mode="after")
@@ -398,9 +612,11 @@ class SceneStep(Strict):
             self.section is not None,
             self.remove is not None,
             self.add is not None,
+            self.source is not None,
+            self.mutate is not None,
         ]
         if sum(actions) != 1:
-            raise ValueError("every step needs exactly one of play/wait/section/remove/add")
+            raise ValueError("every step needs exactly one of play/wait/section/remove/add/source/mutate")
         if self.play is not None and not self.play:
             raise ValueError("a play step needs at least one animation")
         if self.run_time is not None and self.play is None:
@@ -435,6 +651,9 @@ class SceneScript(Strict):
         if too_long:
             raise ValueError(f"track ids must be at most 62 characters: {too_long}")
         referenced = {step.remove for step in self.steps} | {step.add for step in self.steps}
+        referenced |= {step.source.track for step in self.steps if step.source is not None}
+        referenced |= {step.mutate.track for step in self.steps if step.mutate is not None}
+        referenced |= {play.track for step in self.steps for play in step.play or []}
         unknown = sorted(name for name in referenced if name is not None and name not in self.tracks)
         if unknown:
             raise ValueError(f"steps reference unknown tracks: {unknown}")
@@ -455,6 +674,17 @@ def compile_scene(script: SceneScript) -> tuple[Timeline, list[tuple[str, int]]]
             scene.next_section(step.section)
         elif step.remove is not None:
             scene.remove(step.remove)
+        elif step.source is not None:
+            scene.set_source(step.source.track, step.source.source)
+        elif step.mutate is not None:
+            scene.mutate(
+                step.mutate.track,
+                dx=step.mutate.dx,
+                dy=step.mutate.dy,
+                scale=step.mutate.scale,
+                rotation=step.mutate.rotation,
+                opacity=step.mutate.opacity,
+            )
         else:
             assert step.add is not None
             track = script.tracks[step.add]

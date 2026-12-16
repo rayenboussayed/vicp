@@ -3,7 +3,7 @@
 {% block body %}
 <section class="p-6 space-y-4">
   <h1 class="text-2xl font-bold">Scene editor</h1>
-  <p class="text-sm opacity-70">Compile an ordered Manim-style scene script (tracks + play/wait/section steps) into a session timeline.</p>
+  <p class="text-sm opacity-70">Compile an ordered Manim-style scene script (tracks + play/wait/section/remove/add/source/mutate steps) into a session timeline.</p>
 
   <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
     <div class="space-y-2">
@@ -21,6 +21,8 @@
   },
   "steps": [
     {"play": [{"track": "title", "animation": {"kind": "write"}, "frames": 30}]},
+    {"source": {"track": "title", "source": {"kind": "text", "text": "Edited live", "size": 0.14}}},
+    {"mutate": {"track": "title", "dy": -0.1, "scale": 1.2}},
     {"wait": 15},
     {"play": [{"track": "title", "animation": {"kind": "fade_out"}, "frames": 20}], "run_time": 24},
     {"section": "outro"}
