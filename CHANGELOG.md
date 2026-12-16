@@ -7,6 +7,13 @@ lives in the git log and the release wheels under `dist/`.
 
 ## [Unreleased]
 
+### Fixed
+
+- Grouped 3D re-rendering keeps the primitive's own orientation (it is composed
+  under the layer perspective and group turns instead of being replaced), and
+  now covers `scene3d` layers too: a rigid group turn orbits the scene camera
+  rather than warping the finished raster.
+
 ### Added
 
 - 3D scene graph (`Scene3dSource`): several primitives in one scene, each node

@@ -1227,14 +1227,15 @@ class Compositor:
         return True
 
     def _draw_prim_grouped(self, canvas: Image.Image, layer: Layer, f: int, shared_vp: Perspective) -> bool:
-        """Re-render a 3D primitive at its group-composed orientation (sharp, rigid).
+        """Re-render a 3D primitive (or scene) at its group-composed orientation (sharp, rigid).
 
-        The primitive's own tilt composes with every ancestor group rotation;
-        the centre is placed by the shared-VP group projection and scaled by
-        its centre depth. Returns False to fall back to the raster warp path.
+        The source's own tilt (a scene's camera) composes with the layer's
+        perspective and every ancestor group rotation; the centre is placed by
+        the shared-VP group projection and scaled by its centre depth. Returns
+        False to fall back to the raster warp path.
         """
         src = layer.source
-        assert isinstance(src, (Box3dSource, Sphere3dSource, Cylinder3dSource))  # caller checks
+        assert isinstance(src, (Box3dSource, Sphere3dSource, Cylinder3dSource, Scene3dSource))  # caller checks
         rel = f - layer.start_f
         ft = FxTime(f, rel / self.tl.fps, rel / max(1, layer.end_f - layer.start_f - 1))
         state = self.state(layer, f)
@@ -1276,7 +1277,7 @@ class Compositor:
         )
         if world is None:
             return False
-        total = _rotation_matrix(*child_rot)
+        total = _rotation_matrix(*child_rot) @ _rotation_matrix(src.rotate_x, src.rotate_y)
         for _gc, rot in groups:
             total = _rotation_matrix(*rot) @ total
         pitch_deg, yaw_deg = _euler_from_matrix(total)
@@ -1285,8 +1286,10 @@ class Compositor:
             rendered = render_box3d(spec, self.w, self.h)  # type: ignore[arg-type]
         elif isinstance(src, Sphere3dSource):
             rendered = render_sphere3d(spec, self.w, self.h)  # type: ignore[arg-type]
-        else:
+        elif isinstance(src, Cylinder3dSource):
             rendered = render_cylinder3d(spec, self.w, self.h)  # type: ignore[arg-type]
+        else:
+            rendered = render_scene3d(spec, self.w, self.h)  # type: ignore[arg-type]
         arr = np.asarray(rendered)
         for entry, params in self.fx[layer.id]:
             if not isinstance(params, Perspective):
@@ -1439,7 +1442,7 @@ class Compositor:
         if shared_vp is not None:
             if (
                 not shared_vp.depth_test
-                and isinstance(layer.source, (Box3dSource, Sphere3dSource, Cylinder3dSource))
+                and isinstance(layer.source, (Box3dSource, Sphere3dSource, Cylinder3dSource, Scene3dSource))
                 and (layer.group_center is not None or layer.group_stack)
                 and self._draw_prim_grouped(canvas, layer, f, shared_vp)
             ):

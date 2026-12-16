@@ -1068,3 +1068,69 @@ def test_dash_validation() -> None:
         ShapeSource(shape="line", dash=0)
     with pytest.raises(ValidationError):
         ShapeSource(shape="line", dash=0.6)
+
+
+def test_grouped_prim_keeps_its_own_orientation() -> None:
+    from vicp.core.precompose import expand_compound
+
+    def frame_for(box_yaw: float) -> np.ndarray:
+        leaf = tl(
+            [
+                {
+                    "id": "box",
+                    "start_f": 0,
+                    "end_f": 30,
+                    "source": {"kind": "box3d", "color": "#ff0000", "rotate_y": box_yaw},
+                    "transform": {"x": 0.5, "y": 0.5, "width": 0.3, "height": 0.5},
+                }
+            ]
+        )
+        outer = tl(
+            [
+                {
+                    "id": "o",
+                    "start_f": 0,
+                    "end_f": 30,
+                    "source": {"kind": "compound", "timeline": "leaf"},
+                    "effects": [{"name": "perspective", "params": {"frame_vp": True}}],
+                }
+            ]
+        )
+        return np.asarray(Compositor(expand_compound(outer, lambda name: leaf), no_assets).frame(0))
+
+    # A zero-angle group must not erase the primitive's own turn: a 60-degree box
+    # has to look different from an unturned one.
+    assert not np.array_equal(frame_for(60), frame_for(0))
+
+
+def test_scene_in_tilted_group_rerenders_with_composed_camera() -> None:
+    from vicp.core.precompose import expand_compound
+
+    leaf = tl(
+        [
+            {
+                "id": "scene",
+                "start_f": 0,
+                "end_f": 30,
+                "source": {"kind": "scene3d", "objects": [{"shape": {"kind": "box3d", "color": "#ff0000"}, "x": 0.5}]},
+                "transform": {"x": 0.5, "y": 0.5, "width": 0.6, "height": 0.6},
+            }
+        ]
+    )
+    outer = tl(
+        [
+            {
+                "id": "o",
+                "start_f": 0,
+                "end_f": 30,
+                "source": {"kind": "compound", "timeline": "leaf"},
+                "effects": [{"name": "perspective", "params": {"rotate_y": 40, "frame_vp": True}}],
+            }
+        ]
+    )
+    frame = np.asarray(Compositor(expand_compound(outer, lambda name: leaf), no_assets).frame(0))
+    alpha = frame[..., 0].astype(float)
+    _ys, xs = np.nonzero(alpha > 40)
+    # The group's yaw orbits the scene camera: the right-offset box swings back
+    # toward the axis (projection with camera yaw 40), not a flat-plane warp.
+    assert xs.mean() < 200
