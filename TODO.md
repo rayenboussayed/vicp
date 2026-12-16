@@ -16,7 +16,7 @@ Active work plan. Shipped history lives in `CHANGELOG.md`, `LESSON.md` and the g
 
 ## Blocked / out of scope (documented in docs/feature-parity-matrix.md)
 
-- [~] Manim imperative scene engine (updaters, `always_redraw`): the declarative `Scene` subset is cloned.
+- [x] Manim imperative scene engine: declarative sequencing, updaters baked to keyframes, immediate mutations (`mutate`/`set_source`) and per-frame source factories (`always_redraw`/`stop_redraw`).
 - [-] Remotion TS shot compositions: the TS runtime is excluded by the Python-only objective.
 - [-] fframes Rust/Skia GPU renderer: replaced by the Python Skia backend by design.
 - [-] react-three-rapier: web-only 3D physics for React Three Fiber.
