@@ -9,6 +9,10 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Fixed
 
+- `multicam_cut` cuts audio and video on one cumulative frame grid: both streams
+  share identical source timestamps per switch row and the edit keeps its
+  intended length (audio was sample-exact while video snapped per segment).
+
 - Grouped 3D re-rendering keeps the primitive's own orientation (it is composed
   under the layer perspective and group turns instead of being replaced), and
   now covers `scene3d` layers too: a rigid group turn orbits the scene camera

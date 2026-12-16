@@ -62,9 +62,10 @@ Active work plan. Shipped history lives in `CHANGELOG.md`, `LESSON.md` and the g
 
 ## Notes
 
-- Known limitation: `multicam_cut` trims video on the frame grid but audio sample-exactly,
-  so many very short cuts can accumulate A/V drift; a proper fix needs a frame-aligned
-  audio path and a non-AAC-confounded measurement.
+- `multicam_cut` now cuts both streams on one cumulative frame grid (identical source
+  timestamps), keeping the edit's intended length. Measured over 30 short cuts the A/V
+  duration delta is ~1 frame (AAC priming + fps edge) rather than growing with the cuts;
+  a truly sample-exact measurement would need raw PCM extraction.
 
 - The memory tier now exists (`tests/memory`, `-m memory`), alongside `tests/perf`.
 

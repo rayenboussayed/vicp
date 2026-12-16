@@ -103,6 +103,24 @@ def test_multicam_cut_switches_cameras(tmp_path: Path, media: dict[str, Path]) -
     assert _has_audio(tmp_path / "cut.mp4")
 
 
+def test_multicam_cut_keeps_av_within_a_frame(tmp_path: Path, media: dict[str, Path]) -> None:
+    clip2 = _make_clip(tmp_path / "cam2.mp4")
+    switches = [(i * 0.085, (i + 1) * 0.085, i % 2) for i in range(11)]
+    out = tools.multicam_cut(
+        [media["clip"], clip2],
+        [0.0, 0.0],
+        switches,
+        tmp_path / "drift.mp4",
+        ffmpeg_bin=FF,
+        ffprobe_bin=FP,
+    )
+    assert out["ok"] is True
+    streams = {s["codec_type"]: float(s["duration"]) for s in _info(tmp_path / "drift.mp4")["streams"]}
+    # Both streams are cut on one cumulative frame grid; the residual is AAC
+    # priming plus at most one frame, and must not grow with the number of cuts.
+    assert abs(streams["audio"] - streams["video"]) < 0.05
+
+
 def test_camera_time_and_drifted_multicam(tmp_path: Path, media: dict[str, Path]) -> None:
     # A delayed camera shows reference content later, so reference time maps forward.
     assert tools.camera_time(10.0, 2.0) == pytest.approx(12.0)

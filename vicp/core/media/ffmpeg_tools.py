@@ -2392,7 +2392,8 @@ def multicam_cut(
     :func:`sync_cameras`) maps them onto camera i's own clock. ``drifts`` adds
     each camera's clock-drift slope (pass the fitted intercepts as ``offsets``
     when using windowed sync). Segments are normalized to the first camera's
-    frame and joined into one file.
+    frame and joined into one file. Each segment is cut to a whole number of
+    frames on both streams, so many short cuts cannot accumulate A/V drift.
     """
     ff = _default_ffmpeg(ffmpeg_bin)
     fp = _default_ffprobe(ffprobe_bin)
@@ -2423,8 +2424,13 @@ def multicam_cut(
             raise ValueError(f"camera {camera} is out of range")
         previous_end = end
         slope = slopes[camera]
-        source_start = camera_time(start, offsets[camera], slope)
-        source_end = camera_time(end, offsets[camera], slope)
+        # Cut on the shared frame grid, cumulatively (rounding each edge, not each
+        # span), so the total stays the edit's length and no error accumulates.
+        # The same source timestamps drive both streams, keeping them in lockstep.
+        start_f = round(start * fps)
+        end_f = max(start_f + 1, round(end * fps))
+        source_start = camera_time(start_f / fps, offsets[camera], slope)
+        source_end = camera_time(end_f / fps, offsets[camera], slope)
         if source_start < 0 or source_end <= source_start:
             # Clamping would silently shift or empty the segment.
             raise ValueError(
@@ -2436,21 +2442,25 @@ def multicam_cut(
                 f"segment ({start}, {end}) on camera {camera} runs past its duration "
                 f"{infos[camera].duration_s:.2f}s (check the offsets)"
             )
+        frames = end_f - start_f
+        aligned = frames / fps  # both streams get exactly this long, so concat cannot drift
+        cut_end = source_start + aligned
         parts.append(
-            f"[{camera}:v]trim=start={source_start:.6f}:end={source_end:.6f},setpts=PTS-STARTPTS,"
+            f"[{camera}:v]trim=start={source_start:.6f}:end={cut_end:.6f},setpts=PTS-STARTPTS,"
             f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
-            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps:g},format=yuv420p[v{index}]"
+            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps:g},"
+            f"trim=end_frame={frames},setpts=PTS-STARTPTS,format=yuv420p[v{index}]"
         )
         video_labels.append(f"[v{index}]")
         if any_audio:
             if infos[camera].has_audio:
                 parts.append(
-                    f"[{camera}:a]atrim=start={source_start:.6f}:end={source_end:.6f},asetpts=PTS-STARTPTS,"
-                    f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a{index}]"
+                    f"[{camera}:a]atrim=start={source_start:.6f}:end={cut_end:.6f},asetpts=PTS-STARTPTS,"
+                    f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                    f"apad,atrim=end={aligned:.6f},asetpts=PTS-STARTPTS[a{index}]"
                 )
             else:
-                span = max(0.0, source_end - source_start)
-                parts.append(f"anullsrc=channel_layout=stereo:sample_rate=48000:d={span:.6f}[a{index}]")
+                parts.append(f"anullsrc=channel_layout=stereo:sample_rate=48000:d={aligned:.6f}[a{index}]")
             audio_labels.append(f"[a{index}]")
     parts.append(f"{''.join(video_labels)}concat=n={len(switch_list)}:v=1:a=0[vout]")
     if any_audio:
