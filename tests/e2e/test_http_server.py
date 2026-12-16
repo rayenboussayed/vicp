@@ -34,7 +34,11 @@ def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
         [sys.executable, "-m", "vicp", "serve"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
     )
     base = f"http://127.0.0.1:{port}"
-    for _ in range(100):
+    # Time-based readiness budget: on a heavily loaded shared host the server
+    # import can take far longer than a fixed retry count allows (~20 s before);
+    # 60 s of wall clock keeps the fixture honest without weakening any assert.
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
         try:
             if httpx.get(f"{base}/healthz", timeout=1).status_code == 200:
                 break
