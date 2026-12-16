@@ -74,7 +74,18 @@ from . import ffmpeg, transitions
 from .captions import CaptionTrack, load_words
 from .colors import rgba
 from .easing import ease
-from .fx import EFFECTS, FxTime, Perspective, _group_world, _homography, _project_world, _rotated_world, effective_depth
+from .fx import (
+    EFFECTS,
+    FxTime,
+    Perspective,
+    _euler_from_matrix,
+    _group_world,
+    _homography,
+    _project_world,
+    _rotated_world,
+    _rotation_matrix,
+    effective_depth,
+)
 from .shapes import annulus_hole, brace_points, dashed_paths, shape_paths
 from .skia_canvas import render_svg
 from .text import find_font, load_font, render_text, text_direction
@@ -1212,6 +1223,79 @@ class Compositor:
             draw.line(points, fill=color, width=max(1, round(src.line_width * sx)), joint="curve")
         return True
 
+    def _draw_prim_grouped(self, canvas: Image.Image, layer: Layer, f: int, shared_vp: Perspective) -> bool:
+        """Re-render a 3D primitive at its group-composed orientation (sharp, rigid).
+
+        The primitive's own tilt composes with every ancestor group rotation;
+        the centre is placed by the shared-VP group projection and scaled by
+        its centre depth. Returns False to fall back to the raster warp path.
+        """
+        src = layer.source
+        assert isinstance(src, (Box3dSource, Sphere3dSource, Cylinder3dSource))  # caller checks
+        rel = f - layer.start_f
+        ft = FxTime(f, rel / self.tl.fps, rel / max(1, layer.end_f - layer.start_f - 1))
+        state = self.state(layer, f)
+        stack = layer.group_stack or ([layer.group_center] if layer.group_center is not None else [])
+        persps = [p for _e, p in self.fx[layer.id] if isinstance(p, Perspective)]
+        child_p = persps[0] if len(persps) > len(stack) else None
+        level_ps = [p for p in persps[1 if child_p is not None else 0 :] if p.frame_vp]
+        parent_p = level_ps[-1] if level_ps else shared_vp
+
+        def angles(p: Perspective) -> tuple[float, float]:
+            return (
+                max(-80.0, min(80.0, p.rotate_x + p.swing_x * ft.u)),
+                max(-80.0, min(80.0, p.rotate_y + p.swing * ft.u)),
+            )
+
+        anchor_x, anchor_y = layer.transform.anchor
+        anchor_px = np.array([anchor_x * self.w, anchor_y * self.h])
+        pos = np.array([state.x, state.y])
+        base_x, base_y = self.base_scale(layer, self.w, self.h)
+        sx, sy = base_x * state.scale, base_y * state.scale
+        th = math.radians(state.rotation)
+        matrix = np.array([[math.cos(th) * sx, math.sin(th) * sy], [-math.sin(th) * sx, math.cos(th) * sy]])
+        centre = (np.array([self.w / 2, self.h / 2]) - anchor_px) @ matrix.T + pos
+        half = min(self.w, self.h) / 2
+        vp = (parent_p.vanish_x * self.w, parent_p.vanish_y * self.h)
+        groups = [
+            ((gc[0] * self.w, gc[1] * self.h), angles(level_ps[i])) for i, gc in enumerate(stack) if i < len(level_ps)
+        ]
+        child_rot = angles(child_p) if child_p is not None else (0.0, 0.0)
+        world = _group_world(
+            (float(centre[0]), float(centre[1])),
+            [(0.0, 0.0)],
+            half,
+            groups,
+            child_rot,
+            parent_p.focal,
+            vp,
+            effective_depth(child_p or parent_p, ft),
+        )
+        if world is None:
+            return False
+        total = _rotation_matrix(*child_rot)
+        for _gc, rot in groups:
+            total = _rotation_matrix(*rot) @ total
+        pitch_deg, yaw_deg = _euler_from_matrix(total)
+        spec = src.model_copy(update={"rotate_x": pitch_deg, "rotate_y": yaw_deg})
+        if isinstance(src, Box3dSource):
+            rendered = render_box3d(spec, self.w, self.h)  # type: ignore[arg-type]
+        elif isinstance(src, Sphere3dSource):
+            rendered = render_sphere3d(spec, self.w, self.h)  # type: ignore[arg-type]
+        else:
+            rendered = render_cylinder3d(spec, self.w, self.h)  # type: ignore[arg-type]
+        arr = np.asarray(rendered)
+        for entry, params in self.fx[layer.id]:
+            if not isinstance(params, Perspective):
+                arr = entry.fn(arr, params, ft)
+        screen = _project_world(world, parent_p.focal, vp, half)[0]
+        adjusted = state._replace(
+            x=screen[0], y=screen[1], scale=state.scale * (parent_p.focal / (parent_p.focal + world[0][2]))
+        )
+        anchor = (anchor_x * self.w, anchor_y * self.h)
+        self.place(canvas, Image.fromarray(np.ascontiguousarray(arr)), layer, adjusted, (base_x, base_y), anchor)
+        return True
+
     def _draw_layer_shared_vp(
         self, canvas: Image.Image, layer: Layer, img: Image.Image, f: int, params: Perspective
     ) -> None:
@@ -1350,6 +1434,13 @@ class Compositor:
             None,
         )
         if shared_vp is not None:
+            if (
+                not shared_vp.depth_test
+                and isinstance(layer.source, (Box3dSource, Sphere3dSource, Cylinder3dSource))
+                and (layer.group_center is not None or layer.group_stack)
+                and self._draw_prim_grouped(canvas, layer, f, shared_vp)
+            ):
+                return
             if (
                 not shared_vp.depth_test
                 and layer.group_center is None
