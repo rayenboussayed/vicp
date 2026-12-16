@@ -553,6 +553,13 @@ def _rotation_matrix(rotate_x: float, rotate_y: float) -> NDArray[np.float64]:
     return combined
 
 
+def _euler_from_matrix(rotation: NDArray[np.float64]) -> tuple[float, float]:
+    """(pitch, yaw) degrees for a pitch-then-yaw matrix (inverse of :func:`_rotation_matrix`)."""
+    pitch = math.degrees(math.atan2(float(rotation[2][1]), float(rotation[2][2])))
+    yaw = math.degrees(math.atan2(float(-rotation[2][0]), float(rotation[0][0])))
+    return (pitch, yaw)
+
+
 def _group_world(
     center: tuple[float, float],
     offsets: list[tuple[float, float]],

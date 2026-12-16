@@ -155,6 +155,15 @@ def test_group_world_two_levels_rotate_sequentially() -> None:
     assert world[0] == pytest.approx((0.0, 1.0, 0.0), abs=1e-9)
 
 
+def test_euler_from_matrix_roundtrip() -> None:
+    from vicp.core.media.fx import _euler_from_matrix, _rotation_matrix
+
+    pitch, yaw = _euler_from_matrix(_rotation_matrix(20.0, 35.0))
+    assert pitch == pytest.approx(20.0) and yaw == pytest.approx(35.0)
+    gimbal_pitch, _yaw = _euler_from_matrix(_rotation_matrix(90.0, 45.0))
+    assert gimbal_pitch == pytest.approx(90.0, abs=1e-6)
+
+
 def test_perspective_effect_projects_a_layer() -> None:
     card = np.zeros((90, 160, 4), np.uint8)
     card[20:70, 20:140] = (255, 255, 255, 255)

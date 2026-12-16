@@ -676,6 +676,64 @@ def test_nested_frame_vp_groups_render_expanded() -> None:
     assert frame[round(sy), round(sx)][0] > 200 and frame[round(sy), round(sx)][2] < 60
 
 
+def test_box_prim_in_nested_tilted_group_rerenders() -> None:
+    from vicp.core.media.fx import _group_world, _project_world
+    from vicp.core.precompose import expand_compound
+
+    leaf = tl(
+        [
+            {
+                "id": "box",
+                "start_f": 0,
+                "end_f": 30,
+                "source": {"kind": "box3d", "color": "#ff0000"},
+                "transform": {"x": 0.35, "y": 0.5, "width": 0.3, "height": 0.5},
+            }
+        ]
+    )
+    middle = tl(
+        [
+            {
+                "id": "m",
+                "start_f": 0,
+                "end_f": 30,
+                "source": {"kind": "compound", "timeline": "leaf"},
+                "effects": [{"name": "perspective", "params": {"rotate_y": 60, "frame_vp": True}}],
+            }
+        ]
+    )
+    outer = tl(
+        [
+            {
+                "id": "o",
+                "start_f": 0,
+                "end_f": 30,
+                "source": {"kind": "compound", "timeline": "middle"},
+                "effects": [{"name": "perspective", "params": {"rotate_x": 60, "frame_vp": True}}],
+            }
+        ]
+    )
+    catalogs = {"leaf": leaf, "middle": middle}
+    expanded = expand_compound(outer, lambda name: catalogs[name])
+    frame = Compositor(expanded, no_assets).frame(0)
+    # Expected centre: leaf centre (112, 90) through inner yaw 60 then outer pitch 60
+    # about the shared centre (160, 90), projected about the VP (160, 90).
+    world = _group_world(
+        (112.0, 90.0),
+        [(0.0, 0.0)],
+        90.0,
+        [((160.0, 90.0), (0.0, 60.0)), ((160.0, 90.0), (60.0, 0.0))],
+        (0.0, 0.0),
+        2.0,
+        (160.0, 90.0),
+        0.0,
+    )
+    assert world is not None
+    ((sx, sy),) = _project_world(world, 2.0, (160.0, 90.0), 90.0)
+    assert frame[round(sy), round(sx)][0] > 200 and frame[round(sy), round(sx)][2] < 80
+    assert frame[H // 2, 112][0] < 100  # the unrotated centre is vacated by the rigid group turn
+
+
 def test_time_varying_cache_is_bounded_and_reused() -> None:
     layer = {"id": "fx", "start_f": 0, "end_f": 60, "source": {"kind": "pixel_fx", "effect": "fire", "seed": 1}}
     c = Compositor(tl([layer], duration_f=60), no_assets)
