@@ -157,6 +157,8 @@ async def test_profile_qc_and_corpus_tools(svc: Service) -> None:
 
 
 async def test_path_based_media_tools(svc: Service, media: dict[str, Path], tmp_path: Path) -> None:
+    # Path-based tools confine to VICP_IMPORT_ROOTS: admit the shared media dir.
+    svc.settings.import_roots.append(media["clip"].parent)
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         analyzed = await call(c, "reference_analyze", path=str(media["clip"]), topic="ocean")
         assert isinstance(analyzed["facts"], dict) and analyzed["facts"]

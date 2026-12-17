@@ -1134,3 +1134,46 @@ def test_scene_in_tilted_group_rerenders_with_composed_camera() -> None:
     # The group's yaw orbits the scene camera: the right-offset box swings back
     # toward the axis (projection with camera yaw 40), not a flat-plane warp.
     assert xs.mean() < 200
+
+
+def test_grouped_prim_with_roll_warp_fallback(tmp_path: Any) -> None:
+    from vicp.core.media.box3d import render_box3d
+    from vicp.core.precompose import expand_compound
+    from vicp.core.schemas import Box3dSource
+
+    shape = {"kind": "box3d", "color": "#ff0000", "rotate_y": 30}
+
+    def build(source: dict[str, Any] | Any) -> Timeline:
+        leaf = tl(
+            [
+                {
+                    "id": "box",
+                    "start_f": 0,
+                    "end_f": 30,
+                    "source": source,
+                    "transform": {"x": 0.5, "y": 0.5, "width": 0.4, "height": 0.4},
+                }
+            ]
+        )
+        outer = tl(
+            [
+                {
+                    "id": "m",
+                    "start_f": 0,
+                    "end_f": 30,
+                    "source": {"kind": "compound", "timeline": "leaf"},
+                    # Group pitch over the child's own yaw composes to a roll,
+                    # which the primitive camera cannot express.
+                    "effects": [{"name": "perspective", "params": {"rotate_x": 20, "frame_vp": True}}],
+                }
+            ]
+        )
+        return expand_compound(outer, lambda name: leaf)
+
+    prim = Compositor(build(shape), no_assets).frame(0)
+    image_path = tmp_path / "box.png"
+    render_box3d(Box3dSource.model_validate(shape), 320, 180).save(image_path)
+    equivalent = Compositor(build({"kind": "image", "asset": "box.png"}), lambda _ref: image_path).frame(0)
+    # Falling back to the raster warp makes the primitive layer exactly the
+    # equivalent image layer; a re-render with lossy Euler angles would differ.
+    assert np.array_equal(prim, equivalent)

@@ -671,7 +671,7 @@ def build_server(svc: Service) -> MCPServer:
         """Analyze a reference media file and propose differentiated concepts."""
         from ..core.reference import analyze_reference, env_llm, propose_concepts
 
-        analysis = await asyncio.to_thread(analyze_reference, path)
+        analysis = await asyncio.to_thread(analyze_reference, str(svc.confine_path(path, must_exist=True)))
         concepts = await asyncio.to_thread(propose_concepts, analysis, topic, llm=env_llm()) if topic else []
         return _jsonable({"facts": analysis.facts, "concepts": concepts})  # type: ignore[no-any-return]
 
@@ -747,7 +747,11 @@ def build_server(svc: Service) -> MCPServer:
         """Detect silence intervals in a media file."""
         from ..core.silence_cutter import detect_silence
 
-        return _jsonable(await asyncio.to_thread(detect_silence, path, noise_db=noise_db, min_silence_s=min_silence_s))  # type: ignore[no-any-return]
+        source = svc.confine_path(path, must_exist=True)
+        result: list[dict[str, Any]] = _jsonable(
+            await asyncio.to_thread(detect_silence, str(source), noise_db=noise_db, min_silence_s=min_silence_s)
+        )
+        return result
 
     @tool
     async def reframe_plan(src_w: int, src_h: int, dst_w: int, dst_h: int) -> dict[str, Any]:
@@ -779,14 +783,18 @@ def build_server(svc: Service) -> MCPServer:
         """Remove image background (rembg if available, else luminance keying)."""
         from ..core.enhance import remove_background
 
-        return _jsonable(await asyncio.to_thread(remove_background, path, output, threshold))  # type: ignore[no-any-return]
+        source = svc.confine_path(path, must_exist=True)
+        dest = str(svc.confine_path(output)) if output else None
+        return _jsonable(await asyncio.to_thread(remove_background, str(source), dest, threshold))  # type: ignore[no-any-return]
 
     @tool
     async def enhance_restore_face(path: str, output: str | None = None, weights: str | None = None) -> dict[str, Any]:
         """Restore/enhance a face (GFPGAN if available and weights given, else unsharp)."""
         from ..core.enhance import restore_face
 
-        return _jsonable(await asyncio.to_thread(restore_face, path, output, weights))  # type: ignore[no-any-return]
+        source = svc.confine_path(path, must_exist=True)
+        dest = str(svc.confine_path(output)) if output else None
+        return _jsonable(await asyncio.to_thread(restore_face, str(source), dest, weights))  # type: ignore[no-any-return]
 
     @tool
     async def color_grade(session_id: SessionId, asset: AssetName, lut_path: str, output: str) -> dict[str, Any]:
@@ -829,7 +837,7 @@ def build_server(svc: Service) -> MCPServer:
         """Compute luminance + RGB histograms for an image."""
         from ..core.color_scopes import histogram
 
-        h = await asyncio.to_thread(histogram, path, bins)
+        h = await asyncio.to_thread(histogram, str(svc.confine_path(path, must_exist=True)), bins)
         return _jsonable({"bins": h.bins, "red": h.red, "green": h.green, "blue": h.blue})  # type: ignore[no-any-return]
 
     @tool
@@ -837,7 +845,9 @@ def build_server(svc: Service) -> MCPServer:
         """Apply a tone curve to an image and save it."""
         from ..core.color_scopes import apply_curve
 
-        return _jsonable(await asyncio.to_thread(apply_curve, path, output, points))  # type: ignore[no-any-return]
+        source = svc.confine_path(path, must_exist=True)
+        dest = svc.confine_path(output)
+        return _jsonable(await asyncio.to_thread(apply_curve, str(source), str(dest), points))  # type: ignore[no-any-return]
 
     @tool
     async def finish_reframe(
@@ -1262,7 +1272,7 @@ def build_server(svc: Service) -> MCPServer:
         """Detect scene boundaries in a video."""
         from ..core.scene_detect import detect_scenes
 
-        r = await asyncio.to_thread(detect_scenes, path, threshold)
+        r = await asyncio.to_thread(detect_scenes, str(svc.confine_path(path, must_exist=True)), threshold)
         return _jsonable({"count": r.count, "scenes": [{"start": s.start_s, "end": s.end_s} for s in r.scenes]})  # type: ignore[no-any-return]
 
     @tool
@@ -1270,7 +1280,8 @@ def build_server(svc: Service) -> MCPServer:
         """Measure loudness, true peak, clipping and silence ratio."""
         from ..core.audio_analysis import analyze_audio
 
-        r = await asyncio.to_thread(analyze_audio, path, silence_db=silence_db, min_silence_s=min_silence_s)
+        source = svc.confine_path(path, must_exist=True)
+        r = await asyncio.to_thread(analyze_audio, str(source), silence_db=silence_db, min_silence_s=min_silence_s)
         return _jsonable(  # type: ignore[no-any-return]
             {
                 "ok": r.ok,
@@ -1330,7 +1341,7 @@ def build_server(svc: Service) -> MCPServer:
         """Compute sharpness, brightness, contrast, colorfulness and exposure issues for an image."""
         from ..core.image_metrics import analyze_image
 
-        m = await asyncio.to_thread(analyze_image, path)
+        m = await asyncio.to_thread(analyze_image, str(svc.confine_path(path, must_exist=True)))
         return _jsonable(  # type: ignore[no-any-return]
             {
                 "width": m.width,
@@ -1350,7 +1361,7 @@ def build_server(svc: Service) -> MCPServer:
         """Estimate tempo (BPM) and beat positions from a WAV file."""
         from ..core.beats import detect_beats
 
-        g = await asyncio.to_thread(detect_beats, path)
+        g = await asyncio.to_thread(detect_beats, str(svc.confine_path(path, must_exist=True)))
         return _jsonable({"bpm": g.bpm, "beats_s": g.beats_s, "confidence": g.confidence})  # type: ignore[no-any-return]
 
     @tool

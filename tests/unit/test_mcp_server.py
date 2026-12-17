@@ -170,7 +170,7 @@ async def test_duration_tools(svc: Service, media: dict[str, Path], tmp_path: Pa
         assert fitted["duration_f"] >= fitted["old_duration_f"]
 
 
-async def test_blender_bridge_action_tools(svc: Service, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_blender_bridge_action_tools(svc: Service, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from vicp.core.engines import blender_socket as bs
 
     class _Fake:
@@ -196,7 +196,8 @@ async def test_blender_bridge_action_tools(svc: Service, monkeypatch: pytest.Mon
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         assert (await call(c, "blender_bridge_objects"))["result"] == ["Cube"]
         assert await call(c, "blender_bridge_execute", code="print(1)") == {"code": "print(1)"}
-        assert await call(c, "blender_bridge_snapshot", path="/tmp/x.png") == {"path": "/tmp/x.png"}
+        shot = tmp_path / "x.png"  # snapshot paths are confined to the import roots
+        assert await call(c, "blender_bridge_snapshot", path=str(shot)) == {"path": str(shot)}
 
 
 async def test_document_tools(svc: Service) -> None:
