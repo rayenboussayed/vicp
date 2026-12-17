@@ -240,16 +240,21 @@ class StockHit:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
-def _get_json(url: str, max_bytes: int = _MAX_JSON_BYTES, headers: dict[str, str] | None = None) -> Any:
+def _get_text(url: str, max_bytes: int = _MAX_JSON_BYTES, headers: dict[str, str] | None = None) -> str:
+    """Fetch a public URL as UTF-8 text (same SSRF validation and size cap as JSON fetches)."""
     validated = _validate_public_url(url)
     request_headers = {"User-Agent": _UA, **(headers or {})}
     req = urllib.request.Request(validated, headers=request_headers)  # noqa: S310 - scheme/host validated
     opener = _build_opener()
     with opener.open(req, timeout=_TIMEOUT) as resp:
-        raw = resp.read(max_bytes + 1)
-        if len(raw) > max_bytes:
-            raise ValueError("response exceeds size cap")
-        return json.loads(raw.decode("utf-8"))
+        raw: bytes = resp.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise ValueError("response exceeds size cap")
+    return raw.decode("utf-8", "replace")
+
+
+def _get_json(url: str, max_bytes: int = _MAX_JSON_BYTES, headers: dict[str, str] | None = None) -> Any:
+    return json.loads(_get_text(url, max_bytes, headers))
 
 
 def nasa_search(query: str, limit: int = 10) -> list[StockHit]:

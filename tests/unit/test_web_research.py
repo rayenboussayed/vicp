@@ -81,3 +81,140 @@ def test_web_research_failures_are_structured(monkeypatch: pytest.MonkeyPatch) -
 
     monkeypatch.setattr(wr, "_fetch_json", raise_oserror)
     assert wr.web_research("q", base_url="https://s.example")["ok"] is False
+
+
+def test_text_fetch_seam_delegates_to_stock_fetcher(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(wr, "_get_text", lambda url: f"page {url}")
+    assert wr._fetch_text("https://x.example") == "page https://x.example"
+
+
+def test_site_research_hackernews(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str] = []
+
+    def fake(url: str) -> Any:
+        seen.append(url)
+        return {
+            "hits": [
+                {
+                    "title": "Show HN: Vicp",
+                    "url": "https://example.com/v",
+                    "story_text": "video engine",
+                    "objectID": "1",
+                },
+                {"story_title": "Ask HN: No URL", "objectID": "2"},
+                {"title": "No id either"},
+                "junk entry",
+                {"title": "Dropped by limit"},
+            ]
+        }
+
+    monkeypatch.setattr(wr, "_fetch_json", fake)
+    out = wr.site_research("video", sources=["hackernews"], limit=4)
+    assert seen == ["https://hn.algolia.com/api/v1/search?query=video&hitsPerPage=4"]
+    assert out == {
+        "ok": True,
+        "query": "video",
+        "hits": [
+            {
+                "title": "Show HN: Vicp",
+                "url": "https://example.com/v",
+                "snippet": "video engine",
+                "engine": "hackernews",
+            },
+            {
+                "title": "Ask HN: No URL",
+                "url": "https://news.ycombinator.com/item?id=2",
+                "snippet": "",
+                "engine": "hackernews",
+            },
+            {"title": "No id either", "url": "", "snippet": "", "engine": "hackernews"},
+        ],
+    }
+
+
+def test_site_research_reddit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        wr,
+        "_fetch_json",
+        lambda _url: {
+            "data": {
+                "children": [
+                    {"data": {"title": "T", "url": "https://r/t", "selftext": "body"}},
+                    {"data": {"title": "Second"}},
+                    {"nope": 1},
+                    "not a dict",
+                ]
+            }
+        },
+    )
+    out = wr.site_research("q", sources=["reddit"], limit=3)
+    assert out["hits"] == [
+        {"title": "T", "url": "https://r/t", "snippet": "body", "engine": "reddit"},
+        {"title": "Second", "url": "", "snippet": "", "engine": "reddit"},
+    ]
+    assert out["ok"] is True
+
+
+def _youtube_html() -> str:
+    import json
+
+    data = {
+        "contents": {
+            "empty": {},
+            "blank": [],
+            "text": "node",
+            "items": [
+                {
+                    "videoRenderer": {
+                        "videoId": "abc123",
+                        "title": {"runs": [{"text": "First video"}]},
+                        "descriptionSnippet": {"runs": [{"text": "about "}, {"text": "things"}]},
+                    }
+                },
+                {"videoRenderer": {"videoId": "def456", "title": {"runs": [{"text": "Second"}]}}},
+            ],
+        }
+    }
+    return f"<html><script>var ytInitialData = {json.dumps(data)};</script></html>"
+
+
+def test_site_research_youtube(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str] = []
+
+    def fake(url: str) -> str:
+        seen.append(url)
+        return _youtube_html()
+
+    monkeypatch.setattr(wr, "_fetch_text", fake)
+    out = wr.site_research("cats & dogs", sources=["youtube"], limit=1)
+    assert seen == ["https://www.youtube.com/results?search_query=cats+%26+dogs"]
+    assert out["hits"] == [
+        {
+            "title": "First video",
+            "url": "https://www.youtube.com/watch?v=abc123",
+            "snippet": "about things",
+            "engine": "youtube",
+        }
+    ]
+
+
+def test_site_research_passes_are_independent(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_json(url: str) -> Any:
+        if "reddit" in url:
+            raise OSError("network down")
+        return {"hits": [{"title": "HN"}]}
+
+    monkeypatch.setattr(wr, "_fetch_json", fake_json)
+    monkeypatch.setattr(wr, "_fetch_text", lambda _url: "no embedded data here")
+    out = wr.site_research("q")  # default: every source
+    assert out["ok"] is False
+    assert [hit["engine"] for hit in out["hits"]] == ["hackernews"]
+    assert len(out["errors"]) == 2  # reddit transport + youtube parse
+    assert any("reddit search failed" in error for error in out["errors"])
+    assert any("youtube search failed" in error for error in out["errors"])
+
+
+def test_site_research_unknown_source() -> None:
+    out = wr.site_research("q", sources=["vimeo"])
+    assert out["ok"] is False and out["hits"] == []
+    assert "unknown web source" in out["errors"][0]

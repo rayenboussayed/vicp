@@ -19,6 +19,7 @@ import vicp.core.stock_fetch as stock_fetch
 from vicp.core.stock_fetch import (
     _assert_public_host,
     _get_json,
+    _get_text,
     _validate_url,
     _ValidatedRedirectHandler,
     download,
@@ -424,3 +425,11 @@ def test_download_deadline_exceeded(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_control_characters_in_host_rejected() -> None:
     with pytest.raises(ValueError, match="control characters"):
         _validate_url("http://evil.com\x00.attacker.com/x")
+
+
+def test_get_text_success_and_size_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_opener(monkeypatch, _FakeOpener(b"<html>page</html>"))
+    assert _get_text(f"http://{PUBLIC_IP}/page") == "<html>page</html>"
+    _install_opener(monkeypatch, _FakeOpener(b"x" * 64))
+    with pytest.raises(ValueError, match="size cap"):
+        _get_text(f"http://{PUBLIC_IP}/page", max_bytes=8)

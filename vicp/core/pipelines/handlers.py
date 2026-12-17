@@ -38,7 +38,7 @@ from vicp.core.stock_fetch import (
     unsplash_search,
     wikimedia_search,
 )
-from vicp.core.web_research import web_research
+from vicp.core.web_research import site_research, web_research
 
 _IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".svg"}
 _VIDEO_SUFFIXES = {".mp4", ".mov", ".webm", ".mkv"}
@@ -632,6 +632,16 @@ def research_handler(cp: Checkpoint) -> StageResult:
     info, source_errors = _inspect_source(cp)
     errors.extend(source_errors)
     web_hits: list[dict[str, Any]] = []
+    raw_sources = cp.data.get("web_sources")
+    web_sources = (
+        [source.strip() for source in raw_sources if isinstance(source, str) and source.strip()]
+        if isinstance(raw_sources, list)
+        else []
+    )
+    if web_sources:
+        site = site_research(topic, sources=web_sources, limit=_int_or_default(cp.data.get("search_limit"), 5))
+        web_hits.extend(site["hits"])
+        errors.extend(f"web research failed: {error}" for error in site.get("errors", []))
     searxng_url = _str_or_none(cp.data.get("searxng_url"))
     if searxng_url:
         raw_engines = cp.data.get("web_engines")

@@ -260,6 +260,27 @@ def test_research_web_hits_when_searxng_configured(monkeypatch: pytest.MonkeyPat
     assert cp.data["research"]["errors"] == []
 
 
+def test_research_site_passes_when_web_sources_given(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(handlers, "nasa_search", lambda _q, limit=5: [])
+    monkeypatch.setattr(handlers, "wikimedia_search", lambda _q, limit=5: [])
+    seen: dict[str, Any] = {}
+
+    def fake_site(query: str, *, sources: list[str], limit: int) -> dict[str, Any]:
+        seen.update(query=query, sources=sources, limit=limit)
+        return {
+            "ok": False,
+            "hits": [{"title": "YT", "url": "https://youtu.be/x", "snippet": "", "engine": "youtube"}],
+            "errors": ["reddit search failed: down"],
+        }
+
+    monkeypatch.setattr(handlers, "site_research", fake_site)
+    cp = _cp("research", topic="earth", web_sources=["youtube", "reddit"], search_limit=3)
+    res = research_handler(cp)
+    assert res.ok and seen == {"query": "earth", "sources": ["youtube", "reddit"], "limit": 3}
+    assert cp.data["research"]["web_hits"][0]["engine"] == "youtube"
+    assert any("web research failed: reddit search failed" in e for e in cp.data["research"]["errors"])
+
+
 def test_research_web_failure_noted_not_faked(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(handlers, "nasa_search", lambda _q, limit=5: [])
     monkeypatch.setattr(handlers, "wikimedia_search", lambda _q, limit=5: [])

@@ -20,6 +20,11 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Per-source web research passes: `site_research` queries YouTube, Reddit and
+  Hacker News directly (fixed upstream endpoints, SSRF-validated fetch, each
+  parsed from that site's own public response; a failing pass never hides the
+  others) and the research stage runs them for `cp.data["web_sources"]`.
+
 - General imperative scene slices: `Scene.mutate`/`set_source` mutate a track's
   pose/source immediately (hold layers, also JSON steps `mutate`/`source`), and
   `Scene.always_redraw`/`stop_redraw` re-create a track's source every frame from
