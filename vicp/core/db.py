@@ -15,9 +15,9 @@ Concurrency model
 
 Job updates
 -----------
-:meth:`Store.update_job` interpolates column names into ``SET``; only the columns in
-:data:`_JOB_UPDATE_COLUMNS` may be written, so a future caller with user-controlled keys cannot turn
-it into SQL injection (M4). Values always go through placeholders.
+:meth:`Store.update_job` writes only the columns in :data:`_JOB_UPDATE_COLUMNS`, each through its
+own static parameterized statement (M4): no SQL is ever built from a variable, so a future caller
+with user-controlled keys cannot inject anything.
 """
 
 from __future__ import annotations
@@ -96,9 +96,17 @@ class NotFoundError(LookupError):
 # is checked on every call: unknown keys raise ValueError instead of reaching SQL. ``id`` and
 # ``created_at`` are immutable by design and therefore absent; ``session_id``/``pool``/``kind`` never
 # change after creation.
-_JOB_UPDATE_COLUMNS = frozenset(
-    {"status", "progress", "message", "params", "result", "error", "started_at", "finished_at"}
-)
+_JOB_UPDATE_SQL: dict[str, str] = {
+    "status": "UPDATE jobs SET status=? WHERE id=?",
+    "progress": "UPDATE jobs SET progress=? WHERE id=?",
+    "message": "UPDATE jobs SET message=? WHERE id=?",
+    "params": "UPDATE jobs SET params=? WHERE id=?",
+    "result": "UPDATE jobs SET result=? WHERE id=?",
+    "error": "UPDATE jobs SET error=? WHERE id=?",
+    "started_at": "UPDATE jobs SET started_at=? WHERE id=?",
+    "finished_at": "UPDATE jobs SET finished_at=? WHERE id=?",
+}
+_JOB_UPDATE_COLUMNS = frozenset(_JOB_UPDATE_SQL)
 
 
 class JobStatus(StrEnum):
@@ -415,13 +423,17 @@ class Store:
         # Single SELECT * in created_at order, then row -> Job in one pass: no
         # per-row get_job() round trip (the previous N+1 shape). Same order and
         # same model mapping as get_job().
-        where, args = ("WHERE session_id=?", (session_id,)) if session_id else ("", ())
-        rows = self._all(f"SELECT * FROM jobs {where} ORDER BY created_at DESC LIMIT ?", *args, limit)  # noqa: S608
+        if session_id:
+            rows = self._all(
+                "SELECT * FROM jobs WHERE session_id=? ORDER BY created_at DESC LIMIT ?", session_id, limit
+            )
+        else:
+            rows = self._all("SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", limit)
         return [Job(**{**dict(row), "params": _load(row["params"]), "result": _load(row["result"])}) for row in rows]
 
     def update_job(self, job_id: str, **fields: JsonValue) -> None:
-        # M4: column names are interpolated into SET; allow-list them so a future
-        # caller with user-controlled keys cannot turn this into SQL injection.
+        # M4: one static statement per allow-listed column - SQL never comes from a
+        # variable, so a future caller with user-controlled keys cannot inject any.
         # All current callers use status/progress/message/params/started_at/finished_at/result/error.
         unknown = set(fields) - _JOB_UPDATE_COLUMNS
         if unknown:
@@ -430,8 +442,9 @@ class Store:
             return
         if "result" in fields:
             fields["result"] = _dump(fields["result"])
-        cols = ", ".join(f"{column}=?" for column in fields)
-        self._run(f"UPDATE jobs SET {cols} WHERE id=?", *fields.values(), job_id)  # noqa: S608
+        with self._lock:  # one lock for the whole row update, so writers never interleave
+            for column, value in fields.items():
+                self._conn.execute(_JOB_UPDATE_SQL[column], (value, job_id))
 
     def fail_unfinished_jobs(self, reason: str) -> int:
         """Jobs left queued or running by a previous process can never finish: mark them failed."""

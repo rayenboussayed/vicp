@@ -7,6 +7,20 @@ lives in the git log and the release wheels under `dist/`.
 
 ## [Unreleased]
 
+### Added
+
+- UI and security CI workflows (`unslop.yml`, `security.yml` with SARIF upload);
+  the scene editor inputs carry proper labels instead of placeholder-only ones.
+
+### Changed
+
+- Plot expressions are evaluated by a direct interpreter over the validated AST
+  instead of `eval`: no code object is ever compiled, and the power guard keeps
+  its int-operand semantics.
+- Job updates write each allow-listed column through its own static
+  parameterized statement, and `list_jobs` uses literal queries - no SQL is
+  built from a variable anywhere (the safe-anything scan is clean).
+
 ### Fixed
 
 - `_get_text` clamps a negative size cap, so a direct caller can never turn it into

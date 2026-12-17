@@ -17,8 +17,8 @@ from __future__ import annotations
 import ast
 import functools
 import math
+import operator
 from collections.abc import Callable
-from types import CodeType
 from typing import Any
 
 from PIL import Image, ImageDraw
@@ -101,44 +101,60 @@ def _pow(base: float, exponent: float) -> float:
     return math.pow(base, exponent)
 
 
-class _PowGuard(ast.NodeTransformer):
-    """Rewrite ``a ** b`` to ``_pow(a, b)`` so the guard is always applied."""
+_BINOPS: dict[type[ast.operator], Callable[[float, float], float]] = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.Mod: operator.mod,
+    ast.Pow: _pow,
+}
+_UNARY_OPS: dict[type[ast.unaryop], Callable[[float], float]] = {ast.USub: operator.neg, ast.UAdd: operator.pos}
 
-    def visit_BinOp(self, node: ast.BinOp) -> ast.expr:
-        self.generic_visit(node)
-        if isinstance(node.op, ast.Pow):
-            return ast.Call(func=ast.Name(id="_pow", ctx=ast.Load()), args=[node.left, node.right], keywords=[])
-        return node
+
+def _eval_node(node: ast.expr, values: dict[str, float]) -> float:
+    """Evaluate one validated node; the whitelisted AST is the only program that ever runs."""
+    if isinstance(node, ast.Constant):
+        assert isinstance(node.value, (int, float))  # _validate admits numeric constants only
+        return node.value  # keep int-ness: the power guard depends on int operands
+    if isinstance(node, ast.Name):
+        return values[node.id]
+    if isinstance(node, ast.BinOp):
+        return _BINOPS[type(node.op)](_eval_node(node.left, values), _eval_node(node.right, values))
+    if isinstance(node, ast.UnaryOp):
+        return _UNARY_OPS[type(node.op)](_eval_node(node.operand, values))
+    if isinstance(node, ast.Call):
+        assert isinstance(node.func, ast.Name)  # _validate only admits whitelisted function names
+        result: float = _FUNCTIONS[node.func.id](*[_eval_node(arg, values) for arg in node.args])
+        return result  # no float() cast: floor/round keep int-ness for the power guard
+    raise ValueError(f"cannot evaluate {type(node).__name__}")
 
 
 @functools.lru_cache(maxsize=128)
-def _compiled(expression: str) -> CodeType:
-    """Validate, guard and compile ``expression`` once (cached per string)."""
-    tree = _PowGuard().visit(_validate(expression))
-    ast.fix_missing_locations(tree)
-    return compile(tree, "<plot>", "eval")
+def _parsed(expression: str) -> ast.Expression:
+    """Validate and cache ``expression``'s tree once (per string)."""
+    return _validate(expression)
 
 
-def _evaluate_code(code: CodeType, x: float, t: float = 0.0) -> float:
-    namespace = {"x": x, "t": t, "_pow": _pow, **_FUNCTIONS, **_CONSTANTS}
+def _evaluate_tree(tree: ast.Expression, x: float, t: float = 0.0) -> float:
     try:
-        return float(eval(code, {"__builtins__": {}}, namespace))  # noqa: S307
+        return float(_eval_node(tree.body, {"x": x, "t": t, **_CONSTANTS}))
     except (ValueError, TypeError, ZeroDivisionError, OverflowError):
         return math.nan
 
 
 def evaluate(expression: str, x: float, t: float = 0.0) -> float:
     """Value of ``expression`` at ``x`` (may be NaN/inf for a math domain error); ``t`` is the tracker value."""
-    return _evaluate_code(_compiled(expression), x, t)
+    return _evaluate_tree(_parsed(expression), x, t)
 
 
 def _sample(expression: str, x_range: tuple[float, float], samples: int, t: float = 0.0) -> list[tuple[float, float]]:
     lo, hi = x_range
     if hi <= lo:
         raise ValueError("x_range must be increasing")
-    code = _compiled(expression)
+    tree = _parsed(expression)
     step = (hi - lo) / max(1, samples - 1)
-    return [(lo + step * index, _evaluate_code(code, lo + step * index, t)) for index in range(samples)]
+    return [(lo + step * index, _evaluate_tree(tree, lo + step * index, t)) for index in range(samples)]
 
 
 def _label_image(text: str, font: Any, fill: tuple[int, int, int, int]) -> Image.Image:

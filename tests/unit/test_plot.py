@@ -359,3 +359,14 @@ def test_render_plot_ticks_bounds() -> None:
 
     with pytest.raises(ValidationError):
         PlotSource(expression="x", ticks=21)
+
+
+def test_eval_node_rejects_unvalidated_nodes() -> None:
+    import ast
+
+    from vicp.core.plot import _eval_node
+
+    # The interpreter only ever sees validated trees; a node type outside the
+    # whitelist is refused rather than silently mis-evaluated.
+    with pytest.raises(ValueError, match="cannot evaluate Attribute"):
+        _eval_node(ast.parse("a.b", mode="eval").body, {})

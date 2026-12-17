@@ -1,0 +1,31 @@
+# Security quality gate (see the global AGENTS.md): safe-anything must pass at
+# the strictest level, and findings also land in the Security tab as SARIF.
+# No baseline needed: the current tree scans clean.
+name: security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  actions: read
+  security-events: write
+
+jobs:
+  safe-anything:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erkamyaman/safe-anything@v1.2.1
+        with:
+          path: .
+          severity: low
+          fail-on: low
+          sarif: safe-anything.sarif
+      - uses: github/codeql-action/upload-sarif@v4
+        if: always()
+        with:
+          sarif_file: safe-anything.sarif
+          category: safe-anything
