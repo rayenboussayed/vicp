@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import itertools
+
 import pytest
 
 from vicp.core.mobject import MobjectFrame, frame_at
@@ -560,13 +562,26 @@ def test_redraw_validation_and_locks() -> None:
 
 
 def test_redraw_layer_id_limit() -> None:
-    long_name = "t" * 62
-    scene = Scene(fps=30, width=320, height=180).add(long_name, TextSource(text="Hi"))
-    scene.play((long_name, MobjectAnimation(kind="fade_in"), 5))
-    scene.always_redraw(long_name, lambda frame: TextSource(text=f"v{frame}"))
-    scene.wait(3)
+    from vicp.core.scene import _RedrawInterval, _Track
+    from vicp.core.schemas import Layer
+
+    scene = Scene(fps=30, width=320, height=180)
+    state = _Track(source=TextSource(text="a"), transform=Transform(), z=0)
+    state.redraws.append(_RedrawInterval(attach_f=0, clear_f=2, factory=lambda frame: TextSource(text=f"v{frame}")))
+    layer = Layer(id="x" * 64, start_f=0, end_f=4, source=TextSource(text="a"))
     with pytest.raises(ValueError, match="exceeds 64 characters"):
-        scene.build()
+        scene._redraw_pieces(state, layer)
+
+
+def test_removal_of_a_lone_hold_leaves_no_overlap() -> None:
+    scene = Scene(fps=30, width=320, height=180)
+    scene.wait(2)
+    scene.add("t", TextSource(text="Hi"))
+    scene.remove("t")  # no layers yet: nothing to take off screen
+    scene.add("t", TextSource(text="Back"))  # a fresh segment holding [2,3)...
+    scene.remove("t")  # ...removed at its own start frame: the hold is dropped
+    scene.wait(2)
+    assert scene.build().layers == []
 
 
 def test_script_source_and_mutate_steps() -> None:
@@ -676,3 +691,22 @@ def test_empty_interval_never_overrides_the_source() -> None:
     state.redraws.append(_RedrawInterval(attach_f=5, clear_f=5, factory=lambda frame: TextSource(text="x")))
     layer = Layer(id="t-0", start_f=0, end_f=10, source=TextSource(text="a"))
     assert scene._redraw_pieces(state, layer) == [layer]
+
+
+def test_same_frame_remove_and_readd_never_overlaps() -> None:
+    scene = _scene().play(("title", MobjectAnimation(kind="fade_in"), 5))
+    scene.mutate("title", dx=0.1)  # a hold at the cursor...
+    scene.remove("title")  # ...removed at the same frame
+    scene.add("title", TextSource(text="Back"))  # ...and re-added at the same frame
+    scene.wait(3)
+    spans = sorted((layer.start_f, layer.end_f) for layer in scene.build().layers)
+    assert spans
+    assert all(end <= next_start for (_start, end), (next_start, _next_end) in itertools.pairwise(spans))
+
+
+def test_long_track_ids_stay_within_the_schema_limit() -> None:
+    name = "t" * 62
+    scene = Scene(fps=30, width=320, height=180).add(name, TextSource(text="Hi"))
+    for _ in range(12):  # two-digit play indices
+        scene.play((name, MobjectAnimation(kind="fade_in"), 2))
+    assert all(len(layer.id) <= 64 for layer in scene.build().layers)
