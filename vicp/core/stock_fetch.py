@@ -242,6 +242,7 @@ class StockHit:
 
 def _get_text(url: str, max_bytes: int = _MAX_JSON_BYTES, headers: dict[str, str] | None = None) -> str:
     """Fetch a public URL as UTF-8 text (same SSRF validation and size cap as JSON fetches)."""
+    max_bytes = max(0, max_bytes)  # a negative cap would make read() unbounded
     validated = _validate_public_url(url)
     request_headers = {"User-Agent": _UA, **(headers or {})}
     req = urllib.request.Request(validated, headers=request_headers)  # noqa: S310 - scheme/host validated

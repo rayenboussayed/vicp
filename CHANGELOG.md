@@ -9,6 +9,9 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Fixed
 
+- `_get_text` clamps a negative size cap, so a direct caller can never turn it into
+  an unbounded read (`read(-1)` on a non-seekable body).
+
 - Path confinement for the tools that call core modules directly: MCP
   `reference_analyze`, `silence_detect`, `enhance_remove_bg`, `enhance_upscale`,
   `enhance_restore_face`, `color_histogram`, `color_apply_curve`,

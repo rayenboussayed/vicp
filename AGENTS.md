@@ -95,3 +95,35 @@ idle machine.
   and `vicp/server/web/` routes call the same methods. No business logic in either layer.
 - Consequences: every MCP tool and dashboard page stays in lockstep with the Service; a feature without a surface is an
   audit finding, not a second implementation.
+
+### D-005: 3D scene graphs are a source, not a renderer mode
+- Status: accepted.
+- Context: fframes-style 3D needs several objects under one camera with correct occlusion.
+- Options: (A) keep composing via compound groups only (each layer warped as a plane), (B) a
+  `Scene3dSource` that projects every object through one camera and painter-sorts all faces together.
+- Decision: B (`vicp/core/media/box3d.py` `render_scene3d`). Nodes carry position/rotation/scale and an
+  optional parent index (parents must precede, so cycles are impossible); the box/sphere/cylinder
+  renderers share the same local-geometry helpers.
+- Consequences: inter-object occlusion is face-level and correct for convex primitives; objects
+  crossing the viewer plane are culled; free-form meshes and skeletal rigs remain unported (matrix row).
+
+### D-006: the imperative scene engine bakes to plain data
+- Status: accepted.
+- Context: Manim scenes mutate mobjects imperatively, but D-002 keeps `Timeline` a serializable format.
+- Options: (A) per-frame callables stored on layers at runtime, (B) bake every imperative step at build.
+- Decision: B (`vicp/core/scene.py`): immediate mutations (`mutate`, `set_source`) emit a one-frame hold
+  layer at the cursor; `always_redraw` records an interval and `build` coalesces equal factory runs into
+  ordinary layers, re-basing keyframes per piece. Callables stay library-only (no JSON form), like
+  updaters; the JSON script steps `source`/`mutate` are data-only.
+- Consequences: the compiled timeline stays plain data and renders anywhere; a factory that changes
+  every frame produces one layer per frame (documented size cost).
+
+### D-007: every server-side path input is confined to VICP_IMPORT_ROOTS
+- Status: accepted.
+- Context: path-taking MCP tools called core modules directly, bypassing the Service's confinement.
+- Options: (A) confine only tools that go through the Service, (B) one boundary for every path input.
+- Decision: B (`Service.confine_path`, `_confine_to_roots`): path/output/weights arguments of tools
+  that call core directly resolve through the configured roots (URLs excepted for model weights);
+  the same rule covers the Blender bridge snapshot target.
+- Consequences: a deployment must configure `VICP_IMPORT_ROOTS` for file-based tools; tests configure
+  the fixture directory. Session assets keep using their own confined accessors.

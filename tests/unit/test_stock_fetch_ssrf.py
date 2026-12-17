@@ -445,3 +445,27 @@ def test_get_text_converts_http_exceptions(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(stock_fetch, "_build_opener", lambda: _BadOpener())
     with pytest.raises(OSError, match="HTTP error"):
         _get_text(f"http://{PUBLIC_IP}/page")
+
+
+def test_get_text_clamps_negative_size_caps(monkeypatch: pytest.MonkeyPatch) -> None:
+    requested: list[int] = []
+
+    class _RecordingOpener:
+        def open(self, _req: Any, timeout: float | None = None) -> Any:
+            class _Response:
+                def __enter__(self) -> _Response:
+                    return self
+
+                def __exit__(self, *_a: object) -> None:
+                    return None
+
+                def read(self, size: int) -> bytes:
+                    requested.append(size)
+                    return b"x" * 8
+
+            return _Response()
+
+    monkeypatch.setattr(stock_fetch, "_build_opener", lambda: _RecordingOpener())
+    with pytest.raises(ValueError, match="size cap"):
+        _get_text(f"http://{PUBLIC_IP}/page", max_bytes=-2)
+    assert requested == [1]  # clamped: never read(-1), which would read the whole body
