@@ -246,8 +246,11 @@ def _get_text(url: str, max_bytes: int = _MAX_JSON_BYTES, headers: dict[str, str
     request_headers = {"User-Agent": _UA, **(headers or {})}
     req = urllib.request.Request(validated, headers=request_headers)  # noqa: S310 - scheme/host validated
     opener = _build_opener()
-    with opener.open(req, timeout=_TIMEOUT) as resp:
-        raw: bytes = resp.read(max_bytes + 1)
+    try:
+        with opener.open(req, timeout=_TIMEOUT) as resp:
+            raw: bytes = resp.read(max_bytes + 1)
+    except http.client.HTTPException as exc:  # truncated or garbled response: a transport failure
+        raise OSError(f"HTTP error: {exc}") from exc
     if len(raw) > max_bytes:
         raise ValueError("response exceeds size cap")
     return raw.decode("utf-8", "replace")

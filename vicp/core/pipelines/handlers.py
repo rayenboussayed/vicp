@@ -656,9 +656,8 @@ def research_handler(cp: Checkpoint) -> StageResult:
             limit=_int_or_default(cp.data.get("search_limit"), 5),
             engines=engines or None,
         )
-        if outcome["ok"]:
-            web_hits = outcome["hits"]
-        else:
+        web_hits.extend(outcome["hits"])
+        if not outcome["ok"]:
             errors.append(f"web_research failed: {outcome['error']}")
     cp.data["research"] = {
         "topic": topic,

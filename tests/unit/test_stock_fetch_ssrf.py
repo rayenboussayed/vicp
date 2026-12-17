@@ -433,3 +433,15 @@ def test_get_text_success_and_size_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     _install_opener(monkeypatch, _FakeOpener(b"x" * 64))
     with pytest.raises(ValueError, match="size cap"):
         _get_text(f"http://{PUBLIC_IP}/page", max_bytes=8)
+
+
+def test_get_text_converts_http_exceptions(monkeypatch: pytest.MonkeyPatch) -> None:
+    import http.client
+
+    class _BadOpener:
+        def open(self, _req: Any, timeout: float | None = None) -> Any:
+            raise http.client.IncompleteRead(b"partial")
+
+    monkeypatch.setattr(stock_fetch, "_build_opener", lambda: _BadOpener())
+    with pytest.raises(OSError, match="HTTP error"):
+        _get_text(f"http://{PUBLIC_IP}/page")
