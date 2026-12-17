@@ -74,12 +74,17 @@ function makeDraggable(node) {
 }
 
 function drawWires() {
-  const parts = [];
+  // SVG nodes built with DOM APIs (never innerHTML) from the node positions.
+  while (wires.firstChild) wires.removeChild(wires.firstChild);
   for (let i=0;i<nodes.length-1;i++) {
     const a = nodes[i], b = nodes[i+1];
-    parts.push(`<line x1="${a.x+80}" y1="${a.y+30}" x2="${b.x+80}" y2="${b.y+30}" stroke="#57b4ad" stroke-width="1.5" stroke-dasharray="4 3" opacity="0.6"/>`);
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    line.setAttribute('x1', a.x+80); line.setAttribute('y1', a.y+30);
+    line.setAttribute('x2', b.x+80); line.setAttribute('y2', b.y+30);
+    line.setAttribute('stroke', '#57b4ad'); line.setAttribute('stroke-width', '1.5');
+    line.setAttribute('stroke-dasharray', '4 3'); line.setAttribute('opacity', '0.6');
+    wires.appendChild(line);
   }
-  wires.innerHTML = parts.join('');
 }
 
 function clearBoard() { nodes.forEach(n => n.el.remove()); nodes = []; drawWires(); }
