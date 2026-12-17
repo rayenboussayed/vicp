@@ -174,6 +174,7 @@ def site_research(query: str, *, sources: list[str] | None = None, limit: int = 
     reported but never hides the others. Returns ``{"ok": bool, "query": ...,
     "hits": [...]}`` with an ``errors`` list when any pass failed.
     """
+    limit = max(0, limit)
     names = list(_SOURCE_URLS) if sources is None else list(sources)
     hits: list[dict[str, str]] = []
     errors: list[str] = []

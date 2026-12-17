@@ -355,6 +355,9 @@ async def test_media_probe(
 ) -> None:
     clip = tmp_path / "clip.mp4"  # probe paths must live under the import roots (tmp_path)
     clip.write_bytes(media["clip"].read_bytes())
+    assert svc.confine_path(str(clip), must_exist=True) == clip.resolve()
+    with pytest.raises(ValueError, match="no such file"):
+        svc.confine_path(str(tmp_path / "missing.mp4"), must_exist=True)
     info = svc.media_probe(str(clip))
     assert info["duration_s"] > 0 and info["duration_f"] >= 1 and info["fps"] == 30
     with pytest.raises(PermissionError, match="outside the server's VICP_IMPORT_ROOTS"):

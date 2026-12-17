@@ -156,7 +156,9 @@ async def test_profile_qc_and_corpus_tools(svc: Service) -> None:
         }
 
 
-async def test_path_based_media_tools(svc: Service, media: dict[str, Path], tmp_path: Path) -> None:
+async def test_path_based_media_tools(
+    svc: Service, media: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Path-based tools confine to VICP_IMPORT_ROOTS: admit the shared media dir.
     svc.settings.import_roots.append(media["clip"].parent)
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
@@ -186,6 +188,17 @@ async def test_path_based_media_tools(svc: Service, media: dict[str, Path], tmp_
         face_out = tmp_path / "face.png"
         restored = await call(c, "enhance_restore_face", path=str(media["head"]), output=str(face_out))
         assert restored["ok"] is True and face_out.exists()
+
+        # Weights are model files: confined like every other path input.
+        with pytest.raises(PermissionError, match="VICP_IMPORT_ROOTS"):
+            mcp_server._confined_weights(svc, "/nope/model.pth")
+        seen: dict[str, object] = {}
+        monkeypatch.setattr(
+            "vicp.core.enhance.upscale",
+            lambda p, scale=2, output=None, weights=None: seen.update(w=weights) or {"ok": True},
+        )
+        await call(c, "enhance_upscale", path=str(media["head"]), weights="https://example.com/m.pth")
+        assert seen["w"] == "https://example.com/m.pth"  # a URL is left to the model loader
 
         hist = await call(c, "color_histogram", path=str(media["head"]), bins=16)
         assert set(hist) == {"bins", "red", "green", "blue"}

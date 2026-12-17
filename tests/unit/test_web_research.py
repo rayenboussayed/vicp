@@ -251,7 +251,12 @@ def test_empty_sources_means_no_passes(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_negative_limit_yields_no_hits(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(wr, "_fetch_json", lambda _url: {"results": [{"title": "a"}], "hits": [{"title": "b"}]})
+    # Two entries on purpose: a raw [:-1] slice would wrongly keep one.
+    monkeypatch.setattr(
+        wr,
+        "_fetch_json",
+        lambda _url: {"results": [{"title": "a"}, {"title": "b"}], "hits": [{"title": "c"}, {"title": "d"}]},
+    )
     assert wr.web_research("q", base_url="https://s.example", limit=-1)["hits"] == []
     monkeypatch.setattr(wr, "_fetch_text", lambda _url: _youtube_html())
     assert wr.site_research("q", sources=["hackernews", "youtube"], limit=-1)["hits"] == []

@@ -1280,9 +1280,6 @@ def sequence_to_video(
     directory, dest = Path(frames_dir), Path(output_path)
     if not directory.is_dir():
         raise FileNotFoundError(f"frames directory not found: {directory}")
-    if Path(pattern).is_absolute() or ".." in Path(pattern).parts:
-        # The directory is confined by the caller; the pattern must not climb out of it.
-        raise ValueError(f"pattern must stay inside the frames directory: {pattern!r}")
     if "%" in pattern:
         # printf-style: resolve the first frame so a typo fails here, not inside ffmpeg.
         first = directory / (pattern % 1)

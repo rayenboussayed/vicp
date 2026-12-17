@@ -10,12 +10,12 @@ lives in the git log and the release wheels under `dist/`.
 ### Fixed
 
 - Path confinement for the tools that call core modules directly: MCP
-  `reference_analyze`, `silence_detect`, `enhance_remove_bg`,
+  `reference_analyze`, `silence_detect`, `enhance_remove_bg`, `enhance_upscale`,
   `enhance_restore_face`, `color_histogram`, `color_apply_curve`,
   `analysis_scenes`, `analysis_audio`, `analysis_image_metrics` and
-  `analysis_beats` resolve their path/output through `VICP_IMPORT_ROOTS`
-  (`Service.confine_path`), the Blender bridge snapshot path is confined too,
-  and sequence patterns cannot climb out of their frames directory.
+  `analysis_beats` resolve their path/output/weights arguments through
+  `VICP_IMPORT_ROOTS` (`Service.confine_path`, URLs excepted for weights), and
+  the Blender bridge snapshot path is confined too.
 - `scene3d` objects draw the default darkened edges, honour each shape's own
   `rotate_x`/`rotate_y`, and grouped 3D re-renders fall back to the raster warp
   when the composed rotation has roll (which a primitive camera cannot express).

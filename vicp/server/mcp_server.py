@@ -89,6 +89,13 @@ def _summary(value: Any) -> Any:
     return data if len(text) <= LOG_SUMMARY_BYTES else {"truncated": True, "preview": text[:LOG_SUMMARY_PREVIEW_CHARS]}
 
 
+def _confined_weights(svc: Service, weights: str | None) -> str | None:
+    """Confine a model-weights path to VICP_IMPORT_ROOTS; URLs stay with the loader."""
+    if weights is None or weights.startswith(("http://", "https://")):
+        return weights
+    return str(svc.confine_path(weights, must_exist=True))
+
+
 def build_server(svc: Service) -> MCPServer:
     mcp = MCPServer("vicp", title="vicp video studio", version=__version__, instructions=INSTRUCTIONS)
 
@@ -776,7 +783,10 @@ def build_server(svc: Service) -> MCPServer:
         """Upscale an image (spandrel/Real-ESRGAN if available, else Lanczos)."""
         from ..core.enhance import upscale
 
-        return _jsonable(await asyncio.to_thread(upscale, path, scale, output, weights))  # type: ignore[no-any-return]
+        source = svc.confine_path(path, must_exist=True)
+        dest = str(svc.confine_path(output)) if output else None
+        model = _confined_weights(svc, weights)
+        return _jsonable(await asyncio.to_thread(upscale, str(source), scale, dest, model))  # type: ignore[no-any-return]
 
     @tool
     async def enhance_remove_bg(path: str, output: str | None = None, threshold: int = 230) -> dict[str, Any]:
@@ -794,7 +804,8 @@ def build_server(svc: Service) -> MCPServer:
 
         source = svc.confine_path(path, must_exist=True)
         dest = str(svc.confine_path(output)) if output else None
-        return _jsonable(await asyncio.to_thread(restore_face, str(source), dest, weights))  # type: ignore[no-any-return]
+        model = _confined_weights(svc, weights)
+        return _jsonable(await asyncio.to_thread(restore_face, str(source), dest, model))  # type: ignore[no-any-return]
 
     @tool
     async def color_grade(session_id: SessionId, asset: AssetName, lut_path: str, output: str) -> dict[str, Any]:
