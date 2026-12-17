@@ -1,0 +1,31 @@
+# UI quality gate (see the global AGENTS.md): the detector must exit 0 at the
+# strictest level, and findings also land in the Security tab as SARIF.
+# The dashboard is plain HTML/JS templates, hence --platform web.
+name: unslop
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  actions: read
+  security-events: write
+
+jobs:
+  unslop:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erkamyaman/unslop-anything@v4.0.0
+        with:
+          path: vicp/server/web/templates
+          fail-on: minor
+          platform: web
+          sarif: unslop.sarif
+      - uses: github/codeql-action/upload-sarif@v4
+        if: always()
+        with:
+          sarif_file: unslop.sarif
+          category: unslop-anything
