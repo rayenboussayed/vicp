@@ -7,7 +7,7 @@
 
   <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
     <div class="space-y-2">
-      <label class="label">Session id</label>
+      <label class="label" for="session">Session id</label>
       <input id="session" class="input input-bordered w-full" placeholder="session id" />
       <label class="label">Timeline name</label>
       <input id="timeline" class="input input-bordered w-full" value="main" />
@@ -20,8 +20,8 @@
         <button class="btn btn-sm" onclick="loadSections()">Load sections</button>
       </div>
       <div class="flex gap-2">
-        <input id="start" class="input input-bordered w-full" type="number" value="0" placeholder="start frame" />
-        <input id="end" class="input input-bordered w-full" type="number" placeholder="end frame (optional)" />
+        <input id="start" class="input input-bordered w-full" type="number" value="0" placeholder="start frame" aria-label="Start frame" />
+        <input id="end" class="input input-bordered w-full" type="number" placeholder="end frame (optional)" aria-label="End frame" />
         <label class="label cursor-pointer gap-2">
           <input id="draft" type="checkbox" class="checkbox checkbox-sm" />
           <span class="label-text">Draft</span>

@@ -5,7 +5,7 @@
   <h1 class="text-2xl font-bold">Screening editor</h1>
   <p class="text-sm opacity-70">Paste a film.html to inspect it, scrub its timeline and point at a clip.</p>
 
-  <textarea id="html" class="textarea textarea-bordered w-full font-mono text-xs" rows="6" placeholder="<html><body><section>...</section></body></html>"></textarea>
+  <textarea id="html" class="textarea textarea-bordered w-full font-mono text-xs" rows="6" placeholder="<html><body><section>...</section></body></html>" aria-label="Film HTML"></textarea>
 
   <div class="flex gap-2 flex-wrap">
     <button class="btn btn-sm" onclick="inspect()">Inspect film</button>
@@ -32,8 +32,8 @@
   <div class="rounded border border-base-300 p-3 space-y-2">
     <div class="text-xs uppercase opacity-60">Playback (stored timeline, MJPEG)</div>
     <div class="flex gap-2 flex-wrap">
-      <input id="play-session" class="input input-bordered input-sm font-mono" placeholder="session id" />
-      <input id="play-timeline" class="input input-bordered input-sm font-mono" placeholder="timeline" value="main" />
+      <input id="play-session" class="input input-bordered input-sm font-mono" placeholder="session id" aria-label="Playback session id" />
+      <input id="play-timeline" class="input input-bordered input-sm font-mono" placeholder="timeline" value="main" aria-label="Playback timeline" />
       <button class="btn btn-sm" onclick="playTimeline()">Play</button>
     </div>
     <img id="player" class="w-full max-w-2xl rounded bg-black" alt="" />

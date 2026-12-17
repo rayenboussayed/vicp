@@ -7,13 +7,13 @@
 
   <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
     <div class="space-y-2">
-      <label class="label">Manifest path</label>
+      <label class="label" for="manifest">Manifest path</label>
       <input id="manifest" class="input input-bordered w-full" placeholder="/path/to/manifest.yaml" />
-      <label class="label">Project directory</label>
+      <label class="label" for="project">Project directory</label>
       <input id="project" class="input input-bordered w-full" placeholder="/path/to/project" />
       <div class="flex gap-2">
         <input id="topic" class="input input-bordered w-full" value="topic" />
-        <input id="pipeline" class="input input-bordered w-full" placeholder="handlers name (optional)" />
+        <input id="pipeline" class="input input-bordered w-full" placeholder="handlers name (optional)" aria-label="Pipeline name" />
       </div>
       <label class="label cursor-pointer gap-2">
         <input id="approve" type="checkbox" class="checkbox checkbox-sm" checked />

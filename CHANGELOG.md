@@ -10,7 +10,8 @@ lives in the git log and the release wheels under `dist/`.
 ### Added
 
 - UI and security CI workflows (`unslop.yml`, `security.yml` with SARIF upload);
-  the scene editor inputs carry proper labels instead of placeholder-only ones.
+  every dashboard input now carries a real label (the UI detector is clean on all
+  24 templates).
 
 ### Changed
 

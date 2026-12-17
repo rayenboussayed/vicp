@@ -18,17 +18,17 @@
         <div class="flex justify-between text-xs uppercase opacity-60"><span>Timeline</span><span id="tlmeta">–</span></div>
         <div id="strip" class="relative h-24 mt-2 rounded bg-base-100 track-lane"></div>
       </div>
-      <textarea id="timeline" class="textarea textarea-bordered w-full font-mono text-xs" rows="10"
+      <textarea id="timeline" aria-label="Timeline JSON" class="textarea textarea-bordered w-full font-mono text-xs" rows="10"
         placeholder='{"fps":30,"width":1920,"height":1080,"duration_f":300,"layers":[...]}'></textarea>
       <div class="flex gap-2 flex-wrap">
-        <input id="session" class="input input-sm input-bordered" placeholder="session id" />
-        <input id="tlname" class="input input-sm input-bordered" value="main" placeholder="timeline name" />
+        <input id="session" aria-label="Session id" class="input input-sm input-bordered" placeholder="session id" />
+        <input id="tlname" aria-label="Timeline name" class="input input-sm input-bordered" value="main" placeholder="timeline name" />
         <button class="btn btn-sm" onclick="saveTimeline()">Save timeline</button>
       </div>
       <div class="flex gap-2 flex-wrap">
-        <input id="layer" class="input input-sm input-bordered" placeholder="layer id" />
-        <input id="startf" class="input input-sm input-bordered w-24" type="number" placeholder="start" />
-        <input id="endf" class="input input-sm input-bordered w-24" type="number" placeholder="end" />
+        <input id="layer" aria-label="Layer id" class="input input-sm input-bordered" placeholder="layer id" />
+        <input id="startf" aria-label="Start frame" class="input input-sm input-bordered w-24" type="number" placeholder="start" />
+        <input id="endf" aria-label="End frame" class="input input-sm input-bordered w-24" type="number" placeholder="end" />
         <button class="btn btn-sm" onclick="trimLayer()">Trim</button>
         <button class="btn btn-sm" onclick="splitLayer()">Split</button>
         <button class="btn btn-sm" onclick="reorderLayers()">Reverse order</button>
@@ -36,13 +36,13 @@
     </div>
     <div class="space-y-2">
       <label class="label">LUT path</label>
-      <input id="lut" class="input input-bordered w-full" placeholder="/path/to.cube" />
+      <input id="lut" aria-label="LUT path" class="input input-bordered w-full" placeholder="/path/to.cube" />
       <label class="label">Brightness</label>
       <input id="brightness" type="number" step="0.1" value="1.0" class="input input-bordered w-full" />
       <label class="label">Contrast</label>
       <input id="contrast" type="number" step="0.1" value="1.0" class="input input-bordered w-full" />
       <label class="label">VTT text</label>
-      <textarea id="vtt" class="textarea textarea-bordered w-full" rows="4" placeholder="WEBVTT..."></textarea>
+      <textarea id="vtt" aria-label="Captions VTT" class="textarea textarea-bordered w-full" rows="4" placeholder="WEBVTT..."></textarea>
       <label class="label">Hex color</label>
       <input id="hex" class="input input-bordered w-full" value="#ff8800" />
     </div>

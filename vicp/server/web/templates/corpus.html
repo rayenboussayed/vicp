@@ -8,10 +8,10 @@
   <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
     <div class="space-y-2">
       <label class="label">Session id</label>
-      <input id="session" class="input input-bordered w-full" placeholder="session id" />
+      <input id="session" aria-label="Session id" class="input input-bordered w-full" placeholder="session id" />
 
       <label class="label">Clips JSON</label>
-      <textarea id="clips" class="textarea textarea-bordered w-full h-40" placeholder='[{"source":"pexels","url":"https://…","tags":["rain","city"]}]'></textarea>
+      <textarea id="clips" aria-label="Clips JSON" class="textarea textarea-bordered w-full h-40" placeholder='[{"source":"pexels","url":"https://…","tags":["rain","city"]}]'></textarea>
       <div class="flex gap-2">
         <button class="btn btn-sm" onclick="saveIndex()">Save index</button>
         <button class="btn btn-sm" onclick="buildStateless()">Build (stateless)</button>
@@ -19,7 +19,7 @@
 
       <label class="label">Search</label>
       <div class="flex gap-2">
-        <input id="query" class="input input-bordered w-full" placeholder="query" />
+        <input id="query" aria-label="Search query" class="input input-bordered w-full" placeholder="query" />
         <input id="k" class="input input-bordered w-24" value="10" />
         <button class="btn btn-sm" onclick="searchSaved()">Search saved</button>
       </div>

@@ -7,34 +7,34 @@
 
   <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
     <div class="space-y-2">
-      <label class="label">Session id</label>
+      <label class="label" for="session">Session id</label>
       <input id="session" class="input input-bordered w-full" placeholder="session id" />
 
       <div class="text-xs uppercase opacity-60 pt-2">Reframe</div>
       <div class="flex gap-2">
-        <input id="reframe-asset" class="input input-bordered w-full" placeholder="asset (e.g. clip.mp4)" />
-        <input id="reframe-output" class="input input-bordered w-full" value="reframed.mp4" />
+        <input id="reframe-asset" class="input input-bordered w-full" placeholder="asset (e.g. clip.mp4)" aria-label="Reframe asset" />
+        <input id="reframe-output" class="input input-bordered w-full" value="reframed.mp4" aria-label="Reframe output name" />
       </div>
       <div class="flex gap-2">
-        <input id="reframe-w" class="input input-bordered w-full" value="1080" placeholder="dst width" />
-        <input id="reframe-h" class="input input-bordered w-full" value="1920" placeholder="dst height" />
+        <input id="reframe-w" class="input input-bordered w-full" value="1080" placeholder="dst width" aria-label="Destination width" />
+        <input id="reframe-h" class="input input-bordered w-full" value="1920" placeholder="dst height" aria-label="Destination height" />
         <button class="btn btn-sm" onclick="reframe()">Reframe</button>
       </div>
 
       <div class="text-xs uppercase opacity-60 pt-2">Silence cut</div>
       <div class="flex gap-2">
-        <input id="silence-asset" class="input input-bordered w-full" placeholder="asset (e.g. clip.mp4)" />
-        <input id="silence-output" class="input input-bordered w-full" value="silence-cut.mp4" />
+        <input id="silence-asset" class="input input-bordered w-full" placeholder="asset (e.g. clip.mp4)" aria-label="Silence-cut asset" />
+        <input id="silence-output" class="input input-bordered w-full" value="silence-cut.mp4" aria-label="Silence-cut output name" />
         <button class="btn btn-sm" onclick="silenceCut()">Cut</button>
       </div>
 
       <div class="text-xs uppercase opacity-60 pt-2">Audio mix</div>
       <div class="flex gap-2">
-        <input id="mix-video" class="input input-bordered w-full" placeholder="video asset" />
-        <input id="mix-output" class="input input-bordered w-full" value="mixed.mp4" />
+        <input id="mix-video" class="input input-bordered w-full" placeholder="video asset" aria-label="Mix video asset" />
+        <input id="mix-output" class="input input-bordered w-full" value="mixed.mp4" aria-label="Mix output name" />
       </div>
       <div class="flex gap-2">
-        <input id="mix-tracks" class="input input-bordered w-full" placeholder='tracks JSON, e.g. [{"asset":"music.wav","gain_db":-6}]' />
+        <input id="mix-tracks" class="input input-bordered w-full" placeholder='tracks JSON, e.g. [{"asset":"music.wav","gain_db":-6}]' aria-label="Mix tracks JSON" />
         <button class="btn btn-sm" onclick="mixAudio()">Mix</button>
       </div>
     </div>

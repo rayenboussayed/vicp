@@ -7,22 +7,22 @@
 
   <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
     <div class="space-y-2">
-      <label class="label">Session id</label>
+      <label class="label" for="session">Session id</label>
       <input id="session" class="input input-bordered w-full" placeholder="session id" />
-      <label class="label">Timeline name</label>
+      <label class="label" for="name">Timeline name</label>
       <input id="name" class="input input-bordered w-full" value="shot" />
       <div class="flex gap-2">
-        <input id="category" class="input input-bordered w-full" placeholder="category (optional)" />
-        <input id="query" class="input input-bordered w-full" placeholder="search (optional)" />
+        <input id="category" class="input input-bordered w-full" placeholder="category (optional)" aria-label="Category" />
+        <input id="query" class="input input-bordered w-full" placeholder="search (optional)" aria-label="Search" />
         <button class="btn btn-sm" onclick="loadRecipes()">List</button>
       </div>
       <div class="flex gap-2">
-        <input id="recipe" class="input input-bordered w-full" placeholder="recipe id" />
+        <input id="recipe" class="input input-bordered w-full" placeholder="recipe id" aria-label="Recipe id" />
         <button class="btn btn-sm" onclick="applyRecipe()">Apply shot</button>
       </div>
       <div class="flex gap-2">
-        <input id="ids" class="input input-bordered w-full" placeholder="recipe ids, comma separated (empty = arc)" />
-        <input id="frames" class="input input-bordered w-28" value="900" />
+        <input id="ids" class="input input-bordered w-full" placeholder="recipe ids, comma separated (empty = arc)" aria-label="Recipe ids" />
+        <input id="frames" class="input input-bordered w-28" value="900" aria-label="Frames per shot" />
         <button class="btn btn-sm" onclick="applySequence()">Build sequence</button>
       </div>
     </div>

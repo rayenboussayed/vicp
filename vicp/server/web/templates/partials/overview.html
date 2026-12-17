@@ -5,7 +5,6 @@
       <p class="text-sm opacity-70">Version {{ h.version }}, up {{ (h.uptime_s // 60) }} min. Encoding with <strong>{{ h.encoder }}</strong>.</p>
     </div>
     <form hx-post="/ui/mcp/toggle" hx-target="#overview" hx-swap="outerHTML" class="flex items-center gap-3 bg-base-100 border border-base-300 rounded-box px-4 py-3">
-      <span class="inline-block size-3 rounded-full {{ 'bg-secondary' if h.mcp_enabled else 'bg-accent' }}" aria-hidden="true"></span>
       <span class="text-sm">{{ 'MCP is accepting calls' if h.mcp_enabled else 'MCP is switched off' }}</span>
       <button class="btn btn-sm {{ 'btn-outline' if h.mcp_enabled else 'btn-secondary' }}">{{ 'Switch off' if h.mcp_enabled else 'Switch on' }}</button>
     </form>
@@ -53,7 +52,7 @@
       <h2 class="text-2xl font-semibold mb-2">Engines</h2>
       <ul class="bg-base-100 border border-base-300 rounded-box p-4 text-sm grid grid-cols-2 gap-y-1">
         {% for name, ok in h.engines.items() %}{% if name != 'ffmpeg' %}
-        <li class="flex items-center gap-2"><span class="inline-block size-2 rounded-full {{ 'bg-secondary' if ok else 'bg-base-300' }}" aria-hidden="true"></span>{{ name.replace('_', ' ') }}<span class="opacity-60">{{ ok if ok is string else ('ready' if ok else 'not installed') }}</span></li>
+        <li class="flex items-center gap-2">{{ name.replace('_', ' ') }}<span class="opacity-60">{{ ok if ok is string else ('ready' if ok else 'not installed') }}</span></li>
         {% endif %}{% endfor %}
       </ul>
       {% if h.loaded_models %}<p class="text-sm mt-2 opacity-70">In memory: {% for k, n in h.loaded_models.items() %}{{ k }} ×{{ n }}{% if not loop.last %}, {% endif %}{% endfor %}</p>{% endif %}
