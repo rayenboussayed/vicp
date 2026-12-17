@@ -9,7 +9,7 @@
   <h2 class="text-2xl font-semibold pt-2">{{ title }}</h2>
   {% if rows %}
   <div class="overflow-x-auto bg-base-100 border border-base-300 rounded-box max-h-[28rem]"><table class="table table-sm table-pin-rows">
-    <thead><tr><th>Model</th><th>License</th><th>On disk</th><th></th></tr></thead>
+    <thead><tr><th scope="col">Model</th><th scope="col">License</th><th scope="col">On disk</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
     <tbody>{% for m in rows %}<tr>
       <td>{{ m.name }}{% if m.note %}<br><span class="text-xs opacity-60">{{ m.note }}</span>{% endif %}</td>
       <td class="text-xs">{{ m.license }}</td>

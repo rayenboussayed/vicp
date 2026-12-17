@@ -209,6 +209,12 @@ def create_app(svc: Service) -> FastAPI:
     def page(request: Request, name: str, **ctx: Any) -> HTMLResponse:
         return TEMPLATES.TemplateResponse(request, name, {"rt": svc.runtime, "settings": svc.settings, **ctx})
 
+    def fragment(request: Request, name: str, title: str, **ctx: Any) -> HTMLResponse:
+        """A partial: raw for HTMX swaps, wrapped in the page shell when opened directly."""
+        if request.headers.get("HX-Request"):
+            return page(request, name, **ctx)
+        return page(request, "partials/_page.html", inner=name, title=title, **ctx)
+
     def alert(request: Request, message: str, kind: str = "error") -> HTMLResponse:
         """A toast in the corner; the page underneath is left as it is."""
         response = page(request, "partials/alert.html", message=message, kind=kind)
@@ -275,9 +281,10 @@ def create_app(svc: Service) -> FastAPI:
     @app.get("/ui/overview", response_class=HTMLResponse)
     async def overview(request: Request) -> HTMLResponse:
         base = str(request.base_url).rstrip("/")
-        return page(
+        return fragment(
             request,
             "partials/overview.html",
+            "Overview",
             h=svc.health(),
             endpoint=f"{base}/mcp",
             token_set=svc.settings.token is not None,
@@ -290,7 +297,7 @@ def create_app(svc: Service) -> FastAPI:
 
     @app.get("/ui/sessions", response_class=HTMLResponse)
     async def sessions(request: Request) -> HTMLResponse:
-        return page(request, "partials/sessions.html", sessions=svc.store.list_sessions(200))
+        return fragment(request, "partials/sessions.html", "Sessions", sessions=svc.store.list_sessions(200))
 
     @app.post("/ui/sessions", response_class=HTMLResponse)
     async def session_new(request: Request, title: Annotated[str, Form(max_length=200)] = "untitled") -> HTMLResponse:
@@ -299,7 +306,7 @@ def create_app(svc: Service) -> FastAPI:
 
     @app.get("/ui/sessions/{session_id}", response_class=HTMLResponse)
     async def session_detail(request: Request, session_id: str) -> HTMLResponse:
-        return page(request, "partials/session.html", **svc.session_info(session_id))
+        return fragment(request, "partials/session.html", "Session", **svc.session_info(session_id))
 
     @app.post("/ui/sessions/{session_id}/delete", response_class=HTMLResponse)
     async def session_delete(request: Request, session_id: str) -> HTMLResponse:
@@ -322,7 +329,7 @@ def create_app(svc: Service) -> FastAPI:
 
     @app.get("/ui/jobs", response_class=HTMLResponse)
     async def jobs(request: Request) -> HTMLResponse:
-        return page(request, "partials/jobs.html", jobs=svc.store.list_jobs(100))
+        return fragment(request, "partials/jobs.html", "Jobs", jobs=svc.store.list_jobs(100))
 
     @app.post("/ui/jobs/{job_id}/cancel", response_class=HTMLResponse)
     async def job_cancel(request: Request, job_id: str) -> HTMLResponse:
@@ -331,7 +338,9 @@ def create_app(svc: Service) -> FastAPI:
 
     @app.get("/ui/models", response_class=HTMLResponse)
     async def models(request: Request) -> HTMLResponse:
-        return page(request, "partials/models.html", models=svc.model_catalog(), loaded=svc.cache.loaded())
+        return fragment(
+            request, "partials/models.html", "Models", models=svc.model_catalog(), loaded=svc.cache.loaded()
+        )
 
     @app.post("/ui/models/install", response_class=HTMLResponse)
     async def model_install(request: Request, engine: EngineForm, name: NameForm) -> HTMLResponse:
@@ -353,7 +362,7 @@ def create_app(svc: Service) -> FastAPI:
 
     @app.get("/ui/functions", response_class=HTMLResponse)
     async def functions(request: Request) -> HTMLResponse:
-        return page(request, "partials/functions.html", functions=svc.store.list_functions())
+        return fragment(request, "partials/functions.html", "Functions", functions=svc.store.list_functions())
 
     @app.post("/ui/functions/{name}/delete", response_class=HTMLResponse)
     async def function_delete(request: Request, name: str) -> HTMLResponse:
@@ -362,9 +371,10 @@ def create_app(svc: Service) -> FastAPI:
 
     @app.get("/ui/config", response_class=HTMLResponse)
     async def config(request: Request, saved: bool = False, error: str | None = None) -> HTMLResponse:
-        return page(
+        return fragment(
             request,
             "partials/config.html",
+            "Settings",
             pools=list(PoolName),
             encoders=get_args(Encoder),
             presets=get_args(Preset),

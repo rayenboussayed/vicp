@@ -7,6 +7,13 @@ lives in the git log and the release wheels under `dist/`.
 
 ## [Unreleased]
 
+### Changed
+
+- Dashboard accessibility: a `<main>` landmark, the page shell (lang/title) for
+  fragments opened directly while HTMX swaps still get raw partials, labels on
+  every input and select, scoped table headers and a named icon button. All 18
+  dashboard pages score 100 in Lighthouse accessibility.
+
 ### Added
 
 - UI and security CI workflows (`unslop.yml`, `security.yml` with SARIF upload);

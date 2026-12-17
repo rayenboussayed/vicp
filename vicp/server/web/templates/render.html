@@ -10,11 +10,11 @@
       <label class="label" for="session">Session id</label>
       <input id="session" class="input input-bordered w-full" placeholder="session id" />
       <label class="label">Timeline name</label>
-      <input id="timeline" class="input input-bordered w-full" value="main" />
+      <input id="timeline" class="input input-bordered w-full" value="main" aria-label="Timeline name" />
       <label class="label">Output name</label>
-      <input id="output" class="input input-bordered w-full" value="render.mp4" />
+      <input id="output" class="input input-bordered w-full" value="render.mp4" aria-label="Output name" />
       <div class="flex gap-2">
-        <select id="section" class="select select-bordered select-sm w-full" onchange="useSection()">
+        <select id="section" class="select select-bordered select-sm w-full" onchange="useSection()" aria-label="Timeline section">
           <option value="">(whole timeline)</option>
         </select>
         <button class="btn btn-sm" onclick="loadSections()">Load sections</button>
