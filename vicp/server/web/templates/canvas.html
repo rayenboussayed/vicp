@@ -34,9 +34,20 @@ function addNode(kind) {
   el.style.left = (40 + Math.random()*380) + 'px';
   el.style.top = (40 + Math.random()*360) + 'px';
   el.style.borderLeft = '4px solid ' + COLORS[kind];
-  el.innerHTML = `<div class="flex justify-between items-center"><b>${kind}</b><button class="opacity-60">×</button></div>
-    <input class="input input-xs input-bordered w-full mt-1" placeholder="${kind}…" />`;
-  el.querySelector('button').onclick = () => { el.remove(); nodes = nodes.filter(n => n.id !== id); drawWires(); };
+  // Built from DOM nodes (never innerHTML) so a kind can never inject markup.
+  const head = document.createElement('div');
+  head.className = 'flex justify-between items-center';
+  const label = document.createElement('b');
+  label.textContent = kind;
+  const close = document.createElement('button');
+  close.className = 'opacity-60';
+  close.textContent = '×';
+  head.append(label, close);
+  const input = document.createElement('input');
+  input.className = 'input input-xs input-bordered w-full mt-1';
+  input.placeholder = kind + '…';
+  el.append(head, input);
+  close.onclick = () => { el.remove(); nodes = nodes.filter(n => n.id !== id); drawWires(); };
   board.appendChild(el);
   const node = {id, kind, el, x: parseFloat(el.style.left), y: parseFloat(el.style.top)};
   nodes.push(node);

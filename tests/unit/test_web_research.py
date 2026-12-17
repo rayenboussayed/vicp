@@ -218,3 +218,40 @@ def test_site_research_unknown_source() -> None:
     out = wr.site_research("q", sources=["vimeo"])
     assert out["ok"] is False and out["hits"] == []
     assert "unknown web source" in out["errors"][0]
+
+
+def test_hostile_payload_shapes_are_structured(monkeypatch: pytest.MonkeyPatch) -> None:
+    for payload in (None, [], {"results": {}}, {"results": "x"}, {"results": [1, "s"]}):
+        monkeypatch.setattr(wr, "_fetch_json", lambda _url, payload=payload: payload)
+        out = wr.web_research("q", base_url="https://s.example")
+        assert out["ok"] is True and out["hits"] == []
+    for payload in (None, [], {"hits": {}}, {"hits": 5}, {"hits": ["x"]}):
+        monkeypatch.setattr(wr, "_fetch_json", lambda _url, payload=payload: payload)
+        out = wr.site_research("q", sources=["hackernews"])
+        assert out["ok"] is True and out["hits"] == []
+    for payload in (None, {"data": {"children": {}}}, {"data": []}):
+        monkeypatch.setattr(wr, "_fetch_json", lambda _url, payload=payload: payload)
+        assert wr.site_research("q", sources=["reddit"])["hits"] == []
+
+
+def test_deeply_nested_youtube_payload_does_not_crash(monkeypatch: pytest.MonkeyPatch) -> None:
+    deep = "[" * 5000 + "]" * 5000  # deeper than the interpreter's recursion limit
+    monkeypatch.setattr(wr, "_fetch_text", lambda _url: f"ytInitialData = {deep};")
+    out = wr.site_research("q", sources=["youtube"])
+    assert isinstance(out, dict) and out["hits"] == []
+
+
+def test_empty_sources_means_no_passes(monkeypatch: pytest.MonkeyPatch) -> None:
+    def explode(_url: str) -> Any:
+        raise AssertionError("no pass should run")
+
+    monkeypatch.setattr(wr, "_fetch_json", explode)
+    monkeypatch.setattr(wr, "_fetch_text", explode)
+    assert wr.site_research("q", sources=[]) == {"ok": True, "query": "q", "hits": []}
+
+
+def test_negative_limit_yields_no_hits(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(wr, "_fetch_json", lambda _url: {"results": [{"title": "a"}], "hits": [{"title": "b"}]})
+    assert wr.web_research("q", base_url="https://s.example", limit=-1)["hits"] == []
+    monkeypatch.setattr(wr, "_fetch_text", lambda _url: _youtube_html())
+    assert wr.site_research("q", sources=["hackernews", "youtube"], limit=-1)["hits"] == []

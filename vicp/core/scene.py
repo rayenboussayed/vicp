@@ -168,8 +168,18 @@ class Scene:
     def _take_off_screen(self, state: _Track) -> None:
         """End the track's last layer at the cursor and mark it removed."""
         if state.segments and state.segments[-1]:
-            last = state.segments[-1][-1]
-            state.segments[-1][-1] = last.model_copy(update={"end_f": max(last.start_f + 1, self._cursor)})
+            segment = state.segments[-1]
+            last = segment[-1]
+            if last.start_f >= self._cursor:
+                # A hold created at this very frame would stay visible one frame
+                # past the removal (and overlap a same-frame re-add): drop it and
+                # let the layer before it run to the cursor instead.
+                segment.pop()
+                if segment:
+                    prev = segment[-1]
+                    segment[-1] = prev.model_copy(update={"end_f": max(prev.start_f + 1, self._cursor)})
+            else:
+                segment[-1] = last.model_copy(update={"end_f": max(last.start_f + 1, self._cursor)})
         state.removed = True
 
     def remove(self, track: str) -> Scene:
@@ -232,6 +242,15 @@ class Scene:
         if any(interval.clear_f is None for interval in state.redraws):
             raise ValueError(f"cannot {action} track {track!r} while it is redrawing: stop_redraw() first")
 
+    def _layer_id(self, track: str) -> str:
+        """A unique layer id that always fits the schema limit.
+
+        The play index is unique per scene, so truncating the track prefix
+        keeps ids unique while leaving room for multi-digit indices and the
+        ``.N`` redraw suffixes.
+        """
+        return f"{track[:40]}-{self._play_index}"
+
     def _hold(self, track: str, state: _Track) -> None:
         """Emit a one-frame hold at the cursor so a mutation shows immediately.
 
@@ -249,7 +268,7 @@ class Scene:
             segment[-1] = last.model_copy(update={"end_f": max(last.start_f + 1, self._cursor)})
         segment.append(
             Layer(
-                id=f"{track}-{self._play_index}",
+                id=self._layer_id(track),
                 start_f=self._cursor,
                 end_f=self._cursor + 1,
                 z=state.z,
@@ -393,7 +412,7 @@ class Scene:
             )
             span = items[0][1]
             layer = Layer(
-                id=f"{track}-{self._play_index}",
+                id=self._layer_id(track),
                 start_f=self._cursor,
                 end_f=self._cursor + span,
                 z=state.z,

@@ -20,7 +20,6 @@ Two entry points:
 from __future__ import annotations
 
 import json
-import re
 import urllib.parse
 from typing import Any
 
@@ -33,9 +32,6 @@ _SOURCE_URLS: dict[str, str] = {
     "reddit": "https://www.reddit.com/search.json?q={query}&limit={limit}",
     "youtube": "https://www.youtube.com/results?search_query={query}",
 }
-
-# The embedded JSON blob the YouTube search page renders its results from.
-_YT_INITIAL_DATA = re.compile(r"ytInitialData\s*=\s*(\{.*?\});</script>", re.DOTALL)
 
 
 def _fetch_json(url: str) -> Any:
@@ -61,6 +57,7 @@ def web_research(
     or ``{"ok": False, "error": ..., "hits": []}`` - never raises for transport
     or shape problems, so callers can note the failure and continue honestly.
     """
+    limit = max(0, limit)
     base = (base_url or "").rstrip("/")
     if not base:
         return {"ok": False, "error": "web research needs a SearXNG base URL", "hits": []}
@@ -70,8 +67,9 @@ def web_research(
     url = base + "/search?" + urllib.parse.urlencode(params)
     try:
         data = _fetch_json(url)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:  # RecursionError: deeply nested hostile JSON
         return {"ok": False, "error": f"web search failed: {exc}", "hits": []}
+    results = data.get("results") if isinstance(data, dict) else None
     hits = [
         {
             "title": str(item.get("title") or ""),
@@ -79,7 +77,8 @@ def web_research(
             "snippet": str(item.get("content") or ""),
             "engine": str(item.get("engine") or ""),
         }
-        for item in (data.get("results") or [])[:limit]
+        for item in (results if isinstance(results, list) else [])[:limit]
+        if isinstance(item, dict)
     ]
     return {"ok": True, "query": query, "hits": hits}
 
@@ -90,7 +89,8 @@ def _hit(title: str, url: str, snippet: str, source: str) -> dict[str, str]:
 
 def _hackernews_hits(data: Any, limit: int) -> list[dict[str, str]]:
     """Hits from HN's Algolia API: story title/url, or the item page as fallback."""
-    items = (data.get("hits") or []) if isinstance(data, dict) else []
+    raw = data.get("hits") if isinstance(data, dict) else None
+    items = raw if isinstance(raw, list) else []
     hits: list[dict[str, str]] = []
     for item in items[:limit]:
         if not isinstance(item, dict):
@@ -111,7 +111,8 @@ def _hackernews_hits(data: Any, limit: int) -> list[dict[str, str]]:
 def _reddit_hits(data: Any, limit: int) -> list[dict[str, str]]:
     """Hits from Reddit's search JSON: listing children carry title/url/selftext."""
     payload = data.get("data") if isinstance(data, dict) else None
-    children = (payload.get("children") or []) if isinstance(payload, dict) else []
+    raw = payload.get("children") if isinstance(payload, dict) else None
+    children = raw if isinstance(raw, list) else []
     hits: list[dict[str, str]] = []
     for child in children[:limit]:
         item = child.get("data") if isinstance(child, dict) else None
@@ -135,15 +136,21 @@ def _runs_text(node: Any) -> str:
 
 
 def _youtube_hits(html: str, limit: int) -> list[dict[str, str]]:
-    """Hits from the search page's embedded ytInitialData: every videoRenderer."""
-    match = _YT_INITIAL_DATA.search(html)
-    if match is None:
-        raise ValueError("youtube page has no ytInitialData")
-    hits: list[dict[str, str]] = []
+    """Hits from the search page's embedded ytInitialData: every videoRenderer.
 
-    def walk(node: Any) -> None:
-        if len(hits) >= limit:
-            return
+    The JSON blob is located once and decoded with ``raw_decode`` (linear in the
+    page, unlike a lazy regex over the whole document), and the tree is walked
+    with an explicit stack so hostile nesting cannot exhaust the interpreter.
+    """
+    marker = html.find("ytInitialData")
+    start = html.find("{", marker) if marker >= 0 else -1
+    if start < 0:
+        raise ValueError("youtube page has no ytInitialData")
+    data, _end = json.JSONDecoder().raw_decode(html[start:])
+    hits: list[dict[str, str]] = []
+    stack: list[Any] = [data]
+    while stack and len(hits) < limit:
+        node = stack.pop()
         if isinstance(node, dict):
             video = node.get("videoRenderer")
             if isinstance(video, dict):
@@ -152,14 +159,10 @@ def _youtube_hits(html: str, limit: int) -> list[dict[str, str]]:
                 hits.append(
                     _hit(_runs_text(video.get("title")), url, _runs_text(video.get("descriptionSnippet")), "youtube")
                 )
-                return
-            for value in node.values():
-                walk(value)
+                continue
+            stack.extend(reversed(list(node.values())))  # keep document order with a LIFO stack
         elif isinstance(node, list):
-            for value in node:
-                walk(value)
-
-    walk(json.loads(match.group(1)))
+            stack.extend(reversed(node))
     return hits
 
 
@@ -171,7 +174,7 @@ def site_research(query: str, *, sources: list[str] | None = None, limit: int = 
     reported but never hides the others. Returns ``{"ok": bool, "query": ...,
     "hits": [...]}`` with an ``errors`` list when any pass failed.
     """
-    names = list(sources) if sources else list(_SOURCE_URLS)
+    names = list(_SOURCE_URLS) if sources is None else list(sources)
     hits: list[dict[str, str]] = []
     errors: list[str] = []
     for name in names:
@@ -186,7 +189,7 @@ def site_research(query: str, *, sources: list[str] | None = None, limit: int = 
             else:
                 data = _fetch_json(url)
                 pass_hits = _hackernews_hits(data, limit) if name == "hackernews" else _reddit_hits(data, limit)
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, RecursionError) as exc:
             errors.append(f"{name} search failed: {exc}")
             continue
         hits.extend(pass_hits)

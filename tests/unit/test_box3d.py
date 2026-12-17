@@ -286,3 +286,31 @@ def test_scene3d_layer_paints_in_compositor() -> None:
     )
     frame = Compositor(timeline, lambda ref: (_ for _ in ()).throw(KeyError(ref))).frame(0)
     assert frame[90, 160][0] > 150
+
+
+def test_scene_single_box_matches_standalone() -> None:
+    from vicp.core.media.box3d import render_scene3d
+    from vicp.core.schemas import Scene3dSource
+
+    shape = {"kind": "box3d", "color": "#7aa2ff", "width": 0.4, "height": 0.4, "depth": 0.25}
+    standalone = np.asarray(render_box3d(Box3dSource.model_validate(shape), 320, 180))
+    scene = np.asarray(render_scene3d(Scene3dSource.model_validate({"objects": [{"shape": shape}]}), 320, 180))
+    # One node at the origin through a default camera is the standalone render,
+    # including the default darkened edges.
+    assert np.array_equal(scene, standalone)
+
+
+def test_scene_shape_rotation_orients_the_object() -> None:
+    from vicp.core.media.box3d import render_scene3d
+    from vicp.core.schemas import Scene3dSource
+
+    def frame(**shape: object) -> np.ndarray:
+        base = {"kind": "box3d", "color": "#ff0000", "width": 0.4, "height": 0.4}
+        return np.asarray(
+            render_scene3d(Scene3dSource.model_validate({"objects": [{"shape": base | shape}]}), 320, 180)
+        )
+
+    flat, turned = frame(), frame(rotate_y=45)
+    assert not np.array_equal(flat, turned)  # the shape's own rotation is applied
+    colors = {tuple(int(v) for v in px) for row in turned[::7, ::7] for px in row if px[3] > 0}
+    assert len(colors) >= 2  # front and side shades visible

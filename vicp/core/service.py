@@ -132,11 +132,17 @@ def decode_inline_blob(data_base64: str, limit_mb: int) -> bytes:
     return base64.b64decode(data_base64, validate=True)
 
 
+def _confine_to_roots(path: str, import_roots: list[Path]) -> Path:
+    """Resolve a server-side path and confine it to VICP_IMPORT_ROOTS."""
+    resolved = Path(path).expanduser().resolve()
+    if not any(resolved.is_relative_to(root.expanduser().resolve()) for root in import_roots):
+        raise PermissionError("path is outside the server's VICP_IMPORT_ROOTS")
+    return resolved
+
+
 def resolve_import_path(path: str, import_roots: list[Path]) -> Path:
     """Resolve a server-side import path and confine it to VICP_IMPORT_ROOTS."""
-    src = Path(path).expanduser().resolve()
-    if not any(src.is_relative_to(root.expanduser().resolve()) for root in import_roots):
-        raise PermissionError("path is outside the server's VICP_IMPORT_ROOTS")
+    src = _confine_to_roots(path, import_roots)
     if not src.is_file():
         raise ValueError(f"no such file: {src}")
     return src
@@ -596,6 +602,17 @@ class Service:
         saved = self.save_timeline(session_id, name, timeline)
         return {"recipe": recipe.id, "layers": len(timeline.layers), "end_f": timeline.duration_f, **saved}
 
+    def confine_path(self, path: str, *, must_exist: bool = False) -> Path:
+        """Resolve a server-side path and confine it to VICP_IMPORT_ROOTS.
+
+        Tools that call core modules directly use this so they honour the same
+        file boundary as the Service, for reads and writes alike.
+        """
+        resolved = _confine_to_roots(path, self.settings.import_roots)
+        if must_exist and not resolved.is_file():
+            raise ValueError(f"no such file: {resolved}")
+        return resolved
+
     def media_probe(self, path: str, fps: int = 30) -> dict[str, Any]:
         """Duration of a media file in seconds and frames (fframes Duration::FromAudio/FromVideo).
 
@@ -665,9 +682,12 @@ class Service:
             return client.execute_code(code)
 
     def blender_bridge_snapshot(self, path: str, host: str = "127.0.0.1", port: int = 9876) -> dict[str, Any]:
-        """Render a still from a live Blender session to ``path``."""
+        """Render a still from a live Blender session to ``path``, confined to the import roots."""
+        dest = Path(path).expanduser().resolve()
+        if not any(dest.is_relative_to(root.expanduser().resolve()) for root in self.settings.import_roots):
+            raise PermissionError("path is outside the server's VICP_IMPORT_ROOTS")
         with blender_socket.BlenderSocketClient(host, port) as client:
-            return client.snapshot(path)
+            return client.snapshot(str(dest))
 
     # ------------------------------------------------------------------------------------------ batch
     def _batch_cache(self, session_id: str) -> dict[str, str]:

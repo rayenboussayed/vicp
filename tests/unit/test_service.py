@@ -319,7 +319,7 @@ async def test_shot_recipe_apply_creates_timeline(svc: Service) -> None:
         svc.shot_recipe_apply(sid, "missing", "shot")
 
 
-async def test_blender_bridge_helpers(svc: Service, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_blender_bridge_helpers(svc: Service, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from vicp.core.engines import blender_socket as bs
 
     class _Fake:
@@ -344,7 +344,10 @@ async def test_blender_bridge_helpers(svc: Service, monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(bs, "BlenderSocketClient", _Fake)
     assert svc.blender_bridge_objects() == ["Cube"]
     assert svc.blender_bridge_execute("print(1)") == {"code": "print(1)"}
-    assert svc.blender_bridge_snapshot("/tmp/x.png") == {"path": "/tmp/x.png"}
+    shot = tmp_path / "x.png"  # snapshot paths are confined to the import roots
+    assert svc.blender_bridge_snapshot(str(shot)) == {"path": str(shot)}
+    with pytest.raises(PermissionError, match="VICP_IMPORT_ROOTS"):
+        svc.blender_bridge_snapshot("/nope/x.png")
 
 
 async def test_media_probe(

@@ -9,6 +9,25 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Fixed
 
+- Path confinement for the tools that call core modules directly: MCP
+  `reference_analyze`, `silence_detect`, `enhance_remove_bg`,
+  `enhance_restore_face`, `color_histogram`, `color_apply_curve`,
+  `analysis_scenes`, `analysis_audio`, `analysis_image_metrics` and
+  `analysis_beats` resolve their path/output through `VICP_IMPORT_ROOTS`
+  (`Service.confine_path`), the Blender bridge snapshot path is confined too,
+  and sequence patterns cannot climb out of their frames directory.
+- `scene3d` objects draw the default darkened edges, honour each shape's own
+  `rotate_x`/`rotate_y`, and grouped 3D re-renders fall back to the raster warp
+  when the composed rotation has roll (which a primitive camera cannot express).
+- Web research hardening: hostile payload shapes and truncated HTTP responses
+  become structured errors instead of aborting the stage, the YouTube blob is
+  decoded linearly with an iterative walk, `sources=[]` means no passes, a
+  negative limit yields no hits, and per-source hits are no longer dropped when
+  SearXNG is configured too.
+- The scene builder no longer emits overlapping layers when a hold is removed
+  and re-added at the same frame, and generated layer ids stay within the
+  schema limit for long track names and multi-digit play indices.
+
 - `multicam_cut` cuts audio and video on one cumulative frame grid: both streams
   share identical source timestamps per switch row and the edit keeps its
   intended length (audio was sample-exact while video snapped per segment).

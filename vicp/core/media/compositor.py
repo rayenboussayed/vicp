@@ -1281,6 +1281,8 @@ class Compositor:
         for _gc, rot in groups:
             total = _rotation_matrix(*rot) @ total
         pitch_deg, yaw_deg = _euler_from_matrix(total)
+        if not np.allclose(_rotation_matrix(pitch_deg, yaw_deg), total, atol=1e-6):
+            return False  # the composition has roll, which a primitive camera cannot express: warp instead
         spec = src.model_copy(update={"rotate_x": pitch_deg, "rotate_y": yaw_deg})
         if isinstance(src, Box3dSource):
             rendered = render_box3d(spec, self.w, self.h)  # type: ignore[arg-type]

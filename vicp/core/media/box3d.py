@@ -299,6 +299,8 @@ def render_scene3d(spec: Scene3dSource, width: int, height: int) -> Image.Image:
         world = local if node.parent is None else matrices[node.parent] @ local
         matrices.append(world)
         points, faces = _shape_local(node.shape, width, height)
+        shape_rotation = _rotation(node.shape.rotate_x, node.shape.rotate_y)
+        points = points @ shape_rotation.T
         world_points = points @ world[:3, :3].T + world[:3, 3]
         cam = world_points @ camera.T
         depths = spec.focal + cam[:, 2]
@@ -307,17 +309,18 @@ def render_scene3d(spec: Scene3dSource, width: int, height: int) -> Image.Image:
         screen = centre + cam[:, :2] * half * (spec.focal / depths)[:, None]
         base = rgba(node.shape.color)
         if isinstance(node.shape, Sphere3dSource):
-            edge_base, line_width = None, 1
+            edge_base, line_width, has_edges = None, 1, False
         else:
             edge_base = rgba(node.shape.edge_color) if node.shape.edge_color is not None else None
             line_width = node.shape.line_width
+            has_edges = True
         for indices, normal in faces:
-            n = camera @ (world[:3, :3] @ normal)
+            n = camera @ (world[:3, :3] @ (shape_rotation @ normal))
             nz = float(n[2] / np.linalg.norm(n))
             if nz >= 0:
                 continue  # back-facing
             fill = _shaded(base, nz)
-            edge = _edge_of(fill, edge_base) if edge_base is not None else None
+            edge = _edge_of(fill, edge_base) if has_edges else None
             items.append((float(depths[indices].mean()), fill, [tuple(screen[k]) for k in indices], edge, line_width))
     img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     _paint_faces(ImageDraw.Draw(img), items)
