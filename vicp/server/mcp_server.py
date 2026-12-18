@@ -235,6 +235,13 @@ def build_server(svc: Service) -> MCPServer:
         return await asyncio.to_thread(svc.delete_document, session_id, name)
 
     @tool
+    async def bundle_export(
+        session_id: SessionId, output: str, assets: list[str] | None = None, manifest: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Collect a session's assets (all, or the named ones) into a bundle folder with a manifest."""
+        return await asyncio.to_thread(svc.bundle_export, session_id, output, assets, manifest)
+
+    @tool
     async def version_snapshot(session_id: SessionId, version: str, summary: str = "") -> dict[str, Any]:
         """Snapshot a session's timelines and documents under a version label."""
         return await asyncio.to_thread(svc.version_snapshot, session_id, version, summary)

@@ -9,6 +9,11 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Export bundles: `bundle_export` (MCP + Service) collects a session's assets
+  into a confined bundle folder with a manifest, backed by
+  `core/export_bundle.py`; `version_history`/`export_bundle` now take
+  `Sequence` file lists (no list-invariance friction for callers).
+
 - Version history for sessions: `version_snapshot`/`version_list`/`version_restore`
   MCP tools (and Service methods) snapshot a session's timelines and documents
   under a label and restore them later, backed by `core/version_history.py`.

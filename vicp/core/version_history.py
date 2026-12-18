@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import time
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -26,7 +27,7 @@ class VersionStore:
         if not self._index.exists():
             self._index.write_text("[]", encoding="utf-8")
 
-    def snapshot(self, version: str, files: list[str | Path], summary: str = "") -> VersionSnapshot:
+    def snapshot(self, version: str, files: Sequence[str | Path], summary: str = "") -> VersionSnapshot:
         vdir = self.root / version
         vdir.mkdir(parents=True, exist_ok=True)
         names: list[str] = []

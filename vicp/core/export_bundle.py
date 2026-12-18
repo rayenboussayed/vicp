@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 
-def build_bundle(output_dir: str | Path, files: list[str | Path], manifest: dict[str, Any] | None = None) -> Path:
+def build_bundle(output_dir: str | Path, files: Sequence[str | Path], manifest: dict[str, Any] | None = None) -> Path:
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
     for f in files:

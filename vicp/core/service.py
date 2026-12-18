@@ -61,6 +61,7 @@ from .db import Function, Job, JobStatus, JsonValue, NotFoundError, Session, Ses
 from .decision_log import Decision, DecisionLog
 from .engines import blender, blender_socket, piper, speech
 from .engines.models import Engine, ModelInfo, ModelManager
+from .export_bundle import build_bundle
 from .film.convert import film_to_timeline
 from .film.parser import parse_film
 from .film.writer import timeline_to_film
@@ -519,7 +520,7 @@ class Service:
         check_name(version)
         store = self._version_store(session_id)
         export = self._version_scratch(session_id, "export")
-        files: list[str | Path] = []
+        files: list[Path] = []
         for name in self.store.list_timelines(session_id):
             written = export / f"{name}.timeline.json"
             written.write_text(json.dumps(self.store.get_timeline(session_id, name)), encoding="utf-8")
@@ -558,6 +559,27 @@ class Service:
                 documents += 1
         shutil.rmtree(restored, ignore_errors=True)
         return {"version": version, "timelines": timelines, "documents": documents}
+
+    # ------------------------------------------------------------------------------------------ bundles
+    def bundle_export(
+        self, session_id: str, output: str, assets: list[str] | None = None, manifest: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Collect a session's assets (all, or the named ones) into a bundle folder with a manifest."""
+        info = self.session_info(session_id)
+        names = assets if assets is not None else [asset.name for asset in info["assets"]]
+        dest = self.confine_path(output)
+        # Blobs are content-addressed: stage under the session names so the
+        # bundle holds deliverable names, not hashes.
+        with tempfile.TemporaryDirectory(prefix="vicp-bundle-") as scratch_raw:
+            scratch = Path(scratch_raw)
+            staged = []
+            for name in names:
+                copy = scratch / name
+                shutil.copy2(self.resolve(session_id, name), copy)
+                staged.append(copy)
+            body: dict[str, Any] = {"session": session_id, "assets": sorted(names), **(manifest or {})}
+            out = build_bundle(dest, staged, body)
+        return {"path": str(out), "files": sorted(item.name for item in out.iterdir() if item.is_file())}
 
     # ------------------------------------------------------------------------------------------ decisions
     def _decision_log(self, session_id: str) -> DecisionLog:

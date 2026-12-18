@@ -760,3 +760,22 @@ def test_version_snapshot_list_restore(sync_svc: Service) -> None:
         sync_svc.version_restore(session.id, "missing")
     with pytest.raises(NotFoundError):
         sync_svc.version_list("no-such-session")
+
+
+def test_bundle_export_collects_assets_and_manifest(sync_svc: Service, media: dict[str, Path], tmp_path: Path) -> None:
+    import base64
+
+    session = sync_svc.create_session("bundle")
+    sync_svc.import_asset(session.id, "head.png", data_base64=base64.b64encode(media["head"].read_bytes()).decode())
+    sync_svc.import_asset(session.id, "clip.mp4", data_base64=base64.b64encode(media["clip"].read_bytes()).decode())
+
+    out = sync_svc.bundle_export(session.id, str(tmp_path / "bundle"), manifest={"note": "cut 1"})
+    assert out["files"] == ["clip.mp4", "head.png", "manifest.json"]
+    manifest = json.loads((tmp_path / "bundle" / "manifest.json").read_text())
+    assert manifest["note"] == "cut 1" and manifest["assets"] == ["clip.mp4", "head.png"]
+
+    subset = sync_svc.bundle_export(session.id, str(tmp_path / "subset"), assets=["head.png"])
+    assert subset["files"] == ["head.png", "manifest.json"]
+
+    with pytest.raises(PermissionError, match="VICP_IMPORT_ROOTS"):
+        sync_svc.bundle_export(session.id, "/outside/bundle")
