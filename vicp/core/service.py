@@ -677,15 +677,15 @@ class Service:
             return client.list_objects()
 
     def blender_bridge_execute(self, code: str, host: str = "127.0.0.1", port: int = 9876) -> dict[str, Any]:
-        """Execute Python inside a live Blender session via its bridge socket."""
+        """Execute Python inside a live Blender session via its bridge socket (needs eval_enabled)."""
+        if not self.runtime.eval_enabled:
+            raise PermissionError("blender bridge code execution is disabled in the dashboard (eval_enabled)")
         with blender_socket.BlenderSocketClient(host, port) as client:
             return client.execute_code(code)
 
     def blender_bridge_snapshot(self, path: str, host: str = "127.0.0.1", port: int = 9876) -> dict[str, Any]:
         """Render a still from a live Blender session to ``path``, confined to the import roots."""
-        dest = Path(path).expanduser().resolve()
-        if not any(dest.is_relative_to(root.expanduser().resolve()) for root in self.settings.import_roots):
-            raise PermissionError("path is outside the server's VICP_IMPORT_ROOTS")
+        dest = self.confine_path(path)
         with blender_socket.BlenderSocketClient(host, port) as client:
             return client.snapshot(str(dest))
 

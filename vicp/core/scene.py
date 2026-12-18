@@ -422,6 +422,7 @@ class Scene:
                 idle=state.idle,
             )
             pending.append((state, layer, _carry(state.transform, animation)))
+            self._play_index += 1
         # Commit only after every layer built: a failed play must not poison the scene.
         for state, layer, pose in pending:
             if not state.segments:
@@ -432,7 +433,6 @@ class Scene:
             segment.append(layer)
             state.transform = pose
         self._cursor += run_time if run_time is not None else longest
-        self._play_index += 1
         return self
 
     def wait(self, frames: int) -> Scene:

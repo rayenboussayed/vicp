@@ -25,12 +25,12 @@ def _has_audio(path: Path) -> bool:
     return any(s.get("codec_type") == "audio" for s in _info(path)["streams"])
 
 
-def _make_clip(path: Path, *, seconds: float = 1.0) -> Path:
+def _make_clip(path: Path, *, seconds: float = 1.0, rate: int = 30) -> Path:
     ffmpeg_run(
         "-f",
         "lavfi",
         "-i",
-        f"testsrc2=size=160x90:rate=30:duration={seconds}",
+        f"testsrc2=size=160x90:rate={rate}:duration={seconds}",
         "-f",
         "lavfi",
         "-i",
@@ -141,6 +141,16 @@ def test_camera_time_and_drifted_multicam(tmp_path: Path, media: dict[str, Path]
         ffprobe_bin=FP,
     )
     assert out["ok"] is True
+    with pytest.raises(ValueError, match="greater than -1"):
+        tools.multicam_cut(
+            [media["clip"]],
+            [0.0],
+            [(0.0, 0.5, 0)],
+            tmp_path / "backwards.mp4",
+            drifts=[-2.0],
+            ffmpeg_bin=FF,
+            ffprobe_bin=FP,
+        )
     with pytest.raises(ValueError, match="maps outside"):
         tools.multicam_cut(
             [media["clip"]],
@@ -211,3 +221,36 @@ def test_encoder_names_probe_failures(tmp_path: Path) -> None:
     failing.write_text("#!/bin/sh\nexit 3\n", encoding="utf-8")
     failing.chmod(0o755)
     assert ffmpeg_mod._encoder_names(str(failing)) == frozenset()  # non-zero exit
+
+
+def _stream_durations(path: Path) -> dict[str, float]:
+    return {s["codec_type"]: float(s["duration"]) for s in _info(path)["streams"]}
+
+
+def test_multicam_mixed_fps_does_not_accumulate(tmp_path: Path, media: dict[str, Path]) -> None:
+    slow = _make_clip(tmp_path / "cam24.mp4", rate=24)  # a camera on a different frame grid
+    switches = [(i * 0.1, (i + 1) * 0.1, i % 2) for i in range(10)]
+    out = tools.multicam_cut(
+        [media["clip"], slow], [0.0, 0.0], switches, tmp_path / "mix.mp4", ffmpeg_bin=FF, ffprobe_bin=FP
+    )
+    assert out["ok"] is True
+    streams = _stream_durations(tmp_path / "mix.mp4")
+    # Each segment is padded to its exact frame count, so ten cuts cannot drift.
+    assert abs(streams["audio"] - streams["video"]) < 0.05
+
+
+def test_multicam_sub_frame_rows_do_not_inflate(tmp_path: Path, media: dict[str, Path]) -> None:
+    out = tools.multicam_cut(
+        [media["clip"]],
+        [0.0],
+        [(0.0, 0.01, 0), (0.01, 0.5, 0)],
+        tmp_path / "sub.mp4",
+        ffmpeg_bin=FF,
+        ffprobe_bin=FP,
+    )
+    assert out["ok"] is True
+    streams = _stream_durations(tmp_path / "sub.mp4")
+    assert streams["video"] == pytest.approx(0.5, abs=0.05)  # no min-one-frame inflation
+    assert abs(streams["audio"] - streams["video"]) < 0.05
+    with pytest.raises(ValueError, match="no switch row spans a whole frame"):
+        tools.multicam_cut([media["clip"]], [0.0], [(0.0, 0.01, 0)], tmp_path / "x.mp4", ffmpeg_bin=FF, ffprobe_bin=FP)

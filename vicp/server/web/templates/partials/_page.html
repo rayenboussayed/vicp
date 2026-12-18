@@ -1,3 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ title|default("vicp") }}{% endblock %}
-{% block body %}{% include inner %}{% endblock %}
+{% block body %}
+<div id="main" class="p-4 md:p-8">{% include inner %}</div>
+<div id="detail"></div>
+<div id="toast" class="toast toast-end"></div>
+{% endblock %}

@@ -50,6 +50,9 @@ class _FakeResponse:
     def __exit__(self, *args: object) -> None:
         return None
 
+    def read1(self, size: int = -1) -> bytes:
+        return self.read(size)
+
     def read(self, size: int = -1) -> bytes:
         if size is None or size < 0:
             size = len(self._data) - self._offset
@@ -459,7 +462,7 @@ def test_get_text_clamps_negative_size_caps(monkeypatch: pytest.MonkeyPatch) -> 
                 def __exit__(self, *_a: object) -> None:
                     return None
 
-                def read(self, size: int) -> bytes:
+                def read1(self, size: int) -> bytes:
                     requested.append(size)
                     return b"x" * 8
 
@@ -469,3 +472,25 @@ def test_get_text_clamps_negative_size_caps(monkeypatch: pytest.MonkeyPatch) -> 
     with pytest.raises(ValueError, match="size cap"):
         _get_text(f"http://{PUBLIC_IP}/page", max_bytes=-2)
     assert requested == [1]  # clamped: never read(-1), which would read the whole body
+
+
+def test_get_text_enforces_a_total_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _TrickleOpener:
+        def open(self, _req: Any, timeout: float | None = None) -> Any:
+            class _Response:
+                def __enter__(self) -> _Response:
+                    return self
+
+                def __exit__(self, *_a: object) -> None:
+                    return None
+
+                def read1(self, _size: int) -> bytes:
+                    return b"x"  # one byte per read, forever
+
+            return _Response()
+
+    clock = iter([0.0, 0.0, 9999.0])  # deadline at 0+timeout, then a check past it
+    monkeypatch.setattr(stock_fetch, "_build_opener", lambda: _TrickleOpener())
+    monkeypatch.setattr(stock_fetch.time, "monotonic", lambda: next(clock))
+    with pytest.raises(OSError, match="time budget"):
+        _get_text(f"http://{PUBLIC_IP}/slow")

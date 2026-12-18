@@ -17,6 +17,7 @@ from ...core.film.vtt import parse_vtt
 from ...core.media.lut import load_cube
 from ...core.profiles import PROFILES, get_profile
 from ...core.qc import inspect_media, slideshow_risk_score
+from . import confine
 
 router = APIRouter(prefix="/api/editors", tags=["editors"])
 
@@ -56,7 +57,7 @@ class MediaBody(BaseModel):
 
 @router.post("/media/inspect")
 def inspect_media_endpoint(body: MediaBody) -> dict[str, Any]:
-    return inspect_media(body.path)
+    return inspect_media(str(confine.path(body.path)))
 
 
 class RiskBody(BaseModel):
@@ -95,7 +96,7 @@ class LUTBody(BaseModel):
 
 @router.post("/lut/load")
 def lut_load_endpoint(body: LUTBody) -> dict[str, Any]:
-    lut = load_cube(body.path)
+    lut = load_cube(str(confine.path(body.path)))
     if lut is None:
         raise HTTPException(status_code=404, detail="invalid or missing .cube")
     return {"size": lut["size"]}
@@ -170,21 +171,27 @@ class EnhanceBody(BaseModel):
 def upscale_endpoint(body: EnhanceBody) -> dict[str, Any]:
     from ...core.enhance import upscale
 
-    return upscale(body.path, body.scale, body.output)
+    source = str(confine.path(body.path))
+    dest = str(confine.path(body.output)) if body.output else None
+    return upscale(source, body.scale, dest)
 
 
 @router.post("/enhance/remove-bg")
 def remove_bg_endpoint(body: EnhanceBody) -> dict[str, Any]:
     from ...core.enhance import remove_background
 
-    return remove_background(body.path, body.output, body.threshold)
+    source = str(confine.path(body.path))
+    dest = str(confine.path(body.output)) if body.output else None
+    return remove_background(source, dest, body.threshold)
 
 
 @router.post("/enhance/restore-face")
 def restore_face_endpoint(body: EnhanceBody) -> dict[str, Any]:
     from ...core.enhance import restore_face
 
-    return restore_face(body.path, body.output)
+    source = str(confine.path(body.path))
+    dest = str(confine.path(body.output)) if body.output else None
+    return restore_face(source, dest)
 
 
 class ScopeBody(BaseModel):
@@ -197,7 +204,7 @@ class ScopeBody(BaseModel):
 def histogram_endpoint(body: ScopeBody) -> dict[str, Any]:
     from ...core.color_scopes import histogram
 
-    h = histogram(body.path, body.bins)
+    h = histogram(str(confine.path(body.path)), body.bins)
     return {"bins": h.bins, "red": h.red, "green": h.green, "blue": h.blue}
 
 
@@ -205,7 +212,7 @@ def histogram_endpoint(body: ScopeBody) -> dict[str, Any]:
 def waveform_endpoint(body: ScopeBody) -> dict[str, Any]:
     from ...core.color_scopes import waveform
 
-    w = waveform(body.path, body.bins, body.size)
+    w = waveform(str(confine.path(body.path)), body.bins, body.size)
     return {"columns": w.columns, "rows": w.rows, "data": w.data}
 
 
@@ -213,7 +220,7 @@ def waveform_endpoint(body: ScopeBody) -> dict[str, Any]:
 def vectorscope_endpoint(body: ScopeBody) -> dict[str, Any]:
     from ...core.color_scopes import vectorscope
 
-    v = vectorscope(body.path, body.size)
+    v = vectorscope(str(confine.path(body.path)), body.size)
     return {"size": v.size, "data": v.data}
 
 
@@ -227,7 +234,7 @@ class CurveBody(BaseModel):
 def curve_endpoint(body: CurveBody) -> dict[str, Any]:
     from ...core.color_scopes import apply_curve
 
-    return apply_curve(body.path, body.output, body.points)
+    return apply_curve(str(confine.path(body.path)), str(confine.path(body.output)), body.points)
 
 
 class DetectBody(BaseModel):
@@ -239,7 +246,7 @@ class DetectBody(BaseModel):
 def scenes_endpoint(body: DetectBody) -> dict[str, Any]:
     from ...core.scene_detect import detect_scenes
 
-    r = detect_scenes(body.path, body.threshold)
+    r = detect_scenes(str(confine.path(body.path)), body.threshold)
     return {"count": r.count, "scenes": [{"start": s.start_s, "end": s.end_s} for s in r.scenes]}
 
 
@@ -253,7 +260,7 @@ class AudioBody(BaseModel):
 def audio_endpoint(body: AudioBody) -> dict[str, Any]:
     from ...core.audio_analysis import analyze_audio
 
-    r = analyze_audio(body.path, silence_db=body.silence_db, min_silence_s=body.min_silence_s)
+    r = analyze_audio(str(confine.path(body.path)), silence_db=body.silence_db, min_silence_s=body.min_silence_s)
     return {
         "ok": r.ok,
         "lufs": r.lufs,
@@ -308,7 +315,7 @@ class ImageMetricsBody(BaseModel):
 def image_metrics_endpoint(body: ImageMetricsBody) -> dict[str, Any]:
     from ...core.image_metrics import analyze_image
 
-    m = analyze_image(body.path)
+    m = analyze_image(str(confine.path(body.path)))
     return {
         "width": m.width,
         "height": m.height,
@@ -330,7 +337,7 @@ class BeatsBody(BaseModel):
 def beats_endpoint(body: BeatsBody) -> dict[str, Any]:
     from ...core.beats import detect_beats
 
-    g = detect_beats(body.path)
+    g = detect_beats(str(confine.path(body.path)))
     return {"bpm": g.bpm, "beats_s": g.beats_s, "confidence": g.confidence}
 
 

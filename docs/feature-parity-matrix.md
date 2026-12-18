@@ -9,13 +9,13 @@ Line numbers are indicative; module paths are the stable reference.
 
 | Upstream feature | vicp implementation | Status | Evidence |
 | --- | --- | --- | --- |
-| Film document format | `vicp/core/film/` (parser, writer, convert) | cloned | `film_to_timeline`, `timeline_to_film` in `service.py` |
-| Film ↔ timeline conversion with overrides | `film/convert.py` + `service.film_*` tools | cloned | MCP `film_import`, `film_export` |
+| Film document format | `vicp/core/film/` (parser, writer, convert) | cloned | `film/convert.py` `film_to_timeline`, `film/writer.py` `timeline_to_film` (wrapped by `service.py`) |
+| Film ↔ timeline conversion with overrides | `film/convert.py` + `service.film_*` tools | partial | MCP `film_parse`, `film_convert`, `film_export`; overrides are parsed onto clips (`film/parser.py`) but `convert.py` does not apply them yet (`OverrideStore` has no production caller) |
 | Compound / nested clips | `core/precompose.py` + `Service._render_timeline` inlining | cloned | `expand_compound` with static parent-transform composition into children (position/scale/rotation/opacity incl. keyframes), parent-effect propagation, and parent-animation baking where children carry no keyframes; compositor rejects unexpanded compounds |
 | Disabled clips as gaps | `export_nle.py`, compositor layer enable check | cloned | `_gap()` in `export_nle.py` |
 | Reverse / range clips | `ffmpeg_tools.py` + schema sources | cloned | ffmpeg video/audio reverse tools |
-| Approval gates | `core/pipelines/` handlers + `delivery_promise.py` | cloned | MCP `approve_*` tools |
-| Provider selection/cost | `core/providers/` (selector, adapters, contracts, HTTP) | cloned | 7-dim scoring + `fal_submit_payload`, `elevenlabs_tts_payload` |
+| Approval gates | `core/approval_gate.py` + `core/pipelines/checkpoint.py`, `runner.py` | cloned | checkpoint approval gate driven by the pipeline runner, plus the dashboard endpoint (`server/web/backlot.py`); there are no `approve_*` MCP tools |
+| Provider selection/cost | `core/providers/` (selector, adapters, HTTP) + `core/provider_contracts.py` | cloned | 7-dim scoring + `fal_submit_payload`, `elevenlabs_tts_payload` |
 | Host-clock pinning / community sharing | no local contract in a headless server | out of scope | Web/social service, not a render feature |
 | NLE interchange | `core/export_nle.py` (OTIO → FCP7 XML or OTIO JSON) | cloned | `timeline_to_otio`, `export_fcp7_xml`, `export_otio_json`; Resolve imports both |
 | OTIO `.drt` (binary Resolve) | no library/format support exists | out of scope | OTIO has no `.drt` adapter; FCP7 XML and OTIO JSON (`.otio`, lossless metadata) both cover Resolve import |
@@ -26,22 +26,22 @@ Line numbers are indicative; module paths are the stable reference.
 | --- | --- | --- | --- |
 | Document/decision/cost/event persistence | `core/db.py` generic documents + `audit/` + `core/decision_log.py` | cloned | Session-scoped Canvas/Color/Finish/Corpus editors (all four with dashboard pages); decisions recorded/listed via MCP `decision_record`/`decision_list` |
 | Backlot living storyboard | `server/web/backlot.py` + SSE + replay scrubber | cloned | `board_endpoint`, `stream_endpoint`, `replay_endpoint` |
-| Motion-graphics templates | `core/graphics.py` 9 builders | cloned | `template_layers`, MCP `graphics_template`, `shot_recipe_apply` |
+| Motion-graphics templates | `core/graphics.py` 9 builders | cloned | `template_layers`, MCP `graphics_template` (`shot_recipe_apply` composes layers through `core/shot_compose.py`, not this module) |
 | Shot recipe cards | `core/shot_recipes.py` 124 recipes + `core/shot_compose.py` staged compositions + `core/shot_sequence.py` full-film arcs | partial | `shot_recipe_apply` builds a staged timeline with per-category props and a title animation matched to each recipe's prose idiom; `shot_sequence_apply` arranges shots along a named energy arc (promo/launch/explainer/social), with a per-slot recipe override and a configurable per-seam transition. The TS/Remotion demo compositions themselves are not ported. |
 | Pipeline manifests | `core/pipeline_defs/` 16 YAMLs | cloned | `pipeline_manifest_path`, wheel packaging verified |
 | Cached batch processing | `core/batch.py` | cloned | MCP `batch_process` |
-| Plugin loader + dependency order | `core/plugins.py` | cloned | `discover_plugins`, `order_plugins`, entry confinement |
+| Plugin loader + dependency order | `core/plugins/loader.py` | cloned | `discover_plugins`, `order_plugins`, entry confinement |
 | Delivery promise / platform checks | `core/delivery_promise.py` | cloned | compose gate + MCP delivery tools |
 | Provider HTTP payloads | `core/providers/http_adapters.py` | cloned | fal submit/status/result, ElevenLabs/OpenAI TTS bodies, OpenAI-compatible chat, HeyGen v3 avatar submit/status |
 | Live Blender socket bridge | `core/engines/blender_socket.py` | cloned | 4 MCP `blender_bridge_*` tools |
 | Image enhancement backends | `core/enhance/tools.py` + `enhance` extra | cloned | rembg / Real-ESRGAN / GFPGAN branches wired with lazy imports + declared extra; model weights downloaded at runtime (standard for these tools) |
 | Clip Factory pipeline | `core/pipelines/handlers.py` `clip_*` stages | cloned | ingest/rank/cut/caption/compose over one long source (`clip_factory.yaml`) |
-| Documentary Montage pipeline | `handlers.py` `documentary_montage_*` + corpus CLIP search | cloned | thematic montage from the indexed corpus (`documentary_montage.yaml`); live fetchers below are partial |
-| Podcast Repurpose pipeline | `handlers.py` `podcast_*` stages | cloned | transcribe/highlights/selects/audiogram/compose (`podcast.yaml`) |
-| Screen Demo pipeline | `handlers.py` `screen_demo_*` stages | cloned | capture/cut/zoom/captions/compose (`screen_demo.yaml`) |
-| Character animation (Python half) | `core/character.py` + `handlers.py` `character_animation_*` | partial | SVG rig/pose/action artifacts in Python; the GSAP/HyperFrames rendering half is Node and excluded |
+| Documentary Montage pipeline | `handlers.py` `documentary_montage_*` | partial | the corpus stage counts files (or lists source names) rather than searching the CLIP index, and the grade stage is a scaffold (`documentary_montage.yaml`); `corpus/search.py` exists but the pipeline does not call it |
+| Podcast Repurpose pipeline | `handlers.py` `podcast_*` stages | partial | the transcribe stage is loudness/silence analysis (no speech-to-text) and the audiogram stage returns a scaffold plan (`podcast.yaml`) |
+| Screen Demo pipeline | `handlers.py` `screen_demo_*` stages | partial | the capture stage does not capture a screen and the zoom stage is a plan (no pixels are zoomed); cut/captions/compose run (`screen_demo.yaml`) |
+| Character animation (Python half) | `core/character.py` + `handlers.py` `character_animation_*` | partial | JSON rig/pose/action data-model bundles (the pipeline stages emit scaffold plans); the GSAP/HyperFrames rendering half is Node and excluded |
 | Localization & Dub pipeline | `handlers.py` `localization_*` stages + `engines/translate.py` | partial | transcribe/TTS/lipsync/compose run; translation uses caller-supplied translations or the optional Argos MT engine (`translate` extra, pair downloaded on first use), else an honest block |
-| Avatar Spokesperson pipeline | `core/avatar.py` bundles + HeyGen v3 payload helpers (`providers/http_adapters.py`) | partial | bundles plus HeyGen avatar/image video payloads, submit and status via the generic HTTP adapter; local SadTalker/MuseTalk engines are not pip-installable (clone+conda research stacks, py3.8-era pins) and Wav2Lip is non-commercial, so generation stays provider-side |
+| Avatar Spokesperson pipeline | `core/avatar.py` bundles + HeyGen v3 payload helpers (`providers/http_adapters.py`) | partial | bundles plus HeyGen avatar/image video payload helpers (the pipeline stages do not call them yet); local SadTalker/MuseTalk engines are not pip-installable (clone+conda research stacks, py3.8-era pins) and Wav2Lip is non-commercial, so generation stays provider-side |
 | Reference-driven creation | `core/reference/analysis.py` | partial | wired measurements: probe facts, scene pacing (existing detector), keyframe palette/luma via ffmpeg+Pillow, speech pace from caller-supplied STT words; concepts grounded in those facts via an optional env-configured OpenAI-compatible LLM (`OPENAI_API_KEY`, `VICP_LLM_BASE_URL/MODEL`) with validated parsing and deterministic-scaffold fallback |
 | Live web research stage | `handlers.py` `research_handler` + `core/web_research.py` | partial | stock search + source probe, plus live web hits when a SearXNG base URL is configured (`cp.data['searxng_url']`, SSRF-validated fetch, optional `web_engines` selection), plus dedicated YouTube/Reddit/Hacker News passes (`cp.data['web_sources']`) against fixed upstream endpoints through the same SSRF-validated fetch, each parsed from that site's own public response |
 | Budget controls | `core/budget/governance.py` + `cost_tracker.py` | cloned | estimate/reserve/reconcile with observe/warn/cap modes and a $0.50 approval threshold |
@@ -85,10 +85,26 @@ Line numbers are indicative; module paths are the stable reference.
 | Render resume (openfilm) | signature-checked segment reuse in `media/render.render_video` | cloned | identical spec+range skips finished segments |
 | mcp-for-blender | `core/engines/blender_socket.py` | cloned | JSON-lines client; interactive Blender required (helper only) |
 | react-three-rapier | none | out of scope | Web-only 3D physics for React Three Fiber; no Python rendering API |
-| playwright / browser skills | not applicable | n/a | vicp is a headless render server; no browser-driven UI tests in scope |
+| playwright / browser skills | not applicable | out of scope | vicp is a headless render server; no browser-driven UI tests in scope |
 
 ## Verification
 
 - Tool surface: `mcp_server.build_server` registers 132 tools; asserted in `tests/unit/test_mcp_server.py`.
 - Quality gates: ruff/format, mypy strict, vulture, deptry, import-linter (5 contracts), pytest 100% line+branch.
 - Package: `dist/` wheels+sdist through the current release, clean-venv install smoke-tested each bump.
+
+## Additional shipped surface without a row
+
+These exist and are tested but are not separate rows above: the `analysis`,
+`animated_explainer`, `animation`, `cinematic`, `hybrid`, `polish` and
+`talking_head` pipelines (7 of the 16 YAMLs in `core/pipeline_defs/`); the
+screening and edit web editors; `LottieSource`, `VisualizerSource`, draft/range
+renders, the onion sheet and one-frame-pop detection; pySBD sentence
+segmentation and PySceneDetect; colour grading/scopes/LUTs, media profiles, GPU
+detection, the audio mixer/enhancer, finish tools (reframe, silence cutter,
+subtitle sync, transcript, beats), local AI model management and the 17-source
+stock catalogue; and the library-only `storyboard_gate`, `version_history`,
+`export_bundle`, `artifacts`, `events` (EventLog), `backlot_sim`, `visual_qa`,
+`video_analysis_brief`, `analysis_tools`, `tool_registry`, `contract_tests`,
+`compose_dispatcher`, `composition_validator`, `paste_video` and `source_media`
+modules.

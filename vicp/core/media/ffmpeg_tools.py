@@ -2405,6 +2405,8 @@ def multicam_cut(
     slopes = list(drifts) if drifts is not None else [0.0] * len(sources)
     if len(slopes) != len(sources):
         raise ValueError("drifts must have one entry per camera")
+    if any(slope <= -1.0 for slope in slopes):
+        raise ValueError("drift slopes must be greater than -1 (a camera clock cannot run backwards)")
     if not switch_list:
         raise ValueError("switch_list is empty")
     infos = [_media_info(fp, source) for source in sources]
@@ -2412,10 +2414,11 @@ def multicam_cut(
     fps = infos[0].fps if infos[0].fps > 0 else 30.0
     any_audio = any(info.has_audio for info in infos)
     previous_end = 0.0
+    previous_end_f = 0
     parts: list[str] = []
     video_labels: list[str] = []
     audio_labels: list[str] = []
-    for index, (start, end, camera) in enumerate(switch_list):
+    for start, end, camera in switch_list:
         if start < 0 or end <= start:
             raise ValueError(f"invalid switch row ({start}, {end}): need 0 <= start < end")
         if start < previous_end:
@@ -2426,9 +2429,13 @@ def multicam_cut(
         slope = slopes[camera]
         # Cut on the shared frame grid, cumulatively (rounding each edge, not each
         # span), so the total stays the edit's length and no error accumulates.
-        # The same source timestamps drive both streams, keeping them in lockstep.
-        start_f = round(start * fps)
-        end_f = max(start_f + 1, round(end * fps))
+        # The same source timestamps drive both streams, keeping them in lockstep;
+        # a drift slope is not resampled (the audio keeps the reference span).
+        start_f = max(round(start * fps), previous_end_f)
+        end_f = round(end * fps)
+        if end_f <= start_f:
+            continue  # the row is shorter than one frame at this fps: it owns no frames
+        previous_end_f = end_f
         source_start = camera_time(start_f / fps, offsets[camera], slope)
         source_end = camera_time(end_f / fps, offsets[camera], slope)
         if source_start < 0 or source_end <= source_start:
@@ -2444,27 +2451,30 @@ def multicam_cut(
             )
         frames = end_f - start_f
         aligned = frames / fps  # both streams get exactly this long, so concat cannot drift
-        cut_end = source_start + aligned
+        index = len(video_labels)  # labels count emitted segments, not input rows
         parts.append(
-            f"[{camera}:v]trim=start={source_start:.6f}:end={cut_end:.6f},setpts=PTS-STARTPTS,"
+            f"[{camera}:v]trim=start={source_start:.6f}:end={source_end:.6f},setpts=PTS-STARTPTS,"
             f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps:g},"
-            f"trim=end_frame={frames},setpts=PTS-STARTPTS,format=yuv420p[v{index}]"
+            f"tpad=stop_mode=clone:stop={frames},trim=end_frame={frames},setpts=PTS-STARTPTS,"
+            f"format=yuv420p[v{index}]"
         )
         video_labels.append(f"[v{index}]")
         if any_audio:
             if infos[camera].has_audio:
                 parts.append(
-                    f"[{camera}:a]atrim=start={source_start:.6f}:end={cut_end:.6f},asetpts=PTS-STARTPTS,"
+                    f"[{camera}:a]atrim=start={source_start:.6f}:end={source_end:.6f},asetpts=PTS-STARTPTS,"
                     f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
                     f"apad,atrim=end={aligned:.6f},asetpts=PTS-STARTPTS[a{index}]"
                 )
             else:
                 parts.append(f"anullsrc=channel_layout=stereo:sample_rate=48000:d={aligned:.6f}[a{index}]")
             audio_labels.append(f"[a{index}]")
-    parts.append(f"{''.join(video_labels)}concat=n={len(switch_list)}:v=1:a=0[vout]")
+    if not video_labels:
+        raise ValueError("no switch row spans a whole frame at this fps")
+    parts.append(f"{''.join(video_labels)}concat=n={len(video_labels)}:v=1:a=0[vout]")
     if any_audio:
-        parts.append(f"{''.join(audio_labels)}concat=n={len(switch_list)}:v=0:a=1[aout]")
+        parts.append(f"{''.join(audio_labels)}concat=n={len(audio_labels)}:v=0:a=1[aout]")
     args = [ff, "-y", "-v", "error"]
     for source in sources:
         args += ["-i", str(source)]

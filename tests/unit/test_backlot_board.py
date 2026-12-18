@@ -16,7 +16,10 @@ from vicp.core.pipelines import Checkpoint, CheckpointStore
 from vicp.server.web.backlot import derive_board, router
 
 
-def _client() -> TestClient:
+def _client(roots: list[Path] | None = None) -> TestClient:
+    from vicp.server.web import confine
+
+    confine.configure(roots or [])  # the app normally does this from the import roots
     app = FastAPI()
     app.include_router(router)
     return TestClient(app)
@@ -142,14 +145,14 @@ def test_derive_board_root_as_project_keeps_legacy_keys(tmp_path: Path) -> None:
 def test_board_root_confined_when_allowlist_set(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     lib, _proj = _build_library(tmp_path)
     monkeypatch.setenv("VICP_BACKLOT_ROOTS", str(lib))
-    client = _client()
+    client = _client([tmp_path])
     assert client.get("/api/backlot/board", params={"root": str(lib)}).status_code == 200
     assert client.get("/api/backlot/board", params={"root": str(tmp_path)}).status_code == 403
 
 
 def test_board_endpoints_get_post_and_missing_root(tmp_path: Path) -> None:
     lib, _proj = _build_library(tmp_path)
-    client = _client()
+    client = _client([tmp_path])
     got = client.get("/api/backlot/board", params={"root": str(lib)})
     assert got.status_code == 200
     assert got.json()["library_count"] == 2
@@ -164,7 +167,7 @@ def test_board_endpoints_get_post_and_missing_root(tmp_path: Path) -> None:
 
 def test_approve_endpoint_awaiting_becomes_pending(tmp_path: Path) -> None:
     lib, proj = _build_library(tmp_path)
-    client = _client()
+    client = _client([tmp_path])
     r = client.post(
         "/api/backlot/approve",
         json={"root": str(lib), "project": "demo", "stage": "script", "by": "dashboard"},
@@ -190,7 +193,7 @@ def test_approve_endpoint_awaiting_becomes_pending(tmp_path: Path) -> None:
 
 def test_approve_endpoint_rejects_traversal_and_unknowns(tmp_path: Path) -> None:
     lib, _proj = _build_library(tmp_path)
-    client = _client()
+    client = _client([tmp_path])
     traversal = client.post(
         "/api/backlot/approve",
         json={"root": str(lib), "project": "../x", "stage": "script", "by": "dashboard"},
@@ -712,7 +715,7 @@ def test_derive_board_root_film_stat_failure_falls_back_zero(tmp_path: Path, mon
 
 def test_approve_endpoint_root_as_project_shapes(tmp_path: Path) -> None:
     _lib, proj = _build_library(tmp_path)
-    client = _client()
+    client = _client([tmp_path])
 
     # Root-as-project: the bare project name equals root's own name (no separators).
     r = client.post(

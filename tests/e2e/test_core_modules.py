@@ -18,7 +18,7 @@ from vicp.server.web.app import create_app
 
 @pytest.fixture
 def service(tmp_path: Path) -> Iterator[Service]:
-    svc = Service(Settings(data_dir=tmp_path / "data", allowed_hosts=["testserver"]))
+    svc = Service(Settings(data_dir=tmp_path / "data", import_roots=[tmp_path], allowed_hosts=["testserver"]))
     yield svc
     svc.store.close()
 
@@ -59,9 +59,12 @@ def test_corpus_endpoints(client: TestClient) -> None:
     assert len(r2.json()["hits"]) == 1
 
 
-def test_lut_endpoint(client: TestClient) -> None:
-    r = client.post("/api/editors/lut/load", json={"path": "/nope.cube"})
+def test_lut_endpoint(client: TestClient, tmp_path: Path) -> None:
+    # Inside the client's import roots (tmp_path) but absent: core answers 404.
+    r = client.post("/api/editors/lut/load", json={"path": str(tmp_path / "nope.cube")})
     assert r.status_code == 404
+    outside = client.post("/api/editors/lut/load", json={"path": "/nope.cube"})
+    assert outside.status_code == 403
 
 
 def test_render_endpoint_renders_and_downloads(client: TestClient, service: Service) -> None:

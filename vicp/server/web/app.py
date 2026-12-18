@@ -33,6 +33,7 @@ from ...core.engines.models import Engine
 from ...core.schemas import Timeline
 from ...core.service import Service
 from ..mcp_server import build_server
+from . import confine
 
 TEMPLATES = Jinja2Templates(directory=Path(__file__).with_name("templates"))
 COOKIE = "vicp_token"
@@ -191,6 +192,7 @@ def allowed_hosts(svc: Service) -> list[str]:
 
 
 def create_app(svc: Service) -> FastAPI:
+    confine.configure(svc.settings.import_roots)  # the dashboard's path boundary
     mcp = build_server(svc)
     # The Host allowlist below guards every route, /mcp included, so the SDK's own check is not duplicated.
     mcp_app = mcp.streamable_http_app(
@@ -211,7 +213,7 @@ def create_app(svc: Service) -> FastAPI:
 
     def fragment(request: Request, name: str, title: str, **ctx: Any) -> HTMLResponse:
         """A partial: raw for HTMX swaps, wrapped in the page shell when opened directly."""
-        if request.headers.get("HX-Request"):
+        if request.headers.get("HX-Request") == "true":
             return page(request, name, **ctx)
         return page(request, "partials/_page.html", inner=name, title=title, **ctx)
 

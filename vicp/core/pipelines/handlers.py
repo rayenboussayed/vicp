@@ -634,7 +634,7 @@ def research_handler(cp: Checkpoint) -> StageResult:
     web_hits: list[dict[str, Any]] = []
     raw_sources = cp.data.get("web_sources")
     web_sources = (
-        [source.strip() for source in raw_sources if isinstance(source, str) and source.strip()]
+        list(dict.fromkeys(source.strip() for source in raw_sources if isinstance(source, str) and source.strip()))
         if isinstance(raw_sources, list)
         else []
     )
@@ -659,6 +659,14 @@ def research_handler(cp: Checkpoint) -> StageResult:
         web_hits.extend(outcome["hits"])
         if not outcome["ok"]:
             errors.append(f"web_research failed: {outcome['error']}")
+    if web_hits:  # the same URL can come from a site pass and SearXNG: keep the first
+        seen_urls: set[str] = set()
+        unique_hits: list[dict[str, Any]] = []
+        for hit in web_hits:
+            if hit["url"] not in seen_urls:
+                seen_urls.add(hit["url"])
+                unique_hits.append(hit)
+        web_hits = unique_hits
     cp.data["research"] = {
         "topic": topic,
         "hits": hits,

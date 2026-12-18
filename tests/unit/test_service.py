@@ -344,6 +344,10 @@ async def test_blender_bridge_helpers(svc: Service, monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(bs, "BlenderSocketClient", _Fake)
     assert svc.blender_bridge_objects() == ["Cube"]
     assert svc.blender_bridge_execute("print(1)") == {"code": "print(1)"}
+    await svc.update_runtime({"eval_enabled": False})
+    with pytest.raises(PermissionError, match="eval_enabled"):
+        svc.blender_bridge_execute("print(2)")
+    await svc.update_runtime({"eval_enabled": True})
     shot = tmp_path / "x.png"  # snapshot paths are confined to the import roots
     assert svc.blender_bridge_snapshot(str(shot)) == {"path": str(shot)}
     with pytest.raises(PermissionError, match="VICP_IMPORT_ROOTS"):

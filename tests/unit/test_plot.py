@@ -370,3 +370,32 @@ def test_eval_node_rejects_unvalidated_nodes() -> None:
     # whitelist is refused rather than silently mis-evaluated.
     with pytest.raises(ValueError, match="cannot evaluate Attribute"):
         _eval_node(ast.parse("a.b", mode="eval").body, {})
+
+
+def test_bare_function_name_is_nan_like_eval() -> None:
+    assert math.isnan(evaluate("sin", 0))  # a function is not a number
+    assert math.isnan(evaluate("+sin", 0))
+
+
+def test_round_ndigits_is_bounded() -> None:
+    import time
+
+    started = time.monotonic()
+    assert math.isnan(evaluate("round(1, -1000000000)", 0))  # rejected fast, never minutes
+    assert time.monotonic() - started < 2.0
+    assert evaluate("round(1.234, 2)", 0) == pytest.approx(1.23)
+
+
+def test_deep_expression_is_nan_not_a_crash() -> None:
+    assert math.isnan(evaluate("1+" * 1200 + "1", 0))  # RecursionError caught at the boundary
+
+
+def test_unvalidated_operator_nodes_raise_value_error() -> None:
+    import ast
+
+    from vicp.core.plot import _eval_node
+
+    with pytest.raises(ValueError, match="cannot evaluate operator FloorDiv"):
+        _eval_node(ast.parse("x // 2", mode="eval").body, {"x": 1.0})
+    with pytest.raises(ValueError, match="cannot evaluate operator Not"):
+        _eval_node(ast.parse("not x", mode="eval").body, {"x": 1.0})

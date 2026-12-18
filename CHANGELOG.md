@@ -7,6 +7,34 @@ lives in the git log and the release wheels under `dist/`.
 
 ## [Unreleased]
 
+### Security
+
+- Dashboard editor routes (`/api/editors/*`, the colour LUT endpoints, Backlot roots)
+  confine every path argument to `VICP_IMPORT_ROOTS`; Backlot falls back to those
+  roots when `VICP_BACKLOT_ROOTS` is unset, and `blender_bridge_execute` honours
+  the `eval_enabled` switch like the function sandbox.
+
+### Fixed
+
+- `Store.update_job` runs its per-column statements in one transaction (a reader
+  can no longer see a half-updated job), with rollback on failure.
+- Plot expressions: bare function names evaluate to NaN again (not `KeyError`),
+  `round` ndigits is bounded (a huge negative value was a CPU/memory DoS), deep
+  hostile expressions return NaN instead of raising, and unvalidated operator
+  nodes raise `ValueError`.
+- `multicam_cut`: the cut end follows the drift-mapped time, video is padded to
+  its exact frame count, rows shorter than a frame can no longer overlap the
+  next one, and drift slopes ≤ -1 are rejected.
+- Web dashboard: no nested `<main>` landmarks, directly opened fragments get the
+  page shell with their HTMX targets (`#main`, `#detail`, `#toast`), and the
+  `HX-Request` check matches HTMX's exact value.
+
+### Changed
+
+- `docs/feature-parity-matrix.md` corrected against the code: film tools,
+  approval gates, plugin/contracts paths, and the documentary/podcast/screen-demo/
+  character/avatar rows no longer overclaim; unrowed shipped surface is listed.
+
 ### Changed
 
 - Dashboard accessibility: a `<main>` landmark, the page shell (lang/title) for

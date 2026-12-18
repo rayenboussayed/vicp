@@ -28,7 +28,7 @@
     </nav>
     {% if settings.token %}<form method="post" action="/logout" class="md:mt-auto ml-auto md:ml-0"><button class="btn btn-ghost btn-xs">Sign out</button></form>{% endif %}
   </aside>
-  <main id="main" class="p-4 md:p-8 max-w-6xl w-full" hx-get="/ui/overview" hx-trigger="load"></main>
+  <div id="main" class="p-4 md:p-8 max-w-6xl w-full" hx-get="/ui/overview" hx-trigger="load"></div>
 </div>
 <div id="toast" class="toast toast-end"></div>
 {% endblock %}

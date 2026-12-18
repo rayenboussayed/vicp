@@ -49,15 +49,20 @@ def test_get_profile_unknown_raises_404() -> None:
 
 
 def test_inspect_media_endpoint(media: dict[str, Path]) -> None:
+    from vicp.server.web import confine
     from vicp.server.web.editors import MediaBody, inspect_media_endpoint
 
+    confine.configure([media["clip"].parent])
     result = inspect_media_endpoint(MediaBody(path=str(media["clip"])))
     assert result["streams"]
     assert result["format"]["format_name"]
 
 
 def test_vtt_parse_and_lut_load_endpoints(tmp_path: Path) -> None:
+    from vicp.server.web import confine
     from vicp.server.web.editors import LUTBody, VTTBody, lut_load_endpoint, parse_vtt_endpoint
+
+    confine.configure([tmp_path])  # direct endpoint calls have no app to configure the roots
 
     vtt = parse_vtt_endpoint(
         VTTBody(text="WEBVTT\n\n00:00:00.000 --> 00:00:01.500\n<00:00:00.000>Hello <00:00:00.500>world\n")
@@ -98,7 +103,10 @@ def test_profile_inspect_endpoint_uses_media_profiles() -> None:
 
 
 def test_enhance_endpoints_pillow_fallback(tmp_path: Path, media: dict[str, Path]) -> None:
+    from vicp.server.web import confine
     from vicp.server.web.editors import EnhanceBody, remove_bg_endpoint, restore_face_endpoint, upscale_endpoint
+
+    confine.configure([tmp_path, media["head"].parent])
 
     head = str(media["head"])
     up = upscale_endpoint(EnhanceBody(path=head, scale=2, output=str(tmp_path / "up.png")))
@@ -175,7 +183,10 @@ def test_validate_grade_valid_and_invalid(tmp_path: Path) -> None:
 
 
 def test_color_lut_inspect_valid_and_invalid(tmp_path: Path) -> None:
+    from vicp.server.web import confine
     from vicp.server.web.color_editor import LUTBody, inspect_lut
+
+    confine.configure([tmp_path])
 
     assert inspect_lut(LUTBody(path=str(_cube(tmp_path)))) == {"valid": True, "size": 2}
     assert inspect_lut(LUTBody(path=str(tmp_path / "missing.cube"))) == {"valid": False, "size": 0}

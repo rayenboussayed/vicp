@@ -27,6 +27,14 @@ from .media.colors import rgba
 from .media.text import FontType, find_font, load_font
 from .schemas import PlotSource
 
+
+def _round(value: float, ndigits: int | None = None) -> float:
+    """round() with ndigits bounded: an int input with a huge negative ndigits is a DoS."""
+    if ndigits is not None and not -100 <= ndigits <= 100:
+        raise ValueError("round ndigits must be within [-100, 100]")
+    return round(value, ndigits) if ndigits is not None else round(value)
+
+
 _FUNCTIONS: dict[str, Any] = {
     "sin": math.sin,
     "cos": math.cos,
@@ -40,7 +48,7 @@ _FUNCTIONS: dict[str, Any] = {
     "abs": abs,
     "floor": math.floor,
     "ceil": math.ceil,
-    "round": round,
+    "round": _round,
 }
 _CONSTANTS: dict[str, float] = {"pi": math.pi, "e": math.e, "tau": math.tau}
 _ALLOWED_NODES = (
@@ -118,11 +126,17 @@ def _eval_node(node: ast.expr, values: dict[str, float]) -> float:
         assert isinstance(node.value, (int, float))  # _validate admits numeric constants only
         return node.value  # keep int-ness: the power guard depends on int operands
     if isinstance(node, ast.Name):
-        return values[node.id]
+        return float(values[node.id])  # a bare function name is not a number: TypeError -> NaN
     if isinstance(node, ast.BinOp):
-        return _BINOPS[type(node.op)](_eval_node(node.left, values), _eval_node(node.right, values))
+        binary = _BINOPS.get(type(node.op))
+        if binary is None:
+            raise ValueError(f"cannot evaluate operator {type(node.op).__name__}")
+        return binary(_eval_node(node.left, values), _eval_node(node.right, values))
     if isinstance(node, ast.UnaryOp):
-        return _UNARY_OPS[type(node.op)](_eval_node(node.operand, values))
+        unary = _UNARY_OPS.get(type(node.op))
+        if unary is None:
+            raise ValueError(f"cannot evaluate operator {type(node.op).__name__}")
+        return unary(_eval_node(node.operand, values))
     if isinstance(node, ast.Call):
         assert isinstance(node.func, ast.Name)  # _validate only admits whitelisted function names
         result: float = _FUNCTIONS[node.func.id](*[_eval_node(arg, values) for arg in node.args])
@@ -137,9 +151,10 @@ def _parsed(expression: str) -> ast.Expression:
 
 
 def _evaluate_tree(tree: ast.Expression, x: float, t: float = 0.0) -> float:
+    # The cached tree is shared: callers must treat it as read-only.
     try:
-        return float(_eval_node(tree.body, {"x": x, "t": t, **_CONSTANTS}))
-    except (ValueError, TypeError, ZeroDivisionError, OverflowError):
+        return float(_eval_node(tree.body, {"x": x, "t": t, **_FUNCTIONS, **_CONSTANTS}))
+    except (ValueError, TypeError, ZeroDivisionError, OverflowError, RecursionError):
         return math.nan
 
 

@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from ...core.db import NotFoundError
 from ...core.media.colors import rgba
 from ...core.media.lut import load_cube
+from . import confine
 
 if TYPE_CHECKING:
     from ...core.service import Service
@@ -27,7 +28,7 @@ class LUTBody(BaseModel):
 
 
 def inspect_lut(body: LUTBody) -> dict[str, Any]:
-    lut = load_cube(body.path)
+    lut = load_cube(str(confine.path(body.path)))
     if lut is None:
         return {"valid": False, "size": 0}
     return {"valid": True, "size": lut["size"]}
@@ -50,7 +51,7 @@ class GradeBody(BaseModel):
 
 def validate_grade(body: GradeBody) -> dict[str, Any]:
     if body.lut_path:
-        lut = load_cube(body.lut_path)
+        lut = load_cube(str(confine.path(body.lut_path)))
         if lut is None:
             raise HTTPException(status_code=404, detail="invalid lut")
         return {"lut_size": lut["size"], "brightness": body.brightness, "contrast": body.contrast}

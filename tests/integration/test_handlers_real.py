@@ -1262,3 +1262,32 @@ def test_analysis_handlers_block_on_missing_source(media: dict[str, Path], monke
     missing_audio = analyze_audio_handler(_cp("audio_analysis", source="/nonexistent/x.mp3"))
     assert not missing_audio.ok
     assert missing_audio.data["audio_analysis"]["ok"] is False
+
+
+def test_research_web_hits_are_deduplicated(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_searches(monkeypatch, nasa=[], wikimedia=[])
+    seen: list[list[str]] = []
+
+    def fake_site(_query: str, *, sources: list[str], limit: int) -> dict[str, Any]:
+        seen.append(list(sources))
+        return {
+            "ok": True,
+            "hits": [
+                {"title": "A", "url": "https://same.example", "snippet": "", "engine": "youtube"},
+                {"title": "B", "url": "https://other.example", "snippet": "", "engine": "reddit"},
+            ],
+        }
+
+    monkeypatch.setattr(handlers, "site_research", fake_site)
+    monkeypatch.setattr(
+        handlers,
+        "web_research",
+        lambda _q, base_url=None, limit=5, engines=None: {
+            "ok": True,
+            "hits": [{"title": "A again", "url": "https://same.example", "snippet": "", "engine": "bing"}],
+        },
+    )
+    cp = _cp("research", topic="earth", web_sources=["youtube", "youtube", "reddit"], searxng_url="https://s.example")
+    assert research_handler(cp).ok
+    assert seen == [["youtube", "reddit"]]  # duplicate source names collapse
+    assert [hit["url"] for hit in cp.data["research"]["web_hits"]] == ["https://same.example", "https://other.example"]

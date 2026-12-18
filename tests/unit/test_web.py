@@ -64,7 +64,7 @@ def test_pages_and_partials(client: TestClient, media: dict[str, Path]) -> None:
     assert "Downloading" in client.post("/ui/models/install", data={"engine": "stt", "name": "nope"}, headers=HX).text
     for _ in range(50):
         jobs = client.get("/ui/jobs").text
-        if "failed" in jobs:
+        if "unknown whisper model" in jobs:
             break
         time.sleep(0.1)
     assert "unknown whisper model" in jobs
@@ -147,3 +147,9 @@ def test_allowed_hosts_and_filters(settings: Settings) -> None:
     assert web._ago(None) == "" and web._ago(time.time()) == "just now"
     assert web._ago(time.time() - 7200) == "2 h ago" and web._ago(time.time() - 200000) == "2 d ago"
     assert web._size(10) == "10 B" and web._size(5 << 20) == "5.0 MiB" and web._size(3 << 40) == "3.0 TiB"
+
+
+def test_editor_paths_are_confined(client: TestClient) -> None:
+    # The client's import roots are the fixture tmp_path: anything outside is refused.
+    outside = client.post("/api/editors/media/inspect", json={"path": "/etc/passwd"})
+    assert outside.status_code == 403 and "VICP_IMPORT_ROOTS" in outside.json()["detail"]

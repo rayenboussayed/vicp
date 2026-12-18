@@ -64,7 +64,7 @@ def web_research(
     params: dict[str, str] = {"q": query, "format": "json", "pageno": "1"}
     if engines:
         params["engines"] = ",".join(engines)
-    url = base + "/search?" + urllib.parse.urlencode(params)
+    url = base + "/search?" + urllib.parse.urlencode(params, errors="replace")
     try:
         data = _fetch_json(url)
     except (OSError, ValueError, RecursionError) as exc:  # RecursionError: deeply nested hostile JSON
@@ -131,7 +131,9 @@ def _reddit_hits(data: Any, limit: int) -> list[dict[str, str]]:
 
 def _runs_text(node: Any) -> str:
     """Join a YouTube ``{runs: [{text}]}`` snippet into plain text."""
-    runs = (node.get("runs") or []) if isinstance(node, dict) else []
+    runs = node.get("runs") if isinstance(node, dict) else None
+    if not isinstance(runs, list):  # a hostile page may put anything here
+        return ""
     return "".join(str(run.get("text") or "") for run in runs if isinstance(run, dict))
 
 
@@ -179,11 +181,11 @@ def site_research(query: str, *, sources: list[str] | None = None, limit: int = 
     hits: list[dict[str, str]] = []
     errors: list[str] = []
     for name in names:
-        template = _SOURCE_URLS.get(name)
+        template = _SOURCE_URLS.get(name) if isinstance(name, str) else None
         if template is None:
             errors.append(f"unknown web source {name!r} (choose from {', '.join(_SOURCE_URLS)})")
             continue
-        url = template.format(query=urllib.parse.quote_plus(query), limit=limit)
+        url = template.format(query=urllib.parse.quote_plus(query, errors="replace"), limit=limit)
         try:
             if name == "youtube":
                 pass_hits = _youtube_hits(_fetch_text(url), limit)

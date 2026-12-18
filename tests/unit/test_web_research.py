@@ -171,7 +171,7 @@ def _youtube_html() -> str:
                         "descriptionSnippet": {"runs": [{"text": "about "}, {"text": "things"}]},
                     }
                 },
-                {"videoRenderer": {"videoId": "def456", "title": {"runs": [{"text": "Second"}]}}},
+                {"videoRenderer": {"videoId": "def456", "title": {"runs": 5}}},  # hostile: runs is not a list
             ],
         }
     }
@@ -186,7 +186,7 @@ def test_site_research_youtube(monkeypatch: pytest.MonkeyPatch) -> None:
         return _youtube_html()
 
     monkeypatch.setattr(wr, "_fetch_text", fake)
-    out = wr.site_research("cats & dogs", sources=["youtube"], limit=1)
+    out = wr.site_research("cats & dogs", sources=["youtube"], limit=2)
     assert seen == ["https://www.youtube.com/results?search_query=cats+%26+dogs"]
     assert out["hits"] == [
         {
@@ -194,7 +194,8 @@ def test_site_research_youtube(monkeypatch: pytest.MonkeyPatch) -> None:
             "url": "https://www.youtube.com/watch?v=abc123",
             "snippet": "about things",
             "engine": "youtube",
-        }
+        },
+        {"title": "", "url": "https://www.youtube.com/watch?v=def456", "snippet": "", "engine": "youtube"},
     ]
 
 

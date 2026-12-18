@@ -37,6 +37,7 @@ from pydantic import BaseModel
 
 from ...core.film.parser import parse_film
 from ...core.pipelines.checkpoint import CheckpointStore
+from . import confine
 
 router = APIRouter(prefix="/api/backlot", tags=["backlot"])
 
@@ -573,14 +574,16 @@ class ApproveBody(BaseModel):
 def _confine_root(root: Path) -> Path:
     """Confine a dashboard root to ``VICP_BACKLOT_ROOTS`` when configured.
 
-    An empty allowlist preserves the historical behaviour (any readable root).
-    Operators on shared hosts can set a colon-separated list of roots; paths
-    outside them are rejected before any filesystem scan.
+    An unset allowlist falls back to the server's import roots (the same file
+    boundary as every other path input); operators can widen it with a
+    colon-separated VICP_BACKLOT_ROOTS. Paths outside are rejected before any
+    filesystem scan.
     """
     resolved = root.resolve()
     raw = os.environ.get("VICP_BACKLOT_ROOTS", "")
     allowed = [Path(item).resolve() for item in raw.split(os.pathsep) if item.strip()]
-    if allowed and not any(resolved == base or base in resolved.parents for base in allowed):
+    allowed = allowed or confine.roots()  # no explicit allowlist: the server's file boundary
+    if not any(resolved == base or base in resolved.parents for base in allowed):
         raise HTTPException(status_code=403, detail="root is outside VICP_BACKLOT_ROOTS")
     return resolved
 

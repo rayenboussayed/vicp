@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from vicp.core.service import Service
 
 
@@ -28,6 +30,13 @@ def test_editors_endpoints() -> None:
     assert p["width"] == 1080
     risk = slideshow_risk_endpoint(RiskBody(repetition=1.0))
     assert 0 <= risk["score"] <= 1
+
+
+@pytest.fixture(autouse=True)
+def _import_roots(tmp_path: Path) -> None:
+    from vicp.server.web import confine
+
+    confine.configure([tmp_path])  # direct endpoint calls have no app to configure the roots
 
 
 def test_color_scope_endpoints(tmp_path: Path) -> None:
@@ -66,12 +75,12 @@ def test_finish_endpoints_missing_input() -> None:
     assert m["ok"] is False
 
 
-def test_analysis_endpoints_missing() -> None:
+def test_analysis_endpoints_missing(tmp_path: Path) -> None:
     from vicp.server.web.editors import AudioBody, DetectBody, audio_endpoint, scenes_endpoint
 
-    s = scenes_endpoint(DetectBody(path="/nope.mp4"))
+    s = scenes_endpoint(DetectBody(path=str(tmp_path / "nope.mp4")))
     assert s["count"] == 0
-    a = audio_endpoint(AudioBody(path="/nope.wav"))
+    a = audio_endpoint(AudioBody(path=str(tmp_path / "nope.wav")))
     assert a["ok"] is False
 
 
@@ -146,10 +155,10 @@ def test_screening_timeline_endpoint() -> None:
     assert "clips" in r and "duration" in r
 
 
-def test_beats_and_subtitle_sync_endpoints() -> None:
+def test_beats_and_subtitle_sync_endpoints(tmp_path: Path) -> None:
     from vicp.server.web.editors import BeatsBody, CueBody, SyncBody, beats_endpoint, subtitle_sync_endpoint
 
-    b = beats_endpoint(BeatsBody(path="/nope.wav"))
+    b = beats_endpoint(BeatsBody(path=str(tmp_path / "nope.wav")))
     assert b["bpm"] == 0.0
     s = subtitle_sync_endpoint(SyncBody(cues=[CueBody(start_s=0.0, end_s=1.0, text="hi")]))
     assert s["cues"] == 1 and s["ok"] is True

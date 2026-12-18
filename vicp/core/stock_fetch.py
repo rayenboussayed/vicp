@@ -241,17 +241,32 @@ class StockHit:
 
 
 def _get_text(url: str, max_bytes: int = _MAX_JSON_BYTES, headers: dict[str, str] | None = None) -> str:
-    """Fetch a public URL as UTF-8 text (same SSRF validation and size cap as JSON fetches)."""
+    """Fetch a public URL as UTF-8 text (same SSRF validation and size cap as JSON fetches).
+
+    Reads in chunks with a total deadline: the socket timeout bounds one operation,
+    so a trickling server could otherwise keep the read alive indefinitely.
+    """
     max_bytes = max(0, max_bytes)  # a negative cap would make read() unbounded
     validated = _validate_public_url(url)
     request_headers = {"User-Agent": _UA, **(headers or {})}
     req = urllib.request.Request(validated, headers=request_headers)  # noqa: S310 - scheme/host validated
     opener = _build_opener()
+    deadline = time.monotonic() + _TIMEOUT
+    chunks: list[bytes] = []
+    total = 0
     try:
         with opener.open(req, timeout=_TIMEOUT) as resp:
-            raw: bytes = resp.read(max_bytes + 1)
+            while total <= max_bytes:
+                if time.monotonic() > deadline:
+                    raise OSError("response read exceeded the time budget")
+                chunk: bytes = resp.read1(min(65536, max_bytes + 1 - total))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
     except http.client.HTTPException as exc:  # truncated or garbled response: a transport failure
         raise OSError(f"HTTP error: {exc}") from exc
+    raw = b"".join(chunks)
     if len(raw) > max_bytes:
         raise ValueError("response exceeds size cap")
     return raw.decode("utf-8", "replace")

@@ -442,9 +442,15 @@ class Store:
             return
         if "result" in fields:
             fields["result"] = _dump(fields["result"])
-        with self._lock:  # one lock for the whole row update, so writers never interleave
-            for column, value in fields.items():
-                self._conn.execute(_JOB_UPDATE_SQL[column], (value, job_id))
+        with self._lock:  # one lock and one transaction: a reader never sees a half-updated row
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                for column, value in fields.items():
+                    self._conn.execute(_JOB_UPDATE_SQL[column], (value, job_id))
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            self._conn.execute("COMMIT")
 
     def fail_unfinished_jobs(self, reason: str) -> int:
         """Jobs left queued or running by a previous process can never finish: mark them failed."""

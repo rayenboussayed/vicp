@@ -17,7 +17,7 @@ def client(tmp_path: Path) -> TestClient:
     # build minimal settings via conftest helper if available
     from vicp.core.config import Settings
 
-    settings = Settings(data_dir=tmp_path / "data", allowed_hosts=["testserver"])
+    settings = Settings(data_dir=tmp_path / "data", import_roots=[tmp_path], allowed_hosts=["testserver"])
     svc = Service(settings)
     with TestClient(create_app(svc)) as c:
         yield c
@@ -102,8 +102,9 @@ def test_film_parse_and_backlot(client: TestClient, tmp_path: Path) -> None:
     assert r2.json()["has_film"] is True
 
 
-def test_color_endpoints(client: TestClient) -> None:
-    r = client.post("/api/color/lut/inspect", json={"path": "/nope.cube"})
+def test_color_endpoints(client: TestClient, tmp_path: Path) -> None:
+    # Inside the import roots but missing: the endpoint reports an invalid LUT.
+    r = client.post("/api/color/lut/inspect", json={"path": str(tmp_path / "nope.cube")})
     assert r.status_code == 200
     assert r.json()["valid"] is False
     r2 = client.post("/api/color/color/rgba", json={"hex_color": "#00ff00"})
