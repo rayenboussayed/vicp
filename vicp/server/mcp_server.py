@@ -235,6 +235,21 @@ def build_server(svc: Service) -> MCPServer:
         return await asyncio.to_thread(svc.delete_document, session_id, name)
 
     @tool
+    async def version_snapshot(session_id: SessionId, version: str, summary: str = "") -> dict[str, Any]:
+        """Snapshot a session's timelines and documents under a version label."""
+        return await asyncio.to_thread(svc.version_snapshot, session_id, version, summary)
+
+    @tool
+    async def version_list(session_id: SessionId) -> list[dict[str, Any]]:
+        """List a session's saved versions, oldest first."""
+        return await asyncio.to_thread(svc.version_list, session_id)
+
+    @tool
+    async def version_restore(session_id: SessionId, version: str) -> dict[str, Any]:
+        """Restore a session's timelines and documents from a saved version."""
+        return await asyncio.to_thread(svc.version_restore, session_id, version)
+
+    @tool
     async def font_install(session_id: SessionId, name: AssetName) -> dict[str, Any]:
         """Install a session font asset into the shared font directory so later lookups prefer it."""
         path = await asyncio.to_thread(svc.font_install, session_id, name)

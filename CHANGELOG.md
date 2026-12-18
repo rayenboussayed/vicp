@@ -7,6 +7,12 @@ lives in the git log and the release wheels under `dist/`.
 
 ## [Unreleased]
 
+### Added
+
+- Version history for sessions: `version_snapshot`/`version_list`/`version_restore`
+  MCP tools (and Service methods) snapshot a session's timelines and documents
+  under a label and restore them later, backed by `core/version_history.py`.
+
 ### Security
 
 - Dashboard editor routes (`/api/editors/*`, the colour LUT endpoints, Backlot roots)

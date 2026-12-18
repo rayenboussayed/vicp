@@ -25,6 +25,7 @@ Line numbers are indicative; module paths are the stable reference.
 | Upstream feature | vicp implementation | Status | Evidence |
 | --- | --- | --- | --- |
 | Document/decision/cost/event persistence | `core/db.py` generic documents + `audit/` + `core/decision_log.py` | cloned | Session-scoped Canvas/Color/Finish/Corpus editors (all four with dashboard pages); decisions recorded/listed via MCP `decision_record`/`decision_list` |
+| Version history (project folders) | `core/version_history.py` + `Service.version_*` | cloned | snapshot/list/restore of a session's timelines and documents via MCP `version_snapshot`/`version_list`/`version_restore` (stored under `data/versions/<session>`) |
 | Backlot living storyboard | `server/web/backlot.py` + SSE + replay scrubber | cloned | `board_endpoint`, `stream_endpoint`, `replay_endpoint` |
 | Motion-graphics templates | `core/graphics.py` 9 builders | cloned | `template_layers`, MCP `graphics_template` (`shot_recipe_apply` composes layers through `core/shot_compose.py`, not this module) |
 | Shot recipe cards | `core/shot_recipes.py` 124 recipes + `core/shot_compose.py` staged compositions + `core/shot_sequence.py` full-film arcs | partial | `shot_recipe_apply` builds a staged timeline with per-category props and a title animation matched to each recipe's prose idiom; `shot_sequence_apply` arranges shots along a named energy arc (promo/launch/explainer/social), with a per-slot recipe override and a configurable per-seam transition. The TS/Remotion demo compositions themselves are not ported. |
@@ -89,7 +90,7 @@ Line numbers are indicative; module paths are the stable reference.
 
 ## Verification
 
-- Tool surface: `mcp_server.build_server` registers 132 tools; asserted in `tests/unit/test_mcp_server.py`.
+- Tool surface: `mcp_server.build_server` registers 135 tools; asserted in `tests/unit/test_mcp_server.py`.
 - Quality gates: ruff/format, mypy strict, vulture, deptry, import-linter (5 contracts), pytest 100% line+branch.
 - Package: `dist/` wheels+sdist through the current release, clean-venv install smoke-tested each bump.
 

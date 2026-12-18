@@ -75,6 +75,7 @@ from .schemas import Effect, TextSource, Timeline, TransitionType
 from .stock_fetch import iter_download_chunks
 from .text_segment import segment_sentences
 from .uploads import UploadStore
+from .version_history import VersionStore
 from .voices import Voice, check_consent, check_duration, check_extension, sample_duration, voice_dest
 
 RUNTIME_KEY = "runtime"
@@ -500,6 +501,63 @@ class Service:
     def delete_document(self, session_id: str, name: str) -> dict[str, Any]:
         check_name(name)
         return {"name": name, "deleted": self.store.delete_document(session_id, name)}
+
+    # ------------------------------------------------------------------------------------------ versions
+    # Snapshots of a session's timelines and documents (OpenFilm project folders).
+    def _version_store(self, session_id: str) -> VersionStore:
+        self.store.get_session(session_id)  # NotFoundError for an unknown session
+        return VersionStore(self.settings.data_dir / "versions" / session_id)
+
+    def _version_scratch(self, session_id: str, label: str) -> Path:
+        scratch = self.settings.data_dir / "versions" / session_id / f".{label}"
+        shutil.rmtree(scratch, ignore_errors=True)
+        scratch.mkdir(parents=True, exist_ok=True)
+        return scratch
+
+    def version_snapshot(self, session_id: str, version: str, summary: str = "") -> dict[str, Any]:
+        """Snapshot the session's timelines and documents under a version label."""
+        check_name(version)
+        store = self._version_store(session_id)
+        export = self._version_scratch(session_id, "export")
+        files: list[str | Path] = []
+        for name in self.store.list_timelines(session_id):
+            written = export / f"{name}.timeline.json"
+            written.write_text(json.dumps(self.store.get_timeline(session_id, name)), encoding="utf-8")
+            files.append(written)
+        for name in self.store.list_documents(session_id):
+            written = export / f"{name}.document.json"
+            written.write_text(json.dumps(self.store.get_document(session_id, name)), encoding="utf-8")
+            files.append(written)
+        snapshot = store.snapshot(version, files, summary)
+        shutil.rmtree(export, ignore_errors=True)
+        return dataclasses.asdict(snapshot)
+
+    def version_list(self, session_id: str) -> list[dict[str, Any]]:
+        """Saved versions of a session, oldest first."""
+        return self._version_store(session_id).list_versions()
+
+    def version_restore(self, session_id: str, version: str) -> dict[str, Any]:
+        """Restore a session's timelines and documents from a saved version."""
+        check_name(version)
+        store = self._version_store(session_id)
+        restored = self._version_scratch(session_id, "restore")
+        if not store.restore(version, restored):
+            shutil.rmtree(restored, ignore_errors=True)
+            raise NotFoundError(f"version {version} not found")
+        timelines = documents = 0
+        for written in sorted(restored.iterdir()):
+            if written.name.endswith(".timeline.json"):
+                self.store.save_timeline(
+                    session_id, written.name.removesuffix(".timeline.json"), json.loads(written.read_text())
+                )
+                timelines += 1
+            elif written.name.endswith(".document.json"):
+                self.store.save_document(
+                    session_id, written.name.removesuffix(".document.json"), json.loads(written.read_text())
+                )
+                documents += 1
+        shutil.rmtree(restored, ignore_errors=True)
+        return {"version": version, "timelines": timelines, "documents": documents}
 
     # ------------------------------------------------------------------------------------------ decisions
     def _decision_log(self, session_id: str) -> DecisionLog:

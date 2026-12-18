@@ -730,3 +730,33 @@ async def test_nle_export_requires_extra_or_writes_xml(svc: Service) -> None:
         assert otio_asset.name == "edit.otio"
         otio_body = svc.resolve(session.id, "edit.otio").read_text(encoding="utf-8")
         assert "OTIO_SCHEMA" in otio_body
+
+
+def test_version_snapshot_list_restore(sync_svc: Service) -> None:
+    session = sync_svc.create_session("versions")
+    tl = simple()
+    sync_svc.save_timeline(session.id, "main", tl)
+    sync_svc.save_document(session.id, "board", {"items": [1]})
+
+    snap = sync_svc.version_snapshot(session.id, "v1", "first cut")
+    assert snap["version"] == "v1" and snap["summary"] == "first cut"
+    assert sorted(snap["files"]) == ["board.document.json", "main.timeline.json"]
+    assert [v["version"] for v in sync_svc.version_list(session.id)] == ["v1"]
+
+    sync_svc.save_timeline(session.id, "main", tl.model_copy(update={"duration_f": tl.duration_f + 5}))
+    sync_svc.delete_document(session.id, "board")
+    # A stray file in the snapshot folder is ignored by the restore.
+    (sync_svc.settings.data_dir / "versions" / session.id / "v1" / "notes.txt").write_text("x")
+    assert sync_svc.version_restore(session.id, "v1") == {"version": "v1", "timelines": 1, "documents": 1}
+    assert sync_svc.get_timeline(session.id, "main").duration_f == tl.duration_f
+    assert sync_svc.get_document(session.id, "board") == {"items": [1]}
+
+    # A stray file in the snapshot folder is ignored, not loaded.
+    stray = sync_svc.settings.data_dir / "versions" / session.id / "v1" / "notes.txt"
+    stray.write_text("not a versioned object", encoding="utf-8")
+    assert sync_svc.version_restore(session.id, "v1") == {"version": "v1", "timelines": 1, "documents": 1}
+
+    with pytest.raises(NotFoundError, match="not found"):
+        sync_svc.version_restore(session.id, "missing")
+    with pytest.raises(NotFoundError):
+        sync_svc.version_list("no-such-session")
