@@ -1375,6 +1375,11 @@ def build_server(svc: Service) -> MCPServer:
         return await asyncio.to_thread(svc.analysis_frame_plan, duration, n)
 
     @tool
+    async def composition_validate(composition: dict[str, Any]) -> dict[str, Any]:
+        """Validate a HyperFrames-style composition (width/height, layers, audio gains) before render."""
+        return await asyncio.to_thread(svc.composition_validate, composition)
+
+    @tool
     async def timeline_summary(timeline: Timeline) -> dict[str, Any]:
         """Summarise a timeline: layers, audio and duration (no rendering)."""
         from ..core.timeline_edit import summary

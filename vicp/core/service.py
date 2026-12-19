@@ -31,6 +31,7 @@ from . import (
     __version__,
     analysis_tools,
     artifacts,
+    composition_validator,
     fonts,
     graphics,
     math_text,
@@ -580,6 +581,11 @@ class Service:
     def analysis_frame_plan(self, duration: float, n: int) -> list[float]:
         """``n`` evenly spaced sample timestamps across ``duration`` seconds."""
         return analysis_tools.frame_sampler_plan(duration, n)
+
+    def composition_validate(self, composition: dict[str, Any]) -> dict[str, Any]:
+        """Validate a HyperFrames-style composition dict before render."""
+        result = composition_validator.validate_composition(composition)
+        return {"ok": result.ok, "issues": [dataclasses.asdict(issue) for issue in result.issues]}
 
     # ------------------------------------------------------------------------------------------ bundles
     def bundle_export(

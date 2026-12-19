@@ -799,3 +799,11 @@ def test_analysis_helpers(sync_svc: Service) -> None:
     assert stats["word_count"] == 4 and stats["sentence_count"] == 2
     assert sync_svc.analysis_frame_plan(10.0, 3) == [0.0, 5.0, 10.0]
     assert sync_svc.analysis_frame_plan(0.0, 3) == []
+
+
+def test_composition_validation(sync_svc: Service) -> None:
+    good = sync_svc.composition_validate({"width": 320, "height": 180, "fps": 30, "layers": []})
+    assert good == {"ok": True, "issues": []}
+    bad = sync_svc.composition_validate({"layers": [{"start": 5, "end": 5}], "audio": [{"gain_db": 9}]})
+    assert bad["ok"] is False
+    assert [issue["location"] for issue in bad["issues"]] == ["root", "root", "layers[0]", "audio[0]"]

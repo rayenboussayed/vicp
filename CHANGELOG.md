@@ -9,6 +9,10 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Composition validator: `composition_validate` (MCP + Service) checks a
+  HyperFrames-style composition dict (dimensions, layer spans, audio gain)
+  before render via `core/composition_validator.py`.
+
 - Analysis helpers: `analysis_transcript_stats`/`analysis_frame_plan`
   (MCP + Service) expose transcript statistics and evenly spaced frame
   sampling plans from `core/analysis_tools.py`.
