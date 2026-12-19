@@ -1365,6 +1365,16 @@ def build_server(svc: Service) -> MCPServer:
         )
 
     @tool
+    async def analysis_transcript_stats(text: str) -> dict[str, Any]:
+        """Word and sentence counts, average word length and reading time (150 wpm) for a transcript."""
+        return await asyncio.to_thread(svc.analysis_transcript_stats, text)
+
+    @tool
+    async def analysis_frame_plan(duration: float, n: int) -> list[float]:
+        """Plan n evenly spaced sample timestamps (seconds) across a duration: first at 0, last at duration."""
+        return await asyncio.to_thread(svc.analysis_frame_plan, duration, n)
+
+    @tool
     async def timeline_summary(timeline: Timeline) -> dict[str, Any]:
         """Summarise a timeline: layers, audio and duration (no rendering)."""
         from ..core.timeline_edit import summary

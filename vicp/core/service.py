@@ -29,6 +29,7 @@ from PIL import Image
 
 from . import (
     __version__,
+    analysis_tools,
     artifacts,
     fonts,
     graphics,
@@ -570,6 +571,15 @@ class Service:
     def artifact_types(self) -> list[str]:
         """Every canonical pipeline artifact type."""
         return artifacts.list_types()
+
+    # ------------------------------------------------------------------------------------------ analysis
+    def analysis_transcript_stats(self, text: str) -> dict[str, Any]:
+        """Word/sentence counts, average word length and reading time for a transcript."""
+        return analysis_tools.transcript_stats(text)
+
+    def analysis_frame_plan(self, duration: float, n: int) -> list[float]:
+        """``n`` evenly spaced sample timestamps across ``duration`` seconds."""
+        return analysis_tools.frame_sampler_plan(duration, n)
 
     # ------------------------------------------------------------------------------------------ bundles
     def bundle_export(

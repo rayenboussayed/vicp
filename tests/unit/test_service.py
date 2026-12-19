@@ -792,3 +792,10 @@ def test_artifact_validation(sync_svc: Service) -> None:
     assert bad["valid"] is False and bad["errors"] == ["missing required key: lines"]
     unknown = sync_svc.artifact_validate("nope", {})
     assert unknown["valid"] is False and unknown["errors"] == ["unknown artifact type: nope"]
+
+
+def test_analysis_helpers(sync_svc: Service) -> None:
+    stats = sync_svc.analysis_transcript_stats("Hello world. Bye now.")
+    assert stats["word_count"] == 4 and stats["sentence_count"] == 2
+    assert sync_svc.analysis_frame_plan(10.0, 3) == [0.0, 5.0, 10.0]
+    assert sync_svc.analysis_frame_plan(0.0, 3) == []

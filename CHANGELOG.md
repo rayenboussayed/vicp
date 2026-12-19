@@ -9,6 +9,10 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Analysis helpers: `analysis_transcript_stats`/`analysis_frame_plan`
+  (MCP + Service) expose transcript statistics and evenly spaced frame
+  sampling plans from `core/analysis_tools.py`.
+
 - Canonical artifacts: `artifact_validate`/`artifact_types` (MCP + Service)
   validate the 20 pipeline-stage artifact types from `core/artifacts.py`.
 
