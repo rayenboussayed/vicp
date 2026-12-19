@@ -78,6 +78,7 @@ from .plugins import discover_plugins, order_plugins
 from .precompose import expand_compound
 from .schemas import Effect, TextSource, Timeline, TransitionType
 from .stock_fetch import iter_download_chunks
+from .storyboard_gate import GateStore, StoryboardGate, approve, reject
 from .text_segment import segment_sentences
 from .uploads import UploadStore
 from .version_history import VersionStore
@@ -622,11 +623,14 @@ class Service:
         return {"path": str(out), "files": sorted(item.name for item in out.iterdir() if item.is_file())}
 
     # ------------------------------------------------------------------------------------------ decisions
-    def _decision_log(self, session_id: str) -> DecisionLog:
+    def _session_file(self, session_id: str, kind: str) -> Path:
         if not session_id or "/" in session_id or "\\" in session_id or session_id in {".", ".."}:
             raise ValueError(f"invalid session id: {session_id!r}")
         self.store.get_session(session_id)
-        return DecisionLog(self.settings.data_dir / "decisions" / f"{session_id}.json")
+        return self.settings.data_dir / kind / f"{session_id}.json"
+
+    def _decision_log(self, session_id: str) -> DecisionLog:
+        return DecisionLog(self._session_file(session_id, "decisions"))
 
     def decision_record(
         self,
@@ -648,6 +652,55 @@ class Service:
         """Decisions recorded for a session, optionally only one stage."""
         log = self._decision_log(session_id)
         return log.for_stage(stage) if stage else log.read()
+
+    # ------------------------------------------------------------------------------------------ storyboard gates
+    def _gate_store(self, session_id: str) -> GateStore:
+        return GateStore(self._session_file(session_id, "gates"))
+
+    def _existing_gate(self, store: GateStore, scene_id: str) -> StoryboardGate:
+        gate = store.get(scene_id)
+        if gate is None:
+            raise ValueError(f"no storyboard gate for scene: {scene_id!r}")
+        return gate
+
+    def storyboard_gate_append(
+        self,
+        session_id: str,
+        scene_id: str,
+        contact_sheet_path: str | None = None,
+        takes: list[str] | None = None,
+        prompts: list[str] | None = None,
+        per_asset_cost: dict[str, float] | None = None,
+        quality_scores: dict[str, float] | None = None,
+    ) -> dict[str, Any]:
+        """Create or replace a scene's storyboard gate (contact sheet, takes, prompts, costs, scores)."""
+        gate = StoryboardGate(
+            scene_id=scene_id,
+            contact_sheet_path=contact_sheet_path,
+            takes=takes or [],
+            prompts=prompts or [],
+            per_asset_cost=per_asset_cost or {},
+            quality_scores=quality_scores or {},
+        )
+        return dataclasses.asdict(self._gate_store(session_id).append(gate))
+
+    def storyboard_gate_list(self, session_id: str) -> list[dict[str, Any]]:
+        """All storyboard gates for a session."""
+        return [dataclasses.asdict(gate) for gate in self._gate_store(session_id).list()]
+
+    def storyboard_gate_approve(self, session_id: str, scene_id: str, by: str = "user") -> dict[str, Any]:
+        """Mark a scene's gate approved by ``by``."""
+        store = self._gate_store(session_id)
+        return dataclasses.asdict(store.append(approve(self._existing_gate(store, scene_id), by)))
+
+    def storyboard_gate_reject(self, session_id: str, scene_id: str, reason: str = "") -> dict[str, Any]:
+        """Mark a scene's gate rejected with ``reason``."""
+        store = self._gate_store(session_id)
+        return dataclasses.asdict(store.append(reject(self._existing_gate(store, scene_id), reason)))
+
+    def storyboard_gate_delete(self, session_id: str, scene_id: str) -> bool:
+        """Delete a scene's gate; True when it existed."""
+        return self._gate_store(session_id).delete(scene_id)
 
     # ------------------------------------------------------------------------------------------ timelines
     def save_timeline(self, session_id: str, name: str, tl: Timeline) -> dict[str, Any]:

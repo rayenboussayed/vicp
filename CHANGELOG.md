@@ -9,6 +9,16 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Storyboard approval gates: `storyboard_gate_append`, `storyboard_gate_list`,
+  `storyboard_gate_approve`, `storyboard_gate_reject` and `storyboard_gate_delete`
+  (MCP + Service) persist per-session scene gates (contact sheet, takes, prompts,
+  costs, quality scores) through `core/storyboard_gate.py`.
+
+### Changed
+
+- The session-file validation shared by the decision log and the gate store is
+  one `Service._session_file` helper.
+
 - Paste-a-video planning: `paste_video_plan` and `paste_video_cost` (MCP +
   Service) turn a reference analysis into differentiated concepts with a
   look, a tool path and cost estimates via `core/paste_video.py`.

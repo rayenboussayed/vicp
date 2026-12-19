@@ -293,6 +293,25 @@ async def test_decision_log_round_trip(svc: Service) -> None:
         svc.decision_list("00000000-0000-0000-0000-000000000000")
 
 
+async def test_storyboard_gate_round_trip(svc: Service) -> None:
+    session = svc.create_session("gates")
+    assert svc.storyboard_gate_list(session.id) == []
+    gate = svc.storyboard_gate_append(
+        session.id, "s1", contact_sheet_path="sheet.png", takes=["t1"], quality_scores={"t1": 0.9}
+    )
+    assert gate["scene_id"] == "s1" and gate["status"] == "pending" and gate["takes"] == ["t1"]
+    approved = svc.storyboard_gate_approve(session.id, "s1", by="alice")
+    assert approved["status"] == "approved" and approved["approved_by"] == "alice"
+    rejected = svc.storyboard_gate_reject(session.id, "s1", reason="too dark")
+    assert rejected["status"] == "rejected" and rejected["rejected_reason"] == "too dark"
+    svc.storyboard_gate_append(session.id, "s2")
+    assert [g["scene_id"] for g in svc.storyboard_gate_list(session.id)] == ["s1", "s2"]
+    assert svc.storyboard_gate_delete(session.id, "s2") is True
+    assert svc.storyboard_gate_delete(session.id, "s2") is False
+    with pytest.raises(ValueError, match="no storyboard gate"):
+        svc.storyboard_gate_approve(session.id, "missing")
+
+
 async def test_scene_apply_creates_timeline(svc: Service) -> None:
     sid = svc.create_session("scene").id
     out = svc.scene_apply(

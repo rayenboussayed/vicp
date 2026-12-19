@@ -26,7 +26,7 @@ async def call(c: Client, tool: str, **args: Any) -> Any:
 async def test_tools_end_to_end(svc: Service, media: dict[str, Path]) -> None:
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         names = {t.name for t in (await c.list_tools()).tools}
-        assert len(names) == 143
+        assert len(names) == 148
         assert {"render", "tts", "function_run", "catalog_get", "film_parse", "profile_list", "corpus_search"} <= names
         assert {"film_convert", "film_export", "nle_export", "text_segment"} <= names
         assert {
@@ -231,6 +231,15 @@ async def test_document_tools(svc: Service, tmp_path: Path) -> None:
         pv = await call(c, "paste_video_plan", ref_analysis={"path": "ref.mp4"}, topic="t", target_duration_s=10.0)
         assert pv["cost_usd"] == 0.1 and pv["target_duration_s"] == 10.0
         assert (await call(c, "paste_video_cost", target_duration_s=10.0, provider_cost_per_s=0.02))["result"] == 0.2
+        gate = await call(c, "storyboard_gate_append", session_id=sid, scene_id="s1", takes=["take1"])
+        assert gate["status"] == "pending" and gate["takes"] == ["take1"]
+        approved = await call(c, "storyboard_gate_approve", session_id=sid, scene_id="s1", by="alice")
+        assert approved["status"] == "approved"
+        assert (await call(c, "storyboard_gate_reject", session_id=sid, scene_id="s1", reason="dark"))[
+            "rejected_reason"
+        ] == "dark"
+        assert [g["scene_id"] for g in (await call(c, "storyboard_gate_list", session_id=sid))["result"]] == ["s1"]
+        assert (await call(c, "storyboard_gate_delete", session_id=sid, scene_id="s1"))["result"] is True
         assert (await call(c, "document_list", session_id=sid))["result"] == []
 
 
@@ -348,7 +357,7 @@ async def test_contract_describes_the_tool_surface(svc: Service) -> None:
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         full = await call(c, "contract")
         names = {entry["name"] for entry in full["tools"]}
-        assert full["contract_version"] == "1.0" and full["tool_count"] == len(names) == 143
+        assert full["contract_version"] == "1.0" and full["tool_count"] == len(names) == 148
         assert {"contract", "render", "catalog_get"} <= names
         render = next(entry for entry in full["tools"] if entry["name"] == "render")
         assert render["input_schema"]["type"] == "object" and "session_id" in render["input_schema"]["properties"]

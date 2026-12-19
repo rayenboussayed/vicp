@@ -201,6 +201,49 @@ def build_server(svc: Service) -> MCPServer:
         """List recorded decisions for a session, optionally filtered to one stage."""
         return await asyncio.to_thread(svc.decision_list, session_id, stage)
 
+    # ---------------------------------------------------------------------------------------------- storyboard gates
+    @tool
+    async def storyboard_gate_append(
+        session_id: SessionId,
+        scene_id: str,
+        contact_sheet_path: str | None = None,
+        takes: list[str] | None = None,
+        prompts: list[str] | None = None,
+        per_asset_cost: dict[str, float] | None = None,
+        quality_scores: dict[str, float] | None = None,
+    ) -> dict[str, Any]:
+        """Create or replace a scene's storyboard approval gate with its takes, prompts, costs and scores."""
+        return await asyncio.to_thread(
+            svc.storyboard_gate_append,
+            session_id,
+            scene_id,
+            contact_sheet_path,
+            takes,
+            prompts,
+            per_asset_cost,
+            quality_scores,
+        )
+
+    @tool
+    async def storyboard_gate_list(session_id: SessionId) -> list[dict[str, Any]]:
+        """List a session's storyboard gates with their approval status."""
+        return await asyncio.to_thread(svc.storyboard_gate_list, session_id)
+
+    @tool
+    async def storyboard_gate_approve(session_id: SessionId, scene_id: str, by: str = "user") -> dict[str, Any]:
+        """Approve a scene's storyboard gate."""
+        return await asyncio.to_thread(svc.storyboard_gate_approve, session_id, scene_id, by)
+
+    @tool
+    async def storyboard_gate_reject(session_id: SessionId, scene_id: str, reason: str = "") -> dict[str, Any]:
+        """Reject a scene's storyboard gate with an optional reason."""
+        return await asyncio.to_thread(svc.storyboard_gate_reject, session_id, scene_id, reason)
+
+    @tool
+    async def storyboard_gate_delete(session_id: SessionId, scene_id: str) -> bool:
+        """Delete a scene's storyboard gate; true when it existed."""
+        return await asyncio.to_thread(svc.storyboard_gate_delete, session_id, scene_id)
+
     # ---------------------------------------------------------------------------------------------- timelines
     @tool
     async def timeline_save(session_id: SessionId, name: str, timeline: Timeline) -> dict[str, Any]:
