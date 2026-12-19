@@ -26,7 +26,7 @@ async def call(c: Client, tool: str, **args: Any) -> Any:
 async def test_tools_end_to_end(svc: Service, media: dict[str, Path]) -> None:
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         names = {t.name for t in (await c.list_tools()).tools}
-        assert len(names) == 148
+        assert len(names) == 150
         assert {"render", "tts", "function_run", "catalog_get", "film_parse", "profile_list", "corpus_search"} <= names
         assert {"film_convert", "film_export", "nle_export", "text_segment"} <= names
         assert {
@@ -240,6 +240,9 @@ async def test_document_tools(svc: Service, tmp_path: Path) -> None:
         ] == "dark"
         assert [g["scene_id"] for g in (await call(c, "storyboard_gate_list", session_id=sid))["result"]] == ["s1"]
         assert (await call(c, "storyboard_gate_delete", session_id=sid, scene_id="s1"))["result"] is True
+        ev = await call(c, "event_emit", session_id=sid, kind="render_started", payload={"job": "j1"})
+        assert ev["kind"] == "render_started" and ev["payload"] == {"job": "j1"}
+        assert [e["kind"] for e in (await call(c, "event_list", session_id=sid))["result"]] == ["render_started"]
         assert (await call(c, "document_list", session_id=sid))["result"] == []
 
 
@@ -357,7 +360,7 @@ async def test_contract_describes_the_tool_surface(svc: Service) -> None:
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         full = await call(c, "contract")
         names = {entry["name"] for entry in full["tools"]}
-        assert full["contract_version"] == "1.0" and full["tool_count"] == len(names) == 148
+        assert full["contract_version"] == "1.0" and full["tool_count"] == len(names) == 150
         assert {"contract", "render", "catalog_get"} <= names
         render = next(entry for entry in full["tools"] if entry["name"] == "render")
         assert render["input_schema"]["type"] == "object" and "session_id" in render["input_schema"]["properties"]

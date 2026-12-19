@@ -9,6 +9,10 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Board event log: `event_emit` and `event_list` (MCP + Service) append and
+  read per-session board events (kind, payload, timestamp) with time
+  filtering through `core/events.py`.
+
 - Storyboard approval gates: `storyboard_gate_append`, `storyboard_gate_list`,
   `storyboard_gate_approve`, `storyboard_gate_reject` and `storyboard_gate_delete`
   (MCP + Service) persist per-session scene gates (contact sheet, takes, prompts,

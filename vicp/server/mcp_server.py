@@ -244,6 +244,17 @@ def build_server(svc: Service) -> MCPServer:
         """Delete a scene's storyboard gate; true when it existed."""
         return await asyncio.to_thread(svc.storyboard_gate_delete, session_id, scene_id)
 
+    # ---------------------------------------------------------------------------------------------- events
+    @tool
+    async def event_emit(session_id: SessionId, kind: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Append one board event (kind + payload) to a session's event log."""
+        return await asyncio.to_thread(svc.event_emit, session_id, kind, payload)
+
+    @tool
+    async def event_list(session_id: SessionId, since: float | None = None) -> list[dict[str, Any]]:
+        """List a session's board events, optionally only those at or after a timestamp (epoch seconds)."""
+        return await asyncio.to_thread(svc.event_list, session_id, since)
+
     # ---------------------------------------------------------------------------------------------- timelines
     @tool
     async def timeline_save(session_id: SessionId, name: str, timeline: Timeline) -> dict[str, Any]:

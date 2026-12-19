@@ -65,6 +65,7 @@ from .db import Function, Job, JobStatus, JsonValue, NotFoundError, Session, Ses
 from .decision_log import Decision, DecisionLog
 from .engines import blender, blender_socket, piper, speech
 from .engines.models import Engine, ModelInfo, ModelManager
+from .events import EventLog
 from .export_bundle import build_bundle
 from .film.convert import film_to_timeline
 from .film.parser import parse_film
@@ -701,6 +702,19 @@ class Service:
     def storyboard_gate_delete(self, session_id: str, scene_id: str) -> bool:
         """Delete a scene's gate; True when it existed."""
         return self._gate_store(session_id).delete(scene_id)
+
+    # ------------------------------------------------------------------------------------------ events
+    def _event_log(self, session_id: str) -> EventLog:
+        return EventLog(self._session_file(session_id, "events"))
+
+    def event_emit(self, session_id: str, kind: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Append one board event (kind + payload) to a session's event log."""
+        return dataclasses.asdict(self._event_log(session_id).emit(kind, payload))
+
+    def event_list(self, session_id: str, since: float | None = None) -> list[dict[str, Any]]:
+        """Board events for a session, optionally only those at or after ``since`` (epoch seconds)."""
+        log = self._event_log(session_id)
+        return log.since(since) if since is not None else log.read()
 
     # ------------------------------------------------------------------------------------------ timelines
     def save_timeline(self, session_id: str, name: str, tl: Timeline) -> dict[str, Any]:

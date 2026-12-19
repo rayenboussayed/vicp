@@ -312,6 +312,22 @@ async def test_storyboard_gate_round_trip(svc: Service) -> None:
         svc.storyboard_gate_approve(session.id, "missing")
 
 
+async def test_event_log_round_trip(svc: Service) -> None:
+    session = svc.create_session("events")
+    assert svc.event_list(session.id) == []
+    first = svc.event_emit(session.id, "render_started", {"job": "j1"})
+    assert first["kind"] == "render_started" and first["payload"] == {"job": "j1"}
+    svc.event_emit(session.id, "render_done")
+    assert [e["kind"] for e in svc.event_list(session.id)] == ["render_started", "render_done"]
+    assert [e["kind"] for e in svc.event_list(session.id, since=first["timestamp"])] == [
+        "render_started",
+        "render_done",
+    ]
+    assert svc.event_list(session.id, since=first["timestamp"] + 1) == []
+    # Events are per session.
+    assert svc.event_list(svc.create_session("other").id) == []
+
+
 async def test_scene_apply_creates_timeline(svc: Service) -> None:
     sid = svc.create_session("scene").id
     out = svc.scene_apply(
