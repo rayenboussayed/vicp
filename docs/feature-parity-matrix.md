@@ -30,6 +30,7 @@ Line numbers are indicative; module paths are the stable reference.
 | Canonical artifacts | `core/artifacts.py` + `Service.artifact_*` | cloned | 20 typed pipeline-stage artifacts validated structurally via MCP `artifact_validate`/`artifact_types` |
 | Analysis helpers | `core/analysis_tools.py` + `Service.analysis_*` | cloned | transcript statistics and frame-sampling plans via MCP `analysis_transcript_stats`/`analysis_frame_plan` |
 | Composition validator | `core/composition_validator.py` + `Service.composition_validate` | cloned | pre-render validation of HyperFrames-style composition dicts (dimensions, layer spans, audio gain) via MCP `composition_validate` |
+| Paste-a-video planning | `core/paste_video.py` + `Service.paste_video_*` | cloned | reference analysis to differentiated concepts (keeps/changes/look/cost, deterministic scaffold without an LLM key) via MCP `paste_video_plan`/`paste_video_cost` |
 | Backlot living storyboard | `server/web/backlot.py` + SSE + replay scrubber | cloned | `board_endpoint`, `stream_endpoint`, `replay_endpoint` |
 | Motion-graphics templates | `core/graphics.py` 9 builders | cloned | `template_layers`, MCP `graphics_template` (`shot_recipe_apply` composes layers through `core/shot_compose.py`, not this module) |
 | Shot recipe cards | `core/shot_recipes.py` 124 recipes + `core/shot_compose.py` staged compositions + `core/shot_sequence.py` full-film arcs | partial | `shot_recipe_apply` builds a staged timeline with per-category props and a title animation matched to each recipe's prose idiom; `shot_sequence_apply` arranges shots along a named energy arc (promo/launch/explainer/social), with a per-slot recipe override and a configurable per-seam transition. The TS/Remotion demo compositions themselves are not ported. |
@@ -94,7 +95,7 @@ Line numbers are indicative; module paths are the stable reference.
 
 ## Verification
 
-- Tool surface: `mcp_server.build_server` registers 141 tools; asserted in `tests/unit/test_mcp_server.py`.
+- Tool surface: `mcp_server.build_server` registers 143 tools; asserted in `tests/unit/test_mcp_server.py`.
 - Quality gates: ruff/format, mypy strict, vulture, deptry, import-linter (5 contracts), pytest 100% line+branch.
 - Package: `dist/` wheels+sdist through the current release, clean-venv install smoke-tested each bump.
 
@@ -110,5 +111,5 @@ detection, the audio mixer/enhancer, finish tools (reframe, silence cutter,
 subtitle sync, transcript, beats), local AI model management and the 17-source
 stock catalogue; and the library-only `storyboard_gate`, `events` (EventLog),
 `backlot_sim`, `visual_qa`, `video_analysis_brief`, `tool_registry`,
-`contract_tests`, `compose_dispatcher`, `paste_video` and `source_media`
+`contract_tests`, `compose_dispatcher` and `source_media`
 modules.

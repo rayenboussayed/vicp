@@ -807,3 +807,13 @@ def test_composition_validation(sync_svc: Service) -> None:
     bad = sync_svc.composition_validate({"layers": [{"start": 5, "end": 5}], "audio": [{"gain_db": 9}]})
     assert bad["ok"] is False
     assert [issue["location"] for issue in bad["issues"]] == ["root", "root", "layers[0]", "audio[0]"]
+
+
+def test_paste_video_helpers(sync_svc: Service) -> None:
+    plan = sync_svc.paste_video_plan({"path": "ref.mp4", "look": "noir"}, "topic", 30.0)
+    assert plan["look"] == "noir"
+    assert plan["target_duration_s"] == 30.0
+    assert plan["cost_usd"] == 0.3
+    assert isinstance(plan["keeps"], list) and plan["tool_path"]
+    assert sync_svc.paste_video_cost(30.0, 0.05) == 1.5
+    assert sync_svc.paste_video_cost(0.0, 2.0) == 0.0

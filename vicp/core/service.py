@@ -35,6 +35,7 @@ from . import (
     fonts,
     graphics,
     math_text,
+    paste_video,
     sandbox,
     scene,
     shot_compose,
@@ -586,6 +587,18 @@ class Service:
         """Validate a HyperFrames-style composition dict before render."""
         result = composition_validator.validate_composition(composition)
         return {"ok": result.ok, "issues": [dataclasses.asdict(issue) for issue in result.issues]}
+
+    # ------------------------------------------------------------------------------------------ paste video
+    def paste_video_plan(
+        self, ref_analysis: dict[str, Any], topic: str, target_duration_s: float = 60.0
+    ) -> dict[str, Any]:
+        """Scaffold a differentiated video plan (keeps/changes/look/cost) from a reference analysis."""
+        return dataclasses.asdict(paste_video.plan_from_reference(ref_analysis, topic, target_duration_s))
+
+    def paste_video_cost(self, target_duration_s: float, provider_cost_per_s: float) -> float:
+        """Production cost for a target duration at a per-second provider rate."""
+        plan = paste_video.PasteVideoPlan(target_duration_s=float(target_duration_s))
+        return paste_video.estimate_cost(plan, provider_cost_per_s)
 
     # ------------------------------------------------------------------------------------------ bundles
     def bundle_export(

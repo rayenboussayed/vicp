@@ -26,7 +26,7 @@ async def call(c: Client, tool: str, **args: Any) -> Any:
 async def test_tools_end_to_end(svc: Service, media: dict[str, Path]) -> None:
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         names = {t.name for t in (await c.list_tools()).tools}
-        assert len(names) == 141
+        assert len(names) == 143
         assert {"render", "tts", "function_run", "catalog_get", "film_parse", "profile_list", "corpus_search"} <= names
         assert {"film_convert", "film_export", "nle_export", "text_segment"} <= names
         assert {
@@ -228,6 +228,9 @@ async def test_document_tools(svc: Service, tmp_path: Path) -> None:
         assert (await call(c, "analysis_frame_plan", duration=10.0, n=3))["result"] == [0.0, 5.0, 10.0]
         comp = await call(c, "composition_validate", composition={"width": 16, "height": 9, "layers": []})
         assert comp["ok"] is True
+        pv = await call(c, "paste_video_plan", ref_analysis={"path": "ref.mp4"}, topic="t", target_duration_s=10.0)
+        assert pv["cost_usd"] == 0.1 and pv["target_duration_s"] == 10.0
+        assert (await call(c, "paste_video_cost", target_duration_s=10.0, provider_cost_per_s=0.02))["result"] == 0.2
         assert (await call(c, "document_list", session_id=sid))["result"] == []
 
 
@@ -345,7 +348,7 @@ async def test_contract_describes_the_tool_surface(svc: Service) -> None:
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         full = await call(c, "contract")
         names = {entry["name"] for entry in full["tools"]}
-        assert full["contract_version"] == "1.0" and full["tool_count"] == len(names) == 141
+        assert full["contract_version"] == "1.0" and full["tool_count"] == len(names) == 143
         assert {"contract", "render", "catalog_get"} <= names
         render = next(entry for entry in full["tools"] if entry["name"] == "render")
         assert render["input_schema"]["type"] == "object" and "session_id" in render["input_schema"]["properties"]

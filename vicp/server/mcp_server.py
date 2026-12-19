@@ -1380,6 +1380,18 @@ def build_server(svc: Service) -> MCPServer:
         return await asyncio.to_thread(svc.composition_validate, composition)
 
     @tool
+    async def paste_video_plan(
+        ref_analysis: dict[str, Any], topic: str, target_duration_s: float = 60.0
+    ) -> dict[str, Any]:
+        """Plan a differentiated video from a reference analysis: keeps, changes, look, cost."""
+        return await asyncio.to_thread(svc.paste_video_plan, ref_analysis, topic, target_duration_s)
+
+    @tool
+    async def paste_video_cost(target_duration_s: float, provider_cost_per_s: float) -> float:
+        """Estimate production cost for a target duration at a per-second provider rate."""
+        return await asyncio.to_thread(svc.paste_video_cost, target_duration_s, provider_cost_per_s)
+
+    @tool
     async def timeline_summary(timeline: Timeline) -> dict[str, Any]:
         """Summarise a timeline: layers, audio and duration (no rendering)."""
         from ..core.timeline_edit import summary

@@ -22,6 +22,7 @@ class PasteVideoPlan:
     cost_usd: float = 0.0
     look: str = ""
     tool_path: str = ""
+    target_duration_s: float = 0.0
 
 
 def plan_from_reference(ref_analysis: dict[str, Any], topic: str, target_duration_s: float = 60.0) -> PasteVideoPlan:
@@ -45,16 +46,19 @@ def plan_from_reference(ref_analysis: dict[str, Any], topic: str, target_duratio
     look = str(ref_analysis.get("look") or ref_analysis.get("style") or "reference-matched")
     tool_path = "video_analyzer -> paste_video -> render"
 
-    plan = PasteVideoPlan(
-        keeps=keeps, changes=changes, cost_usd=round(float(target_duration_s) * 0.01, 4), look=look, tool_path=tool_path
+    return PasteVideoPlan(
+        keeps=keeps,
+        changes=changes,
+        cost_usd=round(float(target_duration_s) * 0.01, 4),
+        look=look,
+        tool_path=tool_path,
+        target_duration_s=float(target_duration_s),
     )
-    plan.__dict__["_target_duration_s"] = float(target_duration_s)
-    return plan
 
 
 def estimate_cost(plan: PasteVideoPlan, provider_cost_per_s: float) -> float:
     """Estimate production cost from the plan's target duration and a rate."""
-    target = float(getattr(plan, "_target_duration_s", 0.0) or 0.0)
+    target = float(plan.target_duration_s or 0.0)
     if target <= 0:
         target = float(len(plan.keeps))
     return round(target * float(provider_cost_per_s), 6)

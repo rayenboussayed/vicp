@@ -9,6 +9,15 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Paste-a-video planning: `paste_video_plan` and `paste_video_cost` (MCP +
+  Service) turn a reference analysis into differentiated concepts with a
+  look, a tool path and cost estimates via `core/paste_video.py`.
+
+### Changed
+
+- `PasteVideoPlan` carries `target_duration_s` as a real dataclass field
+  instead of an attribute smuggled through `__dict__`.
+
 - Composition validator: `composition_validate` (MCP + Service) checks a
   HyperFrames-style composition dict (dimensions, layer spans, audio gain)
   before render via `core/composition_validator.py`.
