@@ -9,6 +9,9 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Canonical artifacts: `artifact_validate`/`artifact_types` (MCP + Service)
+  validate the 20 pipeline-stage artifact types from `core/artifacts.py`.
+
 - Export bundles: `bundle_export` (MCP + Service) collects a session's assets
   into a confined bundle folder with a manifest, backed by
   `core/export_bundle.py`; `version_history`/`export_bundle` now take

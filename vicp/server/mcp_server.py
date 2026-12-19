@@ -235,6 +235,16 @@ def build_server(svc: Service) -> MCPServer:
         return await asyncio.to_thread(svc.delete_document, session_id, name)
 
     @tool
+    async def artifact_types() -> list[str]:
+        """List the canonical pipeline artifact types."""
+        return await asyncio.to_thread(svc.artifact_types)
+
+    @tool
+    async def artifact_validate(artifact_type: str, data: dict[str, Any]) -> dict[str, Any]:
+        """Validate a pipeline artifact against its canonical schema."""
+        return await asyncio.to_thread(svc.artifact_validate, artifact_type, data)
+
+    @tool
     async def bundle_export(
         session_id: SessionId, output: str, assets: list[str] | None = None, manifest: dict[str, Any] | None = None
     ) -> dict[str, Any]:

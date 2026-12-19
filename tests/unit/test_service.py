@@ -779,3 +779,16 @@ def test_bundle_export_collects_assets_and_manifest(sync_svc: Service, media: di
 
     with pytest.raises(PermissionError, match="VICP_IMPORT_ROOTS"):
         sync_svc.bundle_export(session.id, "/outside/bundle")
+
+
+def test_artifact_validation(sync_svc: Service) -> None:
+    assert "script" in sync_svc.artifact_types()
+    assert sync_svc.artifact_validate("script", {"lines": ["a"]}) == {
+        "artifact_type": "script",
+        "valid": True,
+        "errors": [],
+    }
+    bad = sync_svc.artifact_validate("script", {})
+    assert bad["valid"] is False and bad["errors"] == ["missing required key: lines"]
+    unknown = sync_svc.artifact_validate("nope", {})
+    assert unknown["valid"] is False and unknown["errors"] == ["unknown artifact type: nope"]

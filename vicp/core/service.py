@@ -29,6 +29,7 @@ from PIL import Image
 
 from . import (
     __version__,
+    artifacts,
     fonts,
     graphics,
     math_text,
@@ -559,6 +560,16 @@ class Service:
                 documents += 1
         shutil.rmtree(restored, ignore_errors=True)
         return {"version": version, "timelines": timelines, "documents": documents}
+
+    # ------------------------------------------------------------------------------------------ artifacts
+    def artifact_validate(self, artifact_type: str, data: dict[str, Any]) -> dict[str, Any]:
+        """Validate a pipeline artifact against its canonical schema."""
+        art = artifacts.validate(artifact_type, data)
+        return {"artifact_type": art.artifact_type, "valid": art.valid, "errors": art.errors}
+
+    def artifact_types(self) -> list[str]:
+        """Every canonical pipeline artifact type."""
+        return artifacts.list_types()
 
     # ------------------------------------------------------------------------------------------ bundles
     def bundle_export(
