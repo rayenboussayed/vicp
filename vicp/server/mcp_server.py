@@ -1466,6 +1466,11 @@ def build_server(svc: Service) -> MCPServer:
         return await asyncio.to_thread(svc.contract_check, tools)
 
     @tool
+    async def backlot_simulate(project: str, stages: list[str]) -> dict[str, Any]:
+        """Simulate a production run: per-stage cost and duration plus the totals."""
+        return await asyncio.to_thread(svc.backlot_simulate, project, stages)
+
+    @tool
     async def timeline_summary(timeline: Timeline) -> dict[str, Any]:
         """Summarise a timeline: layers, audio and duration (no rendering)."""
         from ..core.timeline_edit import summary

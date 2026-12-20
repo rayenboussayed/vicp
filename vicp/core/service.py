@@ -31,6 +31,7 @@ from . import (
     __version__,
     analysis_tools,
     artifacts,
+    backlot_sim,
     composition_validator,
     contract_tests,
     fonts,
@@ -623,6 +624,11 @@ class Service:
     def contract_check(self, tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Run the BaseTool contract checks over tool descriptions (name, execute, schemas, deps)."""
         return [dataclasses.asdict(result) for result in contract_tests.run_contracts(tools)]
+
+    # ------------------------------------------------------------------------------------------ board simulation
+    def backlot_simulate(self, project: str, stages: list[str]) -> dict[str, Any]:
+        """Simulate a production run for the board: per-stage cost/duration and the totals."""
+        return dataclasses.asdict(backlot_sim.simulate_run(project, stages))
 
     # ------------------------------------------------------------------------------------------ bundles
     def bundle_export(

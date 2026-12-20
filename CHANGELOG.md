@@ -9,6 +9,10 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Board run simulation: `backlot_simulate` (MCP + Service) generates a
+  deterministic demo production run (per-stage cost and duration, totals)
+  through `core/backlot_sim.py`.
+
 - Tool contract checks: `contract_check` (MCP + Service) validates tool
   descriptions against the BaseTool contract (name, execute, input/output
   schemas, dependencies) through `core/contract_tests.py`.

@@ -366,6 +366,14 @@ async def test_contract_check(svc: Service) -> None:
     ]
 
 
+async def test_backlot_simulate(svc: Service) -> None:
+    run = svc.backlot_simulate("demo", ["script", "render"])
+    assert run["project"] == "demo"
+    assert [stage["name"] for stage in run["stages"]] == ["script", "render"]
+    assert run["stages"][0]["cost_usd"] == 0.05 and run["stages"][1]["duration_s"] == 1.2
+    assert round(run["total_cost_usd"], 6) == 0.15 and round(run["total_duration_s"], 6) == 2.2
+
+
 async def test_scene_apply_creates_timeline(svc: Service) -> None:
     sid = svc.create_session("scene").id
     out = svc.scene_apply(
