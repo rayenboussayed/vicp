@@ -349,6 +349,23 @@ async def test_source_media_helpers(svc: Service, media: dict[str, Path]) -> Non
         svc.source_media_probe(session.id, "missing.mp4")
 
 
+async def test_contract_check(svc: Service) -> None:
+    results = svc.contract_check(
+        [
+            {"name": "good", "has_execute": True, "input_schema": {}, "output_schema": {}},
+            {"name": "", "has_execute": False},
+        ]
+    )
+    assert results[0]["ok"] is True and results[0]["failures"] == []
+    assert results[1]["ok"] is False
+    assert results[1]["failures"] == [
+        "missing name",
+        "missing execute",
+        "missing input schema",
+        "missing output schema",
+    ]
+
+
 async def test_scene_apply_creates_timeline(svc: Service) -> None:
     sid = svc.create_session("scene").id
     out = svc.scene_apply(

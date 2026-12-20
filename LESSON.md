@@ -2,6 +2,35 @@
 
 Durable, transferable lessons from working on vicp.
 
+## 2026-12-20 - Shared-container load turns timing and budget tests red
+
+- **When / trigger:** full gates reaching 100% coverage but failing on the same handful of tests
+  whenever other projects build in the shared container (load average 20-260).
+- **Why it matters:** each false failure costs a 1-2.5 h gate re-run and tempts weakening a gate;
+  telling a real regression from contention needs evidence, not guessing.
+- **What to solve:** recognise the class, verify every suspect in isolation at low load, and never
+  change the test or the budget to make it pass.
+- **Investigation:**
+  1. Checked `/proc/loadavg` at failure time: 21-266 while unrelated Rust/Node builds ran.
+  2. Ran each failing test alone; all passed once load dropped below ~4 (the perf budget
+     passed at load 0.79; the podcast pipeline failed with `ffmpeg timed out`, the precompose
+     case with ffprobe's 30 s timeout returning `{}`, the runtime test on its sub-second
+     re-read window).
+- **Root cause:** throughput budgets and sub-second timing assumptions assume an idle machine.
+- **Solution:** isolate-verify; a gate is accepted only with 100% coverage and every failure either
+  passing in isolation or fixed for real.
+- **Load-sensitive set so far** (re-verify, never suppress):
+  `tests/perf/test_budgets.py::test_store_and_hashing_throughput`,
+  `tests/integration/test_mcp_phase3_tools.py::test_stt_and_blender_tools_fail_cleanly_without_engines`,
+  `tests/integration/test_podcast_pipeline.py::test_podcast_pipeline_runs`,
+  `tests/unit/test_precompose.py::test_inspect_media_happy_path_real_clip`,
+  `tests/unit/test_service.py::test_runtime_is_shared_through_the_store`,
+  `tests/e2e/test_http_server.py` (fixture),
+  `tests/e2e/test_core_modules.py::test_render_endpoint_renders_and_downloads`.
+- **Prevention:** triage a red gate by load first; keep this list current; a failing test that
+  passes in isolation is still re-run inside the next gate.
+- **Resources:** gates `covrun224`-`covrun232`.
+
 ## 2026-12-19 - Appended test checks landed in the wrong test
 
 - **When / trigger:** the full gate failed in `test_document_tools` with

@@ -9,6 +9,10 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Tool contract checks: `contract_check` (MCP + Service) validates tool
+  descriptions against the BaseTool contract (name, execute, input/output
+  schemas, dependencies) through `core/contract_tests.py`.
+
 - Source media review: `source_media_probe` and `source_media_implications`
   (MCP + Service) probe a confined session asset (duration, size, format,
   streams, display size) and derive planning notes from the facts through

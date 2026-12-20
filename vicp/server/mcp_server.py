@@ -1461,6 +1461,11 @@ def build_server(svc: Service) -> MCPServer:
         return await asyncio.to_thread(svc.source_media_implications, facts)
 
     @tool
+    async def contract_check(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Check tool descriptions against the BaseTool contract (name, execute, schemas, dependencies)."""
+        return await asyncio.to_thread(svc.contract_check, tools)
+
+    @tool
     async def timeline_summary(timeline: Timeline) -> dict[str, Any]:
         """Summarise a timeline: layers, audio and duration (no rendering)."""
         from ..core.timeline_edit import summary

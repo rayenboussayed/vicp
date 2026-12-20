@@ -32,6 +32,7 @@ from . import (
     analysis_tools,
     artifacts,
     composition_validator,
+    contract_tests,
     fonts,
     graphics,
     math_text,
@@ -617,6 +618,11 @@ class Service:
     def source_media_implications(self, facts: dict[str, Any]) -> list[str]:
         """Planning notes derived from probe facts (orientation, missing streams, clip length)."""
         return source_media.planning_implications(facts)
+
+    # ------------------------------------------------------------------------------------------ tool contracts
+    def contract_check(self, tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Run the BaseTool contract checks over tool descriptions (name, execute, schemas, deps)."""
+        return [dataclasses.asdict(result) for result in contract_tests.run_contracts(tools)]
 
     # ------------------------------------------------------------------------------------------ bundles
     def bundle_export(
