@@ -9,6 +9,11 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Source media review: `source_media_probe` and `source_media_implications`
+  (MCP + Service) probe a confined session asset (duration, size, format,
+  streams, display size) and derive planning notes from the facts through
+  `core/source_media.py`.
+
 - Video analysis brief: `video_analysis_brief` (MCP + Service) returns a
   structured analysis of a confined session asset (probed media facts) through
   `core/video_analysis_brief.py`.

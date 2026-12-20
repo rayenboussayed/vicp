@@ -41,6 +41,7 @@ from . import (
     shot_compose,
     shot_recipes,
     shot_sequence,
+    source_media,
     text_segment,
 )
 from .assets import KINDS, AssetStore, check_name
@@ -607,6 +608,15 @@ class Service:
     def video_analysis_brief(self, session_id: str, asset: str) -> dict[str, Any]:
         """Structured reference-video analysis (probed media facts) for a session asset."""
         return dataclasses.asdict(analyze_video(str(self.resolve(session_id, asset))))
+
+    # ------------------------------------------------------------------------------------------ source media
+    def source_media_probe(self, session_id: str, asset: str) -> dict[str, Any]:
+        """Probe a session asset: duration, size, format and stream details (best effort)."""
+        return source_media.probe(self.resolve(session_id, asset))
+
+    def source_media_implications(self, facts: dict[str, Any]) -> list[str]:
+        """Planning notes derived from probe facts (orientation, missing streams, clip length)."""
+        return source_media.planning_implications(facts)
 
     # ------------------------------------------------------------------------------------------ bundles
     def bundle_export(

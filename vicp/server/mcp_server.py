@@ -1451,6 +1451,16 @@ def build_server(svc: Service) -> MCPServer:
         return await asyncio.to_thread(svc.video_analysis_brief, session_id, asset)
 
     @tool
+    async def source_media_probe(session_id: SessionId, asset: str) -> dict[str, Any]:
+        """Probe a session asset: duration, size, format, stream details and display size."""
+        return await asyncio.to_thread(svc.source_media_probe, session_id, asset)
+
+    @tool
+    async def source_media_implications(facts: dict[str, Any]) -> list[str]:
+        """Derive planning notes from probe facts (orientation, missing streams, clip length)."""
+        return await asyncio.to_thread(svc.source_media_implications, facts)
+
+    @tool
     async def timeline_summary(timeline: Timeline) -> dict[str, Any]:
         """Summarise a timeline: layers, audio and duration (no rendering)."""
         from ..core.timeline_edit import summary

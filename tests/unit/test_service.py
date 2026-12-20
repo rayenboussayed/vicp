@@ -337,6 +337,18 @@ async def test_video_analysis_brief(svc: Service, media: dict[str, Path]) -> Non
         svc.video_analysis_brief(session.id, "missing.mp4")
 
 
+async def test_source_media_helpers(svc: Service, media: dict[str, Path]) -> None:
+    session = svc.create_session("source")
+    svc.import_asset(session.id, "clip.mp4", data_base64=b64(media["clip"]))
+    facts = svc.source_media_probe(session.id, "clip.mp4")
+    assert facts["ok"] and facts["video"]["codec"]
+    notes = svc.source_media_implications(facts)
+    assert isinstance(notes, list)
+    assert svc.source_media_implications({"ok": False}) == ["unreadable media; verify file"]
+    with pytest.raises(NotFoundError):
+        svc.source_media_probe(session.id, "missing.mp4")
+
+
 async def test_scene_apply_creates_timeline(svc: Service) -> None:
     sid = svc.create_session("scene").id
     out = svc.scene_apply(

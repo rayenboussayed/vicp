@@ -26,7 +26,7 @@ async def call(c: Client, tool: str, **args: Any) -> Any:
 async def test_tools_end_to_end(svc: Service, media: dict[str, Path]) -> None:
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         names = {t.name for t in (await c.list_tools()).tools}
-        assert len(names) == 151
+        assert len(names) == 153
         assert {"render", "tts", "function_run", "catalog_get", "film_parse", "profile_list", "corpus_search"} <= names
         assert {"film_convert", "film_export", "nle_export", "text_segment"} <= names
         assert {
@@ -99,6 +99,11 @@ async def test_tools_end_to_end(svc: Service, media: dict[str, Path]) -> None:
         assert (await call(c, "function_delete", name="triple_it")) == {"deleted": "triple_it"}
         prompt = await c.get_prompt("explainer_video", {"topic": "octopus hearts"})
         assert "octopus hearts" in prompt.messages[0].content.text  # type: ignore[union-attr]
+
+        facts = await call(c, "source_media_probe", session_id=sid, asset="tone.wav")
+        assert facts["ok"] and facts["audio"]["codec"]
+        notes = (await call(c, "source_media_implications", facts=facts))["result"]
+        assert "no video stream; treat as audio-only" in notes
 
         assert "script" in (await call(c, "artifact_types"))["result"]
         assert (await call(c, "artifact_validate", artifact_type="script", data={"lines": []}))["valid"] is True
@@ -363,7 +368,7 @@ async def test_contract_describes_the_tool_surface(svc: Service) -> None:
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         full = await call(c, "contract")
         names = {entry["name"] for entry in full["tools"]}
-        assert full["contract_version"] == "1.0" and full["tool_count"] == len(names) == 151
+        assert full["contract_version"] == "1.0" and full["tool_count"] == len(names) == 153
         assert {"contract", "render", "catalog_get"} <= names
         render = next(entry for entry in full["tools"] if entry["name"] == "render")
         assert render["input_schema"]["type"] == "object" and "session_id" in render["input_schema"]["properties"]
