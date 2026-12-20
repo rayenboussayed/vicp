@@ -7,6 +7,12 @@ lives in the git log and the release wheels under `dist/`.
 
 ## [Unreleased]
 
+### Changed
+
+- Dependencies: `mcp` 2.4.0 and `fastapi` 0.168.3 (`mcp>=2.4.0,<2.5`,
+  `fastapi>=0.168.3,<0.169`); the MCP server/client roundtrip and the web
+  suite pass on both.
+
 ### Added
 
 - Avatar render editor route: `POST /api/editors/avatar/render` calls
