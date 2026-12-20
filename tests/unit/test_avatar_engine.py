@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -84,3 +85,32 @@ def test_backend_registry_and_selection(monkeypatch: pytest.MonkeyPatch) -> None
 
     monkeypatch.setattr(importlib.util, "find_spec", lambda _name: object())
     assert avatar_mod.select_backend("sadtalker") == "sadtalker"
+
+
+def test_load_runner_contract(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import types
+
+    fake = types.ModuleType("fakeavatar")
+
+    def render_talking_head(image: object, audio: object, out: object) -> dict[str, int]:
+        Path(out).write_bytes(b"mp4")  # type: ignore[arg-type]
+        return {"frames": 2}
+
+    fake.render_talking_head = render_talking_head  # type: ignore[attr-defined]
+    monkeypatch.setattr(avatar_mod.importlib, "import_module", lambda _name: fake)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda _name: object())
+    out = tmp_path / "x.mp4"
+    assert avatar_mod.load_runner("sadtalker")(tmp_path / "i.png", tmp_path / "a.wav", out) == {"frames": 2}
+    assert out.exists()
+
+    with pytest.raises(ValueError, match="built in"):
+        avatar_mod.load_runner(avatar_mod.BUILTIN)
+    with pytest.raises(ValueError, match="unknown avatar backend"):
+        avatar_mod.load_runner("nope")
+    monkeypatch.setattr(importlib.util, "find_spec", lambda _name: None)
+    with pytest.raises(ValueError, match="not installed"):
+        avatar_mod.load_runner("sadtalker")
+    monkeypatch.setattr(importlib.util, "find_spec", lambda _name: object())
+    monkeypatch.setattr(avatar_mod.importlib, "import_module", lambda _name: types.ModuleType("fakeavatar"))
+    with pytest.raises(ValueError, match="does not expose"):
+        avatar_mod.load_runner("sadtalker")

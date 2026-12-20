@@ -7,11 +7,14 @@ module can be found, and they are never imported at module top here.
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 BUILTIN = "lipsync-2d"
+RUNNER_ENTRY = "render_talking_head"
 
 
 @dataclass(frozen=True)
@@ -93,3 +96,25 @@ def select_backend(preferred: str | None = None) -> str:
                 raise ValueError(f"avatar backend {preferred!r} is not installed: {backend.install}")
             return backend.name
     raise ValueError(f"unknown avatar backend: {preferred!r}")
+
+
+def load_runner(name: str) -> Callable[[Any, Any, Any], dict[str, Any]]:
+    """The render function an ML backend exposes: ``<module>.render_talking_head``.
+
+    The backend package owns its weights and inference; vicp only requires that
+    the function accepts ``(image, audio, out)``, writes the video to ``out`` and
+    returns a facts dict.
+    """
+    if name == BUILTIN:
+        raise ValueError(f"backend {name!r} is built in, not an ML runner")
+    for backend in BACKENDS:
+        if backend.name != name:
+            continue
+        if not backend.available():
+            raise ValueError(f"avatar backend {name!r} is not installed: {backend.install}")
+        module = importlib.import_module(backend.module or name)
+        runner = getattr(module, RUNNER_ENTRY, None)
+        if not callable(runner):
+            raise ValueError(f"avatar backend {name!r} does not expose {RUNNER_ENTRY}(image, audio, out)")
+        return cast(Callable[[Any, Any, Any], dict[str, Any]], runner)
+    raise ValueError(f"unknown avatar backend: {name!r}")

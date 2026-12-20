@@ -48,7 +48,7 @@ One bounded increment per release, each with tests, docs, the full gate and a wh
 - [ ] `source_media` -> `source_media_probe` (confined) + `source_media_implications` (pure).
 - [ ] `contract_tests` -> `contract_check` (pure).
 - [ ] `backlot_sim` -> `backlot_simulate` (pure).
-- [ ] ML avatar backend renderer path: each ML backend module exposes
+- [x] ML avatar backend renderer path: each ML backend module exposes
   `render_talking_head(image, audio, out) -> dict` (facts); `engines/avatar.py`
   loads it lazily and `avatar_render` ingests its output, so a user-installed
   SadTalker/MuseTalk/Wav2Lip-compatible package plugs in without vicp vendoring

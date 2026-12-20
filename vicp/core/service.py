@@ -655,29 +655,37 @@ class Service:
     ) -> dict[str, Any]:
         """Render a talking-head clip from a portrait and a voice track with the builtin engine."""
         selected = avatar_backend.select_backend(backend)
-        if selected != avatar_backend.BUILTIN:
-            raise ValueError(f"ML avatar backend {selected!r} cannot render yet; use {avatar_backend.BUILTIN!r}")
         image = self.resolve(session_id, image_asset)
         audio = self.resolve(session_id, audio_asset)
-        params = TalkingHeadParams(
-            fps=fps,
-            max_open=max_open,
-            mouth=MouthRegion(x=mouth_x, y=mouth_y, width=mouth_width, height=mouth_height),
-        )
-        size = (width, height) if width and height else None
         work = Path(tempfile.mkdtemp(dir=self.settings.work_dir))
+        produced = work / "talking.mp4"
         try:
-            rendered = render_talking_head(
-                self.settings.ffmpeg,
-                image,
-                audio,
-                work / "talking.mp4",
-                size=size,
-                params=params,
-                encoder=ffmpeg.pick_encoder(self.settings.ffmpeg, self.runtime.encoder),
-                target_lufs=self.runtime.loudness_lufs,
-            )
-            blob = self.assets.ingest_file(work / "talking.mp4", self.settings.max_upload_mb << 20, "mp4")
+            if selected == avatar_backend.BUILTIN:
+                rendered = render_talking_head(
+                    self.settings.ffmpeg,
+                    image,
+                    audio,
+                    produced,
+                    size=(width, height) if width and height else None,
+                    params=TalkingHeadParams(
+                        fps=fps,
+                        max_open=max_open,
+                        mouth=MouthRegion(x=mouth_x, y=mouth_y, width=mouth_width, height=mouth_height),
+                    ),
+                    encoder=ffmpeg.pick_encoder(self.settings.ffmpeg, self.runtime.encoder),
+                    target_lufs=self.runtime.loudness_lufs,
+                )
+            else:
+                facts = avatar_backend.load_runner(selected)(image, audio, produced)
+                if not produced.is_file():
+                    raise ValueError(f"avatar backend {selected!r} produced no output")
+                rendered = {
+                    "output": str(produced),
+                    "frames": int(facts.get("frames", 0)),
+                    "fps": int(facts.get("fps", fps)),
+                    "duration_s": float(facts.get("duration_s", 0.0)),
+                }
+            blob = self.assets.ingest_file(produced, self.settings.max_upload_mb << 20, "mp4")
         finally:
             shutil.rmtree(work, ignore_errors=True)
         name = self.output_name(output or f"{Path(image_asset).stem}-talking.mp4", "mp4")

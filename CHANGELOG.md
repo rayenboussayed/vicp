@@ -9,6 +9,11 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- ML avatar backend runner contract: an installed SadTalker/MuseTalk/Wav2Lip-
+  compatible package plugs into `avatar_render` by exposing
+  `render_talking_head(image, audio, out) -> facts`; vicp loads it lazily and
+  ingests its output, so backend weights and inference stay with the backend.
+
 - Local avatar engine: `avatar_engines` and `avatar_render` (MCP + Service).
   The builtin `lipsync-2d` engine warps a portrait's mouth from the voice
   envelope (numpy + Pillow + ffmpeg, no ML weights) and muxes the result with

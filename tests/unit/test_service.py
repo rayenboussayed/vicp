@@ -388,7 +388,16 @@ async def test_avatar_engines_and_render(svc: Service, media: dict[str, Path], m
     with pytest.raises(ValueError, match="not installed"):
         svc.avatar_render(session.id, "head.png", "tone.wav", backend="sadtalker")
     monkeypatch.setattr("importlib.util.find_spec", lambda _name: object())
-    with pytest.raises(ValueError, match="cannot render yet"):
+
+    def fake_runner(image: Path, audio: Path, out: Path) -> dict[str, float]:
+        out.write_bytes(b"fake mp4")
+        return {"frames": 2, "duration_s": 0.1}
+
+    monkeypatch.setattr("vicp.core.engines.avatar.load_runner", lambda _name: fake_runner)
+    ml = svc.avatar_render(session.id, "head.png", "tone.wav", output="ml", backend="sadtalker")
+    assert ml["backend"] == "sadtalker" and ml["asset"] == "ml.mp4" and ml["frames"] == 2
+    monkeypatch.setattr("vicp.core.engines.avatar.load_runner", lambda _name: lambda *args: {})
+    with pytest.raises(ValueError, match="produced no output"):
         svc.avatar_render(session.id, "head.png", "tone.wav", backend="sadtalker")
 
 
