@@ -127,3 +127,18 @@ idle machine.
   the same rule covers the Blender bridge snapshot target.
 - Consequences: a deployment must configure `VICP_IMPORT_ROOTS` for file-based tools; tests configure
   the fixture directory. Session assets keep using their own confined accessors.
+
+
+### D-008: local avatar rendering is a pure-Python engine with optional ML backends
+- Status: accepted.
+- Context: the "local avatar engines" row (SadTalker/MuseTalk/Wav2Lip) needs multi-GB
+  weights and research stacks; the objective is Python-only and the package must stay
+  installable.
+- Options: (A) exclude the row, (B) vendor an ML stack, (C) a builtin pure-Python engine
+  plus a registry for the ML backends.
+- Decision: C (`core/avatar_render.py`, `core/engines/avatar.py`). The builtin `lipsync-2d`
+  engine drives the mouth warp from the audio envelope; ML backends are listed with
+  availability and install hints, and an unknown or uninstalled request raises instead of
+  silently falling back.
+- Consequences: talking-head rendering is local and weight-free; photoreal quality still
+  needs an external provider or a user-installed ML backend (no ML renderer is wired yet).

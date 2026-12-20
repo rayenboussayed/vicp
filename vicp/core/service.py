@@ -59,6 +59,7 @@ from .audio_analysis import (
     spectral_features,
     tempo_and_beats,
 )
+from .avatar_render import MouthRegion, TalkingHeadParams, render_talking_head
 from .batch import BATCH_CACHE_DOC, BatchRecipe, plan_batch
 from .cache import bind_store, cached, unbind_store
 from .cache import stats as cache_stats
@@ -66,6 +67,7 @@ from .catalog import asset_refs, check_timeline, font_refs
 from .config import PoolName, RuntimeConfig, Settings
 from .db import Function, Job, JobStatus, JsonValue, NotFoundError, Session, SessionAsset, Store
 from .decision_log import Decision, DecisionLog
+from .engines import avatar as avatar_backend
 from .engines import blender, blender_socket, piper, speech
 from .engines.models import Engine, ModelInfo, ModelManager
 from .events import EventLog
@@ -629,6 +631,63 @@ class Service:
     def backlot_simulate(self, project: str, stages: list[str]) -> dict[str, Any]:
         """Simulate a production run for the board: per-stage cost/duration and the totals."""
         return dataclasses.asdict(backlot_sim.simulate_run(project, stages))
+
+    # ------------------------------------------------------------------------------------------ avatars
+    def avatar_engines(self) -> list[dict[str, Any]]:
+        """Known local avatar backends with availability, capabilities and install hints."""
+        return avatar_backend.available_backends()
+
+    def avatar_render(
+        self,
+        session_id: str,
+        image_asset: str,
+        audio_asset: str,
+        output: str | None = None,
+        backend: str | None = None,
+        fps: int = 24,
+        width: int | None = None,
+        height: int | None = None,
+        max_open: float = 0.35,
+        mouth_x: float = 0.5,
+        mouth_y: float = 0.72,
+        mouth_width: float = 0.32,
+        mouth_height: float = 0.14,
+    ) -> dict[str, Any]:
+        """Render a talking-head clip from a portrait and a voice track with the builtin engine."""
+        selected = avatar_backend.select_backend(backend)
+        if selected != avatar_backend.BUILTIN:
+            raise ValueError(f"ML avatar backend {selected!r} cannot render yet; use {avatar_backend.BUILTIN!r}")
+        image = self.resolve(session_id, image_asset)
+        audio = self.resolve(session_id, audio_asset)
+        params = TalkingHeadParams(
+            fps=fps,
+            max_open=max_open,
+            mouth=MouthRegion(x=mouth_x, y=mouth_y, width=mouth_width, height=mouth_height),
+        )
+        size = (width, height) if width and height else None
+        work = Path(tempfile.mkdtemp(dir=self.settings.work_dir))
+        try:
+            rendered = render_talking_head(
+                self.settings.ffmpeg,
+                image,
+                audio,
+                work / "talking.mp4",
+                size=size,
+                params=params,
+                encoder=ffmpeg.pick_encoder(self.settings.ffmpeg, self.runtime.encoder),
+                target_lufs=self.runtime.loudness_lufs,
+            )
+            blob = self.assets.ingest_file(work / "talking.mp4", self.settings.max_upload_mb << 20, "mp4")
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        name = self.output_name(output or f"{Path(image_asset).stem}-talking.mp4", "mp4")
+        asset = self.store.link_asset(
+            session_id,
+            name,
+            blob.sha256,
+            {"source": "avatar", "backend": selected, "frames": rendered["frames"]},
+        )
+        return {**rendered, "asset": asset.name, "backend": selected}
 
     # ------------------------------------------------------------------------------------------ bundles
     def bundle_export(

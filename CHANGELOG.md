@@ -9,6 +9,13 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Local avatar engine: `avatar_engines` and `avatar_render` (MCP + Service).
+  The builtin `lipsync-2d` engine warps a portrait's mouth from the voice
+  envelope (numpy + Pillow + ffmpeg, no ML weights) and muxes the result with
+  the voice track; `core/engines/avatar.py` reports the optional SadTalker/
+  MuseTalk/Wav2Lip backends and refuses unknown or uninstalled requests
+  instead of silently switching engines.
+
 - Board run simulation: `backlot_simulate` (MCP + Service) generates a
   deterministic demo production run (per-stage cost and duration, totals)
   through `core/backlot_sim.py`.

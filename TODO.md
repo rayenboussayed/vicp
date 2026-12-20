@@ -48,6 +48,14 @@ One bounded increment per release, each with tests, docs, the full gate and a wh
 - [ ] `source_media` -> `source_media_probe` (confined) + `source_media_implications` (pure).
 - [ ] `contract_tests` -> `contract_check` (pure).
 - [ ] `backlot_sim` -> `backlot_simulate` (pure).
+- [ ] ML avatar backend renderer path: each ML backend module exposes
+  `render_talking_head(image, audio, out) -> dict` (facts); `engines/avatar.py`
+  loads it lazily and `avatar_render` ingests its output, so a user-installed
+  SadTalker/MuseTalk/Wav2Lip-compatible package plugs in without vicp vendoring
+  its weights. Tested with a fake module; the backends themselves stay optional.
+- [ ] Editor surface for the avatar engine: a `POST /avatar/render` route in
+  `vicp/server/web/editors.py` calling `Service.avatar_render` (thin caller per
+  D-004), with an e2e test through the http fixture.
 - [-] `tool_registry`: library-only. Its real capability is in-process `auto_discover(package)`,
   which imports arbitrary packages (an import hazard over MCP), and a registry instance has no
   server-side state to expose.
@@ -62,10 +70,10 @@ One bounded increment per release, each with tests, docs, the full gate and a wh
   `Layer.idle` on play/re-add layers (bounded `add_updater` subset, data-only).
 - [x] 3D layer-local vanishing-point offset: `perspective` gains `vanish_x`/`vanish_y`
   (VP-anchored fit) and optional animated pitch `swing_x`.
-- [ ] OpenMontage gaps: avatar
-  engines (SadTalker/MuseTalk/Wav2Lip). See the OpenMontage rows in
-  `docs/feature-parity-matrix.md`. (Done since: SearXNG web research, Argos MT,
-  Piper TTS, shipped style playbooks.)
+- [x] OpenMontage gaps: avatar engines. The builtin `lipsync-2d` local engine renders
+  talking heads (`avatar_render`); SadTalker/MuseTalk/Wav2Lip are registered backends
+  (`avatar_engines`) without a renderer yet (see D-008). (Done since: SearXNG web
+  research, Argos MT, Piper TTS, shipped style playbooks.)
 - [x] RTL emphasis/highlight/run painting: repaint positions mirror within the
   line and fragments draw with the line direction (schema descriptions updated).
 - [x] Per-pixel plane intersection for `frame_vp` layers: numpy depth buffer in

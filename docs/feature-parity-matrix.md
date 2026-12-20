@@ -53,7 +53,7 @@ Line numbers are indicative; module paths are the stable reference.
 | Screen Demo pipeline | `handlers.py` `screen_demo_*` stages | partial | the capture stage does not capture a screen and the zoom stage is a plan (no pixels are zoomed); cut/captions/compose run (`screen_demo.yaml`) |
 | Character animation (Python half) | `core/character.py` + `handlers.py` `character_animation_*` | partial | JSON rig/pose/action data-model bundles (the pipeline stages emit scaffold plans); the GSAP/HyperFrames rendering half is Node and excluded |
 | Localization & Dub pipeline | `handlers.py` `localization_*` stages + `engines/translate.py` | partial | transcribe/TTS/lipsync/compose run; translation uses caller-supplied translations or the optional Argos MT engine (`translate` extra, pair downloaded on first use), else an honest block |
-| Avatar Spokesperson pipeline | `core/avatar.py` bundles + HeyGen v3 payload helpers (`providers/http_adapters.py`) | partial | bundles plus HeyGen avatar/image video payload helpers (the pipeline stages do not call them yet); local SadTalker/MuseTalk engines are not pip-installable (clone+conda research stacks, py3.8-era pins) and Wav2Lip is non-commercial, so generation stays provider-side |
+| Avatar Spokesperson pipeline | `core/avatar.py` bundles + `core/avatar_render.py` + `core/engines/avatar.py` + HeyGen v3 payload helpers | cloned | bundles plus HeyGen payload helpers; local talking-head rendering with the builtin `lipsync-2d` engine (audio-envelope mouth warp, muxed with the voice track) via MCP `avatar_render`, and a backend registry (`avatar_engines`) reporting SadTalker/MuseTalk/Wav2Lip as available only when installed (they remain clone+conda research stacks; Wav2Lip is non-commercial, and no ML renderer is wired yet) |
 | Reference-driven creation | `core/reference/analysis.py` | partial | wired measurements: probe facts, scene pacing (existing detector), keyframe palette/luma via ffmpeg+Pillow, speech pace from caller-supplied STT words; concepts grounded in those facts via an optional env-configured OpenAI-compatible LLM (`OPENAI_API_KEY`, `VICP_LLM_BASE_URL/MODEL`) with validated parsing and deterministic-scaffold fallback |
 | Live web research stage | `handlers.py` `research_handler` + `core/web_research.py` | partial | stock search + source probe, plus live web hits when a SearXNG base URL is configured (`cp.data['searxng_url']`, SSRF-validated fetch, optional `web_engines` selection), plus dedicated YouTube/Reddit/Hacker News passes (`cp.data['web_sources']`) against fixed upstream endpoints through the same SSRF-validated fetch, each parsed from that site's own public response |
 | Budget controls | `core/budget/governance.py` + `cost_tracker.py` | cloned | estimate/reserve/reconcile with observe/warn/cap modes and a $0.50 approval threshold |
@@ -101,7 +101,7 @@ Line numbers are indicative; module paths are the stable reference.
 
 ## Verification
 
-- Tool surface: `mcp_server.build_server` registers 155 tools; asserted in `tests/unit/test_mcp_server.py`.
+- Tool surface: `mcp_server.build_server` registers 157 tools; asserted in `tests/unit/test_mcp_server.py`.
 - Quality gates: ruff/format, mypy strict, vulture, deptry, import-linter (5 contracts), pytest 100% line+branch.
 - Package: `dist/` wheels+sdist through the current release, clean-venv install smoke-tested each bump.
 

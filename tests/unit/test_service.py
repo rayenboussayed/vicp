@@ -374,6 +374,24 @@ async def test_backlot_simulate(svc: Service) -> None:
     assert round(run["total_cost_usd"], 6) == 0.15 and round(run["total_duration_s"], 6) == 2.2
 
 
+async def test_avatar_engines_and_render(svc: Service, media: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    engines = svc.avatar_engines()
+    assert engines[0]["name"] == "lipsync-2d" and engines[0]["available"] is True
+    session = svc.create_session("avatar")
+    svc.import_asset(session.id, "head.png", data_base64=b64(media["head"]))
+    svc.import_asset(session.id, "tone.wav", data_base64=b64(media["tone"]))
+    out = svc.avatar_render(session.id, "head.png", "tone.wav", output="talking", fps=12, width=64, height=36)
+    assert out["asset"] == "talking.mp4" and out["backend"] == "lipsync-2d"
+    assert out["frames"] >= 12 and out["size"] == [64, 36] and out["peak_openness"] > 0
+    report = svc.quality_check(session.id, "talking.mp4", 0.0, 3.0)
+    assert report["file"] and report["gates"]["duration_in_window"]
+    with pytest.raises(ValueError, match="not installed"):
+        svc.avatar_render(session.id, "head.png", "tone.wav", backend="sadtalker")
+    monkeypatch.setattr("importlib.util.find_spec", lambda _name: object())
+    with pytest.raises(ValueError, match="cannot render yet"):
+        svc.avatar_render(session.id, "head.png", "tone.wav", backend="sadtalker")
+
+
 async def test_scene_apply_creates_timeline(svc: Service) -> None:
     sid = svc.create_session("scene").id
     out = svc.scene_apply(

@@ -1471,6 +1471,45 @@ def build_server(svc: Service) -> MCPServer:
         return await asyncio.to_thread(svc.backlot_simulate, project, stages)
 
     @tool
+    async def avatar_engines() -> list[dict[str, Any]]:
+        """List local avatar backends: availability, capabilities and how to install the ML ones."""
+        return await asyncio.to_thread(svc.avatar_engines)
+
+    @tool
+    async def avatar_render(
+        session_id: SessionId,
+        image_asset: str,
+        audio_asset: str,
+        output: str | None = None,
+        backend: str | None = None,
+        fps: int = 24,
+        width: int | None = None,
+        height: int | None = None,
+        max_open: float = 0.35,
+        mouth_x: float = 0.5,
+        mouth_y: float = 0.72,
+        mouth_width: float = 0.32,
+        mouth_height: float = 0.14,
+    ) -> dict[str, Any]:
+        """Render a talking-head clip from a portrait and a voice track with the builtin engine."""
+        return await asyncio.to_thread(
+            svc.avatar_render,
+            session_id,
+            image_asset,
+            audio_asset,
+            output,
+            backend,
+            fps,
+            width,
+            height,
+            max_open,
+            mouth_x,
+            mouth_y,
+            mouth_width,
+            mouth_height,
+        )
+
+    @tool
     async def timeline_summary(timeline: Timeline) -> dict[str, Any]:
         """Summarise a timeline: layers, audio and duration (no rendering)."""
         from ..core.timeline_edit import summary
