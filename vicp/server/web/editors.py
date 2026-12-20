@@ -7,7 +7,7 @@ core/media and is invoked via the job queue.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -18,6 +18,9 @@ from ...core.media.lut import load_cube
 from ...core.profiles import PROFILES, get_profile
 from ...core.qc import inspect_media, slideshow_risk_score
 from . import confine
+
+if TYPE_CHECKING:
+    from ...core.service import Service
 
 router = APIRouter(prefix="/api/editors", tags=["editors"])
 
@@ -481,6 +484,47 @@ def avatar_bundle_endpoint(body: AvatarBundleBody) -> dict[str, Any]:
         for s in body.scenes
     ]
     return build_avatar_bundle(scenes)
+
+
+class AvatarRenderBody(BaseModel):
+    session_id: str
+    image_asset: str
+    audio_asset: str
+    output: str | None = None
+    backend: str | None = None
+    fps: int = 24
+    width: int | None = None
+    height: int | None = None
+    max_open: float = 0.35
+    mouth_x: float = 0.5
+    mouth_y: float = 0.72
+    mouth_width: float = 0.32
+    mouth_height: float = 0.14
+
+
+def make_avatar_router(svc: Service) -> APIRouter:
+    """Avatar routes that need the Service; the bundle endpoint above stays stateless."""
+    avatar_router = APIRouter(prefix="/api/editors", tags=["editors"])
+
+    @avatar_router.post("/avatar/render")
+    def avatar_render_endpoint(body: AvatarRenderBody) -> dict[str, Any]:
+        return svc.avatar_render(
+            body.session_id,
+            body.image_asset,
+            body.audio_asset,
+            body.output,
+            body.backend,
+            body.fps,
+            body.width,
+            body.height,
+            body.max_open,
+            body.mouth_x,
+            body.mouth_y,
+            body.mouth_width,
+            body.mouth_height,
+        )
+
+    return avatar_router
 
 
 class StockSearchBody(BaseModel):

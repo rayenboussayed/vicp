@@ -36,6 +36,25 @@ def locked(settings: Settings) -> Iterator[TestClient]:
         yield c
 
 
+def test_avatar_render_route(served: tuple[TestClient, Service], media: dict[str, Path]) -> None:
+    client, svc = served
+    sid = svc.create_session("avatar").id
+    client.post(f"/ui/sessions/{sid}/upload", files={"file": ("head.png", media["head"].read_bytes())}, headers=HX)
+    client.post(f"/ui/sessions/{sid}/upload", files={"file": ("tone.wav", media["tone"].read_bytes())}, headers=HX)
+    render_body = {
+        "session_id": sid,
+        "image_asset": "head.png",
+        "audio_asset": "tone.wav",
+        "fps": 12,
+        "width": 64,
+        "height": 36,
+    }
+    r = client.post("/api/editors/avatar/render", json=render_body, headers=HX)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["asset"] == "head-talking.mp4" and body["frames"] >= 12 and body["backend"] == "lipsync-2d"
+
+
 def test_pages_and_partials(client: TestClient, media: dict[str, Path]) -> None:
     assert client.get("/healthz").json() == {"ok": True}
     assert "vicp" in client.get("/").text and client.get("/login").status_code == 200

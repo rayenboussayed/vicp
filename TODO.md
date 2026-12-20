@@ -53,7 +53,7 @@ One bounded increment per release, each with tests, docs, the full gate and a wh
   loads it lazily and `avatar_render` ingests its output, so a user-installed
   SadTalker/MuseTalk/Wav2Lip-compatible package plugs in without vicp vendoring
   its weights. Tested with a fake module; the backends themselves stay optional.
-- [ ] Editor surface for the avatar engine: a `POST /avatar/render` route in
+- [x] Editor surface for the avatar engine: a `POST /avatar/render` route in
   `vicp/server/web/editors.py` calling `Service.avatar_render` (thin caller per
   D-004), with an e2e test through the http fixture.
 - [-] `tool_registry`: library-only. Its real capability is in-process `auto_discover(package)`,

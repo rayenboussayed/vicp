@@ -9,6 +9,10 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Avatar render editor route: `POST /api/editors/avatar/render` calls
+  `Service.avatar_render` (thin caller per D-004) so the dashboard can render
+  talking heads, with a `TestClient` route test.
+
 - ML avatar backend runner contract: an installed SadTalker/MuseTalk/Wav2Lip-
   compatible package plugs into `avatar_render` by exposing
   `render_talking_head(image, audio, out) -> facts`; vicp loads it lazily and
