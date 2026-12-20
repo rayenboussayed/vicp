@@ -83,6 +83,10 @@ async def test_film_and_nle_tools(svc: Service) -> None:
         assert asset["name"] == "timeline.xml"
         names = {a["name"] for a in unwrap(await call(c, "asset_list", session_id=sid))}
         assert "timeline.xml" in names
+        otio_asset = await call(c, "nle_export", session_id=sid, timeline="main", output="edit.otio")
+        assert otio_asset["name"] == "edit.otio"
+        back = await call(c, "nle_import", session_id=sid, asset="edit.otio", name="back")
+        assert back["name"] == "back" and back["frames"] == 15
 
 
 async def test_profile_qc_and_corpus_tools(svc: Service) -> None:

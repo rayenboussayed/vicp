@@ -15,6 +15,11 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- OTIO import: `nle_import` (MCP + Service) maps an OTIO JSON asset back to a
+  stored timeline via `core/import_nle.py` (`otio_to_timeline` restores media
+  and generator sources, audio tracks, sections and transitions) - the
+  inverse of `nle_export` and the Python half of Resolve interchange.
+
 - Avatar render editor route: `POST /api/editors/avatar/render` calls
   `Service.avatar_render` (thin caller per D-004) so the dashboard can render
   talking heads, with a `TestClient` route test.

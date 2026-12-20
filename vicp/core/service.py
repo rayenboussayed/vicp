@@ -1117,6 +1117,16 @@ class Service:
         finally:
             tmp.unlink(missing_ok=True)
 
+    def nle_import(self, session_id: str, asset: str, name: str = "imported") -> dict[str, Any]:
+        """Import an OTIO JSON asset back into a stored timeline (the inverse of ``nle_export``).
+
+        Reads the session asset as ``.otio`` JSON, maps it to a Timeline and saves
+        it under ``name``. Needs the ``nle`` extra.
+        """
+        from .import_nle import import_otio_json  # lazy: optional extra
+
+        return self.save_timeline(session_id, name, import_otio_json(self.resolve(session_id, asset)))
+
     # ------------------------------------------------------------------------------------------ jobs
     def _work_file(self, job_id: str, suffix: str) -> Path:
         return self.settings.work_dir / f"{job_id}{suffix}"

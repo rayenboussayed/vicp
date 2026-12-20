@@ -21,6 +21,9 @@ Active work plan. Shipped history lives in `CHANGELOG.md`, `LESSON.md` and the g
 - [-] fframes Rust/Skia GPU renderer: replaced by the Python Skia backend by design.
 - [-] react-three-rapier: web-only 3D physics for React Three Fiber.
 - [-] OTIO `.drt`: no library/format support exists; FCP7 XML and OTIO JSON cover Resolve.
+  Investigated 2026-12-20: .drt is a Resolve-native binary/XML container with no public parser
+  (zero GitHub code results for its XML internals; the ecosystem only writes it via a vendored
+  undocumented writer). The Python exchange half now round-trips: `nle_export` -> `nle_import`.
 - [-] Host-clock pinning and community sharing (OpenFilm): a web service, not a render feature.
 
 ## Queued review findings (from the eight-agent adversarial round)

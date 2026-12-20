@@ -726,6 +726,14 @@ def build_server(svc: Service) -> MCPServer:
         return await asyncio.to_thread(svc.nle_export, session_id, timeline, output)
 
     @tool
+    async def nle_import(session_id: SessionId, asset: str, name: str = "imported") -> dict[str, Any]:
+        """Import an OTIO JSON (.otio) asset back into a stored timeline as ``name``.
+
+        The inverse of nle_export's OTIO output. Needs vicp[nle].
+        """
+        return await asyncio.to_thread(svc.nle_import, session_id, asset, name)
+
+    @tool
     async def profile_list() -> list[dict[str, Any]]:
         """List platform output profiles (resolution, aspect, codec, loudness)."""
         from ..core.profiles import PROFILES

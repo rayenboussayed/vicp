@@ -838,6 +838,9 @@ async def test_nle_export_requires_extra_or_writes_xml(svc: Service) -> None:
         assert otio_asset.name == "edit.otio"
         otio_body = svc.resolve(session.id, "edit.otio").read_text(encoding="utf-8")
         assert "OTIO_SCHEMA" in otio_body
+        reimported = svc.nle_import(session.id, "edit.otio", "back")
+        assert reimported["name"] == "back" and reimported["frames"] == 15 and reimported["layers"] == 1
+        assert svc.get_timeline(session.id, "back").layers[0].source == simple().layers[0].source
 
 
 def test_version_snapshot_list_restore(sync_svc: Service) -> None:

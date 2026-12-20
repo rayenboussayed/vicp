@@ -17,8 +17,8 @@ Line numbers are indicative; module paths are the stable reference.
 | Approval gates | `core/approval_gate.py` + `core/pipelines/checkpoint.py`, `runner.py` | cloned | checkpoint approval gate driven by the pipeline runner, plus the dashboard endpoint (`server/web/backlot.py`); there are no `approve_*` MCP tools |
 | Provider selection/cost | `core/providers/` (selector, adapters, HTTP) + `core/provider_contracts.py` | cloned | 7-dim scoring + `fal_submit_payload`, `elevenlabs_tts_payload` |
 | Host-clock pinning / community sharing | no local contract in a headless server | out of scope | Web/social service, not a render feature |
-| NLE interchange | `core/export_nle.py` (OTIO → FCP7 XML or OTIO JSON) | cloned | `timeline_to_otio`, `export_fcp7_xml`, `export_otio_json`; Resolve imports both |
-| OTIO `.drt` (binary Resolve) | no library/format support exists | out of scope | OTIO has no `.drt` adapter; FCP7 XML and OTIO JSON (`.otio`, lossless metadata) both cover Resolve import |
+| NLE interchange | `core/export_nle.py` + `core/import_nle.py` (OTIO ↔ FCP7 XML / OTIO JSON) | cloned | `timeline_to_otio`, `export_fcp7_xml`, `export_otio_json`; Resolve imports both. The reverse mapping (`otio_to_timeline`, `import_otio_json`, MCP `nle_import`) restores media/generator sources, audio tracks, sections and transitions |
+| OTIO `.drt` (binary Resolve) | none for the binary format | out of scope | OTIO has no `.drt` adapter and no public code parses it (searched GitHub code: zero results for its XML internals); the ecosystem only *writes* it through a vendored undocumented writer. FCP7 XML and OTIO JSON (`.otio`, lossless metadata, now also imported by `nle_import`) cover the Resolve interchange in Python |
 
 ## OpenMontage (github.com/OpenMontageInc/OpenMontage)
 
@@ -101,7 +101,7 @@ Line numbers are indicative; module paths are the stable reference.
 
 ## Verification
 
-- Tool surface: `mcp_server.build_server` registers 157 tools; asserted in `tests/unit/test_mcp_server.py`.
+- Tool surface: `mcp_server.build_server` registers 158 tools; asserted in `tests/unit/test_mcp_server.py`.
 - Quality gates: ruff/format, mypy strict, vulture, deptry, import-linter (5 contracts), pytest 100% line+branch.
 - Package: `dist/` wheels+sdist through the current release, clean-venv install smoke-tested each bump.
 
