@@ -328,6 +328,15 @@ async def test_event_log_round_trip(svc: Service) -> None:
     assert svc.event_list(svc.create_session("other").id) == []
 
 
+async def test_video_analysis_brief(svc: Service, media: dict[str, Path]) -> None:
+    session = svc.create_session("brief")
+    svc.import_asset(session.id, "clip.mp4", data_base64=b64(media["clip"]))
+    brief = svc.video_analysis_brief(session.id, "clip.mp4")
+    assert brief["path"].endswith(".mp4") and brief["facts"]
+    with pytest.raises(NotFoundError):
+        svc.video_analysis_brief(session.id, "missing.mp4")
+
+
 async def test_scene_apply_creates_timeline(svc: Service) -> None:
     sid = svc.create_session("scene").id
     out = svc.scene_apply(

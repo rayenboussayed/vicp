@@ -83,6 +83,7 @@ from .storyboard_gate import GateStore, StoryboardGate, approve, reject
 from .text_segment import segment_sentences
 from .uploads import UploadStore
 from .version_history import VersionStore
+from .video_analysis_brief import analyze as analyze_video
 from .voices import Voice, check_consent, check_duration, check_extension, sample_duration, voice_dest
 
 RUNTIME_KEY = "runtime"
@@ -601,6 +602,11 @@ class Service:
         """Production cost for a target duration at a per-second provider rate."""
         plan = paste_video.PasteVideoPlan(target_duration_s=float(target_duration_s))
         return paste_video.estimate_cost(plan, provider_cost_per_s)
+
+    # ------------------------------------------------------------------------------------------ video analysis
+    def video_analysis_brief(self, session_id: str, asset: str) -> dict[str, Any]:
+        """Structured reference-video analysis (probed media facts) for a session asset."""
+        return dataclasses.asdict(analyze_video(str(self.resolve(session_id, asset))))
 
     # ------------------------------------------------------------------------------------------ bundles
     def bundle_export(

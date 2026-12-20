@@ -1446,6 +1446,11 @@ def build_server(svc: Service) -> MCPServer:
         return await asyncio.to_thread(svc.paste_video_cost, target_duration_s, provider_cost_per_s)
 
     @tool
+    async def video_analysis_brief(session_id: SessionId, asset: str) -> dict[str, Any]:
+        """Structured reference-video analysis (probed media facts) for a session asset."""
+        return await asyncio.to_thread(svc.video_analysis_brief, session_id, asset)
+
+    @tool
     async def timeline_summary(timeline: Timeline) -> dict[str, Any]:
         """Summarise a timeline: layers, audio and duration (no rendering)."""
         from ..core.timeline_edit import summary

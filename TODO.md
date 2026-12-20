@@ -37,6 +37,23 @@ Active work plan. Shipped history lives in `CHANGELOG.md`, `LESSON.md` and the g
   (`run_spans`); a run carrying an explicit `\n` now maps onto the joining space and paints
   too, and the schema description says so.
 
+## Wiring queue (library-only core modules -> Service/MCP)
+
+One bounded increment per release, each with tests, docs, the full gate and a wheel smoke.
+
+- [x] `paste_video` -> `paste_video_plan`/`paste_video_cost` (0.5.151).
+- [x] `storyboard_gate` -> `storyboard_gate_*` (0.5.152); the store aliases stay (they are covered by tests).
+- [x] `events` -> `event_emit`/`event_list` (0.5.153).
+- [~] `video_analysis_brief` -> `video_analysis_brief` (0.5.154, full gate pending).
+- [ ] `source_media` -> `source_media_probe` (confined) + `source_media_implications` (pure).
+- [ ] `contract_tests` -> `contract_check` (pure).
+- [ ] `backlot_sim` -> `backlot_simulate` (pure).
+- [-] `tool_registry`: library-only. Its real capability is in-process `auto_discover(package)`,
+  which imports arbitrary packages (an import hazard over MCP), and a registry instance has no
+  server-side state to expose.
+- [-] `compose_dispatcher`: library-only. Dispatch needs caller-registered Python callables that
+  cannot cross the MCP JSON boundary without inventing renderers.
+
 ## Next feasible slices (scoped by subagent review rounds)
 
 - [x] Manim tracker-driven plot redraw: `PlotSource.t_start`/`t_end`/`t_ease` binding `t`

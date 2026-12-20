@@ -26,7 +26,7 @@ async def call(c: Client, tool: str, **args: Any) -> Any:
 async def test_tools_end_to_end(svc: Service, media: dict[str, Path]) -> None:
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         names = {t.name for t in (await c.list_tools()).tools}
-        assert len(names) == 150
+        assert len(names) == 151
         assert {"render", "tts", "function_run", "catalog_get", "film_parse", "profile_list", "corpus_search"} <= names
         assert {"film_convert", "film_export", "nle_export", "text_segment"} <= names
         assert {
@@ -99,6 +99,30 @@ async def test_tools_end_to_end(svc: Service, media: dict[str, Path]) -> None:
         assert (await call(c, "function_delete", name="triple_it")) == {"deleted": "triple_it"}
         prompt = await c.get_prompt("explainer_video", {"topic": "octopus hearts"})
         assert "octopus hearts" in prompt.messages[0].content.text  # type: ignore[union-attr]
+
+        assert "script" in (await call(c, "artifact_types"))["result"]
+        assert (await call(c, "artifact_validate", artifact_type="script", data={"lines": []}))["valid"] is True
+        assert (await call(c, "analysis_transcript_stats", text="One two three."))["word_count"] == 3
+        assert (await call(c, "analysis_frame_plan", duration=10.0, n=3))["result"] == [0.0, 5.0, 10.0]
+        comp = await call(c, "composition_validate", composition={"width": 16, "height": 9, "layers": []})
+        assert comp["ok"] is True
+        pv = await call(c, "paste_video_plan", ref_analysis={"path": "ref.mp4"}, topic="t", target_duration_s=10.0)
+        assert pv["cost_usd"] == 0.1 and pv["target_duration_s"] == 10.0
+        assert (await call(c, "paste_video_cost", target_duration_s=10.0, provider_cost_per_s=0.02))["result"] == 0.2
+        gate = await call(c, "storyboard_gate_append", session_id=sid, scene_id="s1", takes=["take1"])
+        assert gate["status"] == "pending" and gate["takes"] == ["take1"]
+        approved = await call(c, "storyboard_gate_approve", session_id=sid, scene_id="s1", by="alice")
+        assert approved["status"] == "approved"
+        assert (await call(c, "storyboard_gate_reject", session_id=sid, scene_id="s1", reason="dark"))[
+            "rejected_reason"
+        ] == "dark"
+        assert [g["scene_id"] for g in (await call(c, "storyboard_gate_list", session_id=sid))["result"]] == ["s1"]
+        assert (await call(c, "storyboard_gate_delete", session_id=sid, scene_id="s1"))["result"] is True
+        ev = await call(c, "event_emit", session_id=sid, kind="render_started", payload={"job": "j1"})
+        assert ev["kind"] == "render_started" and ev["payload"] == {"job": "j1"}
+        assert [e["kind"] for e in (await call(c, "event_list", session_id=sid))["result"]] == ["render_started"]
+        brief = await call(c, "video_analysis_brief", session_id=sid, asset="tone.wav")
+        assert brief["facts"] and brief["path"].endswith(".wav")
 
 
 async def test_speech_blender_and_captions_tools(
@@ -222,27 +246,6 @@ async def test_document_tools(svc: Service, tmp_path: Path) -> None:
         }
         bundle = await call(c, "bundle_export", session_id=sid, output=str(tmp_path / "bundle"))
         assert bundle["files"] == ["manifest.json"]
-        assert "script" in (await call(c, "artifact_types"))["result"]
-        assert (await call(c, "artifact_validate", artifact_type="script", data={"lines": []}))["valid"] is True
-        assert (await call(c, "analysis_transcript_stats", text="One two three."))["word_count"] == 3
-        assert (await call(c, "analysis_frame_plan", duration=10.0, n=3))["result"] == [0.0, 5.0, 10.0]
-        comp = await call(c, "composition_validate", composition={"width": 16, "height": 9, "layers": []})
-        assert comp["ok"] is True
-        pv = await call(c, "paste_video_plan", ref_analysis={"path": "ref.mp4"}, topic="t", target_duration_s=10.0)
-        assert pv["cost_usd"] == 0.1 and pv["target_duration_s"] == 10.0
-        assert (await call(c, "paste_video_cost", target_duration_s=10.0, provider_cost_per_s=0.02))["result"] == 0.2
-        gate = await call(c, "storyboard_gate_append", session_id=sid, scene_id="s1", takes=["take1"])
-        assert gate["status"] == "pending" and gate["takes"] == ["take1"]
-        approved = await call(c, "storyboard_gate_approve", session_id=sid, scene_id="s1", by="alice")
-        assert approved["status"] == "approved"
-        assert (await call(c, "storyboard_gate_reject", session_id=sid, scene_id="s1", reason="dark"))[
-            "rejected_reason"
-        ] == "dark"
-        assert [g["scene_id"] for g in (await call(c, "storyboard_gate_list", session_id=sid))["result"]] == ["s1"]
-        assert (await call(c, "storyboard_gate_delete", session_id=sid, scene_id="s1"))["result"] is True
-        ev = await call(c, "event_emit", session_id=sid, kind="render_started", payload={"job": "j1"})
-        assert ev["kind"] == "render_started" and ev["payload"] == {"job": "j1"}
-        assert [e["kind"] for e in (await call(c, "event_list", session_id=sid))["result"]] == ["render_started"]
         assert (await call(c, "document_list", session_id=sid))["result"] == []
 
 
@@ -360,7 +363,7 @@ async def test_contract_describes_the_tool_surface(svc: Service) -> None:
     async with Client(mcp_server.build_server(svc), raise_exceptions=True) as c:
         full = await call(c, "contract")
         names = {entry["name"] for entry in full["tools"]}
-        assert full["contract_version"] == "1.0" and full["tool_count"] == len(names) == 150
+        assert full["contract_version"] == "1.0" and full["tool_count"] == len(names) == 151
         assert {"contract", "render", "catalog_get"} <= names
         render = next(entry for entry in full["tools"] if entry["name"] == "render")
         assert render["input_schema"]["type"] == "object" and "session_id" in render["input_schema"]["properties"]

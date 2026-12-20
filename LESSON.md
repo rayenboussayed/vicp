@@ -2,6 +2,36 @@
 
 Durable, transferable lessons from working on vicp.
 
+## 2026-12-19 - Appended test checks landed in the wrong test
+
+- **When / trigger:** the full gate failed in `test_document_tools` with
+  `NotFoundError: asset 'tone.wav' not found`, although the targeted run of the
+  intended test (`test_tools_end_to_end`) had passed.
+- **Why it matters:** checks silently tested nothing (or the wrong fixture), and
+  only the slow full gate exposed it - three increments later.
+- **What to solve:** append into the right test reliably, and verify with the
+  whole file, not one test id.
+- **Investigation:**
+  1. `grep -n` in the gate log showed the failure came from
+     `video_analysis_brief`, a call added in the latest increment.
+  2. `grep -n` of the test file showed the call at line 246 inside
+     `test_document_tools`, not `test_tools_end_to_end`.
+  3. Root cause: the append anchored on a line
+     (`assert (await call(c, "document_list", ...))["result"] == []`) that occurs in
+     several tests; the first match won, and each later increment anchored on the
+     previous increment's misplaced line, so the whole block drifted together.
+- **Root cause:** non-unique anchor + targeted runs limited to the intended test.
+- **Solution:** moved the block into `test_tools_end_to_end` (which owns the media
+  assets) and ran the entire `test_mcp_server.py`.
+- **Verification:** `pytest tests/unit/test_mcp_server.py` green; full gate re-run.
+- **Prevention:** when appending to a shared test file, make the anchor unique
+  (include surrounding context) and run the whole file before the gate. Even a
+  "unique" anchor can match the wrong test twice; verify placement
+  programmatically (assert the block sits between the intended function
+  definitions).
+- **Resources:** gate log `covrun230`, `tests/unit/test_mcp_server.py`.
+- **Related / supersedes:** none.
+
 ## 2026-12-13 - Shared container `/tmp` is volatile
 
 - **When / trigger:** a full pytest run vanished mid-flight and `/tmp/opencode`

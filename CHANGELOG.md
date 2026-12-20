@@ -9,6 +9,10 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Video analysis brief: `video_analysis_brief` (MCP + Service) returns a
+  structured analysis of a confined session asset (probed media facts) through
+  `core/video_analysis_brief.py`.
+
 - Board event log: `event_emit` and `event_list` (MCP + Service) append and
   read per-session board events (kind, payload, timestamp) with time
   filtering through `core/events.py`.

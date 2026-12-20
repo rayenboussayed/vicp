@@ -30,6 +30,7 @@ Line numbers are indicative; module paths are the stable reference.
 | Canonical artifacts | `core/artifacts.py` + `Service.artifact_*` | cloned | 20 typed pipeline-stage artifacts validated structurally via MCP `artifact_validate`/`artifact_types` |
 | Analysis helpers | `core/analysis_tools.py` + `Service.analysis_*` | cloned | transcript statistics and frame-sampling plans via MCP `analysis_transcript_stats`/`analysis_frame_plan` |
 | Composition validator | `core/composition_validator.py` + `Service.composition_validate` | cloned | pre-render validation of HyperFrames-style composition dicts (dimensions, layer spans, audio gain) via MCP `composition_validate` |
+| Video analysis brief | `core/video_analysis_brief.py` + `Service.video_analysis_brief` | cloned | structured reference-video analysis (probed facts, transcript/pacing/scenes scaffold) for confined session assets via MCP `video_analysis_brief` |
 | Board event log | `core/events.py` + `Service.event_*` | cloned | per-session append-only event log (kind + payload + timestamp) with time filtering via MCP `event_emit`/`event_list` |
 | Storyboard approval gates | `core/storyboard_gate.py` + `Service.storyboard_gate_*` | cloned | JSON-backed per-session gate store (contact sheet, takes, prompts, costs, scores) with `storyboard_gate_append`/`list`/`approve`/`reject`/`delete` via MCP |
 | Paste-a-video planning | `core/paste_video.py` + `Service.paste_video_*` | cloned | reference analysis to differentiated concepts (keeps/changes/look/cost, deterministic scaffold without an LLM key) via MCP `paste_video_plan`/`paste_video_cost` |
@@ -97,7 +98,7 @@ Line numbers are indicative; module paths are the stable reference.
 
 ## Verification
 
-- Tool surface: `mcp_server.build_server` registers 150 tools; asserted in `tests/unit/test_mcp_server.py`.
+- Tool surface: `mcp_server.build_server` registers 151 tools; asserted in `tests/unit/test_mcp_server.py`.
 - Quality gates: ruff/format, mypy strict, vulture, deptry, import-linter (5 contracts), pytest 100% line+branch.
 - Package: `dist/` wheels+sdist through the current release, clean-venv install smoke-tested each bump.
 
@@ -112,6 +113,6 @@ segmentation and PySceneDetect; colour grading/scopes/LUTs, media profiles, GPU
 detection, the audio mixer/enhancer, finish tools (reframe, silence cutter,
 subtitle sync, transcript, beats), local AI model management and the 17-source
 stock catalogue; and the library-only
-`backlot_sim`, `visual_qa`, `video_analysis_brief`, `tool_registry`,
+`backlot_sim`, `visual_qa`, `tool_registry`,
 `contract_tests`, `compose_dispatcher` and `source_media`
 modules.
