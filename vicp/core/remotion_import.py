@@ -30,7 +30,12 @@ def _layer_from(element: dict[str, Any], index: int, start_f: int, end_f: int, f
             transform=Transform(x=float(element.get("x", 0.5)), y=float(element.get("y", 0.5))),
         )
     if kind == "image":
-        return Layer(id=f"image-{index}", start_f=start_f, end_f=end_f, source=ImageSource(asset=str(element.get("src", ""))))
+        return Layer(
+            id=f"image-{index}",
+            start_f=start_f,
+            end_f=end_f,
+            source=ImageSource(asset=str(element.get("src", ""))),
+        )
     if kind == "video":
         start_from = int(element.get("startFrom", 0))
         return Layer(
@@ -91,7 +96,7 @@ def composition_to_timeline(comp: dict[str, Any]) -> Timeline:
         fps=fps,
         width=int(comp.get("width", 1920)),
         height=int(comp.get("height", 1080)),
-        duration_f=max(duration_f, *ends),
+        duration_f=max([duration_f, *ends]),
         background=comp.get("backgroundColor", "#101018"),
         layers=layers,
         audio=audio,

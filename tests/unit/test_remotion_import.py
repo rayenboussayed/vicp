@@ -77,8 +77,15 @@ def test_invalid_compositions_raise() -> None:
             {"durationInFrames": 10, "sequences": [{"from": -1, "durationInFrames": 5, "element": {}}]}
         )
     with pytest.raises(ValueError, match="element must be an object"):
-        composition_to_timeline({"durationInFrames": 10, "sequences": [{"from": 0, "durationInFrames": 5, "element": "x"}]})
+        composition_to_timeline(
+            {"durationInFrames": 10, "sequences": [{"from": 0, "durationInFrames": 5, "element": "x"}]}
+        )
     with pytest.raises(ValueError, match="unsupported element type 'shape'"):
         composition_to_timeline(
             {"durationInFrames": 10, "sequences": [{"from": 0, "durationInFrames": 5, "element": {"type": "shape"}}]}
         )
+
+
+def test_empty_sequences_use_the_composition_duration() -> None:
+    tl = composition_to_timeline({"durationInFrames": 48, "sequences": []})
+    assert tl.duration_f == 48 and tl.layers == [] and tl.audio == []
