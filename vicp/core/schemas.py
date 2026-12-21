@@ -619,6 +619,17 @@ class Cylinder3dSource(Strict):
     focal: float = Field(6.0, gt=0.2, le=20, description="Focal length as a multiple of the shorter frame side")
 
 
+class Physics3d(Strict):
+    """Bouncing-body motion for a scene node, evaluated analytically per frame."""
+
+    height: float = Field(1.0, ge=0, le=8, description="Initial height above the floor, scene units")
+    velocity: float = Field(0.0, ge=-20, le=20, description="Initial vertical speed, units/s (upward positive)")
+    gravity: float = Field(9.8, ge=0, le=100, description="Downward acceleration, units/s^2")
+    restitution: float = Field(0.5, ge=0, le=1, description="Impact speed kept after a rebound")
+    floor_y: float = Field(0.0, ge=-8, le=8, description="Scene y where the object rests (y grows downward)")
+    start_s: float = Field(0.0, ge=0, description="Seconds before the motion starts")
+
+
 class Scene3dNode(Strict):
     """One object in a 3D scene graph: a primitive with a transform and an optional parent."""
 
@@ -631,6 +642,7 @@ class Scene3dNode(Strict):
     rotate_z: float = Field(0.0, ge=-180, le=180, description="Object roll, degrees (applied last)")
     scale: float = Field(1.0, gt=0, le=20, description="Uniform object scale")
     parent: int | None = Field(None, ge=0, description="Index of an earlier node whose transform this node inherits")
+    physics: Physics3d | None = Field(None, description="Bouncing motion that overrides y over time")
 
 
 class Scene3dSource(Strict):

@@ -21,6 +21,7 @@ import math
 import numpy as np
 from PIL import Image, ImageDraw
 
+from ..physics3d import bounce_height
 from ..schemas import Box3dSource, Cylinder3dSource, Scene3dNode, Scene3dSource, Sphere3dSource
 from .colors import rgba
 
@@ -272,15 +273,26 @@ def render_cylinder3d(spec: Cylinder3dSource, width: int, height: int) -> Image.
     return img
 
 
-def _node_matrix(node: Scene3dNode) -> np.ndarray:
-    """4x4 local matrix: uniform scale, then X, Y, Z rotation, then translation."""
+def _node_matrix(node: Scene3dNode, t: float = 0.0) -> np.ndarray:
+    """4x4 local matrix: uniform scale, then X, Y, Z rotation, then translation.
+
+    A node with ``physics`` has its y replaced by the bouncing height above
+    ``floor_y`` at time ``t`` (y grows downward, so the height is subtracted).
+    """
     matrix = np.eye(4)
     matrix[:3, :3] = (_rotation_z(node.rotate_z) @ _rotation(node.rotate_x, node.rotate_y)) * node.scale
-    matrix[:3, 3] = (node.x, node.y, node.z)
+    y = node.y
+    if node.physics is not None:
+        motion = node.physics
+        height, _velocity = bounce_height(
+            motion.height, motion.velocity, motion.gravity, motion.restitution, t - motion.start_s
+        )
+        y = motion.floor_y - height
+    matrix[:3, 3] = (node.x, y, node.z)
     return matrix
 
 
-def render_scene3d(spec: Scene3dSource, width: int, height: int) -> Image.Image:
+def render_scene3d(spec: Scene3dSource, width: int, height: int, t: float = 0.0) -> Image.Image:
     """Render a scene graph: every object through one camera, all faces depth-sorted together.
 
     Nodes compose parent-first (``world = parent @ local``), so a child follows
@@ -295,7 +307,7 @@ def render_scene3d(spec: Scene3dSource, width: int, height: int) -> Image.Image:
     matrices: list[np.ndarray] = []
     items: list[FaceItem] = []
     for node in spec.objects:
-        local = _node_matrix(node)
+        local = _node_matrix(node, t)
         world = local if node.parent is None else matrices[node.parent] @ local
         matrices.append(world)
         points, faces = _shape_local(node.shape, width, height)

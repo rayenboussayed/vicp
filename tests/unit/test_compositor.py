@@ -1177,3 +1177,27 @@ def test_grouped_prim_with_roll_warp_fallback(tmp_path: Any) -> None:
     # Falling back to the raster warp makes the primitive layer exactly the
     # equivalent image layer; a re-render with lossy Euler angles would differ.
     assert np.array_equal(prim, equivalent)
+
+
+def test_scene3d_physics_animates_across_frames() -> None:
+    t = tl(
+        [
+            {
+                "id": "ball",
+                "start_f": 0,
+                "end_f": 30,
+                "source": {
+                    "kind": "scene3d",
+                    "objects": [
+                        {
+                            "shape": {"kind": "sphere3d", "color": "#ff0000"},
+                            "physics": {"height": 2.0, "floor_y": 1.0},
+                        }
+                    ],
+                },
+            }
+        ]
+    )
+    c = Compositor(t, no_assets)
+    # The scene cache is keyed by time for physics scenes, so frames differ.
+    assert not np.array_equal(c.frame(0), c.frame(15))
