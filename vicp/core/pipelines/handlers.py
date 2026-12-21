@@ -1002,11 +1002,49 @@ def screen_demo_cut_handler(cp: Checkpoint) -> StageResult:
 
 
 def screen_demo_zoom_handler(cp: Checkpoint) -> StageResult:
+    regions = cp.data.get("focus_regions")
+    source = _existing_path(cp.data.get("source"))
+    if isinstance(regions, list) and regions and source is not None:
+        # Real pixels: seed a timeline whose camera zooms into each focus region,
+        # so the compose stage renders the pushes instead of a plan.
+        fps = _int_or_default(cp.data.get("fps"), 30)
+        info = inspect_media(source)
+        duration_f = max(1, round((_media_duration_s(info) or 0.0) * fps))
+        video = next((s for s in info.get("streams", []) or [] if s.get("codec_type") == "video"), None)
+        keyframes: list[dict[str, Any]] = []
+        for region in regions:
+            if not isinstance(region, dict):
+                continue
+            keyframes.append(
+                {
+                    "f": max(0, min(duration_f, round(_float_or_default(region.get("t"), 0.0) * fps))),
+                    "zoom": max(1.0, min(20.0, _float_or_default(region.get("zoom"), 2.0))),
+                    "x": max(0.0, min(1.0, _float_or_default(region.get("x"), 0.5))),
+                    "y": max(0.0, min(1.0, _float_or_default(region.get("y"), 0.5))),
+                }
+            )
+        if not keyframes:
+            return _blocked("zoom", cp, "focus_regions had no usable entries")
+        cp.data["timeline"] = {
+            "width": int((video or {}).get("width", 1920)),
+            "height": int((video or {}).get("height", 1080)),
+            "duration_f": duration_f,
+            "layers": [
+                {"id": "screen", "start_f": 0, "end_f": duration_f, "source": {"kind": "video", "asset": source.name}}
+            ],
+            "camera": {"zoom": 1.0, "x": 0.5, "y": 0.5, "keyframes": keyframes},
+        }
+        cp.data["zoom"] = {
+            "keyframes": len(keyframes),
+            "scaffold": False,
+            "note": "camera keyframes seeded from focus_regions onto the source video",
+        }
+        return StageResult(stage="zoom", ok=True, data=cp.data)
     cp.data["zoom"] = {
         "focus_pushes": _int_or_default(cp.data.get("focus_pushes"), 5),
         "cursor_clicks": _int_or_default(cp.data.get("cursor_clicks"), 8),
         "scaffold": True,
-        "note": "zoom plan only; no pixels were zoomed by this handler",
+        "note": "zoom plan only; no pixels were zoomed by this handler (supply focus_regions to render pushes)",
     }
     return StageResult(stage="zoom", ok=True, data=cp.data)
 

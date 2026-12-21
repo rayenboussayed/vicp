@@ -41,3 +41,29 @@ def test_screen_demo_pipeline_runs(tmp_path: Path, media: dict[str, Path]) -> No
     assert all(r.ok for r in res[:-1])
     assert not res[-1].ok and "timeline" in res[-1].message
     assert budget.spent_usd > 0
+
+
+def test_screen_demo_zoom_seeds_camera_keyframes(tmp_path: Path, media: dict[str, Path]) -> None:
+    from vicp.core.pipelines import Checkpoint
+    from vicp.core.pipelines.handlers import screen_demo_zoom_handler
+    from vicp.core.schemas import Timeline
+
+    cp = Checkpoint(
+        stage="zoom",
+        data={
+            "source": str(media["clip"]),
+            "focus_regions": [
+                {"t": 0.1, "x": 0.3, "y": 0.4, "zoom": 2.5},
+                {"t": "bad", "zoom": "bad"},
+            ],
+        },
+    )
+    result = screen_demo_zoom_handler(cp)
+    assert result.ok and cp.data["zoom"]["scaffold"] is False
+    tl = Timeline.model_validate(cp.data["timeline"])
+    assert [kf.f for kf in tl.camera.keyframes] == [0, 3]  # sorted by frame
+    assert tl.camera.keyframes[1].zoom == 2.5 and tl.camera.keyframes[1].x == 0.3
+    assert tl.layers[0].source.asset == media["clip"].name  # type: ignore[union-attr]
+
+    blocked = Checkpoint(stage="zoom", data={"source": str(media["clip"]), "focus_regions": ["x"]})
+    assert not screen_demo_zoom_handler(blocked).ok

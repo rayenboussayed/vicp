@@ -9,6 +9,10 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Changed
 
+- Screen demo pipeline: the zoom stage turns `focus_regions` into a real
+  camera-keyframed timeline over the source recording (the compose stage then
+  renders the pushes); without focus regions it keeps its plan.
+
 - Podcast repurpose pipeline: the transcribe stage accepts a caller
   transcript (`cp.data['transcript']`, e.g. produced by the stt tool) and
   feeds it through the shared transcript path, keeping its source-only audio
