@@ -373,3 +373,30 @@ def test_scene3d_collision_radius_for_every_shape() -> None:
     )
     frame = np.asarray(render_scene3d(scene, 320, 180, 0.25))
     assert frame[..., 3].max() > 0  # every shape still renders through the solver
+
+
+def test_scene3d_spring_joint() -> None:
+    import pytest
+
+    from vicp.core.media.box3d import render_scene3d
+    from vicp.core.schemas import Scene3dSource
+
+    scene = Scene3dSource.model_validate(
+        {
+            "objects": [
+                {"shape": {"kind": "sphere3d"}, "physics": {"height": 1.0, "collide": True}},
+                {
+                    "shape": {"kind": "sphere3d"},
+                    "x": 1.0,
+                    "physics": {"height": 1.0, "collide": True, "spring_to": 0, "spring_k": 5.0},
+                },
+            ]
+        }
+    )
+    frame = np.asarray(render_scene3d(scene, 320, 180, 0.5))
+    assert frame[..., 3].max() > 0
+    dangling = Scene3dSource.model_validate(
+        {"objects": [{"shape": {"kind": "sphere3d"}, "physics": {"collide": True, "spring_to": 5}}]}
+    )
+    with pytest.raises(ValueError, match="spring_to"):
+        render_scene3d(dangling, 320, 180, 0.5)

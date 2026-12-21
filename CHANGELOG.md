@@ -15,6 +15,10 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Spring joints for the 3D collision solver: `Physics3d.spring_to`/`spring_k`/
+  `spring_rest` pull a colliding node toward an earlier one (a one-way joint),
+  resolved by `simulate_spheres` each fixed step.
+
 - Remotion-style composition import: `remotion_import` (MCP + Service) maps a
   JSON composition (fps, size, durationInFrames, sequences with text/image/
   video/audio elements) onto a stored timeline via `core/remotion_import.py`;

@@ -80,3 +80,13 @@ def test_simulate_spheres_floor_clamp_without_downward_speed() -> None:
     out = simulate_spheres([body], 1 / 120)[0]
     assert out.y == 0.0
     assert out.vy == pytest.approx(-1.0 + 9.8 / 120)
+
+
+def test_simulate_spheres_spring_pulls_toward_anchor() -> None:
+    from vicp.core.physics3d import SphereBody, simulate_spheres
+
+    anchor = SphereBody(x=0.0)
+    pulled = SphereBody(x=1.0, spring_to=0, spring_k=10.0, spring_rest=0.5)
+    out = simulate_spheres([anchor, pulled], 0.5, gravity=0.0)
+    assert out[1].x < 1.0  # pulled toward the rest length
+    assert out[0].x == 0.0  # a one-way joint: the anchor is not affected

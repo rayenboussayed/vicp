@@ -67,6 +67,9 @@ class SphereBody:
     mass: float = 1.0
     restitution: float = 0.5
     floor_y: float | None = None
+    spring_to: int | None = None
+    spring_k: float = 0.0
+    spring_rest: float = 0.0
 
 
 def _resolve_pair(a: SphereBody, b: SphereBody) -> None:
@@ -110,12 +113,21 @@ def simulate_spheres(
 
     Deterministic for a given ``dt`` (the step count is capped), so a frame
     renders identically every time. Each body's ``floor_y`` is the plane its
-    centre rests on (y grows downward).
+    centre rests on (y grows downward). A body with ``spring_to`` is pulled
+    toward that body (a one-way joint: the anchor is not affected).
     """
     current = [replace(body) for body in bodies]
     steps = min(max_steps, max(0, round(t / dt)))
     for _ in range(steps):
         for body in current:
+            if body.spring_to is not None:
+                anchor = current[body.spring_to]
+                dx, dy, dz = anchor.x - body.x, anchor.y - body.y, anchor.z - body.z
+                dist = math.sqrt(dx * dx + dy * dy + dz * dz) or 1e-9
+                pull = body.spring_k * (dist - body.spring_rest)
+                body.vx += pull * dx / dist * dt
+                body.vy += pull * dy / dist * dt
+                body.vz += pull * dz / dist * dt
             body.vy += gravity * dt
             body.x += body.vx * dt
             body.y += body.vy * dt

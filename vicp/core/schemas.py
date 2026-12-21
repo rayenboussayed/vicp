@@ -630,8 +630,17 @@ class Physics3d(Strict):
     start_s: float = Field(0.0, ge=0, description="Seconds before the motion starts")
     velocity_x: float = Field(0.0, ge=-20, le=20, description="Initial horizontal speed, units/s")
     velocity_z: float = Field(0.0, ge=-20, le=20, description="Initial depth speed, units/s")
-    collide: bool = Field(False, description="Opt into the multi-body sphere solver (bodies exchange impulses)")
+    collide: bool = Field(
+        False,
+        description="Opt into the multi-body sphere solver (bodies exchange impulses); colliding nodes "
+        "should be scene roots",
+    )
     mass: float = Field(1.0, gt=0, le=100, description="Mass used by collision impulses")
+    spring_to: int | None = Field(
+        None, ge=0, description="Index of an earlier colliding node this node is sprung to (a joint)"
+    )
+    spring_k: float = Field(0.0, ge=0, le=100, description="Spring stiffness, acceleration per unit stretch")
+    spring_rest: float = Field(0.0, ge=0, le=8, description="Spring rest length, scene units")
 
 
 class Scene3dNode(Strict):

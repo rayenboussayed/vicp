@@ -309,10 +309,12 @@ def _collision_bodies(spec: Scene3dSource, width: int, height: int) -> tuple[lis
     """Indices and initial bodies of the collide nodes (empty when none opt in)."""
     indices: list[int] = []
     bodies: list[SphereBody] = []
+    node_to_body: dict[int, int] = {}
     for index, node in enumerate(spec.objects):
         motion = node.physics
         if motion is None or not motion.collide:
             continue
+        node_to_body[index] = len(bodies)
         indices.append(index)
         bodies.append(
             SphereBody(
@@ -328,6 +330,19 @@ def _collision_bodies(spec: Scene3dSource, width: int, height: int) -> tuple[lis
                 floor_y=motion.floor_y,
             )
         )
+    # Resolve spring joints only between colliding nodes (a joint to a static
+    # node would silently do nothing, so it is an error instead).
+    for node_index, body_index in node_to_body.items():
+        motion = spec.objects[node_index].physics
+        assert motion is not None
+        if motion.spring_to is None:
+            continue
+        target = node_to_body.get(motion.spring_to)
+        if target is None:
+            raise ValueError(f"spring_to must reference an earlier colliding node: {motion.spring_to!r}")
+        bodies[body_index].spring_to = target
+        bodies[body_index].spring_k = motion.spring_k
+        bodies[body_index].spring_rest = motion.spring_rest
     return indices, bodies
 
 
