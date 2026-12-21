@@ -19,7 +19,7 @@ Active work plan. Shipped history lives in `CHANGELOG.md`, `LESSON.md` and the g
 - [x] Manim imperative scene engine: declarative sequencing, updaters baked to keyframes, immediate mutations (`mutate`/`set_source`) and per-frame source factories (`always_redraw`/`stop_redraw`).
 - [~] Remotion TS shot compositions: the TS runtime is excluded by the Python-only objective; the data half imports now (`remotion_import` maps a JSON composition to a Timeline).
 - [-] fframes Rust/Skia GPU renderer: replaced by the Python Skia backend by design.
-- [~] react-three-rapier: bouncing bodies and the multi-body sphere solver landed (`physics3d.py`, `Scene3dNode.physics.collide`); rotation, box colliders and joints are still open.
+- [~] react-three-rapier: bouncing bodies, the multi-body sphere solver, impact events (`scene3d_simulate`), springs, damping, sensors and the ML-backend style joints landed in `physics3d.py`; rotation and box colliders are still open.
 - [-] OTIO `.drt`: no library/format support exists; FCP7 XML and OTIO JSON cover Resolve.
   Investigated 2026-12-20: .drt is a Resolve-native binary/XML container with no public parser
   (zero GitHub code results for its XML internals; the ecosystem only writes it via a vendored
@@ -47,10 +47,10 @@ One bounded increment per release, each with tests, docs, the full gate and a wh
 - [x] `paste_video` -> `paste_video_plan`/`paste_video_cost` (0.5.151).
 - [x] `storyboard_gate` -> `storyboard_gate_*` (0.5.152); the store aliases stay (they are covered by tests).
 - [x] `events` -> `event_emit`/`event_list` (0.5.153).
-- [~] `video_analysis_brief` -> `video_analysis_brief` (0.5.154, full gate pending).
-- [ ] `source_media` -> `source_media_probe` (confined) + `source_media_implications` (pure).
-- [ ] `contract_tests` -> `contract_check` (pure).
-- [ ] `backlot_sim` -> `backlot_simulate` (pure).
+- [x] `video_analysis_brief` -> `video_analysis_brief` (0.5.154).
+- [x] `source_media` -> `source_media_probe` (confined) + `source_media_implications` (pure) (0.5.155).
+- [x] `contract_tests` -> `contract_check` (pure) (0.5.156).
+- [x] `backlot_sim` -> `backlot_simulate` (pure) (0.5.157).
 - [x] ML avatar backend renderer path: each ML backend module exposes
   `render_talking_head(image, audio, out) -> dict` (facts); `engines/avatar.py`
   loads it lazily and `avatar_render` ingests its output, so a user-installed
@@ -75,7 +75,7 @@ One bounded increment per release, each with tests, docs, the full gate and a wh
   (VP-anchored fit) and optional animated pitch `swing_x`.
 - [x] OpenMontage gaps: avatar engines. The builtin `lipsync-2d` local engine renders
   talking heads (`avatar_render`); SadTalker/MuseTalk/Wav2Lip are registered backends
-  (`avatar_engines`) without a renderer yet (see D-008). (Done since: SearXNG web
+  (`avatar_engines`) with the lazy runner contract (see D-008). (Done since: SearXNG web
   research, Argos MT, Piper TTS, shipped style playbooks.)
 - [x] RTL emphasis/highlight/run painting: repaint positions mirror within the
   line and fragments draw with the line direction (schema descriptions updated).
