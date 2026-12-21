@@ -1277,18 +1277,41 @@ def talking_head_compose_handler(cp: Checkpoint) -> StageResult:
     return _render_compose(cp, "talking_head.mp4")
 
 
+# Cap on local clips embedded into the corpus index (keeps the checkpoint JSON small).
+_CORPUS_INDEX_LIMIT = 200
+
+
 def documentary_montage_corpus_handler(cp: Checkpoint) -> StageResult:
     raw_dir = cp.data.get("corpus_dir")
     if raw_dir is not None:
         dir_path = _existing_dir(raw_dir)
         if dir_path is None:
             return _blocked("corpus", cp, f"corpus_dir is not an existing directory: {raw_dir}")
-        clips = sum(1 for p in dir_path.iterdir() if p.is_file() and p.suffix.lower() in _MEDIA_SUFFIXES)
+        media = sorted(p for p in dir_path.iterdir() if p.is_file() and p.suffix.lower() in _MEDIA_SUFFIXES)
+        # Index the local clips so the search stage can rank them by topic:
+        # keyword-only without the optional CLIP extra, embeddings with it.
+        from vicp.core.corpus.models import CorpusClip
+        from vicp.core.corpus.search import CorpusIndex
+
+        index = CorpusIndex()
+        indexed = index.build(
+            [
+                CorpusClip(
+                    source="local",
+                    url=str(path),
+                    title=path.stem,
+                    tags=path.stem.replace("_", " ").replace("-", " ").split(),
+                )
+                for path in media[:_CORPUS_INDEX_LIMIT]
+            ]
+        )
         cp.data["corpus"] = {
             "sources": ["nasa", "wikimedia"],
-            "clips": clips,
+            "clips": len(media),
+            "indexed": indexed,
+            "index_json": index.to_json(),
             "corpus_dir": str(dir_path),
-            "note": "local media files counted in corpus_dir; stock sources are searched by the search stage",
+            "note": "local media indexed in corpus_dir; stock sources are searched by the search stage",
         }
         return StageResult(stage="corpus", ok=True, data=cp.data)
     cp.data["corpus"] = {
@@ -1303,7 +1326,14 @@ def documentary_montage_search_handler(cp: Checkpoint) -> StageResult:
     topic = _topic_or_none(cp)
     if topic is None:
         return _blocked("search", cp, "no topic in cp.data['topic']")
-    hits, errors = _search_stock(topic, _int_or_default(cp.data.get("search_limit"), 5))
+    limit = _int_or_default(cp.data.get("search_limit"), 5)
+    hits, errors = _search_stock(topic, limit)
+    index_json = _data_dict(cp, "corpus").get("index_json")
+    if isinstance(index_json, str) and index_json:
+        from vicp.core.corpus.search import CorpusIndex
+
+        local = CorpusIndex.from_json(index_json).search(topic, limit)
+        hits = [{"source": "corpus", "url": clip.url, "title": clip.title, "tags": clip.tags} for clip in local] + hits
     cp.data["search"] = {"query": topic, "hits": hits, "count": len(hits), "errors": errors}
     return StageResult(stage="search", ok=True, data=cp.data)
 

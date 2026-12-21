@@ -36,7 +36,7 @@ def test_documentary_montage_pipeline_runs(
 
     corpus_dir = tmp_path / "corpus"
     corpus_dir.mkdir()
-    (corpus_dir / "clip.mp4").write_bytes(media["clip"].read_bytes())
+    (corpus_dir / "salt-flat.mp4").write_bytes(media["clip"].read_bytes())  # name matches the topic
 
     manifest = load_manifest(Path("vicp/core/pipeline_defs/documentary_montage.yaml"))
     store = CheckpointStore(tmp_path)
@@ -65,3 +65,7 @@ def test_documentary_montage_pipeline_runs(
     assert all(r.ok for r in res[:-1])
     assert not res[-1].ok and "timeline" in res[-1].message
     assert budget.spent_usd > 0
+    corpus_stage = next(r for r in res if r.stage == "corpus")
+    assert corpus_stage.data["corpus"]["indexed"] == 1 and corpus_stage.data["corpus"]["index_json"]
+    search_stage = next(r for r in res if r.stage == "search")
+    assert any(hit.get("source") == "corpus" for hit in search_stage.data["search"]["hits"])

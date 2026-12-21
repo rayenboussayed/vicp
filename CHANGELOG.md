@@ -9,6 +9,11 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Changed
 
+- Documentary montage pipeline: the corpus stage indexes the local
+  `corpus_dir` (`CorpusIndex`, keyword-only without the optional CLIP extra)
+  and stores the index JSON, and the search stage ranks that corpus by topic
+  alongside stock hits instead of the corpus being counted only.
+
 - Dependencies: `mcp` 2.4.0 and `fastapi` 0.168.3 (`mcp>=2.4.0,<2.5`,
   `fastapi>=0.168.3,<0.169`); the MCP server/client roundtrip and the web
   suite pass on both.
