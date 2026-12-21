@@ -314,3 +314,18 @@ def test_scene_shape_rotation_orients_the_object() -> None:
     assert not np.array_equal(flat, turned)  # the shape's own rotation is applied
     colors = {tuple(int(v) for v in px) for row in turned[::7, ::7] for px in row if px[3] > 0}
     assert len(colors) >= 2  # front and side shades visible
+
+
+def test_scene3d_physics_falls_over_time() -> None:
+    from vicp.core.media.box3d import render_scene3d
+    from vicp.core.schemas import Scene3dSource
+
+    scene = Scene3dSource.model_validate(
+        {"objects": [{"shape": _box_shape("#ff0000"), "physics": {"height": 2.0, "floor_y": 1.0}}]}
+    )
+
+    def centroid_y(t: float) -> float:
+        return _alpha_centroid(np.asarray(render_scene3d(scene, 320, 180, t)))[1]
+
+    # y grows downward: the falling box moves lower on screen over time.
+    assert centroid_y(0.0) < centroid_y(0.3) < centroid_y(0.6)

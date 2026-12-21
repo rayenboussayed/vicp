@@ -563,7 +563,10 @@ class Compositor:
             case Cylinder3dSource():
                 return self._cached(src.model_dump_json(), lambda: render_cylinder3d(src, self.w, self.h))
             case Scene3dSource():
-                return self._cached(src.model_dump_json(), lambda: render_scene3d(src, self.w, self.h))
+                time_s = f / self.tl.fps
+                animated = any(node.physics is not None for node in src.objects)
+                key = src.model_dump_json() + (f":{time_s}" if animated else "")
+                return self._cached(key, lambda: render_scene3d(src, self.w, self.h, time_s))
             case ChartSource():
                 return self._chart_frame(layer, src, rel)
             case GraphSource():
@@ -1291,7 +1294,7 @@ class Compositor:
         elif isinstance(src, Cylinder3dSource):
             rendered = render_cylinder3d(spec, self.w, self.h)  # type: ignore[arg-type]
         else:
-            rendered = render_scene3d(spec, self.w, self.h)  # type: ignore[arg-type]
+            rendered = render_scene3d(spec, self.w, self.h, ft.t)  # type: ignore[arg-type]
         arr = np.asarray(rendered)
         for entry, params in self.fx[layer.id]:
             if not isinstance(params, Perspective):

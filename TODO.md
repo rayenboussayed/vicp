@@ -19,7 +19,7 @@ Active work plan. Shipped history lives in `CHANGELOG.md`, `LESSON.md` and the g
 - [x] Manim imperative scene engine: declarative sequencing, updaters baked to keyframes, immediate mutations (`mutate`/`set_source`) and per-frame source factories (`always_redraw`/`stop_redraw`).
 - [~] Remotion TS shot compositions: the TS runtime is excluded by the Python-only objective; the data half imports now (`remotion_import` maps a JSON composition to a Timeline).
 - [-] fframes Rust/Skia GPU renderer: replaced by the Python Skia backend by design.
-- [-] react-three-rapier: web-only 3D physics for React Three Fiber.
+- [~] react-three-rapier: the bouncing-body slice landed (`physics3d.py`, `Scene3dNode.physics`); object-object collision is still open.
 - [-] OTIO `.drt`: no library/format support exists; FCP7 XML and OTIO JSON cover Resolve.
   Investigated 2026-12-20: .drt is a Resolve-native binary/XML container with no public parser
   (zero GitHub code results for its XML internals; the ecosystem only writes it via a vendored

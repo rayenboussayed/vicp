@@ -20,6 +20,11 @@ lives in the git log and the release wheels under `dist/`.
   video/audio elements) onto a stored timeline via `core/remotion_import.py`;
   unsupported element types raise instead of being dropped.
 
+- Bouncing-body motion for 3D scene nodes: `Scene3dNode.physics` (initial
+  height, velocity, gravity, restitution, floor) evaluated in closed form per
+  frame by `core/physics3d.py`; the compositor passes frame time into
+  `render_scene3d`, so scenes animate without keyframes.
+
 - OTIO import: `nle_import` (MCP + Service) maps an OTIO JSON asset back to a
   stored timeline via `core/import_nle.py` (`otio_to_timeline` restores media
   and generator sources, audio tracks, sections and transitions) - the
