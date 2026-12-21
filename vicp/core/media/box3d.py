@@ -347,6 +347,7 @@ def _collision_bodies(spec: Scene3dSource, width: int, height: int) -> tuple[lis
                 floor_y=motion.floor_y,
                 damping=motion.damping,
                 sensor=motion.sensor,
+                friction=motion.friction,
             )
         )
     # Resolve spring joints only between colliding nodes (a joint to a static
@@ -398,6 +399,8 @@ def render_scene3d(spec: Scene3dSource, width: int, height: int, t: float = 0.0)
         body = placements.get(index)
         if body is not None:
             local[:3, 3] = (body.x, body.y, body.z)
+            if body.angle:
+                local[:3, :3] = _rotation_z(math.degrees(body.angle)) @ local[:3, :3]
         world = local if node.parent is None else matrices[node.parent] @ local
         matrices.append(world)
         points, faces = _shape_local(node.shape, width, height)

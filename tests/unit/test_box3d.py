@@ -421,3 +421,22 @@ def test_simulate_scene3d_report() -> None:
     report = simulate_scene3d(scene, 320, 180, 0.1)
     assert report["nodes"] == [0, 1]
     assert len(report["bodies"]) == 2 and isinstance(report["impacts"], list)
+
+
+def test_scene3d_friction_rotates_a_box() -> None:
+    from vicp.core.media.box3d import render_scene3d
+    from vicp.core.schemas import Scene3dSource
+
+    scene = Scene3dSource.model_validate(
+        {
+            "objects": [
+                {
+                    "shape": {"kind": "box3d", "color": "#ff0000"},
+                    "physics": {"height": 0.0, "floor_y": 0.0, "collide": True, "velocity_x": 2.0, "friction": 0.2},
+                }
+            ]
+        }
+    )
+    early = np.asarray(render_scene3d(scene, 320, 180, 0.0))
+    late = np.asarray(render_scene3d(scene, 320, 180, 0.5))
+    assert not np.array_equal(early, late)

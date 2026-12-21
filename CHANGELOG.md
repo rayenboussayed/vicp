@@ -15,6 +15,10 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Floor friction and rolling for the 3D collision solver: `Physics3d.friction`
+  applies a Coulomb-capped impulse to sliding bodies and turns it into spin,
+  so boxes tumble and spheres roll instead of sliding forever.
+
 - Box colliders in the 3D collision solver: non-sphere nodes collide as
   axis-aligned boxes (least-penetration axis) while spheres keep the exact
   sphere path; mixed sphere/box pairs resolve through the AABB path.

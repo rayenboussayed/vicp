@@ -73,6 +73,9 @@ class SphereBody:
     damping: float = 0.0
     sensor: bool = False
     half: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    friction: float = 0.0
+    angle: float = 0.0
+    spin: float = 0.0
 
 
 @dataclass
@@ -192,11 +195,20 @@ def simulate(
                 body.y = body.floor_y
                 if body.vy > 0:
                     body.vy = -body.vy * body.restitution
+                # Floor friction turns horizontal motion into spin (rolling):
+                # a Coulomb-capped impulse per step on the horizontal speed.
+                speed = math.hypot(body.vx, body.vz)
+                if body.friction > 0.0 and speed > 0.0:
+                    grip = min(speed, body.friction * gravity * dt)
+                    body.vx -= body.vx / speed * grip
+                    body.vz -= body.vz / speed * grip
+                    body.spin += grip / max(body.radius, 1e-6)
+            body.angle += body.spin * dt
         for i, a in enumerate(current):
             for j, b in enumerate(current[i + 1 :], start=i + 1):
-                speed = _resolve_pair(a, b)
-                if speed is not None:
-                    impacts.append(SphereImpact(a=i, b=j, speed=round(speed, 6)))
+                impact_speed = _resolve_pair(a, b)
+                if impact_speed is not None:
+                    impacts.append(SphereImpact(a=i, b=j, speed=round(impact_speed, 6)))
     return SimulationResult(bodies=current, impacts=impacts)
 
 

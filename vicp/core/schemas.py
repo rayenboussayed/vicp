@@ -643,6 +643,7 @@ class Physics3d(Strict):
     spring_rest: float = Field(0.0, ge=0, le=8, description="Spring rest length, scene units")
     damping: float = Field(0.0, ge=0, le=20, description="Linear velocity damping per second in the solver")
     sensor: bool = Field(False, description="Detect overlaps (reported as impacts) without a physical response")
+    friction: float = Field(0.0, ge=0, le=5, description="Floor friction that turns sliding into spin")
 
 
 class Scene3dNode(Strict):

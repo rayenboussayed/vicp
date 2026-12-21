@@ -158,3 +158,14 @@ def test_resolve_pair_boxes_along_depth() -> None:
         1 / 120,
     )
     assert out.impacts and out.bodies[0].z < 0.0
+
+
+def test_simulate_spheres_floor_friction_spins() -> None:
+    from vicp.core.physics3d import SphereBody, simulate
+
+    body = SphereBody(y=0.0, vx=2.0, floor_y=0.0, friction=0.1)
+    out = simulate([body], 0.5).bodies[0]
+    assert 0.0 < out.vx < 2.0  # friction slowed the slide
+    assert out.spin > 0.0 and out.angle > 0.0  # ...and spun it
+    free = simulate([SphereBody(y=0.0, vx=2.0, floor_y=0.0)], 0.5).bodies[0]
+    assert free.vx == 2.0 and free.spin == 0.0  # frictionless keeps sliding
