@@ -628,6 +628,10 @@ class Physics3d(Strict):
     restitution: float = Field(0.5, ge=0, le=1, description="Impact speed kept after a rebound")
     floor_y: float = Field(0.0, ge=-8, le=8, description="Scene y where the object rests (y grows downward)")
     start_s: float = Field(0.0, ge=0, description="Seconds before the motion starts")
+    velocity_x: float = Field(0.0, ge=-20, le=20, description="Initial horizontal speed, units/s")
+    velocity_z: float = Field(0.0, ge=-20, le=20, description="Initial depth speed, units/s")
+    collide: bool = Field(False, description="Opt into the multi-body sphere solver (bodies exchange impulses)")
+    mass: float = Field(1.0, gt=0, le=100, description="Mass used by collision impulses")
 
 
 class Scene3dNode(Strict):

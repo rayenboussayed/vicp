@@ -21,7 +21,7 @@ import math
 import numpy as np
 from PIL import Image, ImageDraw
 
-from ..physics3d import bounce_height
+from ..physics3d import SphereBody, bounce_height, simulate_spheres
 from ..schemas import Box3dSource, Cylinder3dSource, Scene3dNode, Scene3dSource, Sphere3dSource
 from .colors import rgba
 
@@ -292,6 +292,45 @@ def _node_matrix(node: Scene3dNode, t: float = 0.0) -> np.ndarray:
     return matrix
 
 
+def _collision_radius(node: Scene3dNode, width: int, height: int) -> float:
+    """Bounding-sphere radius in scene units (1 unit = half the shorter frame side)."""
+    half = min(width, height) / 2
+    shape = node.shape
+    if isinstance(shape, Sphere3dSource):
+        radius_px = shape.radius * height
+    elif isinstance(shape, Cylinder3dSource):
+        radius_px = max(shape.radius * height, shape.height * height / 2)
+    else:
+        radius_px = max(shape.width * width, shape.height * height, shape.depth * width) / 2
+    return radius_px / half * node.scale
+
+
+def _collision_bodies(spec: Scene3dSource, width: int, height: int) -> tuple[list[int], list[SphereBody]]:
+    """Indices and initial bodies of the collide nodes (empty when none opt in)."""
+    indices: list[int] = []
+    bodies: list[SphereBody] = []
+    for index, node in enumerate(spec.objects):
+        motion = node.physics
+        if motion is None or not motion.collide:
+            continue
+        indices.append(index)
+        bodies.append(
+            SphereBody(
+                x=node.x,
+                y=motion.floor_y - motion.height,
+                z=node.z,
+                vx=motion.velocity_x,
+                vy=-motion.velocity,  # upward positive in the schema, -y in the renderer
+                vz=motion.velocity_z,
+                radius=_collision_radius(node, width, height),
+                mass=motion.mass,
+                restitution=motion.restitution,
+                floor_y=motion.floor_y,
+            )
+        )
+    return indices, bodies
+
+
 def render_scene3d(spec: Scene3dSource, width: int, height: int, t: float = 0.0) -> Image.Image:
     """Render a scene graph: every object through one camera, all faces depth-sorted together.
 
@@ -299,15 +338,21 @@ def render_scene3d(spec: Scene3dSource, width: int, height: int, t: float = 0.0)
     its parent's rotation, scale and position. Faces from different objects are
     painted far-to-near in one pass, which is what lets a nearer object cover a
     farther one. An object crossing the viewer plane is culled (a scene is not
-    a single primitive, so it has no fatal orientation).
+    a single primitive, so it has no fatal orientation). Nodes that opt into
+    collisions run in the multi-body solver together.
     """
     half = min(width, height) / 2
     centre = np.array([width / 2, height / 2])
     camera = _rotation(spec.rotate_x, spec.rotate_y)
+    colliding, bodies = _collision_bodies(spec, width, height)
+    placements = dict(zip(colliding, simulate_spheres(bodies, t), strict=True)) if bodies else {}
     matrices: list[np.ndarray] = []
     items: list[FaceItem] = []
-    for node in spec.objects:
+    for index, node in enumerate(spec.objects):
         local = _node_matrix(node, t)
+        body = placements.get(index)
+        if body is not None:
+            local[:3, 3] = (body.x, body.y, body.z)
         world = local if node.parent is None else matrices[node.parent] @ local
         matrices.append(world)
         points, faces = _shape_local(node.shape, width, height)

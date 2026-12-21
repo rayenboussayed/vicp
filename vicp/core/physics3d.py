@@ -9,6 +9,7 @@ state to carry between frames).
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass, replace
 
 # After this many rebounds the remaining motion is below any visible scale.
 MAX_BOUNCES = 32
@@ -50,3 +51,80 @@ def bounce_height(
         if velocity <= 0.0:
             break
     return 0.0, 0.0
+
+
+@dataclass
+class SphereBody:
+    """One sphere in the multi-body solver (scene units; y grows downward)."""
+
+    x: float = 0.0
+    y: float = 0.0
+    z: float = 0.0
+    vx: float = 0.0
+    vy: float = 0.0
+    vz: float = 0.0
+    radius: float = 0.2
+    mass: float = 1.0
+    restitution: float = 0.5
+    floor_y: float | None = None
+
+
+def _resolve_pair(a: SphereBody, b: SphereBody) -> None:
+    """Separate two overlapping spheres and exchange an impulse along the normal."""
+    dx, dy, dz = b.x - a.x, b.y - a.y, b.z - a.z
+    dist_sq = dx * dx + dy * dy + dz * dz
+    min_dist = a.radius + b.radius
+    if dist_sq == 0.0 or dist_sq >= min_dist * min_dist:
+        return
+    dist = math.sqrt(dist_sq)
+    nx, ny, nz = dx / dist, dy / dist, dz / dist
+    overlap = min_dist - dist
+    total_mass = a.mass + b.mass
+    a.x -= nx * overlap * (b.mass / total_mass)
+    a.y -= ny * overlap * (b.mass / total_mass)
+    a.z -= nz * overlap * (b.mass / total_mass)
+    b.x += nx * overlap * (a.mass / total_mass)
+    b.y += ny * overlap * (a.mass / total_mass)
+    b.z += nz * overlap * (a.mass / total_mass)
+    normal_speed = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny + (b.vz - a.vz) * nz
+    if normal_speed >= 0.0:
+        return  # already separating
+    impulse = -(1.0 + min(a.restitution, b.restitution)) * normal_speed / (1.0 / a.mass + 1.0 / b.mass)
+    a.vx -= impulse * nx / a.mass
+    a.vy -= impulse * ny / a.mass
+    a.vz -= impulse * nz / a.mass
+    b.vx += impulse * nx / b.mass
+    b.vy += impulse * ny / b.mass
+    b.vz += impulse * nz / b.mass
+
+
+def simulate_spheres(
+    bodies: list[SphereBody],
+    t: float,
+    *,
+    dt: float = 1 / 120,
+    gravity: float = 9.8,
+    max_steps: int = 1200,
+) -> list[SphereBody]:
+    """Advance spheres to time ``t`` with fixed steps: gravity, floor and pairwise impulses.
+
+    Deterministic for a given ``dt`` (the step count is capped), so a frame
+    renders identically every time. Each body's ``floor_y`` is the plane its
+    centre rests on (y grows downward).
+    """
+    current = [replace(body) for body in bodies]
+    steps = min(max_steps, max(0, round(t / dt)))
+    for _ in range(steps):
+        for body in current:
+            body.vy += gravity * dt
+            body.x += body.vx * dt
+            body.y += body.vy * dt
+            body.z += body.vz * dt
+            if body.floor_y is not None and body.y > body.floor_y:
+                body.y = body.floor_y
+                if body.vy > 0:
+                    body.vy = -body.vy * body.restitution
+        for i, a in enumerate(current):
+            for b in current[i + 1 :]:
+                _resolve_pair(a, b)
+    return current

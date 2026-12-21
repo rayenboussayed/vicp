@@ -329,3 +329,47 @@ def test_scene3d_physics_falls_over_time() -> None:
 
     # y grows downward: the falling box moves lower on screen over time.
     assert centroid_y(0.0) < centroid_y(0.3) < centroid_y(0.6)
+
+
+def test_scene3d_collision_solver_moves_spheres() -> None:
+    from vicp.core.media.box3d import render_scene3d
+    from vicp.core.schemas import Scene3dSource
+
+    scene = Scene3dSource.model_validate(
+        {
+            "objects": [
+                {
+                    "shape": {"kind": "sphere3d", "color": "#ff0000"},
+                    "x": -0.3,
+                    "physics": {"height": 0.0, "floor_y": 0.0, "collide": True, "velocity_x": 1.0, "gravity": 0},
+                },
+                {
+                    "shape": {"kind": "sphere3d", "color": "#0000ff"},
+                    "x": 0.3,
+                    "physics": {"height": 0.0, "floor_y": 0.0, "collide": True, "velocity_x": -1.0, "gravity": 0},
+                },
+            ]
+        }
+    )
+    early = np.asarray(render_scene3d(scene, 320, 180, 0.0))
+    late = np.asarray(render_scene3d(scene, 320, 180, 1.0))
+    assert not np.array_equal(early, late)
+    # Deterministic: the same time renders identically.
+    assert np.array_equal(late, np.asarray(render_scene3d(scene, 320, 180, 1.0)))
+
+
+def test_scene3d_collision_radius_for_every_shape() -> None:
+    from vicp.core.media.box3d import render_scene3d
+    from vicp.core.schemas import Scene3dSource
+
+    shapes = [{"kind": "box3d"}, {"kind": "sphere3d"}, {"kind": "cylinder3d"}]
+    scene = Scene3dSource.model_validate(
+        {
+            "objects": [
+                {"shape": shape, "x": -0.4 + 0.4 * i, "physics": {"height": 1.0, "floor_y": 0.0, "collide": True}}
+                for i, shape in enumerate(shapes)
+            ]
+        }
+    )
+    frame = np.asarray(render_scene3d(scene, 320, 180, 0.25))
+    assert frame[..., 3].max() > 0  # every shape still renders through the solver
