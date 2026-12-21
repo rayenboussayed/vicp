@@ -71,6 +71,7 @@ class SphereBody:
     spring_k: float = 0.0
     spring_rest: float = 0.0
     damping: float = 0.0
+    sensor: bool = False
 
 
 @dataclass
@@ -101,6 +102,10 @@ def _resolve_pair(a: SphereBody, b: SphereBody) -> float | None:
     if dist_sq == 0.0 or dist_sq >= min_dist * min_dist:
         return None
     dist = math.sqrt(dist_sq)
+    if a.sensor or b.sensor:
+        # A sensor detects the overlap but exchanges no impulse and is not moved.
+        closing = -((b.vx - a.vx) * dx + (b.vy - a.vy) * dy + (b.vz - a.vz) * dz) / dist
+        return max(0.0, closing)
     nx, ny, nz = dx / dist, dy / dist, dz / dist
     overlap = min_dist - dist
     total_mass = a.mass + b.mass

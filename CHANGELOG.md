@@ -15,6 +15,9 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Sensor bodies for the 3D collision solver: `Physics3d.sensor` reports an
+  overlap as an impact without applying an impulse or moving the body.
+
 - Collision impact reporting: `scene3d_simulate` (MCP + Service) returns the
   solved body states and every sphere impact (index pair + closing speed) for a
   3D scene at a time, via `physics3d.simulate`/`box3d.simulate_scene3d`.

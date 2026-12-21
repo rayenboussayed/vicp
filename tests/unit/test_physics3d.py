@@ -116,3 +116,15 @@ def test_simulate_reports_impacts() -> None:
     assert (result.impacts[0].a, result.impacts[0].b) == (0, 1)
     assert result.impacts[0].speed > 0
     assert simulate([SphereBody()], 0.1).impacts == []
+
+
+def test_simulate_spheres_sensor_detects_without_response() -> None:
+    from vicp.core.physics3d import SphereBody, simulate
+
+    result = simulate(
+        [SphereBody(x=0.0, radius=0.2, sensor=True), SphereBody(x=0.3, vx=-1.0, radius=0.2)],
+        0.2,
+        gravity=0.0,
+    )
+    assert result.impacts  # the overlap was reported
+    assert result.bodies[1].vx == -1.0  # no impulse was applied
