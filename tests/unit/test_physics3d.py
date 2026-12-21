@@ -39,3 +39,34 @@ def test_edge_cases() -> None:
 def test_long_horizon_settles_at_the_floor() -> None:
     height, velocity = bounce_height(2.0, 1.0, 9.8, 0.6, 100.0)
     assert height == 0.0 and velocity == 0.0
+
+
+def test_simulate_spheres_head_on_exchange() -> None:
+    from vicp.core.physics3d import SphereBody, simulate_spheres
+
+    a = SphereBody(x=-0.3, vx=1.0, radius=0.2, restitution=1.0)
+    b = SphereBody(x=0.3, vx=-1.0, radius=0.2, restitution=1.0)
+    out = simulate_spheres([a, b], 0.8, gravity=0.0)
+    # Equal masses, elastic: the velocities swap.
+    assert out[0].vx == pytest.approx(-1.0)
+    assert out[1].vx == pytest.approx(1.0)
+    assert out[0].x < out[1].x
+
+
+def test_simulate_spheres_floor_and_step_cap() -> None:
+    from vicp.core.physics3d import SphereBody, simulate_spheres
+
+    body = SphereBody(y=-2.0, radius=0.2, floor_y=0.0)
+    assert simulate_spheres([body], 10.0)[0].y == 0.0
+    # The step cap keeps very long times deterministic.
+    assert simulate_spheres([body], 1e9) == simulate_spheres([body], 1e9)
+
+
+def test_simulate_spheres_pair_edge_cases() -> None:
+    from vicp.core.physics3d import SphereBody, simulate_spheres
+
+    coincident = simulate_spheres([SphereBody(), SphereBody()], 0.1)
+    assert coincident[0].x == 0.0 and coincident[1].x == 0.0
+    # Overlapping but already separating: positions separate, velocities do not swap.
+    apart = simulate_spheres([SphereBody(x=0.0, vx=-1.0), SphereBody(x=0.1, vx=1.0)], 1 / 120)
+    assert apart[0].vx == pytest.approx(-1.0) and apart[1].vx == pytest.approx(1.0)
