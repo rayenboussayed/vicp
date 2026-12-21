@@ -61,6 +61,24 @@ Durable, transferable lessons from working on vicp.
 - **Resources:** gate log `covrun230`, `tests/unit/test_mcp_server.py`.
 - **Related / supersedes:** none.
 
+## 2026-12-21 - Gate logs belong in `~/.cache`, not `/tmp`
+
+- **When / trigger:** three full coverage gates (`covrun242`, `covrun244`, `covrun246`) were killed by
+  container restarts and their logs in `/tmp/opencode` were erased with the filesystem, losing the
+  failure summary each time.
+- **Why it matters:** a gate costs 10 min-2.5 h; losing its log forces a blind rerun and hides which
+  tests failed.
+- **What to solve:** keep long-run evidence on a persisted volume.
+- **Investigation:** `~/.cache` survives restarts (it is where `vicp-glibs` had to be rebuilt from
+  Debian packages before); `/tmp` does not.
+- **Root cause:** `/tmp` is container-local and wiped on restart.
+- **Solution:** write gate output (and `COVERAGE_FILE`) under `~/.cache/vicp-gate/` and smoke scripts
+  under `~/.cache/vicp-smoke/`.
+- **Verification:** `covrun247` runs from `~/.cache/vicp-gate/covrun247.txt`.
+- **Prevention:** never keep long-run logs or reusable scripts only in `/tmp`.
+- **Resources:** `LESSON.md` 2026-12-13 entry.
+- **Related / supersedes:** extends the 2026-12-13 `/tmp` volatility lesson.
+
 ## 2026-12-13 - Shared container `/tmp` is volatile
 
 - **When / trigger:** a full pytest run vanished mid-flight and `/tmp/opencode`

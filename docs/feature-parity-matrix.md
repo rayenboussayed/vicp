@@ -96,7 +96,7 @@ Line numbers are indicative; module paths are the stable reference.
 | Seekable copies (openfilm) | `make_proxy(gop=1)` | cloned | all-intra re-encode for fast seeking |
 | Render resume (openfilm) | signature-checked segment reuse in `media/render.render_video` | cloned | identical spec+range skips finished segments |
 | mcp-for-blender | `core/engines/blender_socket.py` | cloned | JSON-lines client; interactive Blender required (helper only) |
-| react-three-rapier | `core/physics3d.py` + `Scene3dNode.physics` | partial | Bouncing-body motion (gravity, floor, restitution) evaluated in closed form per frame for scene nodes; no rigid-body collision between objects yet (the web engine's full solver) |
+| react-three-rapier | `core/physics3d.py` + `Scene3dNode.physics` | partial | Closed-form bouncing (gravity, floor, restitution) per frame, plus an opt-in multi-body sphere solver (`collide`) with positional separation and restitution impulses; no rotation, box colliders or joints yet (the web engine's full solver) |
 | playwright / browser skills | not applicable | out of scope | vicp is a headless render server; no browser-driven UI tests in scope |
 
 ## Verification

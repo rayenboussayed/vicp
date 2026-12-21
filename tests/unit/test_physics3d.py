@@ -70,3 +70,13 @@ def test_simulate_spheres_pair_edge_cases() -> None:
     # Overlapping but already separating: positions separate, velocities do not swap.
     apart = simulate_spheres([SphereBody(x=0.0, vx=-1.0), SphereBody(x=0.1, vx=1.0)], 1 / 120)
     assert apart[0].vx == pytest.approx(-1.0) and apart[1].vx == pytest.approx(1.0)
+
+
+def test_simulate_spheres_floor_clamp_without_downward_speed() -> None:
+    from vicp.core.physics3d import SphereBody, simulate_spheres
+
+    # Starts below the floor moving up: clamped to the floor, no bounce applied.
+    body = SphereBody(y=1.0, vy=-1.0, floor_y=0.0, restitution=0.5)
+    out = simulate_spheres([body], 1 / 120)[0]
+    assert out.y == 0.0
+    assert out.vy == pytest.approx(-1.0 + 9.8 / 120)
