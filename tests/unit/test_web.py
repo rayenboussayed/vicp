@@ -55,6 +55,22 @@ def test_avatar_render_route(served: tuple[TestClient, Service], media: dict[str
     assert body["asset"] == "head-talking.mp4" and body["frames"] >= 12 and body["backend"] == "lipsync-2d"
 
 
+def test_remotion_import_route(served: tuple[TestClient, Service]) -> None:
+    client, svc = served
+    sid = svc.create_session("remotion").id
+    body = {
+        "session_id": sid,
+        "composition": {
+            "fps": 24,
+            "durationInFrames": 48,
+            "sequences": [{"from": 0, "durationInFrames": 24, "element": {"type": "text", "text": "Hi"}}],
+        },
+    }
+    r = client.post("/api/editors/remotion/import", json=body, headers=HX)
+    assert r.status_code == 200, r.text
+    assert r.json()["frames"] == 48 and r.json()["layers"] == 1
+
+
 def test_pages_and_partials(client: TestClient, media: dict[str, Path]) -> None:
     assert client.get("/healthz").json() == {"ok": True}
     assert "vicp" in client.get("/").text and client.get("/login").status_code == 200

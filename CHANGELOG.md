@@ -15,6 +15,10 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Remotion import editor route: `POST /api/editors/remotion/import` calls
+  `Service.remotion_import` (thin caller per D-004), with a `TestClient` route
+  test.
+
 - Linear damping for the 3D collision solver: `Physics3d.damping` decays a
   body's velocity each fixed step (air drag / viscous settle).
 

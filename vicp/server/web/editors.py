@@ -527,6 +527,23 @@ def make_avatar_router(svc: Service) -> APIRouter:
     return avatar_router
 
 
+class RemotionImportBody(BaseModel):
+    session_id: str
+    composition: dict[str, Any]
+    name: str = "remotion"
+
+
+def make_remotion_router(svc: Service) -> APIRouter:
+    """Remotion composition import route (thin caller of the Service, per D-004)."""
+    remotion_router = APIRouter(prefix="/api/editors", tags=["editors"])
+
+    @remotion_router.post("/remotion/import")
+    def remotion_import_endpoint(body: RemotionImportBody) -> dict[str, Any]:
+        return svc.remotion_import(body.session_id, body.composition, body.name)
+
+    return remotion_router
+
+
 class StockSearchBody(BaseModel):
     query: str
     limit: int = 10
