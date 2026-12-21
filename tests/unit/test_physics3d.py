@@ -90,3 +90,12 @@ def test_simulate_spheres_spring_pulls_toward_anchor() -> None:
     out = simulate_spheres([anchor, pulled], 0.5, gravity=0.0)
     assert out[1].x < 1.0  # pulled toward the rest length
     assert out[0].x == 0.0  # a one-way joint: the anchor is not affected
+
+
+def test_simulate_spheres_damping_slows_motion() -> None:
+    from vicp.core.physics3d import SphereBody, simulate_spheres
+
+    free = simulate_spheres([SphereBody(vx=2.0)], 0.5, gravity=0.0)[0]
+    damped = simulate_spheres([SphereBody(vx=2.0, damping=3.0)], 0.5, gravity=0.0)[0]
+    assert free.x == pytest.approx(1.0)
+    assert 0.0 < damped.x < free.x

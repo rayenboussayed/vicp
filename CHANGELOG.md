@@ -15,6 +15,9 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Linear damping for the 3D collision solver: `Physics3d.damping` decays a
+  body's velocity each fixed step (air drag / viscous settle).
+
 - Spring joints for the 3D collision solver: `Physics3d.spring_to`/`spring_k`/
   `spring_rest` pull a colliding node toward an earlier one (a one-way joint),
   resolved by `simulate_spheres` each fixed step.

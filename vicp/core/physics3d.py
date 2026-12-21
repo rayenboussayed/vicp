@@ -70,6 +70,7 @@ class SphereBody:
     spring_to: int | None = None
     spring_k: float = 0.0
     spring_rest: float = 0.0
+    damping: float = 0.0
 
 
 def _resolve_pair(a: SphereBody, b: SphereBody) -> None:
@@ -128,6 +129,11 @@ def simulate_spheres(
                 body.vx += pull * dx / dist * dt
                 body.vy += pull * dy / dist * dt
                 body.vz += pull * dz / dist * dt
+            if body.damping > 0.0:
+                keep = max(0.0, 1.0 - body.damping * dt)
+                body.vx *= keep
+                body.vy *= keep
+                body.vz *= keep
             body.vy += gravity * dt
             body.x += body.vx * dt
             body.y += body.vy * dt

@@ -328,6 +328,7 @@ def _collision_bodies(spec: Scene3dSource, width: int, height: int) -> tuple[lis
                 mass=motion.mass,
                 restitution=motion.restitution,
                 floor_y=motion.floor_y,
+                damping=motion.damping,
             )
         )
     # Resolve spring joints only between colliding nodes (a joint to a static

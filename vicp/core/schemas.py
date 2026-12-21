@@ -641,6 +641,7 @@ class Physics3d(Strict):
     )
     spring_k: float = Field(0.0, ge=0, le=100, description="Spring stiffness, acceleration per unit stretch")
     spring_rest: float = Field(0.0, ge=0, le=8, description="Spring rest length, scene units")
+    damping: float = Field(0.0, ge=0, le=20, description="Linear velocity damping per second in the solver")
 
 
 class Scene3dNode(Strict):
