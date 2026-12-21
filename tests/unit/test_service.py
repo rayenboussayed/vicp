@@ -847,6 +847,25 @@ async def test_film_convert_and_export_round_trip(svc: Service) -> None:
     assert 'id="t"' in exported and "Hi" in exported
 
 
+async def test_film_convert_applies_session_overrides(svc: Service) -> None:
+    html = (
+        '<meta name="viewport" content="width=640, height=360"><section>'
+        '<video id="v" src="clip.mp4#t=1,3" at="0"></video>'
+        "</section>"
+    )
+    session = svc.create_session("overrides")
+    assert svc.override_list(session.id) == {}
+    stored = svc.override_set(session.id, "v", {"x": 0.25, "scale": 2.0, "bogus": "kept"})
+    assert stored["x"] == 0.25 and stored["bogus"] == "kept"
+    assert svc.film_convert(html).layers[0].transform.x == 0.5  # no session: untouched
+    edited = svc.film_convert(html, session.id)
+    assert edited.layers[0].transform.x == 0.25 and edited.layers[0].transform.scale == 2.0
+    assert svc.override_list(session.id)["v"]["scale"] == 2.0
+    svc.override_remove(session.id, "v")
+    assert svc.override_list(session.id) == {}
+    assert svc.film_convert(html, session.id).layers[0].transform.x == 0.5
+
+
 async def test_nle_export_requires_extra_or_writes_xml(svc: Service) -> None:
     import importlib.util
 

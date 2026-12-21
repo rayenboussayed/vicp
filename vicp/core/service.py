@@ -81,6 +81,7 @@ from .media import audio, captions, ffmpeg, ffmpeg_tools, qc, render
 from .media.box3d import simulate_scene3d
 from .media.compositor import Compositor
 from .media.text import RAQM
+from .overrides import OverrideStore
 from .plugins import discover_plugins, order_plugins
 from .precompose import expand_compound
 from .remotion_import import composition_to_timeline
@@ -820,6 +821,24 @@ class Service:
         log = self._event_log(session_id)
         return log.since(since) if since is not None else log.read()
 
+    # ------------------------------------------------------------------------------------------ overrides
+    def _override_store(self, session_id: str) -> OverrideStore:
+        return OverrideStore(self._session_file(session_id, "overrides"))
+
+    def override_set(self, session_id: str, clip_id: str, overrides: dict[str, Any]) -> dict[str, Any]:
+        """Store hand edits for one clip/layer id (applied by ``film_convert`` with a session)."""
+        store = self._override_store(session_id)
+        store.set(clip_id, overrides)
+        return store.get(clip_id)
+
+    def override_list(self, session_id: str) -> dict[str, Any]:
+        """Every stored override for a session, keyed by clip/layer id."""
+        return self._override_store(session_id).read()
+
+    def override_remove(self, session_id: str, clip_id: str) -> None:
+        """Drop the stored overrides of one clip/layer id."""
+        self._override_store(session_id).remove(clip_id)
+
     # ------------------------------------------------------------------------------------------ timelines
     def save_timeline(self, session_id: str, name: str, tl: Timeline) -> dict[str, Any]:
         check_name(name)
@@ -1087,9 +1106,16 @@ class Service:
         """Split text into sentences (pySBD) for script lines, TTS chunking and pacing."""
         return segment_sentences(text, language)
 
-    def film_convert(self, html: str) -> Timeline:
-        """Parse film.html (OpenFilm subset) and convert it to a Timeline."""
-        return film_to_timeline(parse_film(html))
+    def film_convert(self, html: str, session_id: str | None = None) -> Timeline:
+        """Parse film.html (OpenFilm subset) and convert it to a Timeline.
+
+        With ``session_id``, that session's stored overrides are applied on top
+        (hand edits stay separate from the generated timeline).
+        """
+        timeline = film_to_timeline(parse_film(html))
+        if session_id is None:
+            return timeline
+        return self._override_store(session_id).apply(timeline)
 
     def film_export(self, session_id: str, timeline: str) -> str:
         """Serialize a stored timeline back to film.html (see film.writer for the lossy edges)."""

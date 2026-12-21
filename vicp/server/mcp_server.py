@@ -707,9 +707,24 @@ def build_server(svc: Service) -> MCPServer:
         return await asyncio.to_thread(svc.text_segment, text, language)
 
     @tool
-    async def film_convert(html: str) -> Timeline:
+    async def film_convert(html: str, session_id: str | None = None) -> Timeline:
         """Convert film.html (OpenFilm subset) into a vicp Timeline you can timeline_save and render."""
-        return await asyncio.to_thread(svc.film_convert, html)
+        return await asyncio.to_thread(svc.film_convert, html, session_id)
+
+    @tool
+    async def override_set(session_id: SessionId, clip_id: str, overrides: dict[str, Any]) -> dict[str, Any]:
+        """Store hand edits for one clip/layer id (position, scale, rotation, opacity, text, enabled)."""
+        return await asyncio.to_thread(svc.override_set, session_id, clip_id, overrides)
+
+    @tool
+    async def override_list(session_id: SessionId) -> dict[str, Any]:
+        """Every stored override for a session, keyed by clip/layer id."""
+        return await asyncio.to_thread(svc.override_list, session_id)
+
+    @tool
+    async def override_remove(session_id: SessionId, clip_id: str) -> None:
+        """Drop the stored overrides of one clip/layer id."""
+        return await asyncio.to_thread(svc.override_remove, session_id, clip_id)
 
     @tool
     async def film_export(session_id: SessionId, timeline: str) -> str:

@@ -10,7 +10,7 @@ Line numbers are indicative; module paths are the stable reference.
 | Upstream feature | vicp implementation | Status | Evidence |
 | --- | --- | --- | --- |
 | Film document format | `vicp/core/film/` (parser, writer, convert) | cloned | `film/convert.py` `film_to_timeline`, `film/writer.py` `timeline_to_film` (wrapped by `service.py`) |
-| Film ↔ timeline conversion with overrides | `film/convert.py` + `service.film_*` tools | partial | MCP `film_parse`, `film_convert`, `film_export`; overrides are parsed onto clips (`film/parser.py`) but `convert.py` does not apply them yet (`OverrideStore` has no production caller) |
+| Film ↔ timeline conversion with overrides | `film/convert.py` + `service.film_*` tools + `core/overrides.py` | cloned | MCP `film_parse`, `film_convert`, `film_export`; `film_convert` with a session applies its stored overrides (`override_set`/`override_list`/`override_remove`) on top of the generated timeline without modifying source |
 | Compound / nested clips | `core/precompose.py` + `Service._render_timeline` inlining | cloned | `expand_compound` with static parent-transform composition into children (position/scale/rotation/opacity incl. keyframes), parent-effect propagation, and parent-animation baking where children carry no keyframes; compositor rejects unexpanded compounds |
 | Disabled clips as gaps | `export_nle.py`, compositor layer enable check | cloned | `_gap()` in `export_nle.py` |
 | Reverse / range clips | `ffmpeg_tools.py` + schema sources | cloned | ffmpeg video/audio reverse tools |

@@ -15,6 +15,11 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Session overrides for film conversion: `override_set`, `override_list` and
+  `override_remove` (MCP + Service) persist hand edits per clip/layer id, and
+  `film_convert` accepts an optional `session_id` to apply them on top of the
+  generated timeline (the `OverrideStore` finally has a production caller).
+
 - Floor friction and rolling for the 3D collision solver: `Physics3d.friction`
   applies a Coulomb-capped impulse to sliding bodies and turns it into spin,
   so boxes tumble and spheres roll instead of sliding forever.
