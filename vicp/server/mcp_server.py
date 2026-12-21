@@ -734,6 +734,16 @@ def build_server(svc: Service) -> MCPServer:
         return await asyncio.to_thread(svc.nle_import, session_id, asset, name)
 
     @tool
+    async def remotion_import(
+        session_id: SessionId, composition: dict[str, Any], name: str = "remotion"
+    ) -> dict[str, Any]:
+        """Import a Remotion-style JSON composition (fps, size, sequences) as a stored timeline.
+
+        Supports text/image/video/audio elements; unsupported element types raise.
+        """
+        return await asyncio.to_thread(svc.remotion_import, session_id, composition, name)
+
+    @tool
     async def profile_list() -> list[dict[str, Any]]:
         """List platform output profiles (resolution, aspect, codec, loudness)."""
         from ..core.profiles import PROFILES

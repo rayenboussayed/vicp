@@ -82,6 +82,7 @@ from .media.compositor import Compositor
 from .media.text import RAQM
 from .plugins import discover_plugins, order_plugins
 from .precompose import expand_compound
+from .remotion_import import composition_to_timeline
 from .schemas import Effect, TextSource, Timeline, TransitionType
 from .stock_fetch import iter_download_chunks
 from .storyboard_gate import GateStore, StoryboardGate, approve, reject
@@ -1126,6 +1127,10 @@ class Service:
         from .import_nle import import_otio_json  # lazy: optional extra
 
         return self.save_timeline(session_id, name, import_otio_json(self.resolve(session_id, asset)))
+
+    def remotion_import(self, session_id: str, composition: dict[str, Any], name: str = "remotion") -> dict[str, Any]:
+        """Import a Remotion-style JSON composition as a stored timeline."""
+        return self.save_timeline(session_id, name, composition_to_timeline(composition))
 
     # ------------------------------------------------------------------------------------------ jobs
     def _work_file(self, job_id: str, suffix: str) -> Path:

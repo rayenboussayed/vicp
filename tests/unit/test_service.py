@@ -401,6 +401,32 @@ async def test_avatar_engines_and_render(svc: Service, media: dict[str, Path], m
         svc.avatar_render(session.id, "head.png", "tone.wav", backend="sadtalker")
 
 
+async def test_remotion_import(svc: Service) -> None:
+    session = svc.create_session("remotion")
+    saved = svc.remotion_import(
+        session.id,
+        {
+            "fps": 24,
+            "durationInFrames": 48,
+            "sequences": [{"from": 0, "durationInFrames": 24, "element": {"type": "text", "text": "Hi"}}],
+        },
+    )
+    assert saved["name"] == "remotion" and saved["frames"] == 48 and saved["layers"] == 1
+    assert svc.get_timeline(session.id, "remotion").fps == 24
+
+async def test_remotion_import(svc: Service) -> None:
+    session = svc.create_session("remotion")
+    saved = svc.remotion_import(
+        session.id,
+        {
+            "fps": 24,
+            "durationInFrames": 48,
+            "sequences": [{"from": 0, "durationInFrames": 24, "element": {"type": "text", "text": "Hi"}}],
+        },
+    )
+    assert saved["name"] == "remotion" and saved["frames"] == 48 and saved["layers"] == 1
+    assert svc.get_timeline(session.id, "remotion").fps == 24
+
 async def test_scene_apply_creates_timeline(svc: Service) -> None:
     sid = svc.create_session("scene").id
     out = svc.scene_apply(

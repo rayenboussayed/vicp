@@ -15,6 +15,11 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Remotion-style composition import: `remotion_import` (MCP + Service) maps a
+  JSON composition (fps, size, durationInFrames, sequences with text/image/
+  video/audio elements) onto a stored timeline via `core/remotion_import.py`;
+  unsupported element types raise instead of being dropped.
+
 - OTIO import: `nle_import` (MCP + Service) maps an OTIO JSON asset back to a
   stored timeline via `core/import_nle.py` (`otio_to_timeline` restores media
   and generator sources, audio tracks, sections and transitions) - the
