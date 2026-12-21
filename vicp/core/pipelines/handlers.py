@@ -915,6 +915,10 @@ def clip_compose_handler(cp: Checkpoint) -> StageResult:
 
 
 def podcast_transcribe_handler(cp: Checkpoint) -> StageResult:
+    # A caller transcript (from the stt tool) takes the shared transcript path;
+    # otherwise the stage keeps its documented source-only audio analysis.
+    if _transcript_segments(cp) is not None:
+        return _transcript_result(cp, "transcribe")
     source = _existing_path(cp.data.get("source"))
     if source is None:
         return _blocked("transcribe", cp, "no existing source media in cp.data['source'] for audio analysis")

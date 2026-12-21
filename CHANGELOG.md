@@ -9,6 +9,11 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Changed
 
+- Podcast repurpose pipeline: the transcribe stage accepts a caller
+  transcript (`cp.data['transcript']`, e.g. produced by the stt tool) and
+  feeds it through the shared transcript path, keeping its source-only audio
+  analysis as the fallback.
+
 - Documentary montage pipeline: the corpus stage indexes the local
   `corpus_dir` (`CorpusIndex`, keyword-only without the optional CLIP extra)
   and stores the index JSON, and the search stage ranks that corpus by topic
