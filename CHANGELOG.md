@@ -15,6 +15,10 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Box colliders in the 3D collision solver: non-sphere nodes collide as
+  axis-aligned boxes (least-penetration axis) while spheres keep the exact
+  sphere path; mixed sphere/box pairs resolve through the AABB path.
+
 - Sensor bodies for the 3D collision solver: `Physics3d.sensor` reports an
   overlap as an impact without applying an impulse or moving the body.
 

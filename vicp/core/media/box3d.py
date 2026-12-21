@@ -307,6 +307,20 @@ def _collision_radius(node: Scene3dNode, width: int, height: int) -> float:
     return radius_px / half * node.scale
 
 
+def _collision_half(node: Scene3dNode, width: int, height: int) -> tuple[float, float, float]:
+    """AABB half extents for non-sphere shapes (zero for spheres: they keep the exact path)."""
+    half = min(width, height) / 2
+    shape = node.shape
+    if isinstance(shape, Sphere3dSource):
+        return (0.0, 0.0, 0.0)
+    if isinstance(shape, Cylinder3dSource):
+        extents = (shape.radius * height, shape.height * height / 2, shape.radius * height)
+    else:
+        extents = (shape.width * width / 2, shape.height * height / 2, shape.depth * width / 2)
+    hx, hy, hz = extents
+    return hx / half * node.scale, hy / half * node.scale, hz / half * node.scale
+
+
 def _collision_bodies(spec: Scene3dSource, width: int, height: int) -> tuple[list[int], list[SphereBody]]:
     """Indices and initial bodies of the collide nodes (empty when none opt in)."""
     indices: list[int] = []
@@ -327,6 +341,7 @@ def _collision_bodies(spec: Scene3dSource, width: int, height: int) -> tuple[lis
                 vy=-motion.velocity,  # upward positive in the schema, -y in the renderer
                 vz=motion.velocity_z,
                 radius=_collision_radius(node, width, height),
+                half=_collision_half(node, width, height),
                 mass=motion.mass,
                 restitution=motion.restitution,
                 floor_y=motion.floor_y,

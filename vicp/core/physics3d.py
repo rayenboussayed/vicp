@@ -72,6 +72,7 @@ class SphereBody:
     spring_rest: float = 0.0
     damping: float = 0.0
     sensor: bool = False
+    half: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
 
 @dataclass
@@ -91,23 +92,17 @@ class SimulationResult:
     impacts: list[SphereImpact]
 
 
-def _resolve_pair(a: SphereBody, b: SphereBody) -> float | None:
-    """Separate two overlapping spheres and exchange an impulse along the normal.
+def _separate_and_impulse(
+    a: SphereBody, b: SphereBody, nx: float, ny: float, nz: float, overlap: float
+) -> float | None:
+    """Push overlapping bodies apart along the normal and exchange an impulse.
 
-    Returns the closing speed when an impulse was applied, else None.
+    Returns the closing speed when an impulse was applied, else None. A sensor
+    detects the overlap without being moved or exchanging an impulse.
     """
-    dx, dy, dz = b.x - a.x, b.y - a.y, b.z - a.z
-    dist_sq = dx * dx + dy * dy + dz * dz
-    min_dist = a.radius + b.radius
-    if dist_sq == 0.0 or dist_sq >= min_dist * min_dist:
-        return None
-    dist = math.sqrt(dist_sq)
+    normal_speed = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny + (b.vz - a.vz) * nz
     if a.sensor or b.sensor:
-        # A sensor detects the overlap but exchanges no impulse and is not moved.
-        closing = -((b.vx - a.vx) * dx + (b.vy - a.vy) * dy + (b.vz - a.vz) * dz) / dist
-        return max(0.0, closing)
-    nx, ny, nz = dx / dist, dy / dist, dz / dist
-    overlap = min_dist - dist
+        return max(0.0, -normal_speed)
     total_mass = a.mass + b.mass
     a.x -= nx * overlap * (b.mass / total_mass)
     a.y -= ny * overlap * (b.mass / total_mass)
@@ -115,7 +110,6 @@ def _resolve_pair(a: SphereBody, b: SphereBody) -> float | None:
     b.x += nx * overlap * (a.mass / total_mass)
     b.y += ny * overlap * (a.mass / total_mass)
     b.z += nz * overlap * (a.mass / total_mass)
-    normal_speed = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny + (b.vz - a.vz) * nz
     if normal_speed >= 0.0:
         return None  # already separating
     impulse = -(1.0 + min(a.restitution, b.restitution)) * normal_speed / (1.0 / a.mass + 1.0 / b.mass)
@@ -126,6 +120,34 @@ def _resolve_pair(a: SphereBody, b: SphereBody) -> float | None:
     b.vy += impulse * ny / b.mass
     b.vz += impulse * nz / b.mass
     return -normal_speed
+
+
+def _half_extents(body: SphereBody) -> tuple[float, float, float]:
+    """Axis-aligned half extents: the box's own, or the sphere radius in every axis."""
+    return body.half if body.half != (0.0, 0.0, 0.0) else (body.radius, body.radius, body.radius)
+
+
+def _resolve_pair(a: SphereBody, b: SphereBody) -> float | None:
+    """Resolve one overlapping pair: exact spheres when both are spheres, else AABBs."""
+    if a.half == (0.0, 0.0, 0.0) and b.half == (0.0, 0.0, 0.0):
+        dx, dy, dz = b.x - a.x, b.y - a.y, b.z - a.z
+        dist_sq = dx * dx + dy * dy + dz * dz
+        min_dist = a.radius + b.radius
+        if dist_sq == 0.0 or dist_sq >= min_dist * min_dist:
+            return None
+        dist = math.sqrt(dist_sq)
+        return _separate_and_impulse(a, b, dx / dist, dy / dist, dz / dist, min_dist - dist)
+    ax, ay, az = _half_extents(a)
+    bx, by, bz = _half_extents(b)
+    dx, dy, dz = b.x - a.x, b.y - a.y, b.z - a.z
+    ox, oy, oz = ax + bx - abs(dx), ay + by - abs(dy), az + bz - abs(dz)
+    if ox <= 0.0 or oy <= 0.0 or oz <= 0.0:
+        return None  # no overlap on some axis: separated AABBs
+    if ox <= oy and ox <= oz:
+        return _separate_and_impulse(a, b, math.copysign(1.0, dx) or 1.0, 0.0, 0.0, ox)
+    if oy <= oz:
+        return _separate_and_impulse(a, b, 0.0, math.copysign(1.0, dy) or 1.0, 0.0, oy)
+    return _separate_and_impulse(a, b, 0.0, 0.0, math.copysign(1.0, dz) or 1.0, oz)
 
 
 def simulate(

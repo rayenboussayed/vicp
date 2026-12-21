@@ -128,3 +128,33 @@ def test_simulate_spheres_sensor_detects_without_response() -> None:
     )
     assert result.impacts  # the overlap was reported
     assert result.bodies[1].vx == -1.0  # no impulse was applied
+
+
+def test_resolve_pair_boxes_and_mixed_shapes() -> None:
+    from vicp.core.physics3d import SphereBody, simulate
+
+    # Two overlapping boxes resolve along the least-penetration axis (x here).
+    boxes = simulate(
+        [
+            SphereBody(x=0.0, half=(0.3, 0.2, 0.2)),
+            SphereBody(x=0.5, vx=-1.0, half=(0.3, 0.2, 0.2)),
+        ],
+        1 / 120,
+    )
+    assert boxes.impacts and boxes.bodies[0].x < 0.0
+    # A box and a sphere overlap through the mixed AABB path.
+    mixed = simulate([SphereBody(radius=0.2), SphereBody(x=0.3, vx=-1.0, half=(0.2, 0.2, 0.2))], 1 / 120)
+    assert mixed.impacts
+    # Separated boxes on one axis never collide.
+    apart = simulate([SphereBody(half=(0.2, 0.2, 0.2)), SphereBody(x=1.0, half=(0.2, 0.2, 0.2))], 0.1)
+    assert apart.impacts == []
+
+
+def test_resolve_pair_boxes_along_depth() -> None:
+    from vicp.core.physics3d import SphereBody, simulate
+
+    out = simulate(
+        [SphereBody(half=(0.3, 0.3, 0.2)), SphereBody(z=0.3, vz=-1.0, half=(0.3, 0.3, 0.2))],
+        1 / 120,
+    )
+    assert out.impacts and out.bodies[0].z < 0.0
