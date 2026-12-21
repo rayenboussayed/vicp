@@ -16,12 +16,14 @@ single perspective camera, so objects occlude each other correctly.
 
 from __future__ import annotations
 
+import dataclasses
 import math
+from typing import Any
 
 import numpy as np
 from PIL import Image, ImageDraw
 
-from ..physics3d import SphereBody, bounce_height, simulate_spheres
+from ..physics3d import SphereBody, bounce_height, simulate, simulate_spheres
 from ..schemas import Box3dSource, Cylinder3dSource, Scene3dNode, Scene3dSource, Sphere3dSource
 from .colors import rgba
 
@@ -345,6 +347,17 @@ def _collision_bodies(spec: Scene3dSource, width: int, height: int) -> tuple[lis
         bodies[body_index].spring_k = motion.spring_k
         bodies[body_index].spring_rest = motion.spring_rest
     return indices, bodies
+
+
+def simulate_scene3d(spec: Scene3dSource, width: int, height: int, t: float) -> dict[str, Any]:
+    """Collision report for a scene at time ``t``: solved bodies and impact events."""
+    indices, bodies = _collision_bodies(spec, width, height)
+    result = simulate(bodies, t)
+    return {
+        "nodes": indices,
+        "bodies": [dataclasses.asdict(body) for body in result.bodies],
+        "impacts": [dataclasses.asdict(impact) for impact in result.impacts],
+    }
 
 
 def render_scene3d(spec: Scene3dSource, width: int, height: int, t: float = 0.0) -> Image.Image:

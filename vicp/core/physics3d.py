@@ -73,13 +73,33 @@ class SphereBody:
     damping: float = 0.0
 
 
-def _resolve_pair(a: SphereBody, b: SphereBody) -> None:
-    """Separate two overlapping spheres and exchange an impulse along the normal."""
+@dataclass
+class SphereImpact:
+    """One collision between two bodies in the solver (index pair + closing speed)."""
+
+    a: int
+    b: int
+    speed: float
+
+
+@dataclass
+class SimulationResult:
+    """Final body states and every impact that happened along the way."""
+
+    bodies: list[SphereBody]
+    impacts: list[SphereImpact]
+
+
+def _resolve_pair(a: SphereBody, b: SphereBody) -> float | None:
+    """Separate two overlapping spheres and exchange an impulse along the normal.
+
+    Returns the closing speed when an impulse was applied, else None.
+    """
     dx, dy, dz = b.x - a.x, b.y - a.y, b.z - a.z
     dist_sq = dx * dx + dy * dy + dz * dz
     min_dist = a.radius + b.radius
     if dist_sq == 0.0 or dist_sq >= min_dist * min_dist:
-        return
+        return None
     dist = math.sqrt(dist_sq)
     nx, ny, nz = dx / dist, dy / dist, dz / dist
     overlap = min_dist - dist
@@ -92,7 +112,7 @@ def _resolve_pair(a: SphereBody, b: SphereBody) -> None:
     b.z += nz * overlap * (a.mass / total_mass)
     normal_speed = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny + (b.vz - a.vz) * nz
     if normal_speed >= 0.0:
-        return  # already separating
+        return None  # already separating
     impulse = -(1.0 + min(a.restitution, b.restitution)) * normal_speed / (1.0 / a.mass + 1.0 / b.mass)
     a.vx -= impulse * nx / a.mass
     a.vy -= impulse * ny / a.mass
@@ -100,23 +120,26 @@ def _resolve_pair(a: SphereBody, b: SphereBody) -> None:
     b.vx += impulse * nx / b.mass
     b.vy += impulse * ny / b.mass
     b.vz += impulse * nz / b.mass
+    return -normal_speed
 
 
-def simulate_spheres(
+def simulate(
     bodies: list[SphereBody],
     t: float,
     *,
     dt: float = 1 / 120,
     gravity: float = 9.8,
     max_steps: int = 1200,
-) -> list[SphereBody]:
+) -> SimulationResult:
     """Advance spheres to time ``t`` with fixed steps: gravity, floor and pairwise impulses.
 
     Deterministic for a given ``dt`` (the step count is capped), so a frame
     renders identically every time. Each body's ``floor_y`` is the plane its
     centre rests on (y grows downward). A body with ``spring_to`` is pulled
-    toward that body (a one-way joint: the anchor is not affected).
+    toward that body (a one-way joint: the anchor is not affected). Impacts are
+    reported as :class:`SphereImpact` events.
     """
+    impacts: list[SphereImpact] = []
     current = [replace(body) for body in bodies]
     steps = min(max_steps, max(0, round(t / dt)))
     for _ in range(steps):
@@ -143,6 +166,20 @@ def simulate_spheres(
                 if body.vy > 0:
                     body.vy = -body.vy * body.restitution
         for i, a in enumerate(current):
-            for b in current[i + 1 :]:
-                _resolve_pair(a, b)
-    return current
+            for j, b in enumerate(current[i + 1 :], start=i + 1):
+                speed = _resolve_pair(a, b)
+                if speed is not None:
+                    impacts.append(SphereImpact(a=i, b=j, speed=round(speed, 6)))
+    return SimulationResult(bodies=current, impacts=impacts)
+
+
+def simulate_spheres(
+    bodies: list[SphereBody],
+    t: float,
+    *,
+    dt: float = 1 / 120,
+    gravity: float = 9.8,
+    max_steps: int = 1200,
+) -> list[SphereBody]:
+    """The final body states of :func:`simulate` (impacts discarded)."""
+    return simulate(bodies, t, dt=dt, gravity=gravity, max_steps=max_steps).bodies

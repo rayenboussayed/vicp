@@ -78,12 +78,13 @@ from .film.writer import timeline_to_film
 from .jobs import JobContext, JobManager, ModelCache
 from .log import traced
 from .media import audio, captions, ffmpeg, ffmpeg_tools, qc, render
+from .media.box3d import simulate_scene3d
 from .media.compositor import Compositor
 from .media.text import RAQM
 from .plugins import discover_plugins, order_plugins
 from .precompose import expand_compound
 from .remotion_import import composition_to_timeline
-from .schemas import Effect, TextSource, Timeline, TransitionType
+from .schemas import Effect, Scene3dSource, TextSource, Timeline, TransitionType
 from .stock_fetch import iter_download_chunks
 from .storyboard_gate import GateStore, StoryboardGate, approve, reject
 from .text_segment import segment_sentences
@@ -613,6 +614,13 @@ class Service:
     def video_analysis_brief(self, session_id: str, asset: str) -> dict[str, Any]:
         """Structured reference-video analysis (probed media facts) for a session asset."""
         return dataclasses.asdict(analyze_video(str(self.resolve(session_id, asset))))
+
+    # ------------------------------------------------------------------------------------------ 3D simulation
+    def scene3d_simulate(
+        self, scene: dict[str, Any], t: float = 0.0, width: int = 1920, height: int = 1080
+    ) -> dict[str, Any]:
+        """Collision report for a 3D scene at time t: solved body states and impact events."""
+        return simulate_scene3d(Scene3dSource.model_validate(scene), width, height, t)
 
     # ------------------------------------------------------------------------------------------ source media
     def source_media_probe(self, session_id: str, asset: str) -> dict[str, Any]:

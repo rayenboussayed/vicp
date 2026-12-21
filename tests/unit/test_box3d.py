@@ -400,3 +400,24 @@ def test_scene3d_spring_joint() -> None:
     )
     with pytest.raises(ValueError, match="spring_to"):
         render_scene3d(dangling, 320, 180, 0.5)
+
+
+def test_simulate_scene3d_report() -> None:
+    from vicp.core.media.box3d import simulate_scene3d
+    from vicp.core.schemas import Scene3dSource
+
+    scene = Scene3dSource.model_validate(
+        {
+            "objects": [
+                {"shape": {"kind": "sphere3d"}, "physics": {"height": 0.0, "collide": True}},
+                {
+                    "shape": {"kind": "sphere3d"},
+                    "x": 0.3,
+                    "physics": {"height": 0.0, "collide": True, "velocity_x": -1.0},
+                },
+            ]
+        }
+    )
+    report = simulate_scene3d(scene, 320, 180, 0.1)
+    assert report["nodes"] == [0, 1]
+    assert len(report["bodies"]) == 2 and isinstance(report["impacts"], list)

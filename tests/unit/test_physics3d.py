@@ -99,3 +99,20 @@ def test_simulate_spheres_damping_slows_motion() -> None:
     damped = simulate_spheres([SphereBody(vx=2.0, damping=3.0)], 0.5, gravity=0.0)[0]
     assert free.x == pytest.approx(1.0)
     assert 0.0 < damped.x < free.x
+
+
+def test_simulate_reports_impacts() -> None:
+    from vicp.core.physics3d import SphereBody, simulate
+
+    result = simulate(
+        [
+            SphereBody(x=-0.3, vx=1.0, radius=0.2, restitution=1.0),
+            SphereBody(x=0.3, vx=-1.0, radius=0.2, restitution=1.0),
+        ],
+        0.8,
+        gravity=0.0,
+    )
+    assert result.impacts
+    assert (result.impacts[0].a, result.impacts[0].b) == (0, 1)
+    assert result.impacts[0].speed > 0
+    assert simulate([SphereBody()], 0.1).impacts == []

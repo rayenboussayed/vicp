@@ -1469,6 +1469,13 @@ def build_server(svc: Service) -> MCPServer:
         return await asyncio.to_thread(svc.video_analysis_brief, session_id, asset)
 
     @tool
+    async def scene3d_simulate(
+        scene: dict[str, Any], t: float = 0.0, width: int = 1920, height: int = 1080
+    ) -> dict[str, Any]:
+        """Collision report for a 3D scene at time t: solved body states and impact events."""
+        return await asyncio.to_thread(svc.scene3d_simulate, scene, t, width, height)
+
+    @tool
     async def source_media_probe(session_id: SessionId, asset: str) -> dict[str, Any]:
         """Probe a session asset: duration, size, format, stream details and display size."""
         return await asyncio.to_thread(svc.source_media_probe, session_id, asset)

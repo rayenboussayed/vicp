@@ -415,6 +415,18 @@ async def test_remotion_import(svc: Service) -> None:
     assert svc.get_timeline(session.id, "remotion").fps == 24
 
 
+async def test_scene3d_simulate(svc: Service) -> None:
+    scene = {
+        "objects": [
+            {"shape": {"kind": "sphere3d"}, "physics": {"height": 1.0, "collide": True}},
+            {"shape": {"kind": "sphere3d"}, "x": 0.5, "physics": {"height": 1.0, "collide": True}},
+        ]
+    }
+    report = svc.scene3d_simulate(scene, 0.2, 320, 180)
+    assert report["nodes"] == [0, 1] and len(report["bodies"]) == 2
+    assert svc.scene3d_simulate({"objects": [{"shape": {"kind": "box3d"}}]}, 0.0)["bodies"] == []
+
+
 async def test_scene_apply_creates_timeline(svc: Service) -> None:
     sid = svc.create_session("scene").id
     out = svc.scene_apply(
