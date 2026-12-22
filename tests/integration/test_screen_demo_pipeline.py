@@ -64,6 +64,16 @@ def test_screen_demo_zoom_seeds_camera_keyframes(tmp_path: Path, media: dict[str
     assert [kf.f for kf in tl.camera.keyframes] == [0, 3]  # sorted by frame
     assert tl.camera.keyframes[1].zoom == 2.5 and tl.camera.keyframes[1].x == 0.3
     assert tl.layers[0].source.asset == media["clip"].name  # type: ignore[union-attr]
+    assert cp.data["asset_map"][media["clip"].name] == str(media["clip"])
 
     blocked = Checkpoint(stage="zoom", data={"source": str(media["clip"]), "focus_regions": ["x"]})
     assert not screen_demo_zoom_handler(blocked).ok
+
+
+def test_seed_asset_map_keeps_existing_entries(media: dict[str, Path]) -> None:
+    from vicp.core.pipelines import Checkpoint
+    from vicp.core.pipelines.handlers import _seed_asset_map
+
+    cp = Checkpoint(stage="zoom", data={"asset_map": {"keep": "k"}})
+    _seed_asset_map(cp, media["tone"])
+    assert cp.data["asset_map"] == {"keep": "k", media["tone"].name: str(media["tone"])}

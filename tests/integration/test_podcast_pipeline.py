@@ -65,6 +65,7 @@ def test_podcast_audiogram_seeds_visualizer_timeline(
     assert result.ok and cp.data["audiogram"]["scaffold"] is False
     tl = Timeline.model_validate(cp.data["timeline"])
     assert (tl.width, tl.height) == size
+    assert cp.data["asset_map"][media["tone"].name] == str(media["tone"])
     assert tl.audio[0].asset == media["tone"].name
     assert tl.layers[0].source.kind == "visualizer"
 

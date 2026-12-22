@@ -9,6 +9,9 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Changed
 
+- Seeded pipeline timelines register their source in `asset_map`, so the
+  compose stage can resolve the media (audiogram and screen-demo zoom).
+
 - Podcast repurpose pipeline: the audiogram stage seeds a real visualizer
   timeline over the voice track (bars, aspect-derived frame size) so compose
   renders an audiogram; without a source it keeps its plan.

@@ -958,6 +958,15 @@ def podcast_selects_handler(cp: Checkpoint) -> StageResult:
     return StageResult(stage="selects", ok=True, data=cp.data)
 
 
+def _seed_asset_map(cp: Checkpoint, source: Path) -> None:
+    """Register a seeded timeline's media so the compose stage can resolve it."""
+    asset_map = cp.data.get("asset_map")
+    if not isinstance(asset_map, dict):
+        asset_map = {}
+        cp.data["asset_map"] = asset_map
+    asset_map[source.name] = str(source)
+
+
 def _audiogram_size(aspect: str) -> tuple[int, int]:
     """Frame size for a ``W:H`` aspect label (short side 720; square on bad input)."""
     try:
@@ -1000,6 +1009,7 @@ def podcast_audiogram_handler(cp: Checkpoint) -> StageResult:
             ],
             "audio": [{"asset": source.name, "role": "voice", "start_f": 0}],
         }
+        _seed_asset_map(cp, source)
         cp.data["audiogram"] = {
             "format": aspect,
             "waveform": True,
@@ -1082,6 +1092,7 @@ def screen_demo_zoom_handler(cp: Checkpoint) -> StageResult:
             ],
             "camera": {"zoom": 1.0, "x": 0.5, "y": 0.5, "keyframes": keyframes},
         }
+        _seed_asset_map(cp, source)
         cp.data["zoom"] = {
             "keyframes": len(keyframes),
             "scaffold": False,
