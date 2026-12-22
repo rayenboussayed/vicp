@@ -264,7 +264,7 @@ def simulate(
     :class:`SphereImpact` events.
     """
     impacts: list[SphereImpact] = []
-    cached_impulses: dict[tuple[int, int], float] = {}
+    cached_impulses: dict[tuple[int, int], tuple[tuple[float, float, float], float]] = {}
     current = [replace(body) for body in bodies]
     steps = max(0, round(t / dt)) if max_steps is None else min(max_steps, max(0, round(t / dt)))
     for _ in range(steps):
@@ -313,15 +313,19 @@ def simulate(
             contact.approach = max(0.0, -closing)
             _solve_position(a, b, contact)
             cached = cached_impulses.get((contact.a, contact.b))
-            if warm_start and cached:
-                # Warm start: apply last step's normal impulse before iterating.
-                contact.normal_impulse = cached
-                _apply_normal(a, b, contact, cached)
+            if warm_start and cached is not None:
+                (pnx, pny, pnz), cached_impulse = cached
+                # Reuse the impulse only while the normal keeps its direction:
+                # a pair that swapped sides must not receive a stale push.
+                if pnx * contact.nx + pny * contact.ny + pnz * contact.nz > 0.5:
+                    contact.normal_impulse = cached_impulse
+                    _apply_normal(a, b, contact, cached_impulse)
         for _ in range(max(1, solver_iterations)):
             for contact in contacts:
                 _solve_velocity(current[contact.a], current[contact.b], contact)
         for contact in contacts:
-            cached_impulses[(contact.a, contact.b)] = contact.normal_impulse
+            normal = (contact.nx, contact.ny, contact.nz)
+            cached_impulses[(contact.a, contact.b)] = (normal, contact.normal_impulse)
         # Report one impact per pair per step, after the passes have settled.
         for contact in contacts:
             a, b = current[contact.a], current[contact.b]

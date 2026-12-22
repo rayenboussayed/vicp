@@ -9,6 +9,9 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Changed
 
+- Warm starting keys cached impulses by contact normal direction: a pair
+  that swaps sides no longer receives a stale impulse from the old normal.
+
 - The 3D contact solver warm-starts: each step seeds contacts with the
   previous step's accumulated normal impulse (`warm_start`, on by default),
   which measurably settles stacks in fewer passes.

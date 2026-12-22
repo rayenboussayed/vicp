@@ -308,3 +308,13 @@ def test_elastic_collision_preserves_the_approach_speed() -> None:
     )
     separation = result.bodies[1].vx - result.bodies[0].vx
     assert separation == pytest.approx(1.0)  # elastic: the relative speed is conserved
+
+
+def test_warm_start_ignores_a_flipped_normal() -> None:
+    from vicp.core.physics3d import SphereBody, simulate
+
+    # A fast body crosses a sensor (no impulses), so the pair's normal flips
+    # while overlapping: the cached direction check must see both signs.
+    bodies = [SphereBody(radius=0.5, sensor=True), SphereBody(x=0.2, vx=-20.0, radius=0.5)]
+    out = simulate(bodies, 0.05, gravity=0.0).bodies
+    assert out[1].vx == pytest.approx(-20.0) and out[1].x < 0.0  # crossed, never pushed
