@@ -41,6 +41,10 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Rotational response in the 3D collision solver: an off-centre AABB contact
+  impulse now spins the bodies (`spin`/`angle` with per-shape inertia - solid
+  sphere or cuboid), composed into the rendered orientation.
+
 - Session overrides for film conversion: `override_set`, `override_list` and
   `override_remove` (MCP + Service) persist hand edits per clip/layer id, and
   `film_convert` accepts an optional `session_id` to apply them on top of the

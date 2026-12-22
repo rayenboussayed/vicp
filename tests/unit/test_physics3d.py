@@ -169,3 +169,32 @@ def test_simulate_spheres_floor_friction_spins() -> None:
     assert out.spin > 0.0 and out.angle > 0.0  # ...and spun it
     free = simulate([SphereBody(y=0.0, vx=2.0, floor_y=0.0)], 0.5).bodies[0]
     assert free.vx == 2.0 and free.spin == 0.0  # frictionless keeps sliding
+
+
+def test_box_impact_spins_off_centre() -> None:
+    from vicp.core.physics3d import SphereBody, simulate
+
+    result = simulate(
+        [SphereBody(half=(0.3, 0.2, 0.2)), SphereBody(x=0.45, y=0.15, vx=-1.0, half=(0.3, 0.2, 0.2))],
+        2 / 120,
+    )
+    # The contact sits above the box centre, so the impulse spins it.
+    assert result.bodies[0].spin != 0.0
+    assert result.bodies[0].angle != 0.0
+
+
+def test_boxes_resolve_along_y() -> None:
+    from vicp.core.physics3d import SphereBody, simulate
+
+    result = simulate(
+        [SphereBody(half=(0.2, 0.2, 0.2)), SphereBody(x=0.1, y=0.35, vy=-1.0, half=(0.2, 0.2, 0.2))],
+        1 / 120,
+    )
+    assert result.impacts
+
+
+def test_inertia_z_per_shape() -> None:
+    from vicp.core.physics3d import SphereBody, _inertia_z
+
+    assert _inertia_z(SphereBody(radius=0.2, mass=2.0)) == pytest.approx(0.4 * 2.0 * 0.04)
+    assert _inertia_z(SphereBody(half=(0.3, 0.2, 0.2), mass=3.0)) == pytest.approx(3.0 * (0.09 + 0.04) / 3.0)

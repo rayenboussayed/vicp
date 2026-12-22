@@ -95,13 +95,30 @@ class SimulationResult:
     impacts: list[SphereImpact]
 
 
+def _inertia_z(body: SphereBody) -> float:
+    """Moment of inertia about the view axis: solid sphere or solid cuboid."""
+    if body.half == (0.0, 0.0, 0.0):
+        return 0.4 * body.mass * body.radius * body.radius
+    hx, hy, _hz = body.half
+    return body.mass * (hx * hx + hy * hy) / 3.0
+
+
 def _separate_and_impulse(
-    a: SphereBody, b: SphereBody, nx: float, ny: float, nz: float, overlap: float
+    a: SphereBody,
+    b: SphereBody,
+    nx: float,
+    ny: float,
+    nz: float,
+    overlap: float,
+    contact: tuple[float, float, float] | None = None,
 ) -> float | None:
     """Push overlapping bodies apart along the normal and exchange an impulse.
 
     Returns the closing speed when an impulse was applied, else None. A sensor
-    detects the overlap without being moved or exchanging an impulse.
+    detects the overlap without being moved or exchanging an impulse. With a
+    contact point the impulse also spins the bodies (a simplified angular
+    response: the full linear impulse is applied, so energy is not exactly
+    conserved).
     """
     normal_speed = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny + (b.vz - a.vz) * nz
     if a.sensor or b.sensor:
@@ -122,6 +139,11 @@ def _separate_and_impulse(
     b.vx += impulse * nx / b.mass
     b.vy += impulse * ny / b.mass
     b.vz += impulse * nz / b.mass
+    if contact is not None:
+        cx, cy, _cz = contact
+        # Torque about z: r x J, with J_a = -impulse*n on a and +impulse*n on b.
+        a.spin += ((cx - a.x) * -impulse * ny - (cy - a.y) * -impulse * nx) / _inertia_z(a)
+        b.spin += ((cx - b.x) * impulse * ny - (cy - b.y) * impulse * nx) / _inertia_z(b)
     return -normal_speed
 
 
@@ -147,10 +169,13 @@ def _resolve_pair(a: SphereBody, b: SphereBody) -> float | None:
     if ox <= 0.0 or oy <= 0.0 or oz <= 0.0:
         return None  # no overlap on some axis: separated AABBs
     if ox <= oy and ox <= oz:
-        return _separate_and_impulse(a, b, math.copysign(1.0, dx) or 1.0, 0.0, 0.0, ox)
+        contact = (a.x + (ax if dx >= 0 else -ax), max(a.y - ay, min(b.y, a.y + ay)), max(a.z - az, min(b.z, a.z + az)))
+        return _separate_and_impulse(a, b, math.copysign(1.0, dx) or 1.0, 0.0, 0.0, ox, contact)
     if oy <= oz:
-        return _separate_and_impulse(a, b, 0.0, math.copysign(1.0, dy) or 1.0, 0.0, oy)
-    return _separate_and_impulse(a, b, 0.0, 0.0, math.copysign(1.0, dz) or 1.0, oz)
+        contact = (max(a.x - ax, min(b.x, a.x + ax)), a.y + (ay if dy >= 0 else -ay), max(a.z - az, min(b.z, a.z + az)))
+        return _separate_and_impulse(a, b, 0.0, math.copysign(1.0, dy) or 1.0, 0.0, oy, contact)
+    contact = (max(a.x - ax, min(b.x, a.x + ax)), max(a.y - ay, min(b.y, a.y + ay)), a.z + (az if dz >= 0 else -az))
+    return _separate_and_impulse(a, b, 0.0, 0.0, math.copysign(1.0, dz) or 1.0, oz, contact)
 
 
 def simulate(
