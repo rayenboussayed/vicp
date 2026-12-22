@@ -1118,6 +1118,38 @@ def test_localization_transcript_translate_tts_lipsync(media: dict[str, Path]) -
     assert lips.data["lipsync"]["video"] == str(media["clip"])
 
 
+def test_localization_lipsync_renders_locally(tmp_path: Path, media: dict[str, Path]) -> None:
+    cp = _cp(
+        "lipsync",
+        avatar_image=str(media["head"]),
+        dubbed_audio=str(media["tone"]),
+        project_dir=str(tmp_path),
+        fps=12,
+    )
+    assert localization_lipsync_handler(cp).ok
+    assert cp.data["lipsync"]["model"] == "lipsync-2d" and cp.data["lipsync"]["frames"] >= 12
+    out = Path(cp.data["lipsync"]["video"])
+    assert out.is_file() and out.stat().st_size > 0
+    # Without a destination the local engine blocks instead of guessing one.
+    no_dir = _cp("lipsync", avatar_image=str(media["head"]), dubbed_audio=str(media["tone"]))
+    assert not localization_lipsync_handler(no_dir).ok
+
+
+def test_localization_lipsync_blocks_without_ffmpeg(
+    tmp_path: Path, media: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("shutil.which", lambda _name: None)
+    cp = _cp("lipsync", avatar_image=str(media["head"]), dubbed_audio=str(media["tone"]), project_dir=str(tmp_path))
+    assert not localization_lipsync_handler(cp).ok
+
+
+def test_localization_lipsync_reports_render_errors(tmp_path: Path, media: dict[str, Path]) -> None:
+    bad = tmp_path / "bad.png"
+    bad.write_text("not an image")
+    cp = _cp("lipsync", avatar_image=str(bad), dubbed_audio=str(media["tone"]), project_dir=str(tmp_path))
+    result = localization_lipsync_handler(cp)
+    assert not result.ok and "local lip-sync failed" in result.message
+
 def test_localization_mt_runs_when_engine_available(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict[str, Any] = {}
 

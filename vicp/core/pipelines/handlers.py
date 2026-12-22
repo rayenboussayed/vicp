@@ -534,8 +534,39 @@ def _lipsync_result(cp: Checkpoint, stage: str, dest_key: str) -> StageResult:
                 "note": "video supplied by caller; lip-sync was not rendered by this handler",
             }
             return StageResult(stage=stage, ok=True, data=cp.data)
+    # Local fallback: the builtin talking-head engine renders a portrait driven
+    # by the voice track instead of only accepting a pre-made video.
+    portrait = _existing_path(cp.data.get("avatar_image")) or _existing_path(cp.data.get("image"))
+    voice = _existing_path(cp.data.get("dubbed_audio")) or _existing_path(cp.data.get("voice"))
+    if portrait is not None and voice is not None:
+        project_dir = _str_or_none(cp.data.get("project_dir"))
+        if project_dir is None:
+            return _blocked(stage, cp, "local lip-sync needs project_dir for its output")
+        ff = _str_or_none(cp.data.get("ffmpeg")) or shutil.which("ffmpeg")
+        if ff is None:
+            return _blocked(stage, cp, "ffmpeg not found for the local lip-sync engine")
+        out = Path(project_dir) / "renders" / "lipsync.mp4"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            from vicp.core.avatar_render import TalkingHeadParams, render_talking_head
+
+            facts = render_talking_head(
+                ff, portrait, voice, out, params=TalkingHeadParams(fps=_int_or_default(cp.data.get("fps"), 24))
+            )
+        except Exception as exc:
+            return _blocked(stage, cp, f"local lip-sync failed: {exc}")
+        cp.data[dest_key] = {
+            "video": str(out),
+            "model": "lipsync-2d",
+            "frames": facts.get("frames"),
+            "note": "rendered locally by the builtin talking-head engine",
+        }
+        return StageResult(stage=stage, ok=True, data=cp.data)
     return _blocked(
-        stage, cp, "no existing avatar video; supply cp.data['avatar_video'] (lip-sync is not rendered here)"
+        stage,
+        cp,
+        "no avatar video and no portrait+voice for the local engine; "
+        "supply cp.data['avatar_video'] or cp.data['avatar_image']+cp.data['dubbed_audio']",
     )
 
 

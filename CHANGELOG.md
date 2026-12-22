@@ -9,6 +9,11 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Changed
 
+- Lip-sync pipeline stages render locally: given a portrait and a voice track
+  (plus `project_dir`), `_lipsync_result` drives the builtin talking-head
+  engine and reports the frames; a corrupt input or missing ffmpeg blocks the
+  stage with the reason instead of crashing.
+
 - Seeded pipeline timelines register their source in `asset_map`, so the
   compose stage can resolve the media (audiogram and screen-demo zoom).
 
