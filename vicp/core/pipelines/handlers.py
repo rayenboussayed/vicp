@@ -958,12 +958,60 @@ def podcast_selects_handler(cp: Checkpoint) -> StageResult:
     return StageResult(stage="selects", ok=True, data=cp.data)
 
 
+def _audiogram_size(aspect: str) -> tuple[int, int]:
+    """Frame size for a ``W:H`` aspect label (short side 720; square on bad input)."""
+    try:
+        w, h = (int(part) for part in aspect.split(":", 1))
+    except ValueError:
+        return 720, 720
+    if w <= 0 or h <= 0:
+        return 720, 720
+    short = 720
+    if w >= h:
+        return round(short * w / h), short
+    return short, round(short * h / w)
+
+
 def podcast_audiogram_handler(cp: Checkpoint) -> StageResult:
+    source = _existing_path(cp.data.get("source"))
+    aspect = _str_or_none(cp.data.get("audiogram_format")) or "1:1"
+    if source is not None:
+        # Real pixels: seed a visualizer timeline over the voice track so the
+        # compose stage renders an audiogram instead of a plan.
+        fps = _int_or_default(cp.data.get("fps"), 30)
+        duration_f = max(1, round((_media_duration_s(inspect_media(source)) or 0.0) * fps))
+        width, height = _audiogram_size(aspect)
+        cp.data["timeline"] = {
+            "width": width,
+            "height": height,
+            "duration_f": duration_f,
+            "layers": [
+                {
+                    "id": "wave",
+                    "start_f": 0,
+                    "end_f": duration_f,
+                    "source": {
+                        "kind": "visualizer",
+                        "asset": source.name,
+                        "mode": "bars",
+                        "bars": _int_or_default(cp.data.get("audiogram_bars"), 48),
+                    },
+                }
+            ],
+            "audio": [{"asset": source.name, "role": "voice", "start_f": 0}],
+        }
+        cp.data["audiogram"] = {
+            "format": aspect,
+            "waveform": True,
+            "scaffold": False,
+            "note": "visualizer timeline seeded over the voice track; compose renders it",
+        }
+        return StageResult(stage="audiogram", ok=True, data=cp.data)
     cp.data["audiogram"] = {
-        "format": _str_or_none(cp.data.get("audiogram_format")) or "1:1",
+        "format": aspect,
         "waveform": True,
         "scaffold": True,
-        "note": "audiogram layout plan only; render via compose with a real timeline",
+        "note": "audiogram layout plan only; supply cp.data['source'] to render via compose",
     }
     return StageResult(stage="audiogram", ok=True, data=cp.data)
 

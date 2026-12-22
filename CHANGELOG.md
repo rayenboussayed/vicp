@@ -9,6 +9,10 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Changed
 
+- Podcast repurpose pipeline: the audiogram stage seeds a real visualizer
+  timeline over the voice track (bars, aspect-derived frame size) so compose
+  renders an audiogram; without a source it keeps its plan.
+
 - Screen demo pipeline: the zoom stage turns `focus_regions` into a real
   camera-keyframed timeline over the source recording (the compose stage then
   renders the pushes); without focus regions it keeps its plan.
