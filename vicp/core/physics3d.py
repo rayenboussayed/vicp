@@ -141,9 +141,33 @@ def _apply_torque(body: SphereBody, r: tuple[float, float, float], j: tuple[floa
     body.spin += (r[0] * j[1] - r[1] * j[0]) / iz
 
 
+def _rotation_matrix(rot_x: float, rot_y: float, rot_z: float) -> list[list[float]]:
+    """3x3 rotation Rz @ Ry @ Rx for the body's orientation angles (radians)."""
+    cx, sx = math.cos(rot_x), math.sin(rot_x)
+    cy, sy = math.cos(rot_y), math.sin(rot_y)
+    cz, sz = math.cos(rot_z), math.sin(rot_z)
+    rx = [[1.0, 0.0, 0.0], [0.0, cx, -sx], [0.0, sx, cx]]
+    ry = [[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]]
+    rz = [[cz, -sz, 0.0], [sz, cz, 0.0], [0.0, 0.0, 1.0]]
+    ry_rx = [[sum(ry[i][k] * rx[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+    return [[sum(rz[i][k] * ry_rx[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+
+
+def _oriented_half(body: SphereBody) -> tuple[float, float, float]:
+    """World-axis AABB half extents of the body's oriented box: |R| @ half."""
+    hx, hy, hz = body.half
+    if not (body.angle or body.rot_x or body.rot_y):
+        return body.half
+    rotation = _rotation_matrix(body.rot_x, body.rot_y, body.angle)
+    extents = (hx, hy, hz)
+    return tuple(sum(abs(rotation[i][k]) * extents[k] for k in range(3)) for i in range(3))  # type: ignore[return-value]
+
+
 def _half_extents(body: SphereBody) -> tuple[float, float, float]:
-    """Axis-aligned half extents: the box's own, or the sphere radius in every axis."""
-    return body.half if body.half != (0.0, 0.0, 0.0) else (body.radius, body.radius, body.radius)
+    """Axis-aligned half extents: the oriented box's bound, or the sphere radius in every axis."""
+    if body.half == (0.0, 0.0, 0.0):
+        return (body.radius, body.radius, body.radius)
+    return _oriented_half(body)
 
 
 def _detect(i: int, a: SphereBody, j: int, b: SphereBody) -> Contact | None:

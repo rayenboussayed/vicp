@@ -9,6 +9,10 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Changed
 
+- The 3D solver's box colliders follow their orientation: the world-axis AABB
+  is recomputed from the body's rotation (the exact bound of the oriented
+  box), so a turned box collides where its rotated shape reaches.
+
 - Warm starting keys cached impulses by contact normal direction: a pair
   that swaps sides no longer receives a stale impulse from the old normal.
 

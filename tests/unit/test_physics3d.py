@@ -318,3 +318,34 @@ def test_warm_start_ignores_a_flipped_normal() -> None:
     bodies = [SphereBody(radius=0.5, sensor=True), SphereBody(x=0.2, vx=-20.0, radius=0.5)]
     out = simulate(bodies, 0.05, gravity=0.0).bodies
     assert out[1].vx == pytest.approx(-20.0) and out[1].x < 0.0  # crossed, never pushed
+
+
+def test_oriented_box_extents_follow_rotation() -> None:
+    import math
+
+    from vicp.core.physics3d import SphereBody, _oriented_half
+
+    # A long thin box turned a quarter turn swaps its x/y extents.
+    hx, hy, hz = _oriented_half(SphereBody(half=(0.3, 0.1, 0.2), angle=math.pi / 2))
+    assert hx == pytest.approx(0.1, abs=1e-6)
+    assert hy == pytest.approx(0.3, abs=1e-6)
+    assert hz == pytest.approx(0.2, abs=1e-6)
+
+
+def test_rotated_box_collides_where_it_would_not_unrotated() -> None:
+    import math
+
+    from vicp.core.physics3d import SphereBody, simulate
+
+    def impacts(angle: float) -> int:
+        result = simulate(
+            [
+                SphereBody(half=(0.3, 0.1, 0.2), angle=angle),
+                SphereBody(y=0.35, vy=-1.0, half=(0.3, 0.1, 0.2)),
+            ],
+            1 / 120,
+        )
+        return len(result.impacts)
+
+    assert impacts(0.0) == 0  # y gap 0.35 > 0.1 + 0.1: no contact
+    assert impacts(math.pi / 2) > 0  # turned upright, the box reaches 0.3 in y
