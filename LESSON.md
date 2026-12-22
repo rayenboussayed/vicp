@@ -2,6 +2,25 @@
 
 Durable, transferable lessons from working on vicp.
 
+## 2026-12-22 - Open Pillow CVE with no fix release yet
+
+- **When / trigger:** `pip-audit` flagged `pillow 13.0.0` with `CVE-2026-137940`
+  (GHSA-rr9w-vmjp-9cg9: ImageMath `INT32_MIN / -1` hardware exception on mode-I
+  images from crafted TIFFs).
+- **Why it matters:** a red security gate must be triaged, never silently kept.
+- **What to solve:** decide exposure and make the fix land automatically.
+- **Investigation:**
+  1. `pip index versions pillow`: 13.0.0 is the latest and the advisory lists no
+     fix version yet.
+  2. `grep ImageMath vicp/`: no matches - the vulnerable API is never called by vicp.
+- **Root cause:** a dependency advisory without a patched release.
+- **Solution:** keep `pillow>=13.0.0,<14` so the fixed 13.x installs on the next
+  bump; re-run `pip-audit` after every dependency update.
+- **Verification:** `pip-audit` reports exactly this one finding; OSV API gives the details.
+- **Prevention:** dependency bumps always include `pip-audit`, and an unfixed CVE
+  is recorded here with its exposure assessment instead of being ignored.
+- **Resources:** GHSA-rr9w-vmjp-9cg9 (api.osv.dev).
+
 ## 2026-12-20 - Shared-container load turns timing and budget tests red
 
 - **When / trigger:** full gates reaching 100% coverage but failing on the same handful of tests

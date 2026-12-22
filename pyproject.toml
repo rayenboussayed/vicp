@@ -14,6 +14,8 @@ dependencies = [
     # No MoviePy: frame decode/encode go through direct ffmpeg pipes
     # (media/ffmpeg.VideoFrameReader/RawVideoWriter), which also lifts the
     # old moviepy-imposed pillow<12 cap (Pillow 13 fixes 2026 advisories).
+    # 13.0.0 carries CVE-2026-137940 (no fixed release yet; ImageMath is unused,
+    # see LESSON.md) - the <14 range picks the fix up automatically.
     "pillow>=13.0.0,<14",
     "imageio-ffmpeg>=0.8.2,<0.9",
     "numpy>=2.5.5,<2.6",
