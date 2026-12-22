@@ -1392,13 +1392,7 @@ def talking_head_selects_handler(cp: Checkpoint) -> StageResult:
 
 
 def talking_head_grade_handler(cp: Checkpoint) -> StageResult:
-    cp.data["grade"] = {
-        "look": _str_or_none(cp.data.get("grade_look")) or "cinematic",
-        "lut": _str_or_none(cp.data.get("lut")) or "beach.ctf",
-        "scaffold": True,
-        "note": "grade plan only; no pixels were graded by this handler",
-    }
-    return StageResult(stage="grade", ok=True, data=cp.data)
+    return _grade_result(cp, "grade", "cinematic")
 
 
 def talking_head_captions_handler(cp: Checkpoint) -> StageResult:
@@ -1487,14 +1481,48 @@ def documentary_montage_select_handler(cp: Checkpoint) -> StageResult:
     return _blocked("select", cp, "no search hits to select from")
 
 
-def documentary_montage_grade_handler(cp: Checkpoint) -> StageResult:
+# Named looks for the color_grade effect (lift, gamma, gain, temperature).
+_GRADE_LOOKS: dict[str, dict[str, float]] = {
+    "filmic": {"lift": 0.03, "gamma": 1.1, "gain": 0.95, "temperature": 0.05},
+    "cinematic": {"lift": -0.02, "gamma": 1.05, "gain": 1.05, "temperature": -0.08},
+    "warm": {"lift": 0.01, "gamma": 1.0, "gain": 1.02, "temperature": 0.25},
+}
+
+
+def _grade_result(cp: Checkpoint, stage: str, default_look: str) -> StageResult:
+    """Apply a real color grade to every layer of a seeded timeline (plan otherwise)."""
+    look = _str_or_none(cp.data.get("grade_look")) or default_look
+    params = dict(_GRADE_LOOKS.get(look, _GRADE_LOOKS["filmic"]))
+    for key in ("lift", "gamma", "gain", "temperature"):
+        explicit = cp.data.get(f"grade_{key}")
+        if isinstance(explicit, (int, float)) and not isinstance(explicit, bool):
+            params[key] = float(explicit)
+    raw = cp.data.get("timeline")
+    graded = 0
+    if isinstance(raw, dict):
+        for layer in raw.get("layers", []) or []:
+            if isinstance(layer, dict):
+                effects = layer.setdefault("effects", [])
+                if isinstance(effects, list):
+                    effects.append({"name": "color_grade", "params": dict(params)})
+                    graded += 1
     cp.data["grade"] = {
-        "look": "filmic",
-        "lut": "doc.ctf",
-        "scaffold": True,
-        "note": "grade plan only; no pixels were graded by this handler",
+        "look": look,
+        "lut": _str_or_none(cp.data.get("lut")),
+        "params": params,
+        "layers": graded,
+        "scaffold": graded == 0,
+        "note": (
+            "color_grade applied to every timeline layer; compose renders it"
+            if graded
+            else "grade plan only; supply cp.data['timeline'] to grade pixels"
+        ),
     }
-    return StageResult(stage="grade", ok=True, data=cp.data)
+    return StageResult(stage=stage, ok=True, data=cp.data)
+
+
+def documentary_montage_grade_handler(cp: Checkpoint) -> StageResult:
+    return _grade_result(cp, "grade", "filmic")
 
 
 def documentary_montage_compose_handler(cp: Checkpoint) -> StageResult:

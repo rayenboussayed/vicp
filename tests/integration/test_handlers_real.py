@@ -1150,6 +1150,7 @@ def test_localization_lipsync_reports_render_errors(tmp_path: Path, media: dict[
     result = localization_lipsync_handler(cp)
     assert not result.ok and "local lip-sync failed" in result.message
 
+
 def test_localization_mt_runs_when_engine_available(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict[str, Any] = {}
 
@@ -1323,3 +1324,43 @@ def test_research_web_hits_are_deduplicated(monkeypatch: pytest.MonkeyPatch) -> 
     assert research_handler(cp).ok
     assert seen == [["youtube", "reddit"]]  # duplicate source names collapse
     assert [hit["url"] for hit in cp.data["research"]["web_hits"]] == ["https://same.example", "https://other.example"]
+
+
+def test_grade_handlers_apply_color_grade() -> None:
+    from vicp.core.pipelines.handlers import documentary_montage_grade_handler, talking_head_grade_handler
+    from vicp.core.schemas import Timeline
+
+    cp = _cp(
+        "grade",
+        timeline={
+            "duration_f": 10,
+            "layers": [{"id": "a", "start_f": 0, "end_f": 10, "source": {"kind": "text", "text": "x"}}],
+        },
+    )
+    result = documentary_montage_grade_handler(cp)
+    assert result.ok and cp.data["grade"]["scaffold"] is False and cp.data["grade"]["layers"] == 1
+    Timeline.model_validate(cp.data["timeline"])  # the graded timeline stays valid
+    effect = cp.data["timeline"]["layers"][0]["effects"][0]
+    assert effect["name"] == "color_grade" and effect["params"]["gamma"] == 1.1
+
+    overridden = _cp(
+        "grade",
+        grade_gamma=2.0,
+        timeline={
+            "duration_f": 5,
+            "layers": [{"id": "b", "start_f": 0, "end_f": 5, "source": {"kind": "text", "text": "y"}}],
+        },
+    )
+    documentary_montage_grade_handler(overridden)
+    assert overridden.data["timeline"]["layers"][0]["effects"][0]["params"]["gamma"] == 2.0
+
+    plan = talking_head_grade_handler(_cp("grade"))
+    assert plan.ok and plan.data["grade"]["scaffold"] is True and plan.data["grade"]["look"] == "cinematic"
+
+    # Malformed timeline entries are skipped, never crash the stage.
+    garbage = _cp(
+        "grade",
+        timeline={"duration_f": 5, "layers": ["x", {"id": "c", "start_f": 0, "end_f": 5, "effects": "bad"}]},
+    )
+    documentary_montage_grade_handler(garbage)
+    assert garbage.data["grade"]["layers"] == 0 and garbage.data["grade"]["scaffold"] is True

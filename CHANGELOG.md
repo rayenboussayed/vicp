@@ -9,6 +9,10 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Changed
 
+- The documentary and talking-head grade stages apply a real `color_grade`
+  effect (named look or explicit `grade_*` overrides) to every layer of a
+  seeded timeline instead of only planning it; malformed layers are skipped.
+
 - Multi-point contact manifolds: box face contacts are clipped into up to
   four contact points (Sutherland-Hodgman), each solved with its own
   accumulated impulse; positional correction runs once per pair on the
