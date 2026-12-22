@@ -76,6 +76,10 @@ class SphereBody:
     friction: float = 0.0
     angle: float = 0.0
     spin: float = 0.0
+    rot_x: float = 0.0
+    rot_y: float = 0.0
+    wx: float = 0.0
+    wy: float = 0.0
 
 
 @dataclass
@@ -95,12 +99,17 @@ class SimulationResult:
     impacts: list[SphereImpact]
 
 
-def _inertia_z(body: SphereBody) -> float:
-    """Moment of inertia about the view axis: solid sphere or solid cuboid."""
+def _inertia(body: SphereBody) -> tuple[float, float, float]:
+    """Diagonal moments of inertia: solid sphere or solid cuboid, per axis."""
     if body.half == (0.0, 0.0, 0.0):
-        return 0.4 * body.mass * body.radius * body.radius
-    hx, hy, _hz = body.half
-    return body.mass * (hx * hx + hy * hy) / 3.0
+        moment = 0.4 * body.mass * body.radius * body.radius
+        return moment, moment, moment
+    hx, hy, hz = body.half
+    return (
+        body.mass * (hy * hy + hz * hz) / 3.0,
+        body.mass * (hx * hx + hz * hz) / 3.0,
+        body.mass * (hx * hx + hy * hy) / 3.0,
+    )
 
 
 def _separate_and_impulse(
@@ -140,11 +149,18 @@ def _separate_and_impulse(
     b.vy += impulse * ny / b.mass
     b.vz += impulse * nz / b.mass
     if contact is not None:
-        cx, cy, _cz = contact
-        # Torque about z: r x J, with J_a = -impulse*n on a and +impulse*n on b.
-        a.spin += ((cx - a.x) * -impulse * ny - (cy - a.y) * -impulse * nx) / _inertia_z(a)
-        b.spin += ((cx - b.x) * impulse * ny - (cy - b.y) * impulse * nx) / _inertia_z(b)
+        cx, cy, cz = contact
+        _apply_torque(a, (cx - a.x, cy - a.y, cz - a.z), (-impulse * nx, -impulse * ny, -impulse * nz))
+        _apply_torque(b, (cx - b.x, cy - b.y, cz - b.z), (impulse * nx, impulse * ny, impulse * nz))
     return -normal_speed
+
+
+def _apply_torque(body: SphereBody, r: tuple[float, float, float], j: tuple[float, float, float]) -> None:
+    """Add the angular velocity an impulse ``j`` at offset ``r`` gives (diagonal inertia)."""
+    ix, iy, iz = _inertia(body)
+    body.wx += (r[1] * j[2] - r[2] * j[1]) / ix
+    body.wy += (r[2] * j[0] - r[0] * j[2]) / iy
+    body.spin += (r[0] * j[1] - r[1] * j[0]) / iz
 
 
 def _half_extents(body: SphereBody) -> tuple[float, float, float]:
@@ -229,6 +245,8 @@ def simulate(
                     body.vz -= body.vz / speed * grip
                     body.spin += grip / max(body.radius, 1e-6)
             body.angle += body.spin * dt
+            body.rot_x += body.wx * dt
+            body.rot_y += body.wy * dt
         for i, a in enumerate(current):
             for j, b in enumerate(current[i + 1 :], start=i + 1):
                 impact_speed = _resolve_pair(a, b)

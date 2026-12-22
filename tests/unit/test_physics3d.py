@@ -193,8 +193,22 @@ def test_boxes_resolve_along_y() -> None:
     assert result.impacts
 
 
-def test_inertia_z_per_shape() -> None:
-    from vicp.core.physics3d import SphereBody, _inertia_z
+def test_inertia_per_shape_and_axis() -> None:
+    from vicp.core.physics3d import SphereBody, _inertia
 
-    assert _inertia_z(SphereBody(radius=0.2, mass=2.0)) == pytest.approx(0.4 * 2.0 * 0.04)
-    assert _inertia_z(SphereBody(half=(0.3, 0.2, 0.2), mass=3.0)) == pytest.approx(3.0 * (0.09 + 0.04) / 3.0)
+    assert _inertia(SphereBody(radius=0.2, mass=2.0)) == pytest.approx((0.4 * 2.0 * 0.04,) * 3)
+    ix, iy, iz = _inertia(SphereBody(half=(0.3, 0.2, 0.1), mass=3.0))
+    assert ix == pytest.approx(3.0 * (0.04 + 0.01) / 3.0)
+    assert iy == pytest.approx(3.0 * (0.09 + 0.01) / 3.0)
+    assert iz == pytest.approx(3.0 * (0.09 + 0.04) / 3.0)
+
+
+def test_box_impact_spins_around_y() -> None:
+    from vicp.core.physics3d import SphereBody, simulate
+
+    result = simulate(
+        [SphereBody(half=(0.3, 0.2, 0.2)), SphereBody(x=0.45, z=0.15, vx=-1.0, half=(0.3, 0.2, 0.2))],
+        2 / 120,
+    )
+    # A contact offset in depth turns the impulse into angular velocity about y.
+    assert result.bodies[0].wy != 0.0 and result.bodies[0].rot_y != 0.0

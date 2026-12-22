@@ -399,8 +399,11 @@ def render_scene3d(spec: Scene3dSource, width: int, height: int, t: float = 0.0)
         body = placements.get(index)
         if body is not None:
             local[:3, 3] = (body.x, body.y, body.z)
-            if body.angle:
-                local[:3, :3] = _rotation_z(math.degrees(body.angle)) @ local[:3, :3]
+            if body.angle or body.rot_x or body.rot_y:
+                orientation = _rotation_z(math.degrees(body.angle)) @ _rotation(
+                    math.degrees(body.rot_x), math.degrees(body.rot_y)
+                )
+                local[:3, :3] = orientation @ local[:3, :3]
         world = local if node.parent is None else matrices[node.parent] @ local
         matrices.append(world)
         points, faces = _shape_local(node.shape, width, height)

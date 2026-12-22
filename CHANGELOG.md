@@ -41,6 +41,10 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Full angular response in the 3D collision solver: contact impulses now
+  produce a torque vector with per-axis inertia, so bodies gain angular
+  velocity about any axis (x/y/z) and the composed orientation is rendered.
+
 - Physics editor route: `POST /api/editors/physics/simulate` calls
   `Service.scene3d_simulate` (thin caller per D-004), with a `TestClient`
   route test.
