@@ -11,7 +11,17 @@ from __future__ import annotations
 
 from typing import Any
 
-from .schemas import AudioTrack, ImageSource, Layer, TextSource, Timeline, Transform, VideoSource
+from .schemas import (
+    AudioTrack,
+    ColorSource,
+    ImageSource,
+    Layer,
+    ShapeSource,
+    TextSource,
+    Timeline,
+    Transform,
+    VideoSource,
+)
 
 
 def _layer_from(element: dict[str, Any], index: int, start_f: int, end_f: int, fps: int) -> Layer:
@@ -35,6 +45,26 @@ def _layer_from(element: dict[str, Any], index: int, start_f: int, end_f: int, f
             start_f=start_f,
             end_f=end_f,
             source=ImageSource(asset=str(element.get("src", ""))),
+        )
+    if kind == "solid":
+        return Layer(
+            id=f"solid-{index}",
+            start_f=start_f,
+            end_f=end_f,
+            source=ColorSource(color=element.get("color", "#000000")),
+        )
+    if kind == "shape":
+        return Layer(
+            id=f"shape-{index}",
+            start_f=start_f,
+            end_f=end_f,
+            source=ShapeSource(
+                shape=element.get("shape", "rect"),
+                width=float(element.get("width", 0.2)),
+                height=float(element.get("height", 0.2)),
+                color=element.get("color", "#ffffff"),
+            ),
+            transform=Transform(x=float(element.get("x", 0.5)), y=float(element.get("y", 0.5))),
         )
     if kind == "video":
         start_from = int(element.get("startFrom", 0))

@@ -41,6 +41,10 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Remotion composition import now maps `solid` (full-frame colour) and
+  `shape` elements (shape kind, size, colour, position), not just
+  text/image/video/audio.
+
 - Rotational response in the 3D collision solver: an off-centre AABB contact
   impulse now spins the bodies (`spin`/`angle` with per-shape inertia - solid
   sphere or cuboid), composed into the rendered orientation.

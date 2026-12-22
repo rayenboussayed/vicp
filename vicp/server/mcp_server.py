@@ -754,7 +754,7 @@ def build_server(svc: Service) -> MCPServer:
     ) -> dict[str, Any]:
         """Import a Remotion-style JSON composition (fps, size, sequences) as a stored timeline.
 
-        Supports text/image/video/audio elements; unsupported element types raise.
+        Supports text/image/video/audio/solid/shape elements; unsupported element types raise.
         """
         return await asyncio.to_thread(svc.remotion_import, session_id, composition, name)
 

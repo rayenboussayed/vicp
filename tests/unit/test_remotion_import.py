@@ -56,6 +56,27 @@ def test_sequences_map_to_layers_and_audio() -> None:
     )
 
 
+def test_solid_and_shape_elements() -> None:
+    tl = composition_to_timeline(
+        {
+            "durationInFrames": 30,
+            "sequences": [
+                {"from": 0, "durationInFrames": 30, "element": {"type": "solid", "color": "#112233"}},
+                {
+                    "from": 0,
+                    "durationInFrames": 15,
+                    "element": {"type": "shape", "shape": "circle", "width": 0.3, "height": 0.2, "x": 0.25},
+                },
+            ],
+        }
+    )
+    solid, shape = tl.layers
+    assert solid.source.kind == "color" and solid.source.color == "#112233"
+    assert shape.source.kind == "shape" and shape.source.shape == "circle"
+    assert (shape.source.width, shape.source.height) == (0.3, 0.2)
+    assert shape.transform.x == 0.25
+
+
 def test_defaults_and_duration_extension() -> None:
     tl = composition_to_timeline(
         {
@@ -80,9 +101,9 @@ def test_invalid_compositions_raise() -> None:
         composition_to_timeline(
             {"durationInFrames": 10, "sequences": [{"from": 0, "durationInFrames": 5, "element": "x"}]}
         )
-    with pytest.raises(ValueError, match="unsupported element type 'shape'"):
+    with pytest.raises(ValueError, match="unsupported element type 'sparkles'"):
         composition_to_timeline(
-            {"durationInFrames": 10, "sequences": [{"from": 0, "durationInFrames": 5, "element": {"type": "shape"}}]}
+            {"durationInFrames": 10, "sequences": [{"from": 0, "durationInFrames": 5, "element": {"type": "sparkles"}}]}
         )
 
 
