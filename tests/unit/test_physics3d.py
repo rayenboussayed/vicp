@@ -320,16 +320,17 @@ def test_warm_start_ignores_a_flipped_normal() -> None:
     assert out[1].vx == pytest.approx(-20.0) and out[1].x < 0.0  # crossed, never pushed
 
 
-def test_oriented_box_extents_follow_rotation() -> None:
+def test_obb_reach_follows_rotation() -> None:
     import math
 
-    from vicp.core.physics3d import SphereBody, _oriented_half
+    from vicp.core.physics3d import SphereBody, _obb_contact
 
-    # A long thin box turned a quarter turn swaps its x/y extents.
-    hx, hy, hz = _oriented_half(SphereBody(half=(0.3, 0.1, 0.2), angle=math.pi / 2))
-    assert hx == pytest.approx(0.1, abs=1e-6)
-    assert hy == pytest.approx(0.3, abs=1e-6)
-    assert hz == pytest.approx(0.2, abs=1e-6)
+    tiny = SphereBody(y=0.30, half=(0.01, 0.01, 0.01))
+    # A quarter-turned long box reaches 0.3 in y (its local x half)...
+    turned = SphereBody(half=(0.3, 0.1, 0.2), angle=math.pi / 2)
+    assert _obb_contact(0, turned, 1, tiny) is not None
+    # ...while flat it only reaches 0.1.
+    assert _obb_contact(0, SphereBody(half=(0.3, 0.1, 0.2)), 1, tiny) is None
 
 
 def test_rotated_box_collides_where_it_would_not_unrotated() -> None:
@@ -349,3 +350,32 @@ def test_rotated_box_collides_where_it_would_not_unrotated() -> None:
 
     assert impacts(0.0) == 0  # y gap 0.35 > 0.1 + 0.1: no contact
     assert impacts(math.pi / 2) > 0  # turned upright, the box reaches 0.3 in y
+
+
+def test_rotated_box_uses_true_obb_not_the_inflated_aabb() -> None:
+    import math
+
+    from vicp.core.physics3d import SphereBody, simulate
+
+    def impacts(bx: float, by: float) -> int:
+        result = simulate(
+            [
+                SphereBody(half=(0.4, 0.05, 0.2), angle=math.pi / 4),
+                SphereBody(
+                    x=bx,
+                    y=by,
+                    vx=-1.0 if bx > 0 else 1.0,
+                    vy=-1.0 if by > 0 else 1.0,
+                    half=(0.05, 0.05, 0.05),
+                ),
+            ],
+            1 / 120,
+        )
+        return len(result.impacts)
+
+    # Inside the quarter-turned slab's axis-aligned bound but off its body: no contact.
+    assert impacts(0.30, -0.30) == 0
+    # Along the slab's long diagonal it really touches...
+    assert impacts(0.30, 0.30) == 1
+    # ...but not beyond its reach.
+    assert impacts(0.50, 0.50) == 0

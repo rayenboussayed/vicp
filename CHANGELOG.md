@@ -9,6 +9,11 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Changed
 
+- The 3D collider is one SAT path: box-box and mixed sphere/box pairs share
+  the oriented-box test (a sphere is a box with equal extents), the support
+  point uses face centres for face contacts, and the redundant AABB branch is
+  gone.
+
 - The 3D solver's box colliders follow their orientation: the world-axis AABB
   is recomputed from the body's rotation (the exact bound of the oriented
   box), so a turned box collides where its rotated shape reaches.

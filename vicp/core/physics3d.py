@@ -153,21 +153,83 @@ def _rotation_matrix(rot_x: float, rot_y: float, rot_z: float) -> list[list[floa
     return [[sum(rz[i][k] * ry_rx[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
 
 
-def _oriented_half(body: SphereBody) -> tuple[float, float, float]:
-    """World-axis AABB half extents of the body's oriented box: |R| @ half."""
-    hx, hy, hz = body.half
-    if not (body.angle or body.rot_x or body.rot_y):
-        return body.half
-    rotation = _rotation_matrix(body.rot_x, body.rot_y, body.angle)
-    extents = (hx, hy, hz)
-    return tuple(sum(abs(rotation[i][k]) * extents[k] for k in range(3)) for i in range(3))  # type: ignore[return-value]
+def _dot(u: tuple[float, float, float], v: tuple[float, float, float]) -> float:
+    return u[0] * v[0] + u[1] * v[1] + u[2] * v[2]
 
 
-def _half_extents(body: SphereBody) -> tuple[float, float, float]:
-    """Axis-aligned half extents: the oriented box's bound, or the sphere radius in every axis."""
-    if body.half == (0.0, 0.0, 0.0):
-        return (body.radius, body.radius, body.radius)
-    return _oriented_half(body)
+def _box_axes(body: SphereBody) -> list[tuple[float, float, float]]:
+    """The box's local axes in world space (columns of its rotation)."""
+    r = _rotation_matrix(body.rot_x, body.rot_y, body.angle)
+    return [(r[0][k], r[1][k], r[2][k]) for k in range(3)]
+
+
+def _extents(body: SphereBody) -> tuple[float, float, float]:
+    """Collision half extents: the box's own, or the sphere radius in every axis."""
+    return body.half if body.half != (0.0, 0.0, 0.0) else (body.radius, body.radius, body.radius)
+
+
+def _support(
+    body: SphereBody,
+    axes: list[tuple[float, float, float]],
+    half: tuple[float, float, float],
+    direction: tuple[float, float, float],
+) -> tuple[float, float, float]:
+    """The body's furthest point along ``direction``."""
+    point = (body.x, body.y, body.z)
+    for k, axis in enumerate(axes):
+        projection = _dot(direction, axis)
+        # An axis perpendicular to the direction contributes nothing, so a face
+        # contact uses the face centre instead of a corner.
+        sign = 1.0 if projection > 1e-9 else (-1.0 if projection < -1e-9 else 0.0)
+        extent = half[k]
+        point = (
+            point[0] + sign * extent * axis[0],
+            point[1] + sign * extent * axis[1],
+            point[2] + sign * extent * axis[2],
+        )
+    return point
+
+
+def _obb_contact(i: int, a: SphereBody, j: int, b: SphereBody) -> Contact | None:
+    """Separating-axis test for two oriented boxes, with the least-overlap contact.
+
+    The axes are both boxes' face normals plus the nine edge cross products;
+    the contact point is halfway between the two support points along the
+    chosen normal (an approximation of the true manifold).
+    """
+    axes_a, axes_b = _box_axes(a), _box_axes(b)
+    half_a, half_b = _extents(a), _extents(b)
+    delta = (b.x - a.x, b.y - a.y, b.z - a.z)
+    candidates = [*axes_a, *axes_b]
+    candidates += [
+        (
+            ea[1] * eb[2] - ea[2] * eb[1],
+            ea[2] * eb[0] - ea[0] * eb[2],
+            ea[0] * eb[1] - ea[1] * eb[0],
+        )
+        for ea in axes_a
+        for eb in axes_b
+    ]
+    best_overlap = math.inf
+    best_axis = (1.0, 0.0, 0.0)
+    for axis in candidates:
+        length = math.sqrt(_dot(axis, axis))
+        if length < 1e-9:
+            continue  # parallel edges: the cross product carries no axis
+        normal = (axis[0] / length, axis[1] / length, axis[2] / length)
+        reach_a = sum(abs(_dot(normal, axes_a[k])) * half_a[k] for k in range(3))
+        reach_b = sum(abs(_dot(normal, axes_b[k])) * half_b[k] for k in range(3))
+        overlap = reach_a + reach_b - abs(_dot(normal, delta))
+        if overlap <= 0.0:
+            return None  # separating axis found
+        if overlap < best_overlap:
+            best_overlap, best_axis = overlap, normal
+    if _dot(best_axis, delta) < 0.0:
+        best_axis = (-best_axis[0], -best_axis[1], -best_axis[2])
+    point_a = _support(a, axes_a, half_a, best_axis)
+    point_b = _support(b, axes_b, half_b, (-best_axis[0], -best_axis[1], -best_axis[2]))
+    point = ((point_a[0] + point_b[0]) / 2, (point_a[1] + point_b[1]) / 2, (point_a[2] + point_b[2]) / 2)
+    return Contact(i, j, best_axis[0], best_axis[1], best_axis[2], best_overlap, point)
 
 
 def _detect(i: int, a: SphereBody, j: int, b: SphereBody) -> Contact | None:
@@ -180,20 +242,7 @@ def _detect(i: int, a: SphereBody, j: int, b: SphereBody) -> Contact | None:
             return None
         dist = math.sqrt(dist_sq)
         return Contact(i, j, dx / dist, dy / dist, dz / dist, min_dist - dist)
-    ax, ay, az = _half_extents(a)
-    bx, by, bz = _half_extents(b)
-    dx, dy, dz = b.x - a.x, b.y - a.y, b.z - a.z
-    ox, oy, oz = ax + bx - abs(dx), ay + by - abs(dy), az + bz - abs(dz)
-    if ox <= 0.0 or oy <= 0.0 or oz <= 0.0:
-        return None  # no overlap on some axis: separated AABBs
-    if ox <= oy and ox <= oz:
-        point = (a.x + (ax if dx >= 0 else -ax), max(a.y - ay, min(b.y, a.y + ay)), max(a.z - az, min(b.z, a.z + az)))
-        return Contact(i, j, math.copysign(1.0, dx) or 1.0, 0.0, 0.0, ox, point)
-    if oy <= oz:
-        point = (max(a.x - ax, min(b.x, a.x + ax)), a.y + (ay if dy >= 0 else -ay), max(a.z - az, min(b.z, a.z + az)))
-        return Contact(i, j, 0.0, math.copysign(1.0, dy) or 1.0, 0.0, oy, point)
-    point = (max(a.x - ax, min(b.x, a.x + ax)), max(a.y - ay, min(b.y, a.y + ay)), a.z + (az if dz >= 0 else -az))
-    return Contact(i, j, 0.0, 0.0, math.copysign(1.0, dz) or 1.0, oz, point)
+    return _obb_contact(i, a, j, b)
 
 
 def _solve_position(a: SphereBody, b: SphereBody, contact: Contact) -> None:
