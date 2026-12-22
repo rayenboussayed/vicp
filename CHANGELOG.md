@@ -9,6 +9,11 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Changed
 
+- The 3D contact solver accumulates impulses: each contact tracks its total
+  normal/tangential impulse, clamped non-negative (and within the Coulomb
+  cone), with the restitution target captured once at detection - so extra
+  passes converge instead of over-bouncing.
+
 - The 3D collision solver uses sequential impulses: contacts are detected once
   per step, separated positionally, then solved over several velocity passes
   (`solver_iterations`, default 4) with Coulomb friction at body contacts.

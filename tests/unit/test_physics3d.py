@@ -253,3 +253,16 @@ def test_contact_friction_skips_pure_normal_approach() -> None:
     )
     # No tangential motion: the friction pass is skipped, the head-on impulse still lands.
     assert result.impacts and result.bodies[1].vy == pytest.approx(9.8 / 120)
+
+
+def test_accumulated_impulse_respects_the_restitution_target() -> None:
+    from vicp.core.physics3d import SphereBody, simulate
+
+    result = simulate(
+        [SphereBody(half=(0.3, 0.2, 0.2)), SphereBody(x=0.55, vx=-1.0, half=(0.3, 0.2, 0.2))],
+        1 / 120,
+        solver_iterations=16,
+    )
+    separation = result.bodies[1].vx - result.bodies[0].vx
+    # min(restitution) = 0.5 and the approach was 1.0: the solver converges to exactly e * approach.
+    assert separation == pytest.approx(0.5)

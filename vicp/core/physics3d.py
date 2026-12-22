@@ -114,7 +114,12 @@ def _inertia(body: SphereBody) -> tuple[float, float, float]:
 
 @dataclass
 class Contact:
-    """One overlapping pair in a step: the normal from a to b and the contact point."""
+    """One overlapping pair in a step: the normal from a to b and the contact point.
+
+    ``approach`` is the closing speed measured at detection; the accumulated
+    ``normal_impulse``/``tangent_impulse`` make the solver passes converge
+    (a clamped, non-negative impulse) instead of re-applying raw impulses.
+    """
 
     a: int
     b: int
@@ -123,6 +128,9 @@ class Contact:
     nz: float
     overlap: float
     point: tuple[float, float, float] | None = None
+    approach: float = 0.0
+    normal_impulse: float = 0.0
+    tangent_impulse: float = 0.0
 
 
 def _apply_torque(body: SphereBody, r: tuple[float, float, float], j: tuple[float, float, float]) -> None:
@@ -177,49 +185,54 @@ def _solve_position(a: SphereBody, b: SphereBody, contact: Contact) -> None:
     b.z += contact.nz * contact.overlap * (a.mass / total_mass)
 
 
-def _solve_velocity(a: SphereBody, b: SphereBody, contact: Contact) -> float | None:
-    """One velocity pass: normal impulse with restitution, then Coulomb friction.
+def _solve_velocity(a: SphereBody, b: SphereBody, contact: Contact) -> None:
+    """One constraint pass: accumulated normal impulse (clamped >= 0) plus friction.
 
-    Returns the closing speed when an impulse was applied, else None. Sensors
-    report the closing speed without any impulse. The full linear impulse is
-    applied (energy is not exactly conserved) and friction uses the lower of
-    the two bodies' coefficients.
+    The restitution target is the approach speed captured at detection, so
+    repeated passes converge instead of bouncing harder. The full linear
+    impulse is applied (energy is not exactly conserved) and friction uses the
+    lower of the two bodies' coefficients.
     """
-    nx, ny, nz = contact.nx, contact.ny, contact.nz
-    normal_speed = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny + (b.vz - a.vz) * nz
     if a.sensor or b.sensor:
-        return max(0.0, -normal_speed)
-    if normal_speed >= 0.0:
-        return None  # already separating
+        return  # sensors only report; nothing is moved or exchanged
+    nx, ny, nz = contact.nx, contact.ny, contact.nz
     inv_mass = 1.0 / a.mass + 1.0 / b.mass
-    impulse = -(1.0 + min(a.restitution, b.restitution)) * normal_speed / inv_mass
-    a.vx -= impulse * nx / a.mass
-    a.vy -= impulse * ny / a.mass
-    a.vz -= impulse * nz / a.mass
-    b.vx += impulse * nx / b.mass
-    b.vy += impulse * ny / b.mass
-    b.vz += impulse * nz / b.mass
-    if contact.point is not None:
-        cx, cy, cz = contact.point
-        _apply_torque(a, (cx - a.x, cy - a.y, cz - a.z), (-impulse * nx, -impulse * ny, -impulse * nz))
-        _apply_torque(b, (cx - b.x, cy - b.y, cz - b.z), (impulse * nx, impulse * ny, impulse * nz))
+    normal_speed = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny + (b.vz - a.vz) * nz
+    # Drive the normal speed to the restitution target, never pulling bodies together.
+    target = min(a.restitution, b.restitution) * contact.approach
+    updated = max(0.0, contact.normal_impulse - (normal_speed - target) / inv_mass)
+    impulse = updated - contact.normal_impulse
+    contact.normal_impulse = updated
+    if impulse != 0.0:
+        a.vx -= impulse * nx / a.mass
+        a.vy -= impulse * ny / a.mass
+        a.vz -= impulse * nz / a.mass
+        b.vx += impulse * nx / b.mass
+        b.vy += impulse * ny / b.mass
+        b.vz += impulse * nz / b.mass
+        if contact.point is not None:
+            cx, cy, cz = contact.point
+            _apply_torque(a, (cx - a.x, cy - a.y, cz - a.z), (-impulse * nx, -impulse * ny, -impulse * nz))
+            _apply_torque(b, (cx - b.x, cy - b.y, cz - b.z), (impulse * nx, impulse * ny, impulse * nz))
     friction = min(a.friction, b.friction)
-    if friction > 0.0:
+    if friction > 0.0 and contact.normal_impulse > 0.0:
         rvx, rvy, rvz = b.vx - a.vx, b.vy - a.vy, b.vz - a.vz
         vn = rvx * nx + rvy * ny + rvz * nz
         tx, ty, tz = rvx - vn * nx, rvy - vn * ny, rvz - vn * nz
         tangent_speed = math.sqrt(tx * tx + ty * ty + tz * tz)
         if tangent_speed > 1e-9:
             tx, ty, tz = tx / tangent_speed, ty / tangent_speed, tz / tangent_speed
-            # Coulomb cap: the tangential impulse never exceeds mu times the normal one.
-            jt = max(-friction * impulse, min(friction * impulse, -tangent_speed / inv_mass))
+            # Coulomb cap: the accumulated tangential impulse stays within mu * normal.
+            cap = friction * contact.normal_impulse
+            updated_t = max(-cap, min(cap, contact.tangent_impulse - tangent_speed / inv_mass))
+            jt = updated_t - contact.tangent_impulse
+            contact.tangent_impulse = updated_t
             a.vx -= jt * tx / a.mass
             a.vy -= jt * ty / a.mass
             a.vz -= jt * tz / a.mass
             b.vx += jt * tx / b.mass
             b.vy += jt * ty / b.mass
             b.vz += jt * tz / b.mass
-    return -normal_speed
 
 
 def simulate(
@@ -285,13 +298,18 @@ def simulate(
             if (contact := _detect(i, a, j, b)) is not None
         ]
         for contact in contacts:
-            _solve_position(current[contact.a], current[contact.b], contact)
-        for iteration in range(max(1, solver_iterations)):
+            a, b = current[contact.a], current[contact.b]
+            closing = (b.vx - a.vx) * contact.nx + (b.vy - a.vy) * contact.ny + (b.vz - a.vz) * contact.nz
+            contact.approach = max(0.0, -closing)
+            _solve_position(a, b, contact)
+        for _ in range(max(1, solver_iterations)):
             for contact in contacts:
-                impact_speed = _solve_velocity(current[contact.a], current[contact.b], contact)
-                # Report one impact per pair per step, not one per solver pass.
-                if impact_speed is not None and iteration == 0:
-                    impacts.append(SphereImpact(a=contact.a, b=contact.b, speed=round(impact_speed, 6)))
+                _solve_velocity(current[contact.a], current[contact.b], contact)
+        # Report one impact per pair per step, after the passes have settled.
+        for contact in contacts:
+            a, b = current[contact.a], current[contact.b]
+            if contact.approach > 0.0 and (contact.normal_impulse > 0.0 or a.sensor or b.sensor):
+                impacts.append(SphereImpact(a=contact.a, b=contact.b, speed=round(contact.approach, 6)))
     return SimulationResult(bodies=current, impacts=impacts)
 
 
