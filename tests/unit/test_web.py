@@ -71,6 +71,14 @@ def test_remotion_import_route(served: tuple[TestClient, Service]) -> None:
     assert r.json()["frames"] == 48 and r.json()["layers"] == 1
 
 
+def test_physics_simulate_route(served: tuple[TestClient, Service]) -> None:
+    client, _svc = served
+    body = {"scene": {"objects": [{"shape": {"kind": "sphere3d"}, "physics": {"collide": True}}]}, "t": 0.1}
+    r = client.post("/api/editors/physics/simulate", json=body, headers=HX)
+    assert r.status_code == 200, r.text
+    assert len(r.json()["bodies"]) == 1 and r.json()["impacts"] == []
+
+
 def test_pages_and_partials(client: TestClient, media: dict[str, Path]) -> None:
     assert client.get("/healthz").json() == {"ok": True}
     assert "vicp" in client.get("/").text and client.get("/login").status_code == 200

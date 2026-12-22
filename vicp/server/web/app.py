@@ -550,7 +550,7 @@ def create_app(svc: Service) -> FastAPI:
     from .color_editor import make_router as make_color_router
     from .corpus_editor import make_router as make_corpus_router
     from .edit_editor import make_router as make_edit_router
-    from .editors import make_avatar_router, make_remotion_router
+    from .editors import make_avatar_router, make_physics_router, make_remotion_router
     from .editors import router as editors_router
     from .finish_editor import make_router as make_finish_router
     from .pipeline_editor import router as pipeline_router
@@ -565,6 +565,7 @@ def create_app(svc: Service) -> FastAPI:
     app.include_router(editors_router)
     app.include_router(make_avatar_router(svc))
     app.include_router(make_remotion_router(svc))
+    app.include_router(make_physics_router(svc))
     app.include_router(make_finish_router(svc))
     app.include_router(pipeline_router)
     app.include_router(make_screening_router(svc))

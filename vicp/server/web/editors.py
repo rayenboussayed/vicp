@@ -533,6 +533,24 @@ class RemotionImportBody(BaseModel):
     name: str = "remotion"
 
 
+class Scene3dSimulateBody(BaseModel):
+    scene: dict[str, Any]
+    t: float = 0.0
+    width: int = 1920
+    height: int = 1080
+
+
+def make_physics_router(svc: Service) -> APIRouter:
+    """Physics routes that need the Service (collision reports for 3D scenes)."""
+    physics_router = APIRouter(prefix="/api/editors", tags=["editors"])
+
+    @physics_router.post("/physics/simulate")
+    def physics_simulate_endpoint(body: Scene3dSimulateBody) -> dict[str, Any]:
+        return svc.scene3d_simulate(body.scene, body.t, body.width, body.height)
+
+    return physics_router
+
+
 def make_remotion_router(svc: Service) -> APIRouter:
     """Remotion composition import route (thin caller of the Service, per D-004)."""
     remotion_router = APIRouter(prefix="/api/editors", tags=["editors"])

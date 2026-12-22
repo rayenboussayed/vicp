@@ -41,6 +41,10 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Added
 
+- Physics editor route: `POST /api/editors/physics/simulate` calls
+  `Service.scene3d_simulate` (thin caller per D-004), with a `TestClient`
+  route test.
+
 - Remotion composition import now maps `solid` (full-frame colour) and
   `shape` elements (shape kind, size, colour, position), not just
   text/image/video/audio.
