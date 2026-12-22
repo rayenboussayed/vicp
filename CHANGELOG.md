@@ -9,6 +9,10 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Changed
 
+- The animation pipeline's storyboard stage builds its shot list from the
+  research hits (title, one kinetic-text shot per hit, outro) instead of a
+  fixed template.
+
 - Cinematic pipeline concept/storyboard stages derive real content: concepts
   come from the deterministic `propose_concepts` scaffold (or the configured
   LLM; a caller-supplied concept wins) and the storyboard shot list is built

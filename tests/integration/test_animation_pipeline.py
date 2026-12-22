@@ -75,3 +75,18 @@ def test_animation_pipeline_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert all(r.ok for r in res[:-1])
     assert not res[-1].ok and "timeline" in res[-1].message
     assert budget.spent_usd > 0
+
+
+def test_animation_storyboard_follows_the_research_hits() -> None:
+    from vicp.core.pipelines import Checkpoint
+    from vicp.core.pipelines.handlers import animation_storyboard_handler
+
+    cp = Checkpoint(
+        stage="storyboard",
+        data={"research": {"topic": "orbit", "hits": [{"title": "A"}, {"title": "B"}]}},
+    )
+    assert animation_storyboard_handler(cp).ok
+    storyboard = cp.data["storyboard"]
+    assert storyboard["scaffold"] is False
+    assert [shot["type"] for shot in storyboard["shots"]] == ["title", "kinetic_text", "kinetic_text", "outro"]
+    assert storyboard["shots"][0]["desc"] == "orbit" and storyboard["shots"][1]["desc"] == "A"

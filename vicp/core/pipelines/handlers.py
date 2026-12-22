@@ -1186,14 +1186,19 @@ def animation_research_handler(cp: Checkpoint) -> StageResult:
 
 
 def animation_storyboard_handler(cp: Checkpoint) -> StageResult:
+    research = _data_dict(cp, "research")
+    hits = _dict_list(research.get("hits"))
+    topic = _str_or_none(research.get("topic")) or _topic_or_none(cp) or "the topic"
+    shots: list[dict[str, Any]] = [{"id": 0, "type": "title", "desc": topic}]
+    shots += [
+        {"id": i + 1, "type": "kinetic_text", "desc": str(hit.get("title") or hit.get("url") or topic)}
+        for i, hit in enumerate(hits[:4])
+    ]
+    shots.append({"id": len(shots), "type": "outro", "desc": "outro"})
     cp.data["storyboard"] = {
-        "shots": [
-            {"id": 1, "type": "title"},
-            {"id": 2, "type": "kinetic_text"},
-            {"id": 3, "type": "outro"},
-        ],
-        "scaffold": True,
-        "note": "template scaffold storyboard; no graphics were generated",
+        "shots": shots,
+        "scaffold": False,
+        "note": "shot list derived from the research hits",
     }
     return StageResult(stage="storyboard", ok=True, data=cp.data)
 

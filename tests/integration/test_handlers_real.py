@@ -24,7 +24,6 @@ from vicp.core.pipelines.handlers import (
     animation_asset_gen_handler,
     animation_compose_handler,
     animation_research_handler,
-    animation_storyboard_handler,
     assets_handler,
     audio_mix_handler,
     avatar_compose_handler,
@@ -960,7 +959,6 @@ def test_assets_and_ingest_stages_block_without_real_inputs(media: dict[str, Pat
 
 def test_planning_handlers_label_scaffolds(media: dict[str, Path]) -> None:
     cases: list[tuple[Callable[[Checkpoint], Any], dict[str, Any], str]] = [
-        (animation_storyboard_handler, {}, "storyboard"),
         (character_animation_rig_handler, {}, "rig_plan"),
         (character_animation_scene_handler, {}, "scene_plan"),
         (documentary_montage_grade_handler, {}, "grade"),
