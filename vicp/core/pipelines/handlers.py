@@ -1248,24 +1248,77 @@ def character_animation_design_handler(cp: Checkpoint) -> StageResult:
     return StageResult(stage="character_design", ok=True, data=cp.data)
 
 
+# Standard biped rig: part name -> (parent, pivot as fractions of the frame).
+_RIG_TEMPLATE: tuple[tuple[str, str | None, tuple[float, float]], ...] = (
+    ("root", None, (0.5, 0.9)),
+    ("spine", "root", (0.5, 0.6)),
+    ("head", "spine", (0.5, 0.35)),
+    ("arm_l", "spine", (0.35, 0.55)),
+    ("arm_r", "spine", (0.65, 0.55)),
+    ("leg_l", "root", (0.42, 0.9)),
+    ("leg_r", "root", (0.58, 0.9)),
+)
+
+
 def character_animation_rig_handler(cp: Checkpoint) -> StageResult:
+    from vicp.core.character import RigPart, RigPlan
+
+    design = _data_dict(cp, "character_design")
+    character_id = _str_or_none(design.get("id")) or _str_or_none(cp.data.get("character")) or "hero"
+    rig = RigPlan(
+        character_id=character_id,
+        parts=[RigPart(name=name, parent=parent, pivot=pivot) for name, parent, pivot in _RIG_TEMPLATE],
+        constraints={"root": "fixed"},
+    )
+    errors = rig.validate()
     cp.data["rig_plan"] = {
+        "character_id": rig.character_id,
         "rig": "svg_rig",
+        "parts": [{"name": part.name, "parent": part.parent, "pivot": list(part.pivot)} for part in rig.parts],
+        "constraints": rig.constraints,
         "poses": ["idle", "walk", "talk"],
-        "bones": 12,
-        "scaffold": True,
-        "note": "rig plan only; no rig was built by this handler",
+        "bones": len(rig.parts),
+        "errors": errors,
+        "scaffold": False,
+        "note": "rig plan built from the standard biped template",
     }
-    return StageResult(stage="rig_plan", ok=True, data=cp.data)
+    return StageResult(stage="rig_plan", ok=not errors, data=cp.data)
 
 
 def character_animation_scene_handler(cp: Checkpoint) -> StageResult:
+    from vicp.core.character import Action, ActionTimeline
+
+    plan = _data_dict(cp, "rig_plan")
+    character_id = _str_or_none(plan.get("character_id")) or "hero"
+    fps = _int_or_default(cp.data.get("fps"), 30)
+    duration_f = max(len(_RIG_TEMPLATE), _int_or_default(cp.data.get("duration_f"), fps * 4))
+    cycle = ["idle", "walk", "talk"]
+    step = max(1, duration_f // len(cycle))
+    actions: list[Action] = []
+    start = 0
+    for i, pose in enumerate(cycle):
+        end = duration_f if i == len(cycle) - 1 else start + step
+        actions.append(Action(pose=pose, start_f=start, end_f=end))
+        start = end
+    timeline = ActionTimeline(character_id=character_id, actions=actions)
+    errors = timeline.validate()
     cp.data["scene_plan"] = {
-        "scenes": [{"id": 1, "action": "idle"}, {"id": 2, "action": "walk"}],
-        "scaffold": True,
-        "note": "template scaffold scene plan",
+        "character_id": character_id,
+        "scenes": [
+            {"id": i, "action": action.pose, "start_f": action.start_f, "end_f": action.end_f}
+            for i, action in enumerate(actions)
+        ],
+        "actions": [
+            {"pose": action.pose, "start_f": action.start_f, "end_f": action.end_f, "ease": action.ease}
+            for action in actions
+        ],
+        "fps": fps,
+        "duration_f": duration_f,
+        "errors": errors,
+        "scaffold": False,
+        "note": "action timeline built from the rig's pose set",
     }
-    return StageResult(stage="scene_plan", ok=True, data=cp.data)
+    return StageResult(stage="scene_plan", ok=not errors, data=cp.data)
 
 
 def character_animation_assets_handler(cp: Checkpoint) -> StageResult:

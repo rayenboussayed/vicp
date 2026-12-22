@@ -36,3 +36,19 @@ def test_character_animation_pipeline_runs(tmp_path: Path, media: dict[str, Path
     assert all(r.ok for r in res[:-1])
     assert not res[-1].ok and "timeline" in res[-1].message
     assert budget.spent_usd > 0
+
+
+def test_character_rig_and_scene_are_built() -> None:
+    from vicp.core.pipelines import Checkpoint
+    from vicp.core.pipelines.handlers import character_animation_rig_handler, character_animation_scene_handler
+
+    cp = Checkpoint(stage="rig", data={"character": "hero"})
+    assert character_animation_rig_handler(cp).ok
+    rig = cp.data["rig_plan"]
+    assert rig["scaffold"] is False and rig["bones"] == 7 and rig["errors"] == []
+    assert {part["name"] for part in rig["parts"]} >= {"root", "spine", "head"}
+    assert character_animation_scene_handler(cp).ok
+    scene = cp.data["scene_plan"]
+    assert scene["scaffold"] is False and scene["errors"] == []
+    assert [action["pose"] for action in scene["actions"]] == ["idle", "walk", "talk"]
+    assert scene["actions"][-1]["end_f"] == scene["duration_f"]

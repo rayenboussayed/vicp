@@ -9,6 +9,11 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Changed
 
+- The character-animation pipeline builds real artifacts: the rig stage emits a
+  validated biped `RigPlan` (parts, parents, pivots) and the scene stage an
+  `ActionTimeline` (idle/walk/talk over the requested duration), instead of
+  hardcoded plan dicts.
+
 - The animation pipeline's storyboard stage builds its shot list from the
   research hits (title, one kinetic-text shot per hit, outro) instead of a
   fixed template.
