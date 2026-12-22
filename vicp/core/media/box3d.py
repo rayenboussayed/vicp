@@ -369,7 +369,7 @@ def _collision_bodies(spec: Scene3dSource, width: int, height: int) -> tuple[lis
 def simulate_scene3d(spec: Scene3dSource, width: int, height: int, t: float) -> dict[str, Any]:
     """Collision report for a scene at time ``t``: solved bodies and impact events."""
     indices, bodies = _collision_bodies(spec, width, height)
-    result = simulate(bodies, t)
+    result = simulate(bodies, t, max_steps=None)  # no silent freeze on long scenes
     return {
         "nodes": indices,
         "bodies": [dataclasses.asdict(body) for body in result.bodies],
@@ -391,7 +391,7 @@ def render_scene3d(spec: Scene3dSource, width: int, height: int, t: float = 0.0)
     centre = np.array([width / 2, height / 2])
     camera = _rotation(spec.rotate_x, spec.rotate_y)
     colliding, bodies = _collision_bodies(spec, width, height)
-    placements = dict(zip(colliding, simulate_spheres(bodies, t), strict=True)) if bodies else {}
+    placements = dict(zip(colliding, simulate_spheres(bodies, t, max_steps=None), strict=True)) if bodies else {}
     matrices: list[np.ndarray] = []
     items: list[FaceItem] = []
     for index, node in enumerate(spec.objects):

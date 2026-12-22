@@ -283,3 +283,13 @@ def test_warm_starting_settles_a_stack() -> None:
     # One pass per step: warm starting carries the stack's impulse forward.
     assert resting_error(True) < resting_error(False)
     assert simulate([SphereBody()], 0.1, warm_start=True) == simulate([SphereBody()], 0.1, warm_start=True)
+
+
+def test_step_cap_is_optional() -> None:
+    from vicp.core.physics3d import SphereBody, simulate
+
+    body = SphereBody(vx=1.0)
+    # Past the default cap (1200 steps = 10 s) motion would freeze silently...
+    assert simulate([body], 15.0, gravity=0.0).bodies[0].x == pytest.approx(10.0)
+    # ...so the render path asks for the uncapped run.
+    assert simulate([body], 15.0, gravity=0.0, max_steps=None).bodies[0].x == pytest.approx(15.0)

@@ -201,6 +201,10 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Fixed
 
+- 3D physics scenes longer than 10 s froze silently: the solver's step cap is
+  now optional (`max_steps=None`) and the render path runs uncapped, so motion
+  continues for the whole scene (cost grows with time).
+
 - `Store.update_job` runs its per-column statements in one transaction (a reader
   can no longer see a half-updated job), with rollback on failure.
 - Plot expressions: bare function names evaluate to NaN again (not `KeyError`),

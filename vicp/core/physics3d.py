@@ -247,14 +247,15 @@ def simulate(
     *,
     dt: float = 1 / 120,
     gravity: float = 9.8,
-    max_steps: int = 1200,
+    max_steps: int | None = 1200,
     solver_iterations: int = 4,
     warm_start: bool = True,
 ) -> SimulationResult:
     """Advance spheres to time ``t`` with fixed steps: gravity, floor and pairwise impulses.
 
-    Deterministic for a given ``dt`` (the step count is capped), so a frame
-    renders identically every time. Each body's ``floor_y`` is the plane its
+    Deterministic for a given ``dt`` and step cap, so a frame renders
+    identically every time; ``max_steps=None`` removes the cap (cost grows
+    with ``t``). Each body's ``floor_y`` is the plane its
     centre rests on (y grows downward). A body with ``spring_to`` is pulled
     toward that body (a one-way joint: the anchor is not affected). Contacts
     are solved with ``solver_iterations`` sequential-impulse passes (more
@@ -265,7 +266,7 @@ def simulate(
     impacts: list[SphereImpact] = []
     cached_impulses: dict[tuple[int, int], float] = {}
     current = [replace(body) for body in bodies]
-    steps = min(max_steps, max(0, round(t / dt)))
+    steps = max(0, round(t / dt)) if max_steps is None else min(max_steps, max(0, round(t / dt)))
     for _ in range(steps):
         for body in current:
             if body.spring_to is not None:
@@ -335,7 +336,7 @@ def simulate_spheres(
     *,
     dt: float = 1 / 120,
     gravity: float = 9.8,
-    max_steps: int = 1200,
+    max_steps: int | None = 1200,
     solver_iterations: int = 4,
     warm_start: bool = True,
 ) -> list[SphereBody]:
