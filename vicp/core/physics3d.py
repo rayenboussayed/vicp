@@ -168,25 +168,27 @@ def _extents(body: SphereBody) -> tuple[float, float, float]:
     return body.half if body.half != (0.0, 0.0, 0.0) else (body.radius, body.radius, body.radius)
 
 
-def _support(
-    body: SphereBody,
-    axes: list[tuple[float, float, float]],
-    half: tuple[float, float, float],
-    direction: tuple[float, float, float],
+def _face_contact_point(
+    ref: SphereBody,
+    ref_axes: list[tuple[float, float, float]],
+    ref_half: tuple[float, float, float],
+    normal: tuple[float, float, float],
+    other: SphereBody,
 ) -> tuple[float, float, float]:
-    """The body's furthest point along ``direction``."""
-    point = (body.x, body.y, body.z)
-    for k, axis in enumerate(axes):
-        projection = _dot(direction, axis)
-        # An axis perpendicular to the direction contributes nothing, so a face
-        # contact uses the face centre instead of a corner.
-        sign = 1.0 if projection > 1e-9 else (-1.0 if projection < -1e-9 else 0.0)
-        extent = half[k]
-        point = (
-            point[0] + sign * extent * axis[0],
-            point[1] + sign * extent * axis[1],
-            point[2] + sign * extent * axis[2],
-        )
+    """The other body's centre clamped onto the reference face (a stable contact point).
+
+    A midpoint between centres drifts off the real overlap when one box is small
+    and sits at an edge, which injects torque; clamping keeps the point under
+    the overlap.
+    """
+    reach = sum(abs(_dot(normal, ref_axes[k])) * ref_half[k] for k in range(3))
+    point = (ref.x + normal[0] * reach, ref.y + normal[1] * reach, ref.z + normal[2] * reach)
+    for k, axis in enumerate(ref_axes):
+        if abs(_dot(normal, axis)) > 1e-9:
+            continue  # the face's own axis is not tangential
+        offset = _dot((other.x - point[0], other.y - point[1], other.z - point[2]), axis)
+        clamped = max(-ref_half[k], min(ref_half[k], offset))
+        point = (point[0] + axis[0] * clamped, point[1] + axis[1] * clamped, point[2] + axis[2] * clamped)
     return point
 
 
@@ -226,9 +228,13 @@ def _obb_contact(i: int, a: SphereBody, j: int, b: SphereBody) -> Contact | None
             best_overlap, best_axis = overlap, normal
     if _dot(best_axis, delta) < 0.0:
         best_axis = (-best_axis[0], -best_axis[1], -best_axis[2])
-    point_a = _support(a, axes_a, half_a, best_axis)
-    point_b = _support(b, axes_b, half_b, (-best_axis[0], -best_axis[1], -best_axis[2]))
-    point = ((point_a[0] + point_b[0]) / 2, (point_a[1] + point_b[1]) / 2, (point_a[2] + point_b[2]) / 2)
+    opposite = (-best_axis[0], -best_axis[1], -best_axis[2])
+    if max(abs(_dot(best_axis, axis)) for axis in axes_a) > 0.999:
+        point = _face_contact_point(a, axes_a, half_a, best_axis, b)
+    else:
+        # A face of b - or, for an edge-edge axis, b's face rectangle, whose
+        # boundary lies next to the true closest points.
+        point = _face_contact_point(b, axes_b, half_b, opposite, a)
     return Contact(i, j, best_axis[0], best_axis[1], best_axis[2], best_overlap, point)
 
 

@@ -379,3 +379,34 @@ def test_rotated_box_uses_true_obb_not_the_inflated_aabb() -> None:
     assert impacts(0.30, 0.30) == 1
     # ...but not beyond its reach.
     assert impacts(0.50, 0.50) == 0
+
+
+def test_face_contact_point_sits_under_the_overlap() -> None:
+    from vicp.core.physics3d import SphereBody, _obb_contact
+
+    contact = _obb_contact(
+        0,
+        SphereBody(half=(0.5, 0.5, 0.5)),
+        1,
+        SphereBody(x=0.4, y=0.5, half=(0.05, 0.05, 0.05)),
+    )
+    assert contact is not None and contact.point is not None
+    # Under the small box (0.4), not halfway between the centres (0.2).
+    assert contact.point[0] == pytest.approx(0.4)
+    assert contact.point[1] == pytest.approx(0.5)
+
+
+def test_face_contact_point_prefers_b_when_its_face_is_the_minimum() -> None:
+    import math
+
+    from vicp.core.physics3d import SphereBody, _obb_contact
+
+    contact = _obb_contact(
+        0,
+        SphereBody(half=(0.4, 0.15, 0.2), angle=math.pi / 6),
+        1,
+        SphereBody(x=-0.4, y=-0.1, half=(0.05, 0.05, 0.05)),
+    )
+    assert contact is not None and contact.point is not None
+    # b's face is the reference: its x face, with a's centre clamped into the rect.
+    assert contact.point == pytest.approx((-0.35, -0.05, 0.0))

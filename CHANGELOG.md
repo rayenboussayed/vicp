@@ -9,6 +9,10 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Changed
 
+- The SAT contact point for face contacts is the other body's centre clamped
+  onto the reference face (instead of the midpoint between centres), so
+  edge-overlaps no longer inject torque; the now-unused support helper is gone.
+
 - The 3D collider is one SAT path: box-box and mixed sphere/box pairs share
   the oriented-box test (a sphere is a box with equal extents), the support
   point uses face centres for face contacts, and the redundant AABB branch is
