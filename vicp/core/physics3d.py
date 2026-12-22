@@ -185,6 +185,21 @@ def _solve_position(a: SphereBody, b: SphereBody, contact: Contact) -> None:
     b.z += contact.nz * contact.overlap * (a.mass / total_mass)
 
 
+def _apply_normal(a: SphereBody, b: SphereBody, contact: Contact, impulse: float) -> None:
+    """Apply a normal impulse to both bodies' velocities (and spin at the contact)."""
+    nx, ny, nz = contact.nx, contact.ny, contact.nz
+    a.vx -= impulse * nx / a.mass
+    a.vy -= impulse * ny / a.mass
+    a.vz -= impulse * nz / a.mass
+    b.vx += impulse * nx / b.mass
+    b.vy += impulse * ny / b.mass
+    b.vz += impulse * nz / b.mass
+    if contact.point is not None:
+        cx, cy, cz = contact.point
+        _apply_torque(a, (cx - a.x, cy - a.y, cz - a.z), (-impulse * nx, -impulse * ny, -impulse * nz))
+        _apply_torque(b, (cx - b.x, cy - b.y, cz - b.z), (impulse * nx, impulse * ny, impulse * nz))
+
+
 def _solve_velocity(a: SphereBody, b: SphereBody, contact: Contact) -> None:
     """One constraint pass: accumulated normal impulse (clamped >= 0) plus friction.
 
@@ -204,16 +219,7 @@ def _solve_velocity(a: SphereBody, b: SphereBody, contact: Contact) -> None:
     impulse = updated - contact.normal_impulse
     contact.normal_impulse = updated
     if impulse != 0.0:
-        a.vx -= impulse * nx / a.mass
-        a.vy -= impulse * ny / a.mass
-        a.vz -= impulse * nz / a.mass
-        b.vx += impulse * nx / b.mass
-        b.vy += impulse * ny / b.mass
-        b.vz += impulse * nz / b.mass
-        if contact.point is not None:
-            cx, cy, cz = contact.point
-            _apply_torque(a, (cx - a.x, cy - a.y, cz - a.z), (-impulse * nx, -impulse * ny, -impulse * nz))
-            _apply_torque(b, (cx - b.x, cy - b.y, cz - b.z), (impulse * nx, impulse * ny, impulse * nz))
+        _apply_normal(a, b, contact, impulse)
     friction = min(a.friction, b.friction)
     if friction > 0.0 and contact.normal_impulse > 0.0:
         rvx, rvy, rvz = b.vx - a.vx, b.vy - a.vy, b.vz - a.vz
@@ -243,6 +249,7 @@ def simulate(
     gravity: float = 9.8,
     max_steps: int = 1200,
     solver_iterations: int = 4,
+    warm_start: bool = True,
 ) -> SimulationResult:
     """Advance spheres to time ``t`` with fixed steps: gravity, floor and pairwise impulses.
 
@@ -251,10 +258,12 @@ def simulate(
     centre rests on (y grows downward). A body with ``spring_to`` is pulled
     toward that body (a one-way joint: the anchor is not affected). Contacts
     are solved with ``solver_iterations`` sequential-impulse passes (more
-    passes settle stacks better). Impacts are reported as
+    passes settle stacks better) and, with ``warm_start``, the previous
+    step's normal impulses seed the next one. Impacts are reported as
     :class:`SphereImpact` events.
     """
     impacts: list[SphereImpact] = []
+    cached_impulses: dict[tuple[int, int], float] = {}
     current = [replace(body) for body in bodies]
     steps = min(max_steps, max(0, round(t / dt)))
     for _ in range(steps):
@@ -302,9 +311,16 @@ def simulate(
             closing = (b.vx - a.vx) * contact.nx + (b.vy - a.vy) * contact.ny + (b.vz - a.vz) * contact.nz
             contact.approach = max(0.0, -closing)
             _solve_position(a, b, contact)
+            cached = cached_impulses.get((contact.a, contact.b))
+            if warm_start and cached:
+                # Warm start: apply last step's normal impulse before iterating.
+                contact.normal_impulse = cached
+                _apply_normal(a, b, contact, cached)
         for _ in range(max(1, solver_iterations)):
             for contact in contacts:
                 _solve_velocity(current[contact.a], current[contact.b], contact)
+        for contact in contacts:
+            cached_impulses[(contact.a, contact.b)] = contact.normal_impulse
         # Report one impact per pair per step, after the passes have settled.
         for contact in contacts:
             a, b = current[contact.a], current[contact.b]
@@ -321,6 +337,15 @@ def simulate_spheres(
     gravity: float = 9.8,
     max_steps: int = 1200,
     solver_iterations: int = 4,
+    warm_start: bool = True,
 ) -> list[SphereBody]:
     """The final body states of :func:`simulate` (impacts discarded)."""
-    return simulate(bodies, t, dt=dt, gravity=gravity, max_steps=max_steps, solver_iterations=solver_iterations).bodies
+    return simulate(
+        bodies,
+        t,
+        dt=dt,
+        gravity=gravity,
+        max_steps=max_steps,
+        solver_iterations=solver_iterations,
+        warm_start=warm_start,
+    ).bodies

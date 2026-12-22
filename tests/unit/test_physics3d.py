@@ -266,3 +266,20 @@ def test_accumulated_impulse_respects_the_restitution_target() -> None:
     separation = result.bodies[1].vx - result.bodies[0].vx
     # min(restitution) = 0.5 and the approach was 1.0: the solver converges to exactly e * approach.
     assert separation == pytest.approx(0.5)
+
+
+def test_warm_starting_settles_a_stack() -> None:
+    from vicp.core.physics3d import SphereBody, simulate
+
+    def resting_error(warm: bool) -> float:
+        bodies = [
+            SphereBody(y=0.8, floor_y=0.8, half=(0.3, 0.2, 0.2)),
+            SphereBody(y=0.4, half=(0.3, 0.2, 0.2)),
+            SphereBody(y=0.0, half=(0.3, 0.2, 0.2)),
+        ]
+        out = simulate(bodies, 0.8, solver_iterations=1, warm_start=warm).bodies
+        return sum(abs(body.y - ideal) for body, ideal in zip(out, (0.8, 0.4, 0.0), strict=True))
+
+    # One pass per step: warm starting carries the stack's impulse forward.
+    assert resting_error(True) < resting_error(False)
+    assert simulate([SphereBody()], 0.1, warm_start=True) == simulate([SphereBody()], 0.1, warm_start=True)

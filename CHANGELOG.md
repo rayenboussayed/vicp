@@ -9,6 +9,10 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Changed
 
+- The 3D contact solver warm-starts: each step seeds contacts with the
+  previous step's accumulated normal impulse (`warm_start`, on by default),
+  which measurably settles stacks in fewer passes.
+
 - The 3D contact solver accumulates impulses: each contact tracks its total
   normal/tangential impulse, clamped non-negative (and within the Coulomb
   cone), with the restitution target captured once at detection - so extra
