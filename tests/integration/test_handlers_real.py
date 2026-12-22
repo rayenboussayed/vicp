@@ -44,9 +44,7 @@ from vicp.core.pipelines.handlers import (
     character_qa_handler,
     cinematic_asset_gen_handler,
     cinematic_compose_handler,
-    cinematic_concept_handler,
     cinematic_research_handler,
-    cinematic_storyboard_handler,
     clip_caption_handler,
     clip_compose_handler,
     clip_cut_handler,
@@ -962,8 +960,6 @@ def test_assets_and_ingest_stages_block_without_real_inputs(media: dict[str, Pat
 
 def test_planning_handlers_label_scaffolds(media: dict[str, Path]) -> None:
     cases: list[tuple[Callable[[Checkpoint], Any], dict[str, Any], str]] = [
-        (cinematic_concept_handler, {"topic": "waves"}, "concept"),
-        (cinematic_storyboard_handler, {}, "storyboard"),
         (animation_storyboard_handler, {}, "storyboard"),
         (character_animation_rig_handler, {}, "rig_plan"),
         (character_animation_scene_handler, {}, "scene_plan"),

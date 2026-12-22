@@ -9,6 +9,11 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Changed
 
+- Cinematic pipeline concept/storyboard stages derive real content: concepts
+  come from the deterministic `propose_concepts` scaffold (or the configured
+  LLM; a caller-supplied concept wins) and the storyboard shot list is built
+  from the concept's beats with per-shot durations.
+
 - The documentary and talking-head grade stages apply a real `color_grade`
   effect (named look or explicit `grade_*` overrides) to every layer of a
   seeded timeline instead of only planning it; malformed layers are skipped.

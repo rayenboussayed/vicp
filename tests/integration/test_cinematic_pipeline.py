@@ -80,3 +80,21 @@ def test_cinematic_pipeline_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert all(r.ok for r in res[:-1])
     assert not res[-1].ok and "timeline" in res[-1].message
     assert budget.spent_usd > 0
+
+
+def test_cinematic_concept_and_storyboard_are_derived() -> None:
+    from vicp.core.pipelines import Checkpoint
+    from vicp.core.pipelines.handlers import cinematic_concept_handler, cinematic_storyboard_handler
+
+    cp = Checkpoint(stage="concept", data={"topic": "waves"})
+    assert cinematic_concept_handler(cp).ok
+    concept = cp.data["concept"]
+    assert concept["scaffold"] is False and concept["title"] and concept["changes"]
+    assert cinematic_storyboard_handler(cp).ok
+    storyboard = cp.data["storyboard"]
+    assert storyboard["scaffold"] is False and len(storyboard["shots"]) >= 3
+    assert [shot["id"] for shot in storyboard["shots"]] == list(range(len(storyboard["shots"])))
+    # A caller-supplied concept wins over the derived one.
+    supplied = Checkpoint(stage="concept", data={"concept": {"title": "mine"}})
+    cinematic_concept_handler(supplied)
+    assert supplied.data["concept"]["title"] == "mine" and supplied.data["concept"]["scaffold"] is False

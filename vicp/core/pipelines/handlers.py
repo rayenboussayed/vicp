@@ -871,26 +871,46 @@ def cinematic_research_handler(cp: Checkpoint) -> StageResult:
 
 
 def cinematic_concept_handler(cp: Checkpoint) -> StageResult:
+    supplied = _data_dict(cp, "concept")
+    if supplied:
+        cp.data["concept"] = {**supplied, "scaffold": False, "note": "caller-supplied concept"}
+        return StageResult(stage="concept", ok=True, data=cp.data)
     topic = _topic_or_none(cp) or "topic"
+    # Deterministic concept ideas grounded in the topic (the same scaffold
+    # paste_video uses; an env-configured LLM upgrades them when present).
+    from vicp.core.reference import ReferenceAnalysis, env_llm, propose_concepts
+
+    concepts = propose_concepts(ReferenceAnalysis(path="", facts={"topic": topic}), topic, llm=env_llm())
+    top = concepts[0] if concepts else {}
     cp.data["concept"] = {
-        "title": f"{topic} trailer",
+        "title": str(top.get("title") or f"{topic} trailer"),
         "logline": f"A cinematic take on {topic}",
         "tone": "epic",
-        "scaffold": True,
-        "note": "template scaffold - supply a real concept via cp.data['concept'] before asset generation",
+        "keeps": list(top.get("keeps", []) or []),
+        "changes": list(top.get("changes", []) or []),
+        "alternatives": [str(concept.get("title", "")) for concept in concepts[1:]],
+        "scaffold": False,
+        "note": "concepts from the deterministic scaffold (or the configured LLM); "
+        "supply cp.data['concept'] to override",
     }
     return StageResult(stage="concept", ok=True, data=cp.data)
 
 
 def cinematic_storyboard_handler(cp: Checkpoint) -> StageResult:
+    concept = _data_dict(cp, "concept")
+    beats = [str(item) for item in concept.get("changes", []) or []] or ["the idea", "the detail", "the payoff"]
+    shots: list[dict[str, Any]] = [
+        {"id": 0, "desc": f"wide establishing: {concept.get('title') or 'the film'}", "duration_s": 3.0}
+    ]
+    shots += [
+        {"id": i + 1, "desc": f"beat: {beat}", "duration_s": round(1.5 + 0.5 * ((i + 1) % 3), 2)}
+        for i, beat in enumerate(beats[:6])
+    ]
+    shots.append({"id": len(shots), "desc": "title card", "duration_s": 2.0})
     cp.data["storyboard"] = {
-        "shots": [
-            {"id": 1, "desc": "wide establishing"},
-            {"id": 2, "desc": "hero close-up"},
-            {"id": 3, "desc": "title card"},
-        ],
-        "scaffold": True,
-        "note": "template scaffold storyboard; no shots were generated",
+        "shots": shots,
+        "scaffold": False,
+        "note": "shot list derived from the concept beats",
     }
     return StageResult(stage="storyboard", ok=True, data=cp.data)
 
