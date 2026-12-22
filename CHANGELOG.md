@@ -9,6 +9,12 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Changed
 
+- Multi-point contact manifolds: box face contacts are clipped into up to
+  four contact points (Sutherland-Hodgman), each solved with its own
+  accumulated impulse; positional correction runs once per pair on the
+  deepest point. Warm starting is now opt-in because the slot-matched cache
+  was measured neutral-to-worse with manifolds.
+
 - The SAT contact point for face contacts is the other body's centre clamped
   onto the reference face (instead of the midpoint between centres), so
   edge-overlaps no longer inject torque; the now-unused support helper is gone.

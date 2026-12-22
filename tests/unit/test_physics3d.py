@@ -268,21 +268,18 @@ def test_accumulated_impulse_respects_the_restitution_target() -> None:
     assert separation == pytest.approx(0.5)
 
 
-def test_warm_starting_settles_a_stack() -> None:
+def test_warm_start_is_opt_in_and_deterministic() -> None:
     from vicp.core.physics3d import SphereBody, simulate
 
-    def resting_error(warm: bool) -> float:
-        bodies = [
-            SphereBody(y=0.8, floor_y=0.8, half=(0.3, 0.2, 0.2)),
-            SphereBody(y=0.4, half=(0.3, 0.2, 0.2)),
-            SphereBody(y=0.0, half=(0.3, 0.2, 0.2)),
-        ]
-        out = simulate(bodies, 0.8, solver_iterations=1, warm_start=warm).bodies
-        return sum(abs(body.y - ideal) for body, ideal in zip(out, (0.8, 0.4, 0.0), strict=True))
-
-    # One pass per step: warm starting carries the stack's impulse forward.
-    assert resting_error(True) < resting_error(False)
-    assert simulate([SphereBody()], 0.1, warm_start=True) == simulate([SphereBody()], 0.1, warm_start=True)
+    bodies = [
+        SphereBody(y=0.8, floor_y=0.8, half=(0.3, 0.2, 0.2)),
+        SphereBody(y=0.4, half=(0.3, 0.2, 0.2)),
+        SphereBody(y=0.0, half=(0.3, 0.2, 0.2)),
+    ]
+    # The default is the plain solver (warm starting was not a measured win).
+    assert simulate(bodies, 0.8, solver_iterations=1) == simulate(bodies, 0.8, solver_iterations=1, warm_start=False)
+    warm = simulate(bodies, 0.8, solver_iterations=1, warm_start=True)
+    assert warm == simulate(bodies, 0.8, solver_iterations=1, warm_start=True)
 
 
 def test_step_cap_is_optional() -> None:
@@ -316,21 +313,20 @@ def test_warm_start_ignores_a_flipped_normal() -> None:
     # A fast body crosses a sensor (no impulses), so the pair's normal flips
     # while overlapping: the cached direction check must see both signs.
     bodies = [SphereBody(radius=0.5, sensor=True), SphereBody(x=0.2, vx=-20.0, radius=0.5)]
-    out = simulate(bodies, 0.05, gravity=0.0).bodies
+    out = simulate(bodies, 0.05, gravity=0.0, warm_start=True).bodies
     assert out[1].vx == pytest.approx(-20.0) and out[1].x < 0.0  # crossed, never pushed
 
 
 def test_obb_reach_follows_rotation() -> None:
     import math
 
-    from vicp.core.physics3d import SphereBody, _obb_contact
+    from vicp.core.physics3d import SphereBody, _obb_contacts
 
     tiny = SphereBody(y=0.30, half=(0.01, 0.01, 0.01))
     # A quarter-turned long box reaches 0.3 in y (its local x half)...
-    turned = SphereBody(half=(0.3, 0.1, 0.2), angle=math.pi / 2)
-    assert _obb_contact(0, turned, 1, tiny) is not None
+    assert _obb_contacts(0, SphereBody(half=(0.3, 0.1, 0.2), angle=math.pi / 2), 1, tiny)
     # ...while flat it only reaches 0.1.
-    assert _obb_contact(0, SphereBody(half=(0.3, 0.1, 0.2)), 1, tiny) is None
+    assert _obb_contacts(0, SphereBody(half=(0.3, 0.1, 0.2)), 1, tiny) == []
 
 
 def test_rotated_box_collides_where_it_would_not_unrotated() -> None:
@@ -381,32 +377,37 @@ def test_rotated_box_uses_true_obb_not_the_inflated_aabb() -> None:
     assert impacts(0.50, 0.50) == 0
 
 
-def test_face_contact_point_sits_under_the_overlap() -> None:
-    from vicp.core.physics3d import SphereBody, _obb_contact
+def test_face_manifold_sits_under_the_overlap() -> None:
+    from vicp.core.physics3d import SphereBody, _obb_contacts
 
-    contact = _obb_contact(
+    contacts = _obb_contacts(
         0,
         SphereBody(half=(0.5, 0.5, 0.5)),
         1,
         SphereBody(x=0.4, y=0.5, half=(0.05, 0.05, 0.05)),
     )
-    assert contact is not None and contact.point is not None
-    # Under the small box (0.4), not halfway between the centres (0.2).
-    assert contact.point[0] == pytest.approx(0.4)
-    assert contact.point[1] == pytest.approx(0.5)
+    # A four-point manifold over the small box's footprint (its incident face),
+    # not halfway between the centres.
+    assert len(contacts) == 4
+    points = [contact.point for contact in contacts if contact.point is not None]
+    assert all(abs(point[0] - 0.4) <= 0.05 for point in points)
+    assert all(point[1] == pytest.approx(0.45) for point in points)  # the small box's facing side
 
 
-def test_face_contact_point_prefers_b_when_its_face_is_the_minimum() -> None:
+def test_face_manifold_prefers_b_when_its_face_is_the_minimum() -> None:
     import math
 
-    from vicp.core.physics3d import SphereBody, _obb_contact
+    from vicp.core.physics3d import SphereBody, _obb_contacts
 
-    contact = _obb_contact(
+    contacts = _obb_contacts(
         0,
         SphereBody(half=(0.4, 0.15, 0.2), angle=math.pi / 6),
         1,
         SphereBody(x=-0.4, y=-0.1, half=(0.05, 0.05, 0.05)),
     )
-    assert contact is not None and contact.point is not None
-    # b's face is the reference: its x face, with a's centre clamped into the rect.
-    assert contact.point == pytest.approx((-0.35, -0.05, 0.0))
+    # b's face is the reference: every clipped point lies within its y span,
+    # pushed behind the x face by the penetration.
+    assert contacts
+    points = [contact.point for contact in contacts if contact.point is not None]
+    assert all(-0.15 - 1e-6 <= point[1] <= -0.05 + 1e-6 for point in points)
+    assert all(point[0] <= -0.35 + 1e-6 for point in points)

@@ -131,6 +131,7 @@ class Contact:
     approach: float = 0.0
     normal_impulse: float = 0.0
     tangent_impulse: float = 0.0
+    slot: int = 0
 
 
 def _apply_torque(body: SphereBody, r: tuple[float, float, float], j: tuple[float, float, float]) -> None:
@@ -192,23 +193,79 @@ def _face_contact_point(
     return point
 
 
-def _obb_contact(i: int, a: SphereBody, j: int, b: SphereBody) -> Contact | None:
-    """Separating-axis test for two oriented boxes, with the least-overlap contact.
+def _lerp_plane(
+    p: tuple[float, float, float], q: tuple[float, float, float], dp: float, dq: float
+) -> tuple[float, float, float]:
+    """Point where the segment p-q crosses the plane (dp >= 0 > dq)."""
+    weight = dp / (dp - dq) if dp != dq else 0.0
+    return (p[0] + (q[0] - p[0]) * weight, p[1] + (q[1] - p[1]) * weight, p[2] + (q[2] - p[2]) * weight)
 
-    The axes are both boxes' face normals plus the nine edge cross products;
-    the contact point is halfway between the two support points along the
-    chosen normal (an approximation of the true manifold).
-    """
-    axes_a, axes_b = _box_axes(a), _box_axes(b)
-    half_a, half_b = _extents(a), _extents(b)
+
+def _clip_polygon(
+    polygon: list[tuple[float, float, float]],
+    plane_point: tuple[float, float, float],
+    plane_normal: tuple[float, float, float],
+) -> list[tuple[float, float, float]]:
+    """Keep the part of a convex polygon on the positive side of a plane."""
+    kept: list[tuple[float, float, float]] = []
+    for i, current in enumerate(polygon):
+        previous = polygon[i - 1]
+        d_current = _dot(
+            (current[0] - plane_point[0], current[1] - plane_point[1], current[2] - plane_point[2]), plane_normal
+        )
+        d_previous = _dot(
+            (previous[0] - plane_point[0], previous[1] - plane_point[1], previous[2] - plane_point[2]), plane_normal
+        )
+        if d_current >= 0.0:
+            if d_previous < 0.0:
+                kept.append(_lerp_plane(previous, current, d_previous, d_current))
+            kept.append(current)
+        elif d_previous >= 0.0:
+            kept.append(_lerp_plane(previous, current, d_previous, d_current))
+    return kept
+
+
+def _face_polygon(
+    body: SphereBody,
+    axes: list[tuple[float, float, float]],
+    half: tuple[float, float, float],
+    face_axis: int,
+    outward: tuple[float, float, float],
+) -> tuple[list[tuple[float, float, float]], tuple[float, float, float]]:
+    """The four corners of one face (along ``face_axis``, facing ``outward``) and its centre."""
+    sign = 1.0 if _dot(outward, axes[face_axis]) >= 0.0 else -1.0
+    centre = (
+        body.x + sign * half[face_axis] * axes[face_axis][0],
+        body.y + sign * half[face_axis] * axes[face_axis][1],
+        body.z + sign * half[face_axis] * axes[face_axis][2],
+    )
+    other = [k for k in range(3) if k != face_axis]
+    u, v = axes[other[0]], axes[other[1]]
+    hu, hv = half[other[0]], half[other[1]]
+    corners = [
+        (
+            centre[0] + su * hu * u[0] + sv * hv * v[0],
+            centre[1] + su * hu * u[1] + sv * hv * v[1],
+            centre[2] + su * hu * u[2] + sv * hv * v[2],
+        )
+        for su, sv in ((1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0))
+    ]
+    return corners, centre
+
+
+def _sat_axis(
+    a: SphereBody,
+    b: SphereBody,
+    axes_a: list[tuple[float, float, float]],
+    axes_b: list[tuple[float, float, float]],
+    half_a: tuple[float, float, float],
+    half_b: tuple[float, float, float],
+) -> tuple[float, tuple[float, float, float]] | None:
+    """Least-overlap SAT axis (oriented a to b) with its overlap; None when separated."""
     delta = (b.x - a.x, b.y - a.y, b.z - a.z)
     candidates = [*axes_a, *axes_b]
     candidates += [
-        (
-            ea[1] * eb[2] - ea[2] * eb[1],
-            ea[2] * eb[0] - ea[0] * eb[2],
-            ea[0] * eb[1] - ea[1] * eb[0],
-        )
+        (ea[1] * eb[2] - ea[2] * eb[1], ea[2] * eb[0] - ea[0] * eb[2], ea[0] * eb[1] - ea[1] * eb[0])
         for ea in axes_a
         for eb in axes_b
     ]
@@ -228,27 +285,83 @@ def _obb_contact(i: int, a: SphereBody, j: int, b: SphereBody) -> Contact | None
             best_overlap, best_axis = overlap, normal
     if _dot(best_axis, delta) < 0.0:
         best_axis = (-best_axis[0], -best_axis[1], -best_axis[2])
-    opposite = (-best_axis[0], -best_axis[1], -best_axis[2])
-    if max(abs(_dot(best_axis, axis)) for axis in axes_a) > 0.999:
-        point = _face_contact_point(a, axes_a, half_a, best_axis, b)
+    return best_overlap, best_axis
+
+
+def _face_manifold(
+    i: int, a: SphereBody, j: int, b: SphereBody, normal: tuple[float, float, float]
+) -> list[Contact] | None:
+    """Clip the incident face against the reference face; None when neither is a face axis."""
+    axes_a, axes_b = _box_axes(a), _box_axes(b)
+    half_a, half_b = _extents(a), _extents(b)
+    face_a = max(range(3), key=lambda k: abs(_dot(normal, axes_a[k])))
+    if abs(_dot(normal, axes_a[face_a])) > 0.999:
+        ref, ref_axes, ref_half, ref_face, outward = a, axes_a, half_a, face_a, normal
+        inc, inc_axes, inc_half = b, axes_b, half_b
     else:
-        # A face of b - or, for an edge-edge axis, b's face rectangle, whose
-        # boundary lies next to the true closest points.
+        face_b = max(range(3), key=lambda k: abs(_dot(normal, axes_b[k])))
+        if abs(_dot(normal, axes_b[face_b])) <= 0.999:
+            return None  # edge-edge: the caller falls back to one point
+        ref, ref_axes, ref_half, ref_face = b, axes_b, half_b, face_b
+        outward = (-normal[0], -normal[1], -normal[2])
+        inc, inc_axes, inc_half = a, axes_a, half_a
+    _corners, plane_point = _face_polygon(ref, ref_axes, ref_half, ref_face, outward)
+    incident, _centre = _face_polygon(
+        inc,
+        inc_axes,
+        inc_half,
+        max(range(3), key=lambda k: abs(_dot(outward, inc_axes[k]))),
+        (-outward[0], -outward[1], -outward[2]),
+    )
+    for k in range(3):
+        if k == ref_face:
+            continue
+        axis = ref_axes[k]
+        for sign in (1.0, -1.0):
+            incident = _clip_polygon(
+                incident,
+                (
+                    plane_point[0] + sign * ref_half[k] * axis[0],
+                    plane_point[1] + sign * ref_half[k] * axis[1],
+                    plane_point[2] + sign * ref_half[k] * axis[2],
+                ),
+                (-sign * axis[0], -sign * axis[1], -sign * axis[2]),
+            )
+    contacts: list[Contact] = []
+    for point in sorted(incident):
+        depth = _dot((plane_point[0] - point[0], plane_point[1] - point[1], plane_point[2] - point[2]), outward)
+        if depth > 0.0:  # behind the reference face: touching
+            contacts.append(Contact(i, j, normal[0], normal[1], normal[2], depth, point))
+    return contacts
+
+
+def _obb_contacts(i: int, a: SphereBody, j: int, b: SphereBody) -> list[Contact]:
+    """All contact points of two boxes: a clipped face manifold, or one edge-edge point."""
+    axes_a, axes_b = _box_axes(a), _box_axes(b)
+    half_a, half_b = _extents(a), _extents(b)
+    found = _sat_axis(a, b, axes_a, axes_b, half_a, half_b)
+    if found is None:
+        return []
+    overlap, normal = found
+    manifold = _face_manifold(i, a, j, b, normal)
+    if manifold is None:
+        opposite = (-normal[0], -normal[1], -normal[2])
         point = _face_contact_point(b, axes_b, half_b, opposite, a)
-    return Contact(i, j, best_axis[0], best_axis[1], best_axis[2], best_overlap, point)
+        return [Contact(i, j, normal[0], normal[1], normal[2], overlap, point)]
+    return manifold
 
 
-def _detect(i: int, a: SphereBody, j: int, b: SphereBody) -> Contact | None:
-    """Overlap of one pair: exact spheres when both are spheres, else AABBs."""
+def _detect(i: int, a: SphereBody, j: int, b: SphereBody) -> list[Contact]:
+    """Contacts of one pair: exact spheres when both are spheres, else SAT boxes."""
     if a.half == (0.0, 0.0, 0.0) and b.half == (0.0, 0.0, 0.0):
         dx, dy, dz = b.x - a.x, b.y - a.y, b.z - a.z
         dist_sq = dx * dx + dy * dy + dz * dz
         min_dist = a.radius + b.radius
         if dist_sq == 0.0 or dist_sq >= min_dist * min_dist:
-            return None
+            return []
         dist = math.sqrt(dist_sq)
-        return Contact(i, j, dx / dist, dy / dist, dz / dist, min_dist - dist)
-    return _obb_contact(i, a, j, b)
+        return [Contact(i, j, dx / dist, dy / dist, dz / dist, min_dist - dist)]
+    return _obb_contacts(i, a, j, b)
 
 
 def _solve_position(a: SphereBody, b: SphereBody, contact: Contact) -> None:
@@ -328,7 +441,7 @@ def simulate(
     gravity: float = 9.8,
     max_steps: int | None = 1200,
     solver_iterations: int = 4,
-    warm_start: bool = True,
+    warm_start: bool = False,
 ) -> SimulationResult:
     """Advance spheres to time ``t`` with fixed steps: gravity, floor and pairwise impulses.
 
@@ -338,12 +451,13 @@ def simulate(
     centre rests on (y grows downward). A body with ``spring_to`` is pulled
     toward that body (a one-way joint: the anchor is not affected). Contacts
     are solved with ``solver_iterations`` sequential-impulse passes (more
-    passes settle stacks better) and, with ``warm_start``, the previous
-    step's normal impulses seed the next one. Impacts are reported as
+    passes settle stacks better); ``warm_start`` additionally seeds each step
+    with the previous one's impulses (opt-in: with manifold contacts it was
+    measured neutral to worse). Impacts are reported as
     :class:`SphereImpact` events.
     """
     impacts: list[SphereImpact] = []
-    cached_impulses: dict[tuple[int, int], tuple[tuple[float, float, float], float]] = {}
+    cached_impulses: dict[tuple[int, int, int], tuple[tuple[float, float, float], float]] = {}
     current = [replace(body) for body in bodies]
     steps = max(0, round(t / dt)) if max_steps is None else min(max_steps, max(0, round(t / dt)))
     for _ in range(steps):
@@ -384,14 +498,29 @@ def simulate(
             contact
             for i, a in enumerate(current)
             for j, b in enumerate(current[i + 1 :], start=i + 1)
-            if (contact := _detect(i, a, j, b)) is not None
+            for contact in _detect(i, a, j, b)
         ]
+        # Slot the manifold points (sorted by point, so slots are stable across steps).
+        slots: dict[tuple[int, int], int] = {}
+        for contact in contacts:
+            key = (contact.a, contact.b)
+            contact.slot = slots.get(key, 0)
+            slots[key] = contact.slot + 1
+        deepest: dict[tuple[int, int], Contact] = {}
+        for contact in contacts:
+            key = (contact.a, contact.b)
+            if key not in deepest or contact.overlap > deepest[key].overlap:
+                deepest[key] = contact
         for contact in contacts:
             a, b = current[contact.a], current[contact.b]
             closing = (b.vx - a.vx) * contact.nx + (b.vy - a.vy) * contact.ny + (b.vz - a.vz) * contact.nz
             contact.approach = max(0.0, -closing)
-            _solve_position(a, b, contact)
-            cached = cached_impulses.get((contact.a, contact.b))
+        # Positional correction once per pair (the deepest point), not per manifold point.
+        for contact in deepest.values():
+            _solve_position(current[contact.a], current[contact.b], contact)
+        for contact in contacts:
+            a, b = current[contact.a], current[contact.b]
+            cached = cached_impulses.get((contact.a, contact.b, contact.slot))
             if warm_start and cached is not None:
                 (pnx, pny, pnz), cached_impulse = cached
                 # Reuse the impulse only while the normal keeps its direction:
@@ -404,11 +533,15 @@ def simulate(
                 _solve_velocity(current[contact.a], current[contact.b], contact)
         for contact in contacts:
             normal = (contact.nx, contact.ny, contact.nz)
-            cached_impulses[(contact.a, contact.b)] = (normal, contact.normal_impulse)
+            cached_impulses[(contact.a, contact.b, contact.slot)] = (normal, contact.normal_impulse)
         # Report one impact per pair per step, after the passes have settled.
+        reported: set[tuple[int, int]] = set()
         for contact in contacts:
+            if (contact.a, contact.b) in reported:
+                continue
             a, b = current[contact.a], current[contact.b]
             if contact.approach > 0.0 and (contact.normal_impulse > 0.0 or a.sensor or b.sensor):
+                reported.add((contact.a, contact.b))
                 impacts.append(SphereImpact(a=contact.a, b=contact.b, speed=round(contact.approach, 6)))
     return SimulationResult(bodies=current, impacts=impacts)
 
@@ -421,7 +554,7 @@ def simulate_spheres(
     gravity: float = 9.8,
     max_steps: int | None = 1200,
     solver_iterations: int = 4,
-    warm_start: bool = True,
+    warm_start: bool = False,
 ) -> list[SphereBody]:
     """The final body states of :func:`simulate` (impacts discarded)."""
     return simulate(
