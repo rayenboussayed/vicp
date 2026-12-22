@@ -112,47 +112,17 @@ def _inertia(body: SphereBody) -> tuple[float, float, float]:
     )
 
 
-def _separate_and_impulse(
-    a: SphereBody,
-    b: SphereBody,
-    nx: float,
-    ny: float,
-    nz: float,
-    overlap: float,
-    contact: tuple[float, float, float] | None = None,
-) -> float | None:
-    """Push overlapping bodies apart along the normal and exchange an impulse.
+@dataclass
+class Contact:
+    """One overlapping pair in a step: the normal from a to b and the contact point."""
 
-    Returns the closing speed when an impulse was applied, else None. A sensor
-    detects the overlap without being moved or exchanging an impulse. With a
-    contact point the impulse also spins the bodies (a simplified angular
-    response: the full linear impulse is applied, so energy is not exactly
-    conserved).
-    """
-    normal_speed = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny + (b.vz - a.vz) * nz
-    if a.sensor or b.sensor:
-        return max(0.0, -normal_speed)
-    total_mass = a.mass + b.mass
-    a.x -= nx * overlap * (b.mass / total_mass)
-    a.y -= ny * overlap * (b.mass / total_mass)
-    a.z -= nz * overlap * (b.mass / total_mass)
-    b.x += nx * overlap * (a.mass / total_mass)
-    b.y += ny * overlap * (a.mass / total_mass)
-    b.z += nz * overlap * (a.mass / total_mass)
-    if normal_speed >= 0.0:
-        return None  # already separating
-    impulse = -(1.0 + min(a.restitution, b.restitution)) * normal_speed / (1.0 / a.mass + 1.0 / b.mass)
-    a.vx -= impulse * nx / a.mass
-    a.vy -= impulse * ny / a.mass
-    a.vz -= impulse * nz / a.mass
-    b.vx += impulse * nx / b.mass
-    b.vy += impulse * ny / b.mass
-    b.vz += impulse * nz / b.mass
-    if contact is not None:
-        cx, cy, cz = contact
-        _apply_torque(a, (cx - a.x, cy - a.y, cz - a.z), (-impulse * nx, -impulse * ny, -impulse * nz))
-        _apply_torque(b, (cx - b.x, cy - b.y, cz - b.z), (impulse * nx, impulse * ny, impulse * nz))
-    return -normal_speed
+    a: int
+    b: int
+    nx: float
+    ny: float
+    nz: float
+    overlap: float
+    point: tuple[float, float, float] | None = None
 
 
 def _apply_torque(body: SphereBody, r: tuple[float, float, float], j: tuple[float, float, float]) -> None:
@@ -168,8 +138,8 @@ def _half_extents(body: SphereBody) -> tuple[float, float, float]:
     return body.half if body.half != (0.0, 0.0, 0.0) else (body.radius, body.radius, body.radius)
 
 
-def _resolve_pair(a: SphereBody, b: SphereBody) -> float | None:
-    """Resolve one overlapping pair: exact spheres when both are spheres, else AABBs."""
+def _detect(i: int, a: SphereBody, j: int, b: SphereBody) -> Contact | None:
+    """Overlap of one pair: exact spheres when both are spheres, else AABBs."""
     if a.half == (0.0, 0.0, 0.0) and b.half == (0.0, 0.0, 0.0):
         dx, dy, dz = b.x - a.x, b.y - a.y, b.z - a.z
         dist_sq = dx * dx + dy * dy + dz * dz
@@ -177,7 +147,7 @@ def _resolve_pair(a: SphereBody, b: SphereBody) -> float | None:
         if dist_sq == 0.0 or dist_sq >= min_dist * min_dist:
             return None
         dist = math.sqrt(dist_sq)
-        return _separate_and_impulse(a, b, dx / dist, dy / dist, dz / dist, min_dist - dist)
+        return Contact(i, j, dx / dist, dy / dist, dz / dist, min_dist - dist)
     ax, ay, az = _half_extents(a)
     bx, by, bz = _half_extents(b)
     dx, dy, dz = b.x - a.x, b.y - a.y, b.z - a.z
@@ -185,13 +155,71 @@ def _resolve_pair(a: SphereBody, b: SphereBody) -> float | None:
     if ox <= 0.0 or oy <= 0.0 or oz <= 0.0:
         return None  # no overlap on some axis: separated AABBs
     if ox <= oy and ox <= oz:
-        contact = (a.x + (ax if dx >= 0 else -ax), max(a.y - ay, min(b.y, a.y + ay)), max(a.z - az, min(b.z, a.z + az)))
-        return _separate_and_impulse(a, b, math.copysign(1.0, dx) or 1.0, 0.0, 0.0, ox, contact)
+        point = (a.x + (ax if dx >= 0 else -ax), max(a.y - ay, min(b.y, a.y + ay)), max(a.z - az, min(b.z, a.z + az)))
+        return Contact(i, j, math.copysign(1.0, dx) or 1.0, 0.0, 0.0, ox, point)
     if oy <= oz:
-        contact = (max(a.x - ax, min(b.x, a.x + ax)), a.y + (ay if dy >= 0 else -ay), max(a.z - az, min(b.z, a.z + az)))
-        return _separate_and_impulse(a, b, 0.0, math.copysign(1.0, dy) or 1.0, 0.0, oy, contact)
-    contact = (max(a.x - ax, min(b.x, a.x + ax)), max(a.y - ay, min(b.y, a.y + ay)), a.z + (az if dz >= 0 else -az))
-    return _separate_and_impulse(a, b, 0.0, 0.0, math.copysign(1.0, dz) or 1.0, oz, contact)
+        point = (max(a.x - ax, min(b.x, a.x + ax)), a.y + (ay if dy >= 0 else -ay), max(a.z - az, min(b.z, a.z + az)))
+        return Contact(i, j, 0.0, math.copysign(1.0, dy) or 1.0, 0.0, oy, point)
+    point = (max(a.x - ax, min(b.x, a.x + ax)), max(a.y - ay, min(b.y, a.y + ay)), a.z + (az if dz >= 0 else -az))
+    return Contact(i, j, 0.0, 0.0, math.copysign(1.0, dz) or 1.0, oz, point)
+
+
+def _solve_position(a: SphereBody, b: SphereBody, contact: Contact) -> None:
+    """Push a pair apart along its normal, mass-weighted (sensors are not moved)."""
+    if a.sensor or b.sensor:
+        return
+    total_mass = a.mass + b.mass
+    a.x -= contact.nx * contact.overlap * (b.mass / total_mass)
+    a.y -= contact.ny * contact.overlap * (b.mass / total_mass)
+    a.z -= contact.nz * contact.overlap * (b.mass / total_mass)
+    b.x += contact.nx * contact.overlap * (a.mass / total_mass)
+    b.y += contact.ny * contact.overlap * (a.mass / total_mass)
+    b.z += contact.nz * contact.overlap * (a.mass / total_mass)
+
+
+def _solve_velocity(a: SphereBody, b: SphereBody, contact: Contact) -> float | None:
+    """One velocity pass: normal impulse with restitution, then Coulomb friction.
+
+    Returns the closing speed when an impulse was applied, else None. Sensors
+    report the closing speed without any impulse. The full linear impulse is
+    applied (energy is not exactly conserved) and friction uses the lower of
+    the two bodies' coefficients.
+    """
+    nx, ny, nz = contact.nx, contact.ny, contact.nz
+    normal_speed = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny + (b.vz - a.vz) * nz
+    if a.sensor or b.sensor:
+        return max(0.0, -normal_speed)
+    if normal_speed >= 0.0:
+        return None  # already separating
+    inv_mass = 1.0 / a.mass + 1.0 / b.mass
+    impulse = -(1.0 + min(a.restitution, b.restitution)) * normal_speed / inv_mass
+    a.vx -= impulse * nx / a.mass
+    a.vy -= impulse * ny / a.mass
+    a.vz -= impulse * nz / a.mass
+    b.vx += impulse * nx / b.mass
+    b.vy += impulse * ny / b.mass
+    b.vz += impulse * nz / b.mass
+    if contact.point is not None:
+        cx, cy, cz = contact.point
+        _apply_torque(a, (cx - a.x, cy - a.y, cz - a.z), (-impulse * nx, -impulse * ny, -impulse * nz))
+        _apply_torque(b, (cx - b.x, cy - b.y, cz - b.z), (impulse * nx, impulse * ny, impulse * nz))
+    friction = min(a.friction, b.friction)
+    if friction > 0.0:
+        rvx, rvy, rvz = b.vx - a.vx, b.vy - a.vy, b.vz - a.vz
+        vn = rvx * nx + rvy * ny + rvz * nz
+        tx, ty, tz = rvx - vn * nx, rvy - vn * ny, rvz - vn * nz
+        tangent_speed = math.sqrt(tx * tx + ty * ty + tz * tz)
+        if tangent_speed > 1e-9:
+            tx, ty, tz = tx / tangent_speed, ty / tangent_speed, tz / tangent_speed
+            # Coulomb cap: the tangential impulse never exceeds mu times the normal one.
+            jt = max(-friction * impulse, min(friction * impulse, -tangent_speed / inv_mass))
+            a.vx -= jt * tx / a.mass
+            a.vy -= jt * ty / a.mass
+            a.vz -= jt * tz / a.mass
+            b.vx += jt * tx / b.mass
+            b.vy += jt * ty / b.mass
+            b.vz += jt * tz / b.mass
+    return -normal_speed
 
 
 def simulate(
@@ -201,14 +229,17 @@ def simulate(
     dt: float = 1 / 120,
     gravity: float = 9.8,
     max_steps: int = 1200,
+    solver_iterations: int = 4,
 ) -> SimulationResult:
     """Advance spheres to time ``t`` with fixed steps: gravity, floor and pairwise impulses.
 
     Deterministic for a given ``dt`` (the step count is capped), so a frame
     renders identically every time. Each body's ``floor_y`` is the plane its
     centre rests on (y grows downward). A body with ``spring_to`` is pulled
-    toward that body (a one-way joint: the anchor is not affected). Impacts are
-    reported as :class:`SphereImpact` events.
+    toward that body (a one-way joint: the anchor is not affected). Contacts
+    are solved with ``solver_iterations`` sequential-impulse passes (more
+    passes settle stacks better). Impacts are reported as
+    :class:`SphereImpact` events.
     """
     impacts: list[SphereImpact] = []
     current = [replace(body) for body in bodies]
@@ -247,11 +278,20 @@ def simulate(
             body.angle += body.spin * dt
             body.rot_x += body.wx * dt
             body.rot_y += body.wy * dt
-        for i, a in enumerate(current):
-            for j, b in enumerate(current[i + 1 :], start=i + 1):
-                impact_speed = _resolve_pair(a, b)
-                if impact_speed is not None:
-                    impacts.append(SphereImpact(a=i, b=j, speed=round(impact_speed, 6)))
+        contacts = [
+            contact
+            for i, a in enumerate(current)
+            for j, b in enumerate(current[i + 1 :], start=i + 1)
+            if (contact := _detect(i, a, j, b)) is not None
+        ]
+        for contact in contacts:
+            _solve_position(current[contact.a], current[contact.b], contact)
+        for iteration in range(max(1, solver_iterations)):
+            for contact in contacts:
+                impact_speed = _solve_velocity(current[contact.a], current[contact.b], contact)
+                # Report one impact per pair per step, not one per solver pass.
+                if impact_speed is not None and iteration == 0:
+                    impacts.append(SphereImpact(a=contact.a, b=contact.b, speed=round(impact_speed, 6)))
     return SimulationResult(bodies=current, impacts=impacts)
 
 
@@ -262,6 +302,7 @@ def simulate_spheres(
     dt: float = 1 / 120,
     gravity: float = 9.8,
     max_steps: int = 1200,
+    solver_iterations: int = 4,
 ) -> list[SphereBody]:
     """The final body states of :func:`simulate` (impacts discarded)."""
-    return simulate(bodies, t, dt=dt, gravity=gravity, max_steps=max_steps).bodies
+    return simulate(bodies, t, dt=dt, gravity=gravity, max_steps=max_steps, solver_iterations=solver_iterations).bodies

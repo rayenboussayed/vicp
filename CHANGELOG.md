@@ -9,6 +9,10 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Changed
 
+- The 3D collision solver uses sequential impulses: contacts are detected once
+  per step, separated positionally, then solved over several velocity passes
+  (`solver_iterations`, default 4) with Coulomb friction at body contacts.
+
 - Lip-sync pipeline stages render locally: given a portrait and a voice track
   (plus `project_dir`), `_lipsync_result` drives the builtin talking-head
   engine and reports the frames; a corrupt input or missing ffmpeg blocks the

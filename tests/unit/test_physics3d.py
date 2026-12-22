@@ -212,3 +212,44 @@ def test_box_impact_spins_around_y() -> None:
     )
     # A contact offset in depth turns the impulse into angular velocity about y.
     assert result.bodies[0].wy != 0.0 and result.bodies[0].rot_y != 0.0
+
+
+def test_solver_iterations_settle_a_chain() -> None:
+    from vicp.core.physics3d import SphereBody, simulate
+
+    bodies = [SphereBody(y=0.0, floor_y=0.0), SphereBody(y=0.25), SphereBody(y=0.5, vy=-1.0)]
+    one = [body.y for body in simulate(bodies, 0.05, solver_iterations=1).bodies]
+    many = [body.y for body in simulate(bodies, 0.05, solver_iterations=8).bodies]
+    assert one != many  # iterative passes propagate the impulse through the chain
+    assert many == [body.y for body in simulate(bodies, 0.05, solver_iterations=8).bodies]
+
+
+def test_contact_friction_reduces_tangential_speed() -> None:
+    from vicp.core.physics3d import SphereBody, simulate
+
+    def tangential(friction: float) -> float:
+        result = simulate(
+            [
+                SphereBody(half=(0.3, 0.2, 0.2), friction=friction),
+                SphereBody(x=0.5, vx=-1.0, vy=1.0, half=(0.3, 0.2, 0.2), friction=friction),
+            ],
+            1 / 120,
+        )
+        return float(result.bodies[1].vy)
+
+    assert tangential(0.0) == pytest.approx(1.0 + 9.8 / 120)  # no friction: unchanged tangent
+    assert 0.0 < tangential(0.5) < tangential(0.0)  # friction eats part of the tangent
+
+
+def test_contact_friction_skips_pure_normal_approach() -> None:
+    from vicp.core.physics3d import SphereBody, simulate
+
+    result = simulate(
+        [
+            SphereBody(half=(0.3, 0.2, 0.2), friction=1.0),
+            SphereBody(x=0.5, vx=-1.0, half=(0.3, 0.2, 0.2), friction=1.0),
+        ],
+        1 / 120,
+    )
+    # No tangential motion: the friction pass is skipped, the head-on impulse still lands.
+    assert result.impacts and result.bodies[1].vy == pytest.approx(9.8 / 120)
