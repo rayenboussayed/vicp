@@ -9,6 +9,9 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Changed
 
+- The character design stage emits a validated `CharacterDesign` (id, name,
+  style palette or a caller-supplied one, features) instead of a bare plan.
+
 - The hybrid pipeline's support-visuals stage seeds a real overlay timeline
   (source layer, one text label per detected scene, asset registered) instead
   of planning overlay file names.

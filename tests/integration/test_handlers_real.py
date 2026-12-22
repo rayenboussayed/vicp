@@ -975,6 +975,11 @@ def test_planning_handlers_label_scaffolds(media: dict[str, Path]) -> None:
     design_default = _cp("x")
     character_animation_design_handler(design_default)
     assert design_default.data["character_design"]["name"] == "hero"
+    assert design.data["character_design"]["scaffold"] is False
+    assert design.data["character_design"]["palette"] == ["#111111", "#eeeeee", "#666666"]
+    themed = _cp("x", character="mia", style="nope", palette=["#123456"])
+    character_animation_design_handler(themed)
+    assert themed.data["character_design"]["palette"] == ["#123456"]
 
     hybrid = _cp("x", source_ingest={"source": str(media["clip"]), "scene_list": [{"start": 0.0, "end": 0.5}]})
     assert hybrid_support_visuals_handler(hybrid).ok

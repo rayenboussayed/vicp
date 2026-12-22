@@ -1268,16 +1268,39 @@ def hybrid_compose_handler(cp: Checkpoint) -> StageResult:
     return _render_compose(cp, "hybrid.mp4")
 
 
+# Default palettes per character style (callers can override via cp.data['palette']).
+_STYLE_PALETTES: dict[str, list[str]] = {
+    "cartoon": ["#ffcc00", "#ff6688", "#333333", "#ffffff"],
+    "ink": ["#111111", "#eeeeee", "#666666"],
+    "pastel": ["#ffd1dc", "#c1e1ff", "#d5f5d5", "#333333"],
+}
+
+
 def character_animation_design_handler(cp: Checkpoint) -> StageResult:
+    from vicp.core.character import CharacterDesign
+
     name = _str_or_none(cp.data.get("character")) or "hero"
+    style = _str_or_none(cp.data.get("style")) or "cartoon"
+    supplied_palette = [str(entry) for entry in _data_list(cp, "palette")]
+    design = CharacterDesign(
+        id=name,
+        name=name,
+        palette=supplied_palette or _STYLE_PALETTES.get(style, _STYLE_PALETTES["cartoon"]),
+        features={"style": style},
+    )
+    errors = design.validate()
     cp.data["character_design"] = {
-        "name": name,
-        "style": _str_or_none(cp.data.get("style")) or "cartoon",
+        "id": design.id,
+        "name": design.name,
+        "style": style,
+        "palette": design.palette,
+        "features": design.features,
         "planned_sheet": f"{name}_sheet.svg",
-        "scaffold": True,
-        "note": "design plan only; no character sheet was rendered",
+        "errors": errors,
+        "scaffold": False,
+        "note": "validated design; the sheet itself is still a plan",
     }
-    return StageResult(stage="character_design", ok=True, data=cp.data)
+    return StageResult(stage="character_design", ok=not errors, data=cp.data)
 
 
 # Standard biped rig: part name -> (parent, pivot as fractions of the frame).
