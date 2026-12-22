@@ -976,10 +976,10 @@ def test_planning_handlers_label_scaffolds(media: dict[str, Path]) -> None:
     character_animation_design_handler(design_default)
     assert design_default.data["character_design"]["name"] == "hero"
 
-    hybrid = _cp("x", source_ingest={"scenes": 3})
+    hybrid = _cp("x", source_ingest={"source": str(media["clip"]), "scene_list": [{"start": 0.0, "end": 0.5}]})
     assert hybrid_support_visuals_handler(hybrid).ok
-    assert hybrid.data["support_visuals"][0]["planned_overlay"] == "overlay_0.png"
-    assert "path" not in hybrid.data["support_visuals"][0]
+    assert hybrid.data["support_visuals"][0]["layer"] == "label-0"
+    assert "planned_overlay" not in hybrid.data["support_visuals"][0]
 
     rig = _cp("x", scene_plan={"scenes": [{"id": 1}]}, rig_asset=str(media["head"]))
     assert character_animation_assets_handler(rig).ok

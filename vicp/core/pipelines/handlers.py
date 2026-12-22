@@ -1222,13 +1222,45 @@ def hybrid_source_ingest_handler(cp: Checkpoint) -> StageResult:
 
 def hybrid_support_visuals_handler(cp: Checkpoint) -> StageResult:
     ingest = _data_dict(cp, "source_ingest")
-    scenes = _int_or_default(ingest.get("scenes"), 0)
-    if scenes <= 0:
+    scene_list = _dict_list(ingest.get("scene_list"))
+    source = _existing_path(ingest.get("source")) or _existing_path(cp.data.get("source"))
+    if not scene_list or source is None:
         return _blocked("support_visuals", cp, "no ingested scenes to plan support visuals for")
-    cp.data["support_visuals"] = [
-        {"scene": i, "planned_overlay": f"overlay_{i}.png", "scaffold": True, "note": "planned overlay, not rendered"}
-        for i in range(min(scenes, 4))
+    # Real overlays: a source layer plus one text label per detected scene,
+    # seeded as a timeline so the compose stage renders them.
+    fps = _int_or_default(cp.data.get("fps"), 30)
+    info = inspect_media(source)
+    streams = info.get("streams", []) or []
+    video = next((stream for stream in streams if stream.get("codec_type") == "video"), None)
+    duration_f = max(1, round((_media_duration_s(info) or 0.0) * fps))
+    layers: list[dict[str, Any]] = [
+        {"id": "source", "start_f": 0, "end_f": duration_f, "source": {"kind": "video", "asset": source.name}}
     ]
+    overlays: list[dict[str, Any]] = []
+    for i, scene in enumerate(scene_list[:4]):
+        start_f = max(0, round(_float_or_default(scene.get("start"), 0.0) * fps))
+        end_f = max(start_f + 1, round(_float_or_default(scene.get("end"), start_f / fps + 1.0) * fps))
+        layer_id = f"label-{i}"
+        layers.append(
+            {
+                "id": layer_id,
+                "start_f": start_f,
+                "end_f": end_f,
+                "source": {"kind": "text", "text": f"Scene {i + 1}", "size": 0.06},
+                "transform": {"x": 0.18, "y": 0.9},
+            }
+        )
+        overlays.append({"scene": i, "start_f": start_f, "end_f": end_f, "layer": layer_id})
+    has_audio = any(stream.get("codec_type") == "audio" for stream in streams)
+    cp.data["timeline"] = {
+        "width": int((video or {}).get("width", 1920)),
+        "height": int((video or {}).get("height", 1080)),
+        "duration_f": max(layer["end_f"] for layer in layers),
+        "layers": layers,
+        "audio": [{"asset": source.name, "role": "voice", "start_f": 0}] if has_audio else [],
+    }
+    _seed_asset_map(cp, source)
+    cp.data["support_visuals"] = overlays
     return StageResult(stage="support_visuals", ok=True, data=cp.data)
 
 

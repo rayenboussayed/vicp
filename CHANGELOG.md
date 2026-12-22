@@ -9,6 +9,10 @@ lives in the git log and the release wheels under `dist/`.
 
 ### Changed
 
+- The hybrid pipeline's support-visuals stage seeds a real overlay timeline
+  (source layer, one text label per detected scene, asset registered) instead
+  of planning overlay file names.
+
 - The character-animation pipeline builds real artifacts: the rig stage emits a
   validated biped `RigPlan` (parts, parents, pivots) and the scene stage an
   `ActionTimeline` (idle/walk/talk over the requested duration), instead of
