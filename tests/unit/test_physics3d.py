@@ -293,3 +293,18 @@ def test_step_cap_is_optional() -> None:
     assert simulate([body], 15.0, gravity=0.0).bodies[0].x == pytest.approx(10.0)
     # ...so the render path asks for the uncapped run.
     assert simulate([body], 15.0, gravity=0.0, max_steps=None).bodies[0].x == pytest.approx(15.0)
+
+
+def test_elastic_collision_preserves_the_approach_speed() -> None:
+    from vicp.core.physics3d import SphereBody, simulate
+
+    result = simulate(
+        [
+            SphereBody(half=(0.3, 0.2, 0.2), restitution=1.0),
+            SphereBody(x=0.55, vx=-1.0, half=(0.3, 0.2, 0.2), restitution=1.0),
+        ],
+        1 / 120,
+        solver_iterations=16,
+    )
+    separation = result.bodies[1].vx - result.bodies[0].vx
+    assert separation == pytest.approx(1.0)  # elastic: the relative speed is conserved
